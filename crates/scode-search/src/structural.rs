@@ -17,8 +17,9 @@
 //!
 //! Fuel: one counter per file charges every top-level node,
 //! every pattern/kind attempt (including inside `all`/`any`/
-//! `not`), and every relational ancestor/descendant visit
-//! (W9 M4). Exceeding `fuel_nodes` (default 2_000_000,
+//! `not`), every relational ancestor/descendant visit
+//! (W9 M4), and every sibling visited while resolving a
+//! `field:` relational edge (W11 N2). Exceeding `fuel_nodes` (default 2_000_000,
 //! PRD 050 \u00a76) aborts the search with `E_UNSUPPORTED`
 //! ("rule too expensive"). Cancellation is checked on the
 //! same counter every 2_048 charges. Files > 2 MiB are skipped unless
@@ -279,7 +280,10 @@ pub struct StructuralQuery {
     /// visit, not just top-level DFS nodes (W9 M4).
     pub fuel_nodes: u64,
     /// Follow symlinked files/directories during the walk and
-    /// in index enumeration (default false, PRD 090 \u00a75).
+    /// in index enumeration (default false, PRD 090 \u00a75). With an
+    /// index supplied, files under a directory symlink are never
+    /// enumerated by `scode-index` and are missed even when set
+    /// (W11 N4).
     pub follow_symlinks: bool,
 }
 
@@ -606,8 +610,18 @@ fn compile_spec(
     for c in &all {
         defined_vars.extend(c.defined_vars.iter().cloned());
     }
-    for c in &any {
-        defined_vars.extend(c.defined_vars.iter().cloned());
+    // Must-defined analysis (W11 N3): `defined_vars` is the set of
+    // variables guaranteed captured whenever this rule matches.
+    // `all` branches all run, so their sets union; `any` runs only
+    // the taken branch, so only the intersection of branch sets is
+    // guaranteed - a fix/constraint variable defined by just one
+    // branch would expand empty / fail silently on other branches.
+    if let Some((first, rest)) = any.split_first() {
+        let mut must: HashSet<String> = first.defined_vars.clone();
+        for branch in rest {
+            must.retain(|v| branch.defined_vars.contains(v));
+        }
+        defined_vars.extend(must);
     }
     let mut constraints = Vec::with_capacity(spec.constraints.len());
     for (var, constraint) in &spec.constraints {
@@ -722,6 +736,35 @@ impl Fuel<'_> {
 
 type EvalResult = Result<Option<Vec<Capture>>, FuelAbort>;
 
+/// Whether `target_id` is among `parent`'s children reached via
+/// `field_id`, charging fuel for every sibling visited (W11 N2).
+/// This mirrors ast-grep's `field_children` cursor scan manually:
+/// the iterator form steps through non-field siblings internally,
+/// which previously escaped fuel accounting entirely (a block of
+/// 2,000 statements cost 2,000 uncharged steps per candidate).
+fn child_in_field_checked(
+    parent: &Node<'_, Doc>,
+    field_id: u16,
+    target_id: usize,
+    fuel: &mut Fuel<'_>,
+) -> Result<bool, FuelAbort> {
+    let inner = parent.get_inner_node();
+    let mut cursor = inner.walk();
+    if !cursor.goto_first_child() {
+        return Ok(false);
+    }
+    loop {
+        fuel.charge()?;
+        if cursor.field_id().is_some_and(|f| f.get() == field_id) && cursor.node().id() == target_id
+        {
+            return Ok(true);
+        }
+        if !cursor.goto_next_sibling() {
+            return Ok(false);
+        }
+    }
+}
+
 fn eval_inside(
     relation: &CompiledRelation,
     node: &Node<'_, Doc>,
@@ -734,9 +777,7 @@ fn eval_inside(
             };
             fuel.charge()?;
             if let Some(field_id) = relation.field_id
-                && !parent
-                    .children_by_field_id(field_id)
-                    .any(|n| n.node_id() == node.node_id())
+                && !child_in_field_checked(&parent, field_id, node.node_id(), fuel)?
             {
                 return Ok(None);
             }
@@ -748,9 +789,7 @@ fn eval_inside(
                 fuel.charge()?;
                 let step_ok = match relation.field_id {
                     None => true,
-                    Some(field_id) => ancestor
-                        .children_by_field_id(field_id)
-                        .any(|n| n.node_id() == prev_id),
+                    Some(field_id) => child_in_field_checked(&ancestor, field_id, prev_id, fuel)?,
                 };
                 prev_id = ancestor.node_id();
                 if !step_ok {
@@ -768,9 +807,24 @@ fn eval_inside(
 fn eval_has(relation: &CompiledRelation, node: &Node<'_, Doc>, fuel: &mut Fuel<'_>) -> EvalResult {
     match (relation.stop_by, relation.field_id) {
         (StopBy::Neighbor, Some(field_id)) => {
-            for child in node.children_by_field_id(field_id) {
-                if let Some(caps) = eval_rule(&relation.rule, &child, fuel)? {
-                    return Ok(Some(caps));
+            // Manual sibling scan (W11 N2): charge every sibling
+            // visited, including non-field ones the
+            // `children_by_field_id` iterator would step over
+            // internally. The cursor walks in lockstep with
+            // `children()` (same tree-sitter child order).
+            let inner = node.get_inner_node();
+            let mut cursor = inner.walk();
+            if cursor.goto_first_child() {
+                for child in node.children() {
+                    fuel.charge()?;
+                    let in_field = cursor.field_id().is_some_and(|f| f.get() == field_id);
+                    debug_assert_eq!(cursor.node().id(), child.node_id());
+                    if in_field && let Some(caps) = eval_rule(&relation.rule, &child, fuel)? {
+                        return Ok(Some(caps));
+                    }
+                    if !cursor.goto_next_sibling() {
+                        break;
+                    }
                 }
             }
             Ok(None)
@@ -784,10 +838,22 @@ fn eval_has(relation: &CompiledRelation, node: &Node<'_, Doc>, fuel: &mut Fuel<'
             Ok(None)
         }
         (StopBy::End, Some(field_id)) => {
-            for root in node.children_by_field_id(field_id) {
-                for descendant in root.dfs() {
-                    if let Some(caps) = eval_rule(&relation.rule, &descendant, fuel)? {
-                        return Ok(Some(caps));
+            let inner = node.get_inner_node();
+            let mut cursor = inner.walk();
+            if cursor.goto_first_child() {
+                for child in node.children() {
+                    fuel.charge()?;
+                    let in_field = cursor.field_id().is_some_and(|f| f.get() == field_id);
+                    debug_assert_eq!(cursor.node().id(), child.node_id());
+                    if in_field {
+                        for descendant in child.dfs() {
+                            if let Some(caps) = eval_rule(&relation.rule, &descendant, fuel)? {
+                                return Ok(Some(caps));
+                            }
+                        }
+                    }
+                    if !cursor.goto_next_sibling() {
+                        break;
                     }
                 }
             }
@@ -803,7 +869,6 @@ fn eval_has(relation: &CompiledRelation, node: &Node<'_, Doc>, fuel: &mut Fuel<'
         }
     }
 }
-
 fn eval_rule(rule: &CompiledRule, node: &Node<'_, Doc>, fuel: &mut Fuel<'_>) -> EvalResult {
     fuel.charge()?;
     let mut captures: Vec<Capture> = Vec::new();
@@ -1065,7 +1130,9 @@ impl LangFileFilter {
 
 /// Searches for structural matches of `q` under `root`,
 /// resolving `q.language` against `registry`. See the module
-/// docs for rule semantics, fuel and skipping. The sink receives
+/// docs for rule semantics, fuel and skipping - including the
+/// index-path directory-symlink limitation when
+/// `follow_symlinks` is set (W11 N4). The sink receives
 /// matches in walk order; cancellation follows
 /// `SearchCancel.tla` (no stale emission, workers joined before
 /// return).
