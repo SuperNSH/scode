@@ -14,6 +14,7 @@ Inputs for the PRD. Not specs. Each track owns one file; cite sources inline.
 | F | claims-audit.md | opencode worker F | done |
 | G | verification-pass.md | opencode worker G | done |
 | H | final-check.md | opencode worker H | done |
+| H2 | final-check-2.md | opencode worker H (re-check) | done |
 
 Rules: read-only on references/; every numeric claim carries a source and date; conflicting
 evidence goes in a "disagreements" section, not averaged away. `synthesis.md` and the audits are

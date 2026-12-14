@@ -9,7 +9,8 @@
 
 ## 1. Job
 
-Give the Editor accurate colors, folds, indents and brackets for the six languages we promise, and
+Give the Editor accurate colors, folds and brackets for the six languages we promise (indent uses
+Editor `autoIndent` until U10), and
 give the user structural search/rewrite across the workspace — without parsing anything on the UI
 thread, and without shipping a language server for things a grammar can answer.
 
@@ -27,7 +28,8 @@ So scode's syntax work is:
 2. Implement a tree-sitter **highlighter** in `scode-syntax` and adapt it to NSH's registration API
    in `scode-native` (cores stay NSH-free; the adapter is the only place that names NSH traits) and
    keep it within the time budget.
-3. Provide fold/indent/bracket data to the Editor (props or query output).
+3. Provide fold/bracket data to the Editor (props or query output); indent is Editor `autoIndent`
+   until upstream U10.
 4. Own **structural search** (ast-grep) in `scode-search`, because NSH does not.
 
 ## 3. Language pack format
@@ -161,7 +163,7 @@ pub fn search(index: &dyn FileIndex, q: &StructuralQuery, sink: &mut dyn MatchSi
 | Initial highlight for 1k visible lines | ≤ 30 ms | bench + trace |
 | Incremental reparse after 1 char | ≤ 8 ms p95 (1k-line file) | bench |
 | Highlighter call returns within supplied budget | 100% of calls; ≥ 1 line | trace/assert |
-| Fold/indent query | ≤ 1 ms | bench |
+| Fold query | ≤ 1 ms | bench |
 | Structural search 10k files | first results ≤ 300 ms, full ≤ 8 s | bench |
 | Pack startup registration | ≤ 5 ms per pack | trace |
 
