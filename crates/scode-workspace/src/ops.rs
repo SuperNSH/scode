@@ -133,7 +133,9 @@ pub fn rollback(fs: &dyn FileSystem, op: &mut OptimisticOp) -> ScodeResult<()> {
             Err(e) if e.code == ErrorCode::NotFound => {}
             Err(remove_err) => match fs.read_dir(&op.path) {
                 Ok(entries) if !entries.is_empty() => {
-                    op.rolled_back = true;
+                    // W9 LOW-2: a refused rollback (folder kept) is
+                    // not terminal — leave `rolled_back` false so a
+                    // retry after the folder is emptied can succeed.
                     return Err(ScodeError::conflict(format!(
                         "rollback {}: folder is no longer empty; keeping it",
                         op.path.display()
@@ -144,8 +146,14 @@ pub fn rollback(fs: &dyn FileSystem, op: &mut OptimisticOp) -> ScodeResult<()> {
                 Err(_) => return Err(remove_err),
             },
         }
-    } else if fs.metadata(&op.path).is_ok() {
-        fs.remove(&op.path, false)?;
+    } else {
+        // W9 LOW-2: no metadata check-then-remove (TOCTOU); remove
+        // directly and treat an already-gone file as rolled back.
+        match fs.remove(&op.path, false) {
+            Ok(()) => {}
+            Err(e) if e.code == ErrorCode::NotFound => {}
+            Err(e) => return Err(e),
+        }
     }
     op.rolled_back = true;
     Ok(())
@@ -473,5 +481,87 @@ mod tests {
             folder.join("keep.txt").exists(),
             "rollback deleted the racer file"
         );
+    }
+
+    #[test]
+    fn rollback_nonempty_folder_retry_after_emptying_succeeds_w9l2() {
+        // W9 LOW-2: a refused rollback (folder kept) must not mark
+        // the token rolled back; a retry after emptying must work.
+        let (_dir, fs, root) = setup("ops-rollback-retry");
+        let folder = root.join("sub");
+        let mut op = create_folder_optimistic(&fs, &folder).unwrap();
+        std::fs::write(folder.join("keep.txt"), b"data").unwrap();
+        let err = rollback(&fs, &mut op).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert!(!op.rolled_back, "refused rollback marked rolled_back");
+        std::fs::remove_file(folder.join("keep.txt")).unwrap();
+        rollback(&fs, &mut op).unwrap();
+        assert!(
+            !folder.exists(),
+            "retry rollback did not remove emptied folder"
+        );
+    }
+
+    /// Lies in `metadata` once armed (simulates TOCTOU between a
+    /// metadata check and the remove in file rollback).
+    struct LyingMetadataFs {
+        inner: LocalFs,
+        armed: AtomicBool,
+    }
+    impl FileSystem for LyingMetadataFs {
+        fn read(&self, path: &Path, max: usize) -> super::ScodeResult<FileBytes> {
+            self.inner.read(path, max)
+        }
+        fn write_atomic(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+            opts: WriteOptions,
+        ) -> super::ScodeResult<WriteReport> {
+            self.inner.write_atomic(path, bytes, opts)
+        }
+        fn metadata(&self, path: &Path) -> super::ScodeResult<Metadata> {
+            if self.armed.load(Ordering::SeqCst) {
+                Ok(Metadata {
+                    len: 1,
+                    is_dir: false,
+                    is_file: true,
+                    is_symlink: false,
+                    modified: None,
+                    mode: None,
+                })
+            } else {
+                self.inner.metadata(path)
+            }
+        }
+        fn read_dir(&self, path: &Path) -> super::ScodeResult<Vec<DirEntry>> {
+            self.inner.read_dir(path)
+        }
+        fn create_dir_all(&self, path: &Path) -> super::ScodeResult<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> super::ScodeResult<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove(&self, path: &Path, trash: bool) -> super::ScodeResult<()> {
+            self.inner.remove(path, trash)
+        }
+    }
+
+    #[test]
+    fn rollback_file_already_gone_is_ok_w9l2() {
+        // W9 LOW-2: file rollback must not metadata-check then
+        // remove; a file deleted meanwhile rolls back cleanly.
+        let (_dir, inner, root) = setup("ops-rollback-gone");
+        let fs = LyingMetadataFs {
+            inner,
+            armed: AtomicBool::new(false),
+        };
+        let path = root.join("new.txt");
+        let mut op = create_file_optimistic(&fs, &path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        fs.armed.store(true, Ordering::SeqCst);
+        rollback(&fs, &mut op).unwrap();
+        assert!(op.rolled_back);
     }
 }

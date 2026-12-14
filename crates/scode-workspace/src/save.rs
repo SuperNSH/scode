@@ -212,8 +212,11 @@ impl DocFileState {
 
     /// TLA `KeepMine`: record consent to overwrite on the next save
     /// and clear the banner. No-op when no conflict is visible.
+    /// W9 MEDIUM-2: a clean-buffer deletion sets `deleted` without
+    /// the `conflict` flag, but `save` still requires consent when
+    /// deleted — so KeepMine must also consent when `deleted`.
     pub fn keep_mine(&mut self) {
-        if self.conflict {
+        if self.conflict || self.deleted {
             self.consented = true;
             self.conflict = false;
         }
@@ -671,6 +674,27 @@ mod tests {
         state.save(&fs, b"mine").unwrap();
         assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"mine");
         assert_eq!(state.conflict(), ConflictView::Clean);
+    }
+
+    #[test]
+    fn clean_deleted_then_type_keep_mine_allows_save_w9m2() {
+        // W9 MEDIUM-2: clean delete sets no conflict flag, so a
+        // later edit + KeepMine must still consent to recreating.
+        let dir = TestDir::new("save-clean-deleted-keepmine");
+        let fs = LocalFs::with_trash_root(dir.path().join("trash"));
+        let path = dir.path().join("doc.txt");
+        fs.write_atomic(&path, b"v1", WriteOptions::default())
+            .unwrap();
+        let mut state = DocFileState::from_disk(&path, hash_bytes(b"v1"), None);
+        state.deleted_on_disk();
+        assert_eq!(state.conflict(), ConflictView::DeletedOnDisk);
+        assert!(!state.conflict, "clean delete must not set conflict flag");
+        state.type_edit();
+        state.keep_mine();
+        assert!(state.consented, "keep_mine after clean delete must consent");
+        state.save(&fs, b"mine").unwrap();
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"mine");
+        state.assert_invariants().unwrap();
     }
 
     #[test]

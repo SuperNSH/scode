@@ -29,12 +29,19 @@ const QUERY_ERASE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Extra entries omitted by fff's hidden-file filter (W8 M2): dotfiles and
 /// dot-directories are ordinary workspace files (`.github/`, `.cargo/`,
-/// `.gitignore`, ...). Built by a wrapper-side hidden-only `ignore` walk
-/// running beside fff's scan; skipped dirs (`.git`, `target`, ...) stay out.
+/// `.gitignore`, ...). Built by the merged pre-count/supplement walk
+/// (W10: one pass counts files for the cap check and collects hidden
+/// entries, replacing the separate pre-count walk plus the background
+/// supplement walk); skipped dirs (`.git`, `target`, ...) stay out.
+/// The stat counters are maintained at flush time for O(1) `stats()`
+/// on the supplement part (W9 LOW-7).
 #[derive(Default)]
 struct Supplement {
     entries: RwLock<Vec<SupplementEntry>>,
     complete: AtomicBool,
+    stat_files: AtomicUsize,
+    stat_dirs: AtomicUsize,
+    stat_bytes: AtomicU64,
 }
 
 type WatchRegistry = Arc<Mutex<Vec<(u64, mpsc::Sender<IndexEvent>)>>>;
@@ -69,14 +76,45 @@ struct SupplementCollector {
     shutdown: Arc<AtomicBool>,
     supplement: Arc<Supplement>,
     local: Vec<SupplementEntry>,
+    /// Shared flushed file count for the merged cap pre-count.
+    shared_count: Arc<AtomicUsize>,
+    cap: usize,
+    /// This thread's unflushed file count (flushed in `flush`).
+    pending_count: usize,
 }
 
 impl SupplementCollector {
     fn flush(&mut self) {
+        if self.pending_count > 0 {
+            self.shared_count
+                .fetch_add(self.pending_count, Ordering::Relaxed);
+            self.pending_count = 0;
+        }
         if self.local.is_empty() {
             return;
         }
         let taken = std::mem::take(&mut self.local);
+        let mut files = 0usize;
+        let mut dirs = 0usize;
+        let mut bytes = 0u64;
+        for entry in &taken {
+            bytes = bytes.saturating_add(entry.bytes);
+            if entry.is_dir {
+                dirs += 1;
+            } else {
+                files += 1;
+            }
+        }
+        self.supplement
+            .stat_files
+            .fetch_add(files, Ordering::Relaxed);
+        self.supplement.stat_dirs.fetch_add(dirs, Ordering::Relaxed);
+        let _ = self
+            .supplement
+            .stat_bytes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_add(bytes))
+            });
         self.supplement.entries.write().extend(taken);
     }
 }
@@ -108,10 +146,22 @@ impl ignore::ParallelVisitor for SupplementCollector {
                 ignore::WalkState::Continue
             };
         }
+        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        // Merged M4 pre-count: count every non-dir file (hidden or
+        // not) with a per-thread pending counter; quit as soon as
+        // the (flushed + locally pending) total exceeds the cap.
+        // The flushed+pending sum never overestimates the true
+        // count, so quitting here is sound; the final exact total
+        // is checked after the walk by `pre_count_and_supplement`.
+        if !is_dir {
+            self.pending_count += 1;
+            if self.shared_count.load(Ordering::Relaxed) + self.pending_count > self.cap {
+                return ignore::WalkState::Quit;
+            }
+        }
         if !is_hidden_path(rel) {
             return ignore::WalkState::Continue;
         }
-        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
         let bytes = if is_dir {
             0
         } else {
@@ -129,6 +179,8 @@ struct SupplementBuilder {
     root: PathBuf,
     shutdown: Arc<AtomicBool>,
     supplement: Arc<Supplement>,
+    shared_count: Arc<AtomicUsize>,
+    cap: usize,
 }
 
 impl<'s> ignore::ParallelVisitorBuilder<'s> for SupplementBuilder {
@@ -138,77 +190,36 @@ impl<'s> ignore::ParallelVisitorBuilder<'s> for SupplementBuilder {
             shutdown: Arc::clone(&self.shutdown),
             supplement: Arc::clone(&self.supplement),
             local: Vec::with_capacity(128),
-        })
-    }
-}
-
-impl ignore::ParallelVisitor for PreCountVisitor {
-    fn visit(&mut self, entry: Result<ignore::DirEntry, ignore::Error>) -> ignore::WalkState {
-        if self.count.load(Ordering::Relaxed) > self.cap {
-            return ignore::WalkState::Quit;
-        }
-        let Ok(entry) = entry else {
-            return ignore::WalkState::Continue;
-        };
-        let Ok(rel) = entry.path().strip_prefix(&self.root) else {
-            return ignore::WalkState::Continue;
-        };
-        if rel.as_os_str().is_empty() {
-            return ignore::WalkState::Continue;
-        }
-        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
-        if is_dir && ignore_engine::is_skipped_dir(rel) {
-            return ignore::WalkState::Skip;
-        }
-        if !is_dir {
-            let n = self.count.fetch_add(1, Ordering::Relaxed) + 1;
-            if n > self.cap {
-                return ignore::WalkState::Quit;
-            }
-        }
-        ignore::WalkState::Continue
-    }
-}
-
-struct PreCountBuilder<'a> {
-    root: &'a Path,
-    cap: usize,
-    count: Arc<AtomicUsize>,
-}
-
-impl<'s> ignore::ParallelVisitorBuilder<'s> for PreCountBuilder<'_> {
-    fn build(&mut self) -> Box<dyn ignore::ParallelVisitor + 's> {
-        Box::new(PreCountVisitor {
-            root: self.root.to_path_buf(),
+            shared_count: Arc::clone(&self.shared_count),
             cap: self.cap,
-            count: Arc::clone(&self.count),
+            pending_count: 0,
         })
     }
 }
 
-struct PreCountVisitor {
-    root: PathBuf,
-    cap: usize,
-    count: Arc<AtomicUsize>,
-}
-
-/// M4 pre-count: true when the tree holds more than `cap` files. Stops
-/// walking as soon as the cap is exceeded, so an over-cap tree is never
-/// handed to fff at all (bounded memory from the start).
-fn pre_count_exceeds(root: &Path, cap: usize) -> bool {
+/// Merged M4 pre-count + supplement collection (W10 optimization):
+/// one parallel walk counts files (quitting past `cap`, so an
+/// over-cap tree is never handed to fff and memory stays bounded)
+/// and collects hidden entries into `supplement`. Returns true
+/// when the tree holds more than `cap` files. Replaces the old
+/// separate pre-count walk plus background supplement walk (two
+/// full tree walks) with this single walk.
+fn pre_count_and_supplement(root: &Path, cap: usize, supplement: &Arc<Supplement>) -> bool {
     let count = Arc::new(AtomicUsize::new(0));
     {
         let walker = ignore_engine::walker_builder(root).build_parallel();
-        let mut builder = PreCountBuilder {
-            root,
+        let mut builder = SupplementBuilder {
+            root: root.to_path_buf(),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            supplement: Arc::clone(supplement),
+            shared_count: Arc::clone(&count),
             cap,
-            count: Arc::clone(&count),
         };
         walker.visit(&mut builder);
     }
+    supplement.complete.store(true, Ordering::Release);
     count.load(Ordering::Relaxed) > cap
 }
-
 /// File index backed by `fff-search`. The fff scan/watcher run on fff's
 /// own background threads; this wrapper owns the shared handles and the
 /// two LMDB envs (frecency + query history only) under
@@ -302,7 +313,9 @@ impl FffIndex {
             )
         })?;
         let cap = cap.max(1);
-        if pre_count_exceeds(&canonical, cap) {
+        // Merged M4 pre-count + supplement walk (W10): one pass.
+        let supplement = Arc::new(Supplement::default());
+        if pre_count_and_supplement(&canonical, cap, &supplement) {
             let notice = format!(
                 "fff entry cap {cap} exceeded (pre-count); using IgnoreIndex(capped) instead"
             );
@@ -393,8 +406,7 @@ impl FffIndex {
         FilePicker::new_with_shared_state(picker.clone(), frecency.clone(), options)
             .map_err(map_fff_error)?;
         let shutdown = Arc::new(AtomicBool::new(false));
-        let supplement = Arc::new(Supplement::default());
-        // M4: over-cap trees never reach fff (pre_count_exceeds above).
+        // M4: over-cap trees never reach fff (merged pre-pass above).
         // This monitor is a safety net for a scan that still exceeds the
         // cap (e.g. a later rescan): it cancels fff at the cap, accepting
         // a frozen partial index with capped=true (ADR-0010 owner note).
@@ -427,22 +439,9 @@ impl FffIndex {
                 }
             });
         }
-        // M2: hidden-file supplement walk runs in parallel with fff's scan.
-        {
-            let sup_root = canonical.clone();
-            let stop = Arc::clone(&shutdown);
-            let sup = Arc::clone(&supplement);
-            std::thread::spawn(move || {
-                let walker = ignore_engine::walker_builder(&sup_root).build_parallel();
-                let mut builder = SupplementBuilder {
-                    root: sup_root,
-                    shutdown: stop,
-                    supplement: Arc::clone(&sup),
-                };
-                walker.visit(&mut builder);
-                sup.complete.store(true, Ordering::Release);
-            });
-        }
+        // M2 supplement: already collected by the merged
+        // pre-pass above (`supplement.complete` is set), so no
+        // background supplement walk is needed any more.
         Ok(Self {
             root: canonical,
             storage: storage.clone(),
@@ -509,6 +508,17 @@ impl FffIndex {
         sort_matches(&mut out);
         out.truncate(limit);
         out
+    }
+
+    /// Engine actually backing this index (W9 LOW-4): an
+    /// over-cap tree delegates to `IgnoreIndex`, so this is
+    /// `Ignore` whenever the fallback is engaged.
+    pub(crate) fn engine_id(&self) -> EngineId {
+        if self.fallback.is_some() {
+            EngineId::Ignore
+        } else {
+            EngineId::Fff
+        }
     }
 
     /// Root being indexed.
@@ -840,15 +850,19 @@ impl FileIndex for FffIndex {
             stats.complete = !progress.is_scanning;
         }
         {
-            let entries = self.supplement.entries.read();
-            for entry in entries.iter() {
-                if entry.is_dir {
-                    stats.dirs = stats.dirs.saturating_add(1);
-                } else {
-                    stats.files = stats.files.saturating_add(1);
-                }
-                stats.bytes = stats.bytes.saturating_add(entry.bytes);
-            }
+            // W9 LOW-7 (supplement part): O(1) flush-time counters.
+            // The picker dirs/bytes part above still folds over
+            // fff's slices — fff 0.12 exposes no O(1) counters for
+            // those (ScanProgress carries only the file count).
+            stats.files = stats
+                .files
+                .saturating_add(self.supplement.stat_files.load(Ordering::Relaxed));
+            stats.dirs = stats
+                .dirs
+                .saturating_add(self.supplement.stat_dirs.load(Ordering::Relaxed));
+            stats.bytes = stats
+                .bytes
+                .saturating_add(self.supplement.stat_bytes.load(Ordering::Relaxed));
         }
         stats.complete = stats.complete && self.supplement.complete.load(Ordering::Acquire);
         stats.capped = stats.files > self.cap;
