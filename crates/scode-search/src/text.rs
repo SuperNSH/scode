@@ -12,9 +12,23 @@
 //! root still applies (and with `parents(false)` so rules from
 //! above the root never leak in).
 //!
-//! Per file: files > 5 MiB or with a NUL byte in the first 8 KiB
-//! are skipped, the file is read (never mmap: `MmapChoice::never()`)
-//! and searched as a slice. Literal queries take the fixed-string
+//! Index-supplied enumeration applies the same hidden-file and
+//! symlink policy as the walker (W9 M2/M6): hidden components are
+//! skipped, and symlink components are skipped unless
+//! `follow_symlinks` is set (an explicitly-passed symlink file as
+//! the root is still searched, as `rg` does).
+//!
+//! Per file: files > 5 MiB or containing a NUL byte anywhere are
+//! skipped (counted in `SearchReport::binary_skipped`), the file
+//! is read (never mmap: `MmapChoice::never()`) and searched as a
+//! slice. Each worker stops collecting a file at the result cap,
+//! and match spans come from a `regex`-crate compile mirroring
+//! the grep matcher's case/whole-word options applied to the
+//! line without its LF terminator (a trailing CR is kept, so
+//! `cat\r$` spans include the CR exactly like `rg --json`).
+//! Absolute UTF-16 ranges are computed in lossy coordinates with
+//! a monotonic per-file cursor, so non-UTF-8 files neither
+//! corrupt ranges nor cost O(file) per match. Literal queries take the fixed-string
 //! path (`RegexMatcherBuilder::build_literals`, i.e. the
 //! memmem/`memchr` literal extraction inside grep-regex) instead
 //! of compiling the pattern as a regex. One [`FileMatch`] is
@@ -36,10 +50,11 @@ use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::time::Instant;
 
 /// Whether a path is a plain file (no error, no panic).
-fn is_plain_file(path: &Path) -> bool {
+pub(crate) fn is_plain_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file())
 }
 
@@ -132,6 +147,11 @@ impl TextQuery {
         let result = if self.is_regex {
             builder.build(&self.pattern)
         } else {
+            // Without fixed_strings(true), build_literals still
+            // parses meta characters as regex syntax (found by the
+            // W10 re-fuzz: literal "fn helper(" gave E_PARSE and
+            // literal "a+b" would match as a regex).
+            builder.fixed_strings(true);
             builder.build_literals(&[self.pattern.as_str()])
         };
         result.map_err(|e| parse_err(format!("invalid search pattern {:?}: {e}", self.pattern)))
@@ -259,10 +279,12 @@ pub struct FileMatch {
 /// Receiver for text search results. Returning `false` from
 /// `on_file`/`on_match` stops the search; the pool then drains
 /// and joins all workers before `search_text` returns, and no
-/// further sink calls happen after the returning call.
-/// Implementations must not panic: a panicking sink unwinds
-/// through the dispatcher (workers are still joined by the pool
-/// unwind path only if the panic is caught by the caller).
+/// further sink calls happen after the returning call — not even
+/// `on_file_done` (W9 L2). When the result cap stops a file
+/// mid-file, `on_file_done` is called once with only the matches
+/// actually emitted for that file. Implementations should not
+/// panic; if they do, the pool stops, joins every thread, and
+/// the panic propagates out of `search_text` (W9 M1).
 pub trait MatchSink {
     /// Called once per file, in walk order, before its matches.
     /// `false` stops the search.
@@ -270,9 +292,10 @@ pub trait MatchSink {
     /// Called per matching line, in file order within a file.
     /// `false` stops the search.
     fn on_match(&mut self, m: FileMatch) -> bool;
-    /// Called after all of a file's matches (the worker's matches
-    /// for the file, which may exceed what was emitted when the
-    /// result cap fired mid-file).
+    /// Called after a file's emitted matches, with exactly the
+    /// matches delivered via `on_match` for this file (a prefix
+    /// of the worker's matches when the result cap fired).
+    /// Not called after `on_match` returns `false` or on cancel.
     fn on_file_done(&mut self, path: &Path, matches: &[FileMatch]);
     /// Whether this sink considers itself truncated (its own cap
     /// fired). The search report ORs this with the query cap.
@@ -332,20 +355,136 @@ impl MatchSink for CollectSink {
 /// path set in `FffIndex`; results are sorted ascending by path
 /// for a deterministic dispatch order. `wait_ready` is awaited
 /// briefly first so an fff background scan has a chance to
-/// finish; a partial enumeration is searched as-is (documented:
-/// callers wanting completeness should check
-/// [`FileIndex::stats`] `complete`).
-pub(crate) fn index_paths(index: &dyn FileIndex) -> ScodeResult<Vec<PathBuf>> {
+/// finish; a partial enumeration is searched as-is but flagged
+/// via `IndexEnumeration::partial` (surfaced in `SearchReport`).
+/// Hidden and symlink components are filtered to match the
+/// walker policy (see `index_path_allowed`).
+pub(crate) struct IndexEnumeration {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) partial: bool,
+}
+
+/// Whether any component of `path` below `root` (or the file name
+/// itself, when `path` is not under `root`) is hidden (starts
+/// with `.`), matching the walker's hidden-file policy.
+fn has_hidden_component(root: &Path, path: &Path) -> bool {
+    let is_hidden = |name: &std::ffi::OsStr| name.to_str().is_some_and(|s| s.starts_with('.'));
+    match path.strip_prefix(root) {
+        Ok(rel) => rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::Normal(name) if is_hidden(name))),
+        Err(_) => path.file_name().is_some_and(is_hidden),
+    }
+}
+
+/// Index-enumeration policy shared with the walker (W9 M2/M6):
+/// plain files only, hidden components skipped, symlink
+/// components skipped unless `follow_symlinks`. One
+/// `symlink_metadata` per path plus a cached check per distinct
+/// ancestor directory (paths are sorted, so directories repeat
+/// heavily) — no syscall-per-component-per-file blowup.
+fn index_path_allowed(
+    root: &Path,
+    path: &Path,
+    follow_symlinks: bool,
+    dir_link_cache: &mut std::collections::HashMap<PathBuf, bool>,
+) -> bool {
+    if has_hidden_component(root, path) {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let file_type = meta.file_type();
+    if file_type.is_symlink() {
+        return follow_symlinks && path.is_file();
+    }
+    if !file_type.is_file() {
+        return false;
+    }
+    if follow_symlinks {
+        return true;
+    }
+    let Ok(rel) = path.strip_prefix(root) else {
+        return true;
+    };
+    let components: Vec<_> = rel.components().collect();
+    let mut cur = root.to_path_buf();
+    for comp in components.iter().take(components.len().saturating_sub(1)) {
+        cur.push(comp.as_os_str());
+        let is_link = match dir_link_cache.get(&cur) {
+            Some(b) => *b,
+            None => {
+                let b = std::fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink());
+                dir_link_cache.insert(cur.clone(), b);
+                b
+            }
+        };
+        if is_link {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn index_paths(
+    index: &dyn FileIndex,
+    root: &Path,
+    follow_symlinks: bool,
+) -> ScodeResult<IndexEnumeration> {
     let _ = index.wait_ready(std::time::Duration::from_secs(5));
-    let mut paths: Vec<PathBuf> = index
+    let stats = index.stats();
+    let raw: Vec<PathBuf> = index
         .search_paths("", scode_index::MAX_ENTRIES)?
         .into_iter()
         .map(|m| m.path)
-        .filter(|p| p.is_file())
         .collect();
+    // Partial when the scan never completed, the wrapper cap was
+    // exceeded, or enumeration returned fewer paths than the
+    // index holds (the MAX_ENTRIES search limit truncated it).
+    let partial = !stats.complete || stats.capped || raw.len() < stats.files;
+    // Policy filtering is one metadata syscall per path; run it
+    // in parallel chunks for large enumerations (each chunk owns
+    // its ancestor cache). Small lists stay sequential.
+    let mut paths: Vec<PathBuf> = if raw.len() >= 4096 {
+        let nthreads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8);
+        let chunk_size = raw.len().div_ceil(nthreads);
+        let chunks: Vec<&[PathBuf]> = raw.chunks(chunk_size).collect();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(chunks.len());
+            for &chunk in &chunks {
+                handles.push(scope.spawn(move || {
+                    let mut cache: std::collections::HashMap<PathBuf, bool> =
+                        std::collections::HashMap::new();
+                    chunk
+                        .iter()
+                        .filter(|p| index_path_allowed(root, p, follow_symlinks, &mut cache))
+                        .cloned()
+                        .collect::<Vec<PathBuf>>()
+                }));
+            }
+            let mut out: Vec<PathBuf> = Vec::with_capacity(raw.len());
+            for (handle, chunk) in handles.into_iter().zip(chunks.iter()) {
+                match handle.join() {
+                    Ok(mut v) => out.append(&mut v),
+                    Err(_) => out.extend(chunk.iter().cloned()),
+                }
+            }
+            out
+        })
+    } else {
+        let mut dir_link_cache: std::collections::HashMap<PathBuf, bool> =
+            std::collections::HashMap::new();
+        raw.into_iter()
+            .filter(|p| index_path_allowed(root, p, follow_symlinks, &mut dir_link_cache))
+            .collect()
+    };
     paths.sort();
     paths.dedup();
-    Ok(paths)
+    Ok(IndexEnumeration { paths, partial })
 }
 
 #[derive(Debug, Default)]
@@ -358,16 +497,26 @@ struct EmitState<'a> {
     sink: &'a mut dyn MatchSink,
     max_results: usize,
     counters: Arc<std::sync::Mutex<EmitCounters>>,
+    emitted_atomic: Arc<AtomicUsize>,
     cancel: CancelToken,
     generation: u64,
 }
 
 impl EmitState<'_> {
     fn emit_file(&mut self, path: &Path, items: Vec<FileMatch>) -> bool {
+        // Cap already reached before this file starts: truncated,
+        // and the sink never sees this file at all.
+        {
+            let mut counters = self.counters.lock().unwrap_or_else(|e| e.into_inner());
+            if counters.emitted >= self.max_results && !items.is_empty() {
+                counters.truncated = true;
+                return false;
+            }
+        }
         if !self.sink.on_file(path) {
             return false;
         }
-        for m in &items {
+        for (idx, m) in items.iter().enumerate() {
             if !self.cancel.is_current(self.generation) {
                 // DropStale at match granularity: a sink (or another
                 // thread) may have cancelled mid-file. No further
@@ -379,13 +528,16 @@ impl EmitState<'_> {
                 if counters.emitted >= self.max_results {
                     counters.truncated = true;
                     drop(counters);
-                    self.sink.on_file_done(path, &items);
+                    // Only the emitted prefix is reported (W9 L2).
+                    self.sink.on_file_done(path, &items[..idx]);
                     return false;
                 }
                 counters.emitted += 1;
+                self.emitted_atomic
+                    .store(counters.emitted, AtomicOrdering::Relaxed);
             }
             if !self.sink.on_match(m.clone()) {
-                self.sink.on_file_done(path, &items);
+                // No further sink calls after false (W9 L2).
                 return false;
             }
         }
@@ -423,32 +575,57 @@ pub fn search_text(
             matches: 0,
             truncated: false,
             cancelled: true,
+            partial: false,
+            binary_skipped: 0,
+            elapsed: started.elapsed(),
+        });
+    }
+    // max_results == 0 is defined up front (W9 L5): a truncated
+    // empty report, no sink calls, no scan — for every corpus.
+    if q.max_results == 0 {
+        return Ok(SearchReport {
+            files: 0,
+            matches: 0,
+            truncated: true,
+            cancelled: false,
+            partial: false,
+            binary_skipped: 0,
             elapsed: started.elapsed(),
         });
     }
     let matcher = Arc::new(q.build_matcher()?);
-    let range_regex: Option<Arc<regex::Regex>> = if q.is_regex {
-        Some(Arc::new(
-            regex::RegexBuilder::new(&q.pattern)
-                .case_insensitive(q.case_insensitive_resolved())
-                .build()
-                .map_err(|e| parse_err(format!("invalid search pattern {:?}: {e}", q.pattern)))?,
-        ))
+    // Span regex mirroring the grep matcher (W9 H1): literal
+    // patterns are escaped, regex patterns used as-is, both with
+    // the resolved case mode and — for whole-word queries —
+    // unicode word-half boundaries (grep-regex `into_word`).
+    let range_source = if q.is_regex {
+        q.pattern.clone()
     } else {
-        None
+        regex::escape(&q.pattern)
     };
-    let pattern_chars: Arc<Vec<char>> = Arc::new(q.pattern.chars().collect());
-    let pattern = q.pattern.clone();
-    let insensitive = q.case_insensitive_resolved();
-    let whole_word = q.whole_word;
-    let is_regex = q.is_regex;
+    let range_pattern = if q.whole_word {
+        format!(r"\b{{start-half}}(?:{range_source})\b{{end-half}}")
+    } else {
+        range_source
+    };
+    let range_regex: Arc<regex::Regex> = Arc::new(
+        regex::RegexBuilder::new(&range_pattern)
+            .case_insensitive(q.case_insensitive_resolved())
+            .build()
+            .map_err(|e| parse_err(format!("invalid search pattern {:?}: {e}", q.pattern)))?,
+    );
+    let cap = q.max_results;
 
     // Pre-enumerate index paths (no walk) or prepare the walker.
+    let mut enumeration_partial = false;
     let index_list: Option<Vec<PathBuf>> = match index {
         Some(idx) => {
             let ov = build_overrides(root, q)?;
             let has_includes = !q.include.is_empty();
-            let paths = index_paths(idx)?
+            let enumeration = index_paths(idx, root, q.follow_symlinks)?;
+            enumeration_partial = enumeration.partial;
+            let paths = enumeration
+                .paths
                 .into_iter()
                 .filter(|p| override_allows(&ov, has_includes, p))
                 .collect();
@@ -456,6 +633,15 @@ pub fn search_text(
         }
         None => None,
     };
+    // Candidate prefilter eligibility (W9 M5, index path only):
+    // case-sensitive literal queries can be prefiltered by exact
+    // byte containment, a superset of whole-word matches.
+    let prefilter_needle: Option<String> = if !q.is_regex && !q.case_insensitive_resolved() {
+        Some(q.pattern.clone())
+    } else {
+        None
+    };
+    let prefilter_cancel = cancel.clone();
     let walk_overrides = if index.is_none() {
         build_overrides(root, q)?
     } else {
@@ -466,15 +652,33 @@ pub fn search_text(
     let follow_symlinks = q.follow_symlinks;
 
     let emit_counters = Arc::new(std::sync::Mutex::new(EmitCounters::default()));
+    let emitted_atomic = Arc::new(AtomicUsize::new(0));
+    let binary_skipped = Arc::new(AtomicUsize::new(0));
     let work_matcher = Arc::clone(&matcher);
-    let work_range_re = range_regex.clone();
-    let work_pattern_chars = Arc::clone(&pattern_chars);
-    let work_pattern = pattern.clone();
+    let work_range_re = Arc::clone(&range_regex);
+    let work_emitted = Arc::clone(&emitted_atomic);
+    let work_binary = Arc::clone(&binary_skipped);
     let outcome = pool::run_ordered(
         workers,
         cancel,
         move |producer: pool::Producer| {
             if let Some(paths) = index_list {
+                if let Some(needle) = &prefilter_needle
+                    && let Some(candidates) = prefilter_candidates(
+                        &paths,
+                        needle,
+                        &prefilter_cancel,
+                        generation,
+                        resolved_workers,
+                    )
+                {
+                    for p in candidates {
+                        if !producer.send(p) {
+                            return;
+                        }
+                    }
+                    return;
+                }
                 for p in paths {
                     if !producer.send(p) {
                         return;
@@ -504,8 +708,12 @@ pub fn search_text(
                     let Ok(dent) = entry else {
                         return ignore::WalkState::Continue;
                     };
+                    // Depth 0 is the caller's explicit argument: a
+                    // symlinked file root is searched (like `rg`)
+                    // even when follow_symlinks is false (W9 M2).
                     let is_file = dent.file_type().is_some_and(|ft| ft.is_file())
-                        || (dent.file_type().is_some_and(|ft| ft.is_symlink())
+                        || ((follow_symlinks || dent.depth() == 0)
+                            && dent.file_type().is_some_and(|ft| ft.is_symlink())
                             && is_plain_file(dent.path()));
                     if !is_file {
                         return ignore::WalkState::Continue;
@@ -525,12 +733,10 @@ pub fn search_text(
             Ok(search_one_file(
                 path,
                 &work_matcher,
-                work_range_re.as_deref(),
-                &work_pattern,
-                &work_pattern_chars,
-                insensitive,
-                whole_word,
-                is_regex,
+                &work_range_re,
+                cap,
+                &work_emitted,
+                &work_binary,
                 token,
                 generation,
             ))
@@ -541,6 +747,7 @@ pub fn search_text(
                 sink,
                 max_results: q.max_results,
                 counters,
+                emitted_atomic: Arc::clone(&emitted_atomic),
                 cancel: cancel.clone(),
                 generation,
             };
@@ -558,7 +765,129 @@ pub fn search_text(
         matches: counters.emitted,
         truncated,
         cancelled,
+        partial: enumeration_partial,
+        binary_skipped: binary_skipped.load(AtomicOrdering::Relaxed),
         elapsed: started.elapsed(),
+    })
+}
+
+/// Monotonic byte-to-UTF-16 mapper for one file (W9 H1/H2).
+/// Line starts are precomputed once; offsets then advance a
+/// cursor instead of rescanning from the file start per match.
+/// Offsets before the cursor fall back to the owning line start
+/// plus a within-line scan. Lenient: clamped and adjusted down
+/// to a char boundary.
+pub(crate) struct Utf16Mapper<'a> {
+    source: &'a str,
+    line_starts: Vec<(usize, u32)>,
+    total_utf16: u32,
+    cursor_byte: usize,
+    cursor_utf16: u32,
+}
+
+impl<'a> Utf16Mapper<'a> {
+    pub(crate) fn new(source: &'a str) -> Self {
+        let mut line_starts: Vec<(usize, u32)> = vec![(0, 0)];
+        let mut utf16: u32 = 0;
+        for (byte, ch) in source.char_indices() {
+            if ch == '\n' {
+                line_starts.push((byte + 1, utf16 + 1));
+            }
+            utf16 = utf16.saturating_add(ch.len_utf16() as u32);
+        }
+        Self {
+            source,
+            line_starts,
+            total_utf16: utf16,
+            cursor_byte: 0,
+            cursor_utf16: 0,
+        }
+    }
+
+    fn utf16_len(s: &str) -> u32 {
+        s.encode_utf16().count() as u32
+    }
+
+    /// (byte start, UTF-16 start) of 0-based line.
+    pub(crate) fn line_start(&self, line: usize) -> (usize, u32) {
+        self.line_starts
+            .get(line)
+            .copied()
+            .unwrap_or((self.source.len(), self.total_utf16))
+    }
+
+    pub(crate) fn utf16_at(&mut self, byte_offset: usize) -> u32 {
+        let mut clamped = byte_offset.min(self.source.len());
+        while clamped > 0 && !self.source.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        if clamped >= self.cursor_byte {
+            self.cursor_utf16 = self
+                .cursor_utf16
+                .saturating_add(Self::utf16_len(&self.source[self.cursor_byte..clamped]));
+            self.cursor_byte = clamped;
+            self.cursor_utf16
+        } else {
+            let idx = self
+                .line_starts
+                .partition_point(|(b, _)| *b <= clamped)
+                .saturating_sub(1);
+            let (line_byte, line_utf16) = self.line_starts[idx];
+            let result =
+                line_utf16.saturating_add(Self::utf16_len(&self.source[line_byte..clamped]));
+            self.cursor_byte = clamped;
+            self.cursor_utf16 = result;
+            result
+        }
+    }
+}
+
+/// Candidate prefilter for the index path (W9 M5): parallel exact
+/// byte-containment scan over enumerated paths, returning only
+/// files that can contain a case-sensitive literal match, in the
+/// original order. Returns None (dispatch every path) for small
+/// lists or if any chunk thread fails.
+fn prefilter_candidates(
+    paths: &[PathBuf],
+    needle: &str,
+    cancel: &CancelToken,
+    generation: u64,
+    workers: usize,
+) -> Option<Vec<PathBuf>> {
+    if needle.is_empty() || paths.len() < 1024 {
+        return None;
+    }
+    let finder = memchr::memmem::Finder::new(needle.as_bytes());
+    let nthreads = workers.clamp(1, 64).min(paths.len());
+    let chunk_size = paths.len().div_ceil(nthreads);
+    let chunks: Vec<&[PathBuf]> = paths.chunks(chunk_size).collect();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(chunks.len());
+        for chunk in chunks {
+            let finder = finder.clone();
+            handles.push(scope.spawn(move || {
+                chunk
+                    .iter()
+                    .filter(|p| {
+                        cancel.is_current(generation)
+                            && read_capped(p, crate::MAX_TEXT_FILE_BYTES)
+                                .is_some_and(|bytes| finder.find(&bytes).is_some())
+                    })
+                    .cloned()
+                    .collect::<Vec<PathBuf>>()
+            }));
+        }
+        let mut out: Vec<PathBuf> = Vec::new();
+        let mut ok = true;
+        for handle in handles {
+            match handle.join() {
+                Ok(mut v) => out.append(&mut v),
+                Err(_) => {
+                    ok = false;
+                }
+            }
+        }
+        if ok { Some(out) } else { None }
     })
 }
 
@@ -569,12 +898,10 @@ pub fn search_text(
 fn search_one_file(
     path: &Path,
     matcher: &grep_regex::RegexMatcher,
-    range_regex: Option<&regex::Regex>,
-    pattern: &str,
-    pattern_chars: &[char],
-    insensitive: bool,
-    whole_word: bool,
-    is_regex: bool,
+    range_regex: &regex::Regex,
+    cap: usize,
+    emitted_global: &AtomicUsize,
+    binary_skipped: &AtomicUsize,
     cancel: &CancelToken,
     generation: u64,
 ) -> Vec<FileMatch> {
@@ -591,20 +918,21 @@ fn search_one_file(
         Some(c) => c,
         None => return Vec::new(),
     };
-    let head = &contents[..contents.len().min(8192)];
-    if head.contains(&0) {
+    // Binary policy (W9 L8): a NUL byte anywhere skips the file
+    // (the slice searcher's quit(0) detection discards the whole
+    // file likewise), counted in the report.
+    if contents.contains(&0) {
+        binary_skipped.fetch_add(1, AtomicOrdering::Relaxed);
         return Vec::new();
     }
     let source = String::from_utf8_lossy(&contents);
+    let mapper = Utf16Mapper::new(&source);
     let mut collector = Collector {
         path: path.to_path_buf(),
-        pattern_chars,
-        pattern,
-        insensitive,
-        whole_word,
-        is_regex,
         range_regex,
-        source: &source,
+        mapper,
+        cap,
+        emitted_global,
         cancel,
         generation,
         out: Vec::new(),
@@ -633,13 +961,10 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 
 struct Collector<'a> {
     path: PathBuf,
-    pattern_chars: &'a [char],
-    pattern: &'a str,
-    insensitive: bool,
-    whole_word: bool,
-    is_regex: bool,
-    range_regex: Option<&'a regex::Regex>,
-    source: &'a str,
+    range_regex: &'a regex::Regex,
+    mapper: Utf16Mapper<'a>,
+    cap: usize,
+    emitted_global: &'a AtomicUsize,
     cancel: &'a CancelToken,
     generation: u64,
     out: Vec<FileMatch>,
@@ -656,148 +981,50 @@ impl grep_searcher::Sink for Collector<'_> {
         if !self.cancel.is_current(self.generation) {
             return Ok(false);
         }
+        if self.out.len() > self.cap
+            || self.emitted_global.load(AtomicOrdering::Relaxed) >= self.cap
+        {
+            return Ok(false);
+        }
         let raw_line = mat.bytes();
-        let line_bytes = trim_line_end(raw_line);
-        let line_text: Box<str> = String::from_utf8_lossy(line_bytes)
-            .into_owned()
+        let span_bytes = match raw_line.last() {
+            Some(b'\n') => &raw_line[..raw_line.len() - 1],
+            _ => raw_line,
+        };
+        let span_text = String::from_utf8_lossy(span_bytes);
+        let line_text: Box<str> = span_text
+            .strip_suffix('\r')
+            .unwrap_or(&span_text)
+            .to_owned()
             .into_boxed_str();
-        let (range_start, range_end) = if self.is_regex {
-            match self.range_regex.and_then(|re| re.find(&line_text)) {
+        let (range_start, range_end) = match self.range_regex.find(&span_text) {
+            Some(m) => (m.start(), m.end()),
+            None => match self.range_regex.find(&line_text) {
                 Some(m) => (m.start(), m.end()),
                 None => (0, 0),
-            }
-        } else {
-            find_literal_range(
-                &line_text,
-                self.pattern,
-                self.pattern_chars,
-                self.insensitive,
-                self.whole_word,
-            )
-            .unwrap_or((0, 0))
+            },
         };
         let line_no = mat
             .line_number()
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(1)
             .saturating_sub(1);
-        let line_start_byte = mat.absolute_byte_offset() as usize;
+        let (line_start_byte, line_start_utf16) = self.mapper.line_start(line_no as usize);
         let abs_start = line_start_byte.saturating_add(range_start);
         let abs_end = line_start_byte.saturating_add(range_end);
-        let column_utf16 = byte_to_utf16_lenient(&line_text, range_start);
+        let range_start_utf16 = self.mapper.utf16_at(abs_start);
+        let range_end_utf16 = self.mapper.utf16_at(abs_end);
         let range = TextRange {
-            start: byte_to_utf16_lenient(self.source, abs_start),
-            end: byte_to_utf16_lenient(self.source, abs_end),
+            start: range_start_utf16,
+            end: range_end_utf16,
         };
         self.out.push(FileMatch {
             path: self.path.clone(),
             line: line_no,
-            column_utf16,
+            column_utf16: range_start_utf16.saturating_sub(line_start_utf16),
             range,
             line_text,
         });
-        // Keep scanning the file regardless of match count; the
-        // dispatcher enforces the cap. The token check above is
-        // the per-match cancellation point.
-        Ok(true)
+        Ok(self.out.len() <= self.cap)
     }
-}
-
-fn trim_line_end(mut bytes: &[u8]) -> &[u8] {
-    if bytes.last() == Some(&b'\n') {
-        bytes = &bytes[..bytes.len() - 1];
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes = &bytes[..bytes.len() - 1];
-    }
-    bytes
-}
-
-/// Byte offset -> UTF-16 offset leniently (clamped, boundary
-/// adjusted) via `scode-doc`'s mapper. Never panics.
-pub(crate) fn byte_to_utf16_lenient(text: &str, byte_offset: usize) -> u32 {
-    let mut clamped = byte_offset.min(text.len());
-    while clamped > 0 && !text.is_char_boundary(clamped) {
-        clamped -= 1;
-    }
-    scode_doc::byte_to_utf16_in_str(text, clamped)
-        .map(|v| u32::try_from(v).unwrap_or(u32::MAX))
-        .unwrap_or(u32::MAX)
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// Finds the byte range of the first literal occurrence of
-/// `pattern` in `line` honouring case and whole-word rules.
-/// ASCII-sensitive uses `memchr::memmem`; the general path scans
-/// char boundaries.
-fn find_literal_range(
-    line: &str,
-    pattern: &str,
-    pattern_chars: &[char],
-    insensitive: bool,
-    whole_word: bool,
-) -> Option<(usize, usize)> {
-    if pattern.is_empty() {
-        return None;
-    }
-    if !insensitive && pattern.is_ascii() && line.is_ascii() {
-        let finder = memchr::memmem::Finder::new(pattern.as_bytes());
-        let mut from = 0usize;
-        while let Some(rel) = finder.find(&line.as_bytes()[from..]) {
-            let start = from + rel;
-            let end = start + pattern.len();
-            if !whole_word || word_boundaries_ok(line, start, end) {
-                return Some((start, end));
-            }
-            from = start + 1;
-            if from > line.len() {
-                break;
-            }
-        }
-        return None;
-    }
-    for (start, _) in line.char_indices() {
-        let mut line_chars = line[start..].chars();
-        let mut matched = true;
-        let mut byte_len = 0usize;
-        for pc in pattern_chars {
-            match line_chars.next() {
-                Some(lc) => {
-                    let eq = if insensitive {
-                        lc.to_lowercase().eq(pc.to_lowercase())
-                    } else {
-                        lc == *pc
-                    };
-                    if !eq {
-                        matched = false;
-                        break;
-                    }
-                    byte_len += lc.len_utf8();
-                }
-                None => {
-                    matched = false;
-                    break;
-                }
-            }
-        }
-        if matched {
-            let end = start + byte_len;
-            if !whole_word || word_boundaries_ok(line, start, end) {
-                return Some((start, end));
-            }
-        }
-    }
-    None
-}
-
-fn word_boundaries_ok(line: &str, start: usize, end: usize) -> bool {
-    let before_ok = line[..start]
-        .chars()
-        .last()
-        .is_none_or(|c| !is_word_char(c));
-    let after_ok = line[end..].chars().next().is_none_or(|c| !is_word_char(c));
-    before_ok && after_ok
 }

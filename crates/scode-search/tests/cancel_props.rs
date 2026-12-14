@@ -199,3 +199,28 @@ proptest::proptest! {
         proptest::prop_assert!(report.files <= 3);
     }
 }
+
+#[test]
+fn l1_concurrent_cancel_all_return_generation_one() {
+    use std::sync::{Arc, Barrier};
+    for _round in 0..400 {
+        let token = CancelToken::new();
+        let barrier = Arc::new(Barrier::new(16));
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let token = token.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                token.cancel()
+            }));
+        }
+        for handle in handles {
+            assert_eq!(
+                handle.join().expect("thread panicked"),
+                1,
+                "every concurrent cancel() must return the bumped generation 1"
+            );
+        }
+    }
+}

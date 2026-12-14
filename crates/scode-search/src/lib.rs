@@ -37,7 +37,7 @@ pub use cancel::CancelToken;
 pub use palette::PaletteMatcher;
 pub use scode_proto::Utf16Range as TextRange;
 pub use structural::{
-    ApplyPlan, LangId, RuleSpec, StructuralMatch, StructuralQuery, StructuralSink,
+    ApplyPlan, LangId, RuleSpec, StopBy, StructuralMatch, StructuralQuery, StructuralSink,
     build_apply_plan, search_structural, support_lang_for, support_lang_from_name,
 };
 pub use text::{Case, CollectSink, FileMatch, MatchSink, TextQuery, search_text};
@@ -71,6 +71,14 @@ pub struct SearchReport {
     pub truncated: bool,
     /// True when the run ended because the cancel token fired.
     pub cancelled: bool,
+    /// True when an index supplied the file list but its
+    /// enumeration was incomplete or capped (W9 M6): results may
+    /// silently miss files the index had not scanned yet. Always
+    /// false for walker searches.
+    pub partial: bool,
+    /// Text files skipped because they contain a NUL byte
+    /// (W9 L8). Always 0 for structural search.
+    pub binary_skipped: usize,
     /// Wall time of the whole run, including worker joins.
     pub elapsed: Duration,
 }

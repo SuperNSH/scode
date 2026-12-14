@@ -65,6 +65,12 @@ impl CancelToken {
     /// generations or overflow the counter by repeated calls.
     pub fn cancel(&self) -> u64 {
         if self.state.cancelled.swap(true, Ordering::AcqRel) {
+            // Loser path (W9 L1): the winner may not have bumped the
+            // generation yet, so reading it once could return the
+            // stale 0. Spin until the winner's fetch_add lands.
+            while self.state.generation.load(Ordering::Acquire) == 0 {
+                std::hint::spin_loop();
+            }
             return self.state.generation.load(Ordering::Acquire);
         }
         self.state.generation.fetch_add(1, Ordering::AcqRel) + 1
@@ -73,13 +79,14 @@ impl CancelToken {
     /// Records that the dispatcher has acknowledged cancellation:
     /// it has stopped emitting and joined its workers
     /// (`SearchCancel.tla` `Ack`). Search entry points call this on
-    /// their cancel path before returning.
-    pub fn acknowledge(&self) {
+    /// their cancel path before returning. Crate-private (W9 L3):
+    /// callers must not be able to forge an acknowledgement.
+    pub(crate) fn acknowledge(&self) {
         self.state.acknowledged.store(true, Ordering::Release);
     }
 
-    /// Whether cancellation has been acknowledged (see
-    /// [`acknowledge`](Self::acknowledge)).
+    /// Whether cancellation has been acknowledged (the
+    /// crate-internal `acknowledge` records it).
     #[must_use]
     pub fn is_acknowledged(&self) -> bool {
         self.state.acknowledged.load(Ordering::Acquire)

@@ -216,6 +216,12 @@ pub(crate) fn resolve_workers(workers: usize) -> usize {
 ///   `on_file_done` for every dispatched file up to the stop
 ///   point — unless the run is already cancelled/stopping, in
 ///   which case remaining files are discarded silently.
+///
+/// If `emit` panics (a panicking sink), the panic is caught at
+/// the dispatcher boundary: the window is stopped, in-flight
+/// results are drained, and the producer and every worker are
+/// joined before the panic resumes unwinding — no pool thread
+/// outlives the call (W9 M1).
 pub(crate) fn run_ordered<Item, Produce, Work, Emit>(
     workers: usize,
     cancel: &crate::cancel::CancelToken,
@@ -251,9 +257,16 @@ where
             generation,
         };
         std::thread::spawn(move || {
-            produce(producer);
+            // Always close the window, even if `produce` panics,
+            // so the dispatcher drain can terminate on the total.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                produce(producer);
+            }));
             let total = seq.load(Ordering::Acquire);
             window.close(total);
+            if let Err(payload) = result {
+                std::panic::resume_unwind(payload);
+            }
         })
     };
 
@@ -319,54 +332,83 @@ where
     let mut emitted_files: usize = 0;
     let mut stopped = false;
 
-    loop {
-        while let Some(result) = buffer.remove(&next_emit) {
-            let can_emit = !stopped && !window.is_stopped() && cancel.is_current(generation);
-            let seq = result.seq;
-            if can_emit {
-                let cont = emit(&result.path, result.items);
-                emitted_files += 1;
-                if !cont {
+    // emit is sink code running on this thread. Catch its panic
+    // so the cleanup below (stop + drain + join) always runs; the
+    // panic is resumed afterwards (W9 M1).
+    let dispatch_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        loop {
+            while let Some(result) = buffer.remove(&next_emit) {
+                let can_emit = !stopped && !window.is_stopped() && cancel.is_current(generation);
+                let seq = result.seq;
+                if can_emit {
+                    let cont = emit(&result.path, result.items);
+                    emitted_files += 1;
+                    if !cont {
+                        stopped = true;
+                        window.request_stop();
+                    }
+                }
+                next_emit = seq + 1;
+                {
+                    let mut state = window.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.emitted = next_emit;
+                    drop(state);
+                    window.changed.notify_all();
+                }
+                if window.worker_error() {
                     stopped = true;
                     window.request_stop();
                 }
             }
-            next_emit = seq + 1;
+            if let Some(total) = window.closed_total()
+                && received >= total
+                && buffer.is_empty()
             {
-                let mut state = window.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.emitted = next_emit;
-                drop(state);
-                window.changed.notify_all();
+                break;
             }
-            if window.worker_error() {
-                stopped = true;
-                window.request_stop();
+            match res_rx.recv_timeout(Duration::from_millis(2)) {
+                Ok(result) => {
+                    received += 1;
+                    buffer.insert(result.seq, result);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !cancel.is_current(generation) || window.worker_error() {
+                        stopped = true;
+                        window.request_stop();
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+    }));
+
+    window.request_stop();
+    // Drain in-flight results (discarding) so workers blocked on
+    // the bounded result channel can finish, until every dispatched
+    // file has reported or the channel disconnects.
+    loop {
         if let Some(total) = window.closed_total()
             && received >= total
-            && buffer.is_empty()
         {
             break;
         }
         match res_rx.recv_timeout(Duration::from_millis(2)) {
-            Ok(result) => {
+            Ok(_) => {
                 received += 1;
-                buffer.insert(result.seq, result);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !cancel.is_current(generation) || window.worker_error() {
-                    stopped = true;
-                    window.request_stop();
-                }
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 
+    drop(job_rx);
     let _ = producer_handle.join();
+    drop(res_rx);
     for handle in handles {
         let _ = handle.join();
+    }
+    if let Err(payload) = dispatch_result {
+        std::panic::resume_unwind(payload);
     }
     let dispatched = {
         let state = window.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -381,5 +423,71 @@ where
     PoolOutcome {
         dispatched,
         error: window.take_error(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread_count() -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .map(|d| d.count())
+            .unwrap_or(0)
+    }
+
+    /// W9 M1: a panicking emit must not leak pool threads. Seq 0
+    /// work sleeps while the other worker races ahead, so the
+    /// producer blocks in the 512-file window wait (dispatched
+    /// minus emitted == MAX_INFLIGHT_FILES) with results buffered
+    /// in the dispatcher. When seq 0 finally emits and the sink
+    /// panics, the producer can only be released by an explicit
+    /// stop + join on the panic path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sink_panic_joins_all_pool_threads() {
+        let mut baseline = thread_count();
+        let until = std::time::Instant::now() + Duration::from_millis(300);
+        while std::time::Instant::now() < until {
+            baseline = baseline.min(thread_count());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let token = crate::cancel::CancelToken::new();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_ordered(
+                2,
+                &token,
+                |producer| {
+                    for i in 0..600 {
+                        if !producer.send(PathBuf::from(i.to_string())) {
+                            return;
+                        }
+                    }
+                },
+                |path, _token, _generation| {
+                    if path.as_os_str() == "0" {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    Ok(vec![path.clone()])
+                },
+                |_path, _items| -> bool {
+                    panic!("sink boom");
+                },
+            );
+        }));
+        assert!(result.is_err(), "sink panic must propagate");
+        let mut min_after = usize::MAX;
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < until {
+            min_after = min_after.min(thread_count());
+            if min_after <= baseline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            min_after <= baseline,
+            "pool threads leaked after sink panic: baseline={baseline} min_after={min_after}"
+        );
     }
 }

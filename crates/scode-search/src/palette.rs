@@ -66,8 +66,9 @@ impl PaletteMatcher {
             }
             return out;
         }
+        let query_is_ascii = query.is_ascii();
         for (i, item) in self.items.iter().enumerate() {
-            if let Some(score) = score_item(item.as_bytes(), query) {
+            if let Some(score) = score_item(item, query, query_is_ascii) {
                 out.push((i, score));
             }
         }
@@ -78,18 +79,86 @@ impl PaletteMatcher {
 }
 
 /// Score one candidate against a whitespace-tokenised query.
-/// Returns `None` when any token is not a subsequence.
-fn score_item(item: &[u8], query: &str) -> Option<f32> {
+/// Returns `None` when any token is not a subsequence. An
+/// ASCII query takes the byte/memchr path even for non-ASCII
+/// items: ASCII bytes never occur inside a multi-byte UTF-8
+/// sequence, so byte-subsequence == char-subsequence for ASCII
+/// tokens. A non-ASCII query takes the char path so a
+/// multi-byte sequence can never false-positive across
+/// character boundaries (W9 L4) and case folding is per-char.
+fn score_item(item: &str, query: &str, query_is_ascii: bool) -> Option<f32> {
     let mut total = 0.0f32;
     let mut any = false;
-    for token in query.split_ascii_whitespace() {
-        any = true;
-        total += score_token(item, token.as_bytes())?;
+    if query_is_ascii {
+        for token in query.split_ascii_whitespace() {
+            any = true;
+            total += score_token(item.as_bytes(), token.as_bytes())?;
+        }
+    } else {
+        let item_chars: Vec<char> = item.chars().collect();
+        for token in query.split_ascii_whitespace() {
+            any = true;
+            total += score_token_chars(&item_chars, token)?;
+        }
     }
     if !any {
         return Some(1.0);
     }
     Some(total.max(0.1))
+}
+
+fn char_eq(hay: char, needle: char, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        hay == needle
+    } else if hay.is_ascii() && needle.is_ascii() {
+        hay.eq_ignore_ascii_case(&needle)
+    } else {
+        hay.to_lowercase().eq(needle.to_lowercase())
+    }
+}
+
+fn score_token_chars(item: &[char], token: &str) -> Option<f32> {
+    if token.is_empty() {
+        return Some(0.0);
+    }
+    let case_sensitive = token.chars().any(char::is_uppercase);
+    let mut score = 0.0f32;
+    let mut pos = 0usize;
+    let mut prev: Option<usize> = None;
+    for qc in token.chars() {
+        let mut found = None;
+        for (idx, &hc) in item.iter().enumerate().skip(pos) {
+            if char_eq(hc, qc, case_sensitive) {
+                found = Some(idx);
+                break;
+            }
+        }
+        let idx = found?;
+        score += 1.0;
+        if prev == Some(idx.wrapping_sub(1)) && idx > 0 {
+            score += 1.5;
+        }
+        if idx == 0 {
+            score += 2.0;
+        } else {
+            let before = item[idx - 1];
+            let here = item[idx];
+            if matches!(before, '/' | '\\' | '_' | '-' | '.' | ' ' | ':' | '>')
+                || (before.is_lowercase() && here.is_uppercase())
+            {
+                score += 2.0;
+            } else if before.is_ascii_digit() && here.is_alphabetic() {
+                score += 0.5;
+            }
+        }
+        prev = Some(idx);
+        pos = idx + 1;
+        if pos > item.len() {
+            return None;
+        }
+    }
+    score -= item.len() as f32 * 0.005;
+    Some(score.max(0.1))
 }
 
 fn score_token(item: &[u8], token: &[u8]) -> Option<f32> {
@@ -194,6 +263,33 @@ mod tests {
                     match haystack.as_bytes()[pos..].iter().position(|&c| c == b) {
                         Some(rel) => pos += rel + 1,
                         None => { ok = false; break; }
+                    }
+                }
+                ok
+            };
+            proptest::prop_assert_eq!(m.match_query(&needle, 1).len() == 1, expect);
+        }
+    }
+
+    proptest::proptest! {
+        /// Char-level oracle over a lowercase non-ASCII alphabet:
+        /// a byte-subsequence scorer false-positives here (e.g. the
+        /// query bytes for \u{e9} occur across U+00ED U+00A9).
+        #[test]
+        fn scorer_agrees_with_char_subsequence_reference(
+            needle in proptest::collection::vec(proptest::sample::select(vec!['a', 'b', '\u{00e9}', '\u{00ed}', '\u{00a9}', '_']), 1..=5usize),
+            haystack in proptest::collection::vec(proptest::sample::select(vec!['a', 'b', '\u{00e9}', '\u{00ed}', '\u{00a9}', '_', ' ']), 0..=12usize),
+        ) {
+            let needle: String = needle.into_iter().collect();
+            let haystack: String = haystack.into_iter().collect();
+            let m = PaletteMatcher::new(&[Box::leak(haystack.clone().into_boxed_str()) as &str]);
+            let expect = {
+                let mut chars = haystack.chars();
+                let mut ok = true;
+                for nc in needle.chars() {
+                    ok = chars.by_ref().any(|hc| hc == nc);
+                    if !ok {
+                        break;
                     }
                 }
                 ok

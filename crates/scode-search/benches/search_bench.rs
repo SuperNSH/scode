@@ -64,6 +64,40 @@ fn ensure_100k() -> PathBuf {
     root
 }
 
+/// Worst-case 100k fixture (W9 M5): same layout as `ensure_100k`
+/// but no needle-dense `fn main` lines; the unique needle sits in
+/// the last file of the last directory (`pkg99/mod9`).
+fn ensure_100k_worst() -> PathBuf {
+    let root = cache_root().join("bench-100k-worst");
+    let marker = root.join(".complete-100k-worst");
+    if marker.exists() {
+        return root;
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    let exts = ["rs", "py", "txt"];
+    for d in 0..100 {
+        for m in 0..10 {
+            let dir = root.join(format!("pkg{d}/mod{m}"));
+            std::fs::create_dir_all(&dir).expect("fixture dir");
+            for f in 0..100 {
+                let mut content = format!("// fixture pkg{d} mod{m} file {f}\n");
+                for line in 0..16 {
+                    content.push_str(&format!(
+                        "ordinary text line {line} with some words to fill the file body\n"
+                    ));
+                }
+                if d == 99 && m == 9 && f == 99 {
+                    content.push_str("unique_needle_worst_line\n");
+                }
+                let name = format!("module_{f}.{}", exts[f % 3]);
+                std::fs::write(dir.join(name), content).expect("fixture file");
+            }
+        }
+    }
+    std::fs::write(&marker, "100000\n").expect("marker");
+    root
+}
+
 fn ensure_10k_structural() -> PathBuf {
     let root = cache_root().join("bench-structural-10k");
     let marker = root.join(".complete-10k");
@@ -237,6 +271,71 @@ fn search_text_100k_first_results() {
         samples.push(sink.first.unwrap_or_else(|| started.elapsed()));
     }
     print_pct("search_text_100k_first_results", samples);
+}
+
+/// Worst-case time to first result (W9 M5): unique needle in the
+/// last file of 100k. Budget: p50 <= 400 ms, p95 <= 1.5 s
+/// (PRD 100 §2). Walker path (no index supplied).
+#[divan::bench(sample_count = 3, sample_size = 1)]
+fn search_text_100k_worst_first_results() {
+    let root = ensure_100k_worst();
+    let mut samples = Vec::new();
+    for _ in 0..7 {
+        let started = Instant::now();
+        let mut sink = FirstSink {
+            started,
+            first: None,
+        };
+        let report = search_text(
+            None,
+            &root,
+            &literal_query("unique_needle_worst"),
+            &mut sink,
+            &CancelToken::new(),
+            0,
+        )
+        .expect("search");
+        assert_eq!(report.matches, 1, "unique needle must be found");
+        samples.push(sink.first.unwrap_or_else(|| started.elapsed()));
+    }
+    print_pct("search_text_100k_worst_first_results", samples);
+}
+
+/// Worst-case time to first result on the index path (W9 M5):
+/// same fixture, paths supplied by an `IgnoreIndex` built once;
+/// exercises the candidate prefilter for literal queries.
+#[divan::bench(sample_count = 3, sample_size = 1)]
+fn search_text_100k_worst_index_first_results() {
+    use scode_index::FileIndex as _;
+    let root = ensure_100k_worst();
+    static INDEX: OnceLock<scode_index::IgnoreIndex> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        let idx = scode_index::IgnoreIndex::open(&root).expect("index fixture");
+        let _ = idx
+            .wait_ready(Duration::from_secs(60))
+            .expect("index ready");
+        idx
+    });
+    let mut samples = Vec::new();
+    for _ in 0..7 {
+        let started = Instant::now();
+        let mut sink = FirstSink {
+            started,
+            first: None,
+        };
+        let report = search_text(
+            Some(index),
+            &root,
+            &literal_query("unique_needle_worst"),
+            &mut sink,
+            &CancelToken::new(),
+            0,
+        )
+        .expect("search");
+        assert_eq!(report.matches, 1, "unique needle must be found");
+        samples.push(sink.first.unwrap_or_else(|| started.elapsed()));
+    }
+    print_pct("search_text_100k_worst_index_first_results", samples);
 }
 
 /// Full literal scan of the 100k tree. Report only (no budget);
