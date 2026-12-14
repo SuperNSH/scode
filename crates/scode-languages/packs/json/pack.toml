@@ -1,0 +1,5 @@
+id = "json"
+extensions = ["json"]
+filenames = []
+grammar = "tree-sitter-json"
+version = 1

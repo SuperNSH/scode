@@ -6,3 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+scode-proto.workspace = true
+scode-syntax.workspace = true
+tree-sitter.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

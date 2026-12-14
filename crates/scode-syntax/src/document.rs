@@ -1,0 +1,961 @@
+//! One parsed document: a parser, its tree and a source snapshot,
+//! with record-only edit notification and budgeted highlighting.
+
+use crate::pack::{LanguageId, Pack, Registry};
+use crate::token::{EditorToken, TokenBatch};
+use scode_proto::{ByteRange, ErrorCode, Revision, ScodeError, ScodeResult};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator};
+
+/// Byte ranges changed by a reparse (tree-sitter changed ranges,
+/// in document order).
+pub type ChangedRanges = Vec<ByteRange>;
+
+/// `E_NOT_FOUND` for an unregistered language id (cold).
+#[cold]
+fn not_found_err(language_id: LanguageId) -> ScodeError {
+    ScodeError::new(
+        ErrorCode::NotFound,
+        format!("no language pack registered for {language_id}"),
+    )
+}
+
+/// `E_PARSE` for a document larger than u32 byte offsets (cold).
+#[cold]
+fn too_large_err(len: usize) -> ScodeError {
+    ScodeError::new(
+        ErrorCode::Parse,
+        format!("document of {len} bytes exceeds the u32 byte-offset limit"),
+    )
+}
+
+/// `E_PARSE` when the parser produced no tree (cold).
+#[cold]
+fn parse_failed_err() -> ScodeError {
+    ScodeError::internal("tree-sitter parser returned no tree")
+}
+
+/// `E_PARSE` for a grammar the parser rejects (cold).
+#[cold]
+fn language_err(pack_id: &str, error: &tree_sitter::LanguageError) -> ScodeError {
+    let detail = match error {
+        tree_sitter::LanguageError::Version(version) => format!(
+            "grammar ABI version {version} is outside the supported range {}..={}",
+            tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION,
+            tree_sitter::LANGUAGE_VERSION
+        ),
+        other => format!("grammar rejected by tree-sitter parser: {other:?}"),
+    };
+    ScodeError::new(
+        ErrorCode::Parse,
+        format!("language pack {pack_id:?}: {detail}"),
+    )
+}
+
+/// `E_PARSE` for a replacement range that splits a character (cold).
+#[cold]
+fn boundary_err(range: ByteRange) -> ScodeError {
+    ScodeError::invalid_range(format!(
+        "byte range {range:?} does not lie on UTF-8 character boundaries"
+    ))
+}
+
+/// Converts a byte offset pair from tree-sitter (usize) to a
+/// [`ByteRange`], saturating at u32::MAX defensively. Document
+/// lengths are validated to fit u32 at open/reparse, so nodes of a
+/// parsed tree never actually saturate.
+#[inline]
+fn byte_range_of(start: usize, end: usize) -> ByteRange {
+    ByteRange::from_unordered(
+        u32::try_from(start).unwrap_or(u32::MAX),
+        u32::try_from(end).unwrap_or(u32::MAX),
+    )
+}
+
+/// Row/byte-column point of `byte` in `text`. Counts characters
+/// starting before `byte`, so it stays total (never panics) even
+/// for a mid-character offset; validated callers pass boundaries.
+#[inline]
+fn point_at(text: &str, byte: usize) -> Point {
+    let mut row = 0usize;
+    let mut column = 0usize;
+    for (index, ch) in text.char_indices() {
+        if index >= byte {
+            break;
+        }
+        if ch == '\n' {
+            row += 1;
+            column = 0;
+        } else {
+            column += ch.len_utf8();
+        }
+    }
+    Point { row, column }
+}
+
+/// The point reached by inserting `inserted` at `start`.
+#[inline]
+fn advance_point(start: Point, inserted: &str) -> Point {
+    let mut point = start;
+    for ch in inserted.chars() {
+        if ch == '\n' {
+            point.row += 1;
+            point.column = 0;
+        } else {
+            point.column += ch.len_utf8();
+        }
+    }
+    point
+}
+
+/// Builds the tree-sitter [`InputEdit`] for replacing `range` in
+/// `old_text` with `new_text` -- the edit shape the NSH adapter
+/// produces from `EditorTextEdit` before calling
+/// [`Document::edited`]. Validates bounds (`E_PARSE` outside the
+/// document) and UTF-8 character boundaries, and computes all
+/// three points in byte coordinates.
+pub fn input_edit(old_text: &str, range: ByteRange, new_text: &str) -> ScodeResult<InputEdit> {
+    let len = u32::try_from(old_text.len()).map_err(|_| too_large_err(old_text.len()))?;
+    range.validate(len)?;
+    let start = range.start as usize;
+    let end = range.end as usize;
+    if !old_text.is_char_boundary(start) || !old_text.is_char_boundary(end) {
+        return Err(boundary_err(range));
+    }
+    let start_position = point_at(old_text, start);
+    let old_end_position = point_at(old_text, end);
+    let new_end_position = advance_point(start_position, new_text);
+    let new_end_byte = start
+        .checked_add(new_text.len())
+        .ok_or_else(|| too_large_err(new_text.len()))?;
+    Ok(InputEdit {
+        start_byte: start,
+        old_end_byte: end,
+        new_end_byte,
+        start_position,
+        old_end_position,
+        new_end_position,
+    })
+}
+
+/// Node kinds treated as string/comment context for bracket
+/// matching: a caret bracket inside one of these is ignored.
+const STRING_OR_COMMENT_KINDS: &[&str] = &[
+    "string",
+    "string_literal",
+    "raw_string_literal",
+    "char_literal",
+    "character_literal",
+    "comment",
+    "line_comment",
+    "block_comment",
+    "doc_comment",
+];
+
+/// Bracket bytes recognised by the scanner fallback.
+#[inline]
+const fn is_bracket(byte: u8) -> bool {
+    matches!(byte, b'(' | b')' | b'[' | b']' | b'{' | b'}')
+}
+
+/// Whether an offset lies inside a string or comment node,
+/// found by walking from the smallest named node at the offset
+/// up through its ancestors (docs/prd/050 section 5).
+fn inside_string_or_comment(root: Node<'_>, pos: usize) -> bool {
+    let Some(mut node) = root.named_descendant_for_byte_range(pos, pos + 1) else {
+        return false;
+    };
+    loop {
+        if STRING_OR_COMMENT_KINDS.contains(&node.kind()) {
+            return true;
+        }
+        match node.parent() {
+            Some(parent) => node = parent,
+            None => return false,
+        }
+    }
+}
+
+/// One bracket token found by a query or by the scanner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BracketToken {
+    /// Half-open byte range of the bracket.
+    range: ByteRange,
+    /// The bracket byte itself.
+    byte: u8,
+    /// True for an opening bracket.
+    open: bool,
+}
+
+/// Bracket family canonical byte: parentheses, square brackets
+/// and braces each form one family nesting against itself.
+#[inline]
+const fn bracket_family(byte: u8) -> u8 {
+    match byte {
+        b'(' | b')' => b'(',
+        b'[' | b']' => b'[',
+        _ => b'{',
+    }
+}
+
+/// Finds the token matching `tokens[at]` by depth-counting tokens
+/// of the same bracket family in document order.
+fn match_bracket_pair(tokens: &[BracketToken], at: usize) -> Option<(ByteRange, ByteRange)> {
+    let target = *tokens.get(at)?;
+    let family = bracket_family(target.byte);
+    let mut depth: i64 = 0;
+    if target.open {
+        for token in tokens.iter().skip(at) {
+            if bracket_family(token.byte) != family {
+                continue;
+            }
+            if token.open {
+                depth += 1;
+            } else {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((target.range, token.range));
+                }
+            }
+        }
+    } else {
+        for token in tokens.iter().take(at + 1).rev() {
+            if bracket_family(token.byte) != family {
+                continue;
+            }
+            if token.open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((token.range, target.range));
+                }
+            } else {
+                depth += 1;
+            }
+        }
+    }
+    None
+}
+
+/// Scans bracket tokens in `source`, skipping double-quoted
+/// strings (with backslash escapes), line comments and block
+/// comments. Byte-wise scanning is UTF-8 safe because every
+/// delimiter recognised here is ASCII and ASCII bytes never occur
+/// inside a multi-byte UTF-8 sequence. Char literals are not
+/// recognised (documented scanner-fallback limitation); the
+/// ancestry check in `brackets_at` covers the caret position.
+fn scan_bracket_tokens(source: &[u8]) -> Vec<BracketToken> {
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < source.len() {
+        match source[i] {
+            b'"' => {
+                i += 1;
+                while i < source.len() {
+                    match source[i] {
+                        b'\\' => i = i.saturating_add(2),
+                        b'"' => {
+                            i += 1;
+                            break;
+                        }
+                        b'\n' => break,
+                        _ => i += 1,
+                    }
+                }
+            }
+            b'/' if source.get(i + 1) == Some(&b'/') => {
+                while i < source.len() && source[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if source.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < source.len() && !(source[i] == b'*' && source[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = i.saturating_add(2);
+            }
+            byte @ (b'(' | b'[' | b'{') => {
+                tokens.push(BracketToken {
+                    range: byte_range_of(i, i + 1),
+                    byte,
+                    open: true,
+                });
+                i += 1;
+            }
+            byte @ (b')' | b']' | b'}') => {
+                tokens.push(BracketToken {
+                    range: byte_range_of(i, i + 1),
+                    byte,
+                    open: false,
+                });
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    tokens
+}
+
+/// Normalises raw highlight tokens: clip to `[clip_start,
+/// clip_end)`, drop empties, sort by start (longer first on ties),
+/// clip overlaps against the previously emitted token, and merge
+/// touching tokens of one kind. Mirrors the NSH `EditorTokens`
+/// line discipline.
+fn normalize_tokens(raw: Vec<EditorToken>, clip_start: u32, clip_end: u32) -> Vec<EditorToken> {
+    let mut tokens: Vec<EditorToken> = raw
+        .into_iter()
+        .filter_map(|token| {
+            let start = token.range.start.max(clip_start);
+            let end = token.range.end.min(clip_end);
+            (start < end).then_some(EditorToken {
+                range: ByteRange::from_unordered(start, end),
+                kind: token.kind,
+            })
+        })
+        .collect();
+    tokens.sort_by(|a, b| {
+        a.range
+            .start
+            .cmp(&b.range.start)
+            .then_with(|| b.range.end.cmp(&a.range.end))
+    });
+    let mut out: Vec<EditorToken> = Vec::with_capacity(tokens.len());
+    for mut token in tokens {
+        let mut action = 0u8; // 0 push, 1 merged, 2 dropped
+        if let Some(last) = out.last_mut() {
+            if token.range.start < last.range.end {
+                token.range.start = last.range.end;
+            }
+            if token.range.start >= token.range.end {
+                action = 2;
+            } else if last.kind == token.kind && last.range.end == token.range.start {
+                last.range.end = token.range.end;
+                action = 1;
+            }
+        }
+        if action == 0 {
+            out.push(token);
+        }
+    }
+    out
+}
+
+/// Expands a range to whole lines: from the start of the line
+/// containing `range.start` to the end (before the newline) of
+/// the line containing the last byte of `range`.
+fn whole_line_range(source: &[u8], range: ByteRange) -> Option<ByteRange> {
+    let len = source.len();
+    let start_byte = (range.start as usize).min(len);
+    let end_byte = (range.end as usize).min(len);
+    if end_byte <= start_byte {
+        return None;
+    }
+    let start = source[..start_byte]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |p| p + 1);
+    let last = end_byte - 1;
+    let end = source[last..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(len, |p| last + p);
+    if end <= start {
+        return None;
+    }
+    // A fold must cover at least two lines.
+    if !source[start..end].contains(&b'\n') {
+        return None;
+    }
+    Some(byte_range_of(start, end))
+}
+
+/// Normalises fold ranges: whole lines only, duplicates removed,
+/// and crossing ranges (partial overlaps) dropped. Properly
+/// nested ranges (a fold inside a fold) are kept. Sorted by
+/// start, then by decreasing end.
+fn normalize_fold_ranges(ranges: Vec<ByteRange>, source: &[u8]) -> Vec<ByteRange> {
+    let mut expanded: Vec<ByteRange> = ranges
+        .into_iter()
+        .filter_map(|r| whole_line_range(source, r))
+        .collect();
+    expanded.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
+    let mut kept: Vec<ByteRange> = Vec::with_capacity(expanded.len());
+    let mut open: Vec<ByteRange> = Vec::new();
+    for range in expanded {
+        while matches!(open.last(), Some(top) if top.end <= range.start) {
+            open.pop();
+        }
+        if let Some(top) = open.last()
+            && (*top == range || range.end > top.end)
+        {
+            continue;
+        }
+        kept.push(range);
+        open.push(range);
+    }
+    kept
+}
+
+/// One parsed document: a reused tree-sitter `Parser`, the
+/// current `Tree`, and the source snapshot the tree was parsed
+/// from. There is deliberately no scode-doc dependency: the
+/// caller supplies the current text to [`Document::reparse`].
+///
+/// Ownership: the snapshot is an `Arc<str>` copied from the
+/// caller's text at open/reparse (the tree must outlive the
+/// caller's buffer handle). Line endings are the caller's
+/// responsibility: NSH normalises to LF on input
+/// (references/nsh/crates/nsh-base/src/editor/buffer.rs lines
+/// 1-9), and scode-syntax never rewrites byte offsets.
+pub struct Document {
+    /// Interned pack id this document was opened with.
+    language_id: LanguageId,
+    /// Compiled pack (shared with the registry).
+    pack: Arc<Pack>,
+    /// Reused parser for this document's language.
+    parser: Parser,
+    /// Current tree; always present after a successful open.
+    tree: Option<tree_sitter::Tree>,
+    /// Source snapshot the tree was parsed from.
+    source: Arc<str>,
+    /// Validated source length in bytes (fits u32).
+    len_bytes: u32,
+    /// Edits recorded by `edited` and not yet reparsed.
+    pending_edits: Vec<InputEdit>,
+    /// Revision of the current tree (bumped by each reparse).
+    revision: Revision,
+    /// Successful parses performed (diagnostic counter).
+    parse_count: u64,
+}
+
+impl Document {
+    /// Opens and parses a document. An unregistered language id
+    /// is `E_NOT_FOUND`; a grammar the parser rejects (for
+    /// example an ABI version outside tree-sitter's supported
+    /// range) is `E_PARSE`.
+    pub fn open(registry: &Registry, language_id: LanguageId, text: &str) -> ScodeResult<Self> {
+        let pack = registry
+            .pack_arc(language_id)
+            .ok_or_else(|| not_found_err(language_id))?;
+        let len_bytes = u32::try_from(text.len()).map_err(|_| too_large_err(text.len()))?;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&pack.grammar)
+            .map_err(|e| language_err(&pack.id, &e))?;
+        let tree = parser.parse(text, None).ok_or_else(parse_failed_err)?;
+        Ok(Self {
+            language_id,
+            pack,
+            parser,
+            tree: Some(tree),
+            source: Arc::from(text),
+            len_bytes,
+            pending_edits: Vec::new(),
+            revision: Revision::ZERO,
+            parse_count: 1,
+        })
+    }
+
+    /// Records text edits against the current tree: applies each
+    /// `tree_sitter::Tree::edit` and remembers the edit, nothing
+    /// else. O(edits), no parse -- safe on the engine thread,
+    /// matching the NSH `EditorHighlighter::edited` contract.
+    ///
+    /// Edits describe sequential changes: each edit's coordinates
+    /// are in the text after the previous edit of the list (build
+    /// them with [`input_edit`]). An edit whose byte ranges do not
+    /// fit the evolving document length is dropped defensively
+    /// instead of being applied; NSH supplies valid edits.
+    pub fn edited(&mut self, edits: &[InputEdit]) {
+        let mut len = self.source.len();
+        for edit in edits {
+            let Some(new_len) = sequential_len(len, edit) else {
+                continue;
+            };
+            if let Some(tree) = self.tree.as_mut() {
+                tree.edit(edit);
+            }
+            self.pending_edits.push(*edit);
+            len = new_len;
+        }
+    }
+
+    /// Reparses `text` incrementally against the edited tree and
+    /// returns the changed ranges. With several recorded edits
+    /// and no intervening reparse (a revision gap) this still
+    /// parses once against the sequentially edited tree. Without
+    /// recorded edits the parse is fresh, so a tree can never be
+    /// reused against text it was not edited to match. Bumps the
+    /// document revision on success.
+    pub fn reparse(&mut self, text: &str) -> ScodeResult<ChangedRanges> {
+        let len_bytes = u32::try_from(text.len()).map_err(|_| too_large_err(text.len()))?;
+        let use_old_tree = !self.pending_edits.is_empty();
+        let old_tree = self.tree.take();
+        let parsed = self.parser.parse(
+            text,
+            if use_old_tree {
+                old_tree.as_ref()
+            } else {
+                None
+            },
+        );
+        let Some(new_tree) = parsed else {
+            self.tree = old_tree;
+            return Err(parse_failed_err());
+        };
+        let changed: ChangedRanges = if use_old_tree {
+            old_tree
+                .as_ref()
+                .map(|old| {
+                    old.changed_ranges(&new_tree)
+                        .map(|r| byte_range_of(r.start_byte, r.end_byte))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else if text != self.source.as_ref() {
+            vec![ByteRange {
+                start: 0,
+                end: len_bytes,
+            }]
+        } else {
+            Vec::new()
+        };
+        self.tree = Some(new_tree);
+        self.source = Arc::from(text);
+        self.len_bytes = len_bytes;
+        self.pending_edits.clear();
+        self.revision = self.revision.next();
+        self.parse_count = self.parse_count.wrapping_add(1);
+        Ok(changed)
+    }
+
+    /// Highlights `range` within `budget`, returning a
+    /// [`TokenBatch`]. The range is clamped to the document;
+    /// this method is infallible and never panics.
+    ///
+    /// Budget contract: captures are collected until the
+    /// collecting deadline (90% of the budget, reserving the
+    /// remainder for normalisation) passes after at least the
+    /// first line's tokens --
+    /// so a call always makes progress (at least one token when
+    /// the range contains any) -- then stops with `complete:
+    /// false` and `next_from` at the first unhighlighted byte.
+    /// Tokens are clipped to `[range.start, next_from)`.
+    ///
+    /// Calling this while edits are recorded but not yet
+    /// reparsed returns an incomplete empty batch at
+    /// `range.start`: stale tokens are never emitted. Call
+    /// [`Document::reparse`] first (the NSH job does exactly
+    /// this between its `edited` and `highlight` calls).
+    pub fn highlight(&self, range: ByteRange, budget: Duration) -> TokenBatch {
+        let start = range.start.min(self.len_bytes);
+        let end = range.end.min(self.len_bytes).max(start);
+        if start >= end {
+            return TokenBatch {
+                tokens: Vec::new(),
+                complete: true,
+                next_from: end,
+            };
+        }
+        if !self.pending_edits.is_empty() {
+            return TokenBatch {
+                tokens: Vec::new(),
+                complete: false,
+                next_from: start,
+            };
+        }
+        let empty_batch = TokenBatch {
+            tokens: Vec::new(),
+            complete: true,
+            next_from: end,
+        };
+        let Some(tree) = self.tree.as_ref() else {
+            return empty_batch;
+        };
+        let source = self.source.as_bytes();
+        let start_usize = start as usize;
+        let end_usize = end as usize;
+        let floor = source[start_usize..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(source.len(), |p| start_usize + p);
+        let started = Instant::now();
+        // Collecting stops at 90% of the budget (when the budget
+        // is large enough for the reserve to matter), reserving
+        // the remainder for normalisation and return so the call
+        // as a whole lands within the supplied budget. The
+        // first-line guarantee above overrides this either way.
+        let collect_budget = if budget > Duration::from_micros(100) {
+            budget.mul_f64(0.9)
+        } else {
+            budget
+        };
+        let deadline = started.checked_add(collect_budget).unwrap_or(started);
+        let root = tree.root_node();
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(start_usize..end_usize);
+        let mut captures = cursor.captures(&self.pack.highlights, root, source);
+        let mut raw: Vec<EditorToken> = Vec::new();
+        let mut emitted_any = false;
+        let mut stopped_at: Option<usize> = None;
+        while let Some((query_match, _)) = captures.next() {
+            for capture in query_match.captures() {
+                let capture_start = capture.node.start_byte();
+                if emitted_any && capture_start >= floor && Instant::now() >= deadline {
+                    stopped_at = Some(capture_start);
+                    break;
+                }
+                if let Some(kind) = self.pack.capture_kind(capture.index) {
+                    raw.push(EditorToken {
+                        range: byte_range_of(capture_start, capture.node.end_byte()),
+                        kind,
+                    });
+                    emitted_any = true;
+                }
+            }
+            if stopped_at.is_some() {
+                break;
+            }
+        }
+        let (complete, next_from) = match stopped_at {
+            Some(pos) => {
+                let pos = byte_range_of(pos, pos).start.clamp(start, end);
+                (pos >= end, pos)
+            }
+            None => (true, end),
+        };
+        let clip_end = if complete { end } else { next_from };
+        TokenBatch {
+            tokens: normalize_tokens(raw, start, clip_end),
+            complete,
+            next_from: if complete { end } else { next_from },
+        }
+    }
+
+    /// Fold ranges from the pack's folds query (captures named
+    /// @fold), normalised: whole lines only, at least two lines,
+    /// duplicates and crossing ranges removed. No folds query
+    /// (or a broken one, disabled at compile time) yields an
+    /// empty vec, not an error.
+    pub fn folds(&self) -> ScodeResult<Vec<ByteRange>> {
+        let Some(query) = self.pack.folds.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let Some(tree) = self.tree.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches(query, tree.root_node(), self.source.as_bytes());
+        let mut ranges = Vec::new();
+        while let Some(query_match) = matches.next() {
+            for capture in query_match.captures() {
+                let is_fold = query
+                    .capture_names()
+                    .get(capture.index as usize)
+                    .is_some_and(|name| *name == "fold");
+                if is_fold {
+                    ranges.push(byte_range_of(
+                        capture.node.start_byte(),
+                        capture.node.end_byte(),
+                    ));
+                }
+            }
+        }
+        Ok(normalize_fold_ranges(ranges, self.source.as_bytes()))
+    }
+
+    /// The bracket pair at `offset` (the byte at `offset`, else
+    /// the byte before it for a caret between characters), as
+    /// (open, close) ranges. Returns None when the position is
+    /// not on a bracket, when the bracket is inside a string or
+    /// comment (decided by tree-sitter ancestry), or when no
+    /// match exists (or the query path finds none).
+    ///
+    /// With a brackets query, @open/@close captures are collected
+    /// and matched by same-byte depth counting. Without one (or
+    /// when the aspect was disabled), a byte scanner that skips
+    /// strings and comments provides the fallback.
+    /// An offset past the document end is `E_PARSE`.
+    pub fn brackets_at(&self, offset: u32) -> ScodeResult<Option<(ByteRange, ByteRange)>> {
+        if offset > self.len_bytes {
+            return Err(ScodeError::out_of_bounds(format!(
+                "bracket offset {offset} exceeds document length {}",
+                self.len_bytes
+            )));
+        }
+        let Some(tree) = self.tree.as_ref() else {
+            return Ok(None);
+        };
+        let source = self.source.as_bytes();
+        let mut candidates: Vec<usize> = Vec::with_capacity(2);
+        let at = offset as usize;
+        if at < source.len() && is_bracket(source[at]) {
+            candidates.push(at);
+        }
+        if at > 0 && is_bracket(source[at - 1]) {
+            candidates.push(at - 1);
+        }
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let root = tree.root_node();
+        let tokens: Vec<BracketToken> = match self.pack.brackets.as_ref() {
+            Some(query) => self.bracket_tokens_from_query(query, root),
+            None => scan_bracket_tokens(source),
+        };
+        for pos in candidates {
+            if inside_string_or_comment(root, pos) {
+                return Ok(None);
+            }
+            if let Some(index) = tokens.iter().position(|t| t.range.start as usize == pos)
+                && let Some(pair) = match_bracket_pair(&tokens, index)
+            {
+                return Ok(Some(pair));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Collects @open/@close capture tokens from the brackets
+    /// query, in document order.
+    fn bracket_tokens_from_query(&self, query: &Query, root: Node<'_>) -> Vec<BracketToken> {
+        let source = self.source.as_bytes();
+        let mut cursor = QueryCursor::new();
+        let mut captures = cursor.captures(query, root, source);
+        let mut tokens = Vec::new();
+        while let Some((query_match, _)) = captures.next() {
+            for capture in query_match.captures() {
+                let name = query.capture_names().get(capture.index as usize);
+                let open = match name {
+                    Some(&"open") => true,
+                    Some(&"close") => false,
+                    _ => continue,
+                };
+                let start = capture.node.start_byte();
+                let Some(&byte) = source.get(start) else {
+                    continue;
+                };
+                tokens.push(BracketToken {
+                    range: byte_range_of(start, capture.node.end_byte()),
+                    byte,
+                    open,
+                });
+            }
+        }
+        tokens.sort_by_key(|t| t.range.start);
+        tokens
+    }
+
+    /// The pack this document was opened with.
+    #[must_use]
+    #[inline]
+    pub fn pack(&self) -> &Pack {
+        &self.pack
+    }
+
+    /// The interned language id of this document.
+    #[must_use]
+    #[inline]
+    pub const fn language_id(&self) -> LanguageId {
+        self.language_id
+    }
+
+    /// The revision of the current tree.
+    #[must_use]
+    #[inline]
+    pub const fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Number of edits recorded by `edited` and not yet reparsed.
+    #[must_use]
+    #[inline]
+    pub fn pending_edit_count(&self) -> usize {
+        self.pending_edits.len()
+    }
+
+    /// Successful parses performed for this document (open plus
+    /// reparses). Diagnostic counter; `edited` never changes it,
+    /// which is how tests prove edited() does no parse work.
+    #[must_use]
+    #[inline]
+    pub const fn parse_count(&self) -> u64 {
+        self.parse_count
+    }
+
+    /// The current source snapshot (the text the tree was parsed
+    /// from; recorded edits do not change it until reparse).
+    #[must_use]
+    #[inline]
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Length of the current source snapshot in bytes.
+    #[must_use]
+    #[inline]
+    pub const fn len_bytes(&self) -> u32 {
+        self.len_bytes
+    }
+
+    /// S-expression of the current tree root (diagnostic; used by
+    /// the incremental-equals-full equivalence tests).
+    #[must_use]
+    pub fn sexp(&self) -> String {
+        self.tree
+            .as_ref()
+            .map_or_else(String::new, |t| t.root_node().to_sexp())
+    }
+
+    /// Byte range of the current tree root, if a tree is present.
+    #[must_use]
+    pub fn root_range(&self) -> Option<ByteRange> {
+        self.tree
+            .as_ref()
+            .map(|t| byte_range_of(t.root_node().start_byte(), t.root_node().end_byte()))
+    }
+}
+
+/// Length of the document after applying `edit` at `len`, or None
+/// when the edit does not fit (checked arithmetic throughout).
+fn sequential_len(len: usize, edit: &InputEdit) -> Option<usize> {
+    if edit.start_byte > edit.old_end_byte || edit.new_end_byte < edit.start_byte {
+        return None;
+    }
+    if edit.old_end_byte > len {
+        return None;
+    }
+    let removed = edit.old_end_byte.checked_sub(edit.start_byte)?;
+    let inserted = edit.new_end_byte.checked_sub(edit.start_byte)?;
+    len.checked_sub(removed)?.checked_add(inserted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::token::TokenKind;
+
+    fn tok(start: u32, end: u32, kind: TokenKind) -> EditorToken {
+        EditorToken {
+            range: ByteRange { start, end },
+            kind,
+        }
+    }
+
+    #[test]
+    fn input_edit_points_and_validation() {
+        let old = "ab\ncdé";
+        // Replace "cd" (bytes 3..5) with "x\ny".
+        let range = ByteRange { start: 3, end: 5 };
+        let edit = input_edit(old, range, "x\ny").unwrap();
+        assert_eq!(edit.start_byte, 3);
+        assert_eq!(edit.old_end_byte, 5);
+        assert_eq!(edit.new_end_byte, 6);
+        assert_eq!(edit.start_position, Point { row: 1, column: 0 });
+        assert_eq!(edit.old_end_position, Point { row: 1, column: 2 });
+        assert_eq!(edit.new_end_position, Point { row: 2, column: 1 });
+        // Insert at a boundary before the multi-byte char.
+        let edit = input_edit(old, ByteRange { start: 5, end: 5 }, "!").unwrap();
+        assert_eq!(edit.start_position, Point { row: 1, column: 2 });
+        // Mid-character and out-of-bounds ranges are E_PARSE.
+        let mid = ByteRange { start: 6, end: 6 };
+        assert_eq!(input_edit(old, mid, "").unwrap_err().code, ErrorCode::Parse);
+        let past = ByteRange { start: 0, end: 99 };
+        assert_eq!(
+            input_edit(old, past, "").unwrap_err().code,
+            ErrorCode::Parse
+        );
+        // Sequential-fit arithmetic rejects nonsense without panic.
+        let bogus = InputEdit {
+            start_byte: 90,
+            old_end_byte: 95,
+            new_end_byte: 90,
+            start_position: Point { row: 0, column: 0 },
+            old_end_position: Point { row: 0, column: 0 },
+            new_end_position: Point { row: 0, column: 0 },
+        };
+        assert_eq!(sequential_len(10, &bogus), None);
+    }
+
+    #[test]
+    fn normalize_tokens_clips_overlaps_and_merges() {
+        let raw = vec![
+            tok(0, 10, TokenKind::String),
+            tok(3, 5, TokenKind::String),
+            tok(5, 8, TokenKind::Keyword),
+            tok(10, 12, TokenKind::String),
+            tok(20, 25, TokenKind::Comment),
+        ];
+        let out = normalize_tokens(raw, 2, 22);
+        // The (10,12) String touches the (2,10) String and merges.
+        assert_eq!(
+            out,
+            vec![
+                tok(2, 12, TokenKind::String),
+                tok(20, 22, TokenKind::Comment),
+            ]
+        );
+        // Touching same-kind tokens merge.
+        let merged = normalize_tokens(
+            vec![tok(0, 4, TokenKind::Keyword), tok(4, 9, TokenKind::Keyword)],
+            0,
+            100,
+        );
+        assert_eq!(merged, vec![tok(0, 9, TokenKind::Keyword)]);
+    }
+
+    #[test]
+    fn fold_normalisation_whole_lines_crossing_duplicates() {
+        let source = b"fn a() {\n  x\n}\nfn b() {\n  y\n  z\n}\n";
+        // Ranges exercising whole-line expansion, duplicates,
+        // crossing removal, nesting kept, and single-line drops.
+        // Whole-line expansions (source lines end at bytes
+        // 8, 12, 14, 23, 27, 31, 33):
+        //   (8,13)  -> (0,12)   two lines
+        //   (0,13)  -> (0,12)   duplicate of the above
+        //   (5,20)  -> (0,23)   outer range, kept, sorts first
+        //   (9,27)  -> (9,27)   crosses (0,12), dropped
+        //   (14,21) -> (13,23)  nested inside (0,23), kept
+        //   (24,27) -> (24,27)  single line, dropped
+        let ranges = vec![
+            ByteRange { start: 8, end: 13 },
+            ByteRange { start: 0, end: 13 },
+            ByteRange { start: 0, end: 13 },
+            ByteRange { start: 5, end: 20 },
+            ByteRange { start: 9, end: 27 },
+            ByteRange { start: 14, end: 21 },
+            ByteRange { start: 24, end: 27 },
+        ];
+        let out = normalize_fold_ranges(ranges, source);
+        assert_eq!(
+            out,
+            vec![
+                ByteRange { start: 0, end: 23 },
+                ByteRange { start: 0, end: 12 },
+                ByteRange { start: 13, end: 23 },
+            ]
+        );
+    }
+
+    #[test]
+    fn scanner_skips_strings_and_comments() {
+        let source = b"(a) \"(b\" // (c\n /* (d */ [e]";
+        let tokens = scan_bracket_tokens(source);
+        let bytes: Vec<(u8, bool)> = tokens.iter().map(|t| (t.byte, t.open)).collect();
+        assert_eq!(
+            bytes,
+            vec![(b'(', true), (b')', false), (b'[', true), (b']', false)]
+        );
+        let pair = match_bracket_pair(&tokens, 0).unwrap();
+        assert_eq!(
+            pair,
+            (
+                ByteRange { start: 0, end: 1 },
+                ByteRange { start: 2, end: 3 }
+            )
+        );
+        let pair = match_bracket_pair(&tokens, 3).unwrap();
+        assert_eq!(pair.0.start, pair.1.start.saturating_sub(2));
+    }
+}
