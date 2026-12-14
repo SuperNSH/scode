@@ -694,7 +694,7 @@ fn h2_highlight_budget_bounded_on_huge_first_line() {
         Duration::from_millis(1),
     );
     assert!(
-        started.elapsed() <= Duration::from_millis(25),
+        started.elapsed() <= Duration::from_millis(limit_ms),
         "1ms budget took {:?} on a no-match line",
         started.elapsed()
     );
