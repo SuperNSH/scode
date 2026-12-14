@@ -238,12 +238,21 @@ impl MachineInfo {
 /// Build metadata for a [`BenchRecord`] (PRD §4 `build` object).
 /// `lto` is honestly `"unknown"`: a binary cannot reliably introspect the
 /// profile flags it was built with, so the harness caller should overwrite
-/// this value when it knows better.
+/// this value when it knows better. `debug_assertions` is detected via
+/// `cfg!`; `opt_level` comes from Cargo's `OPT_LEVEL` variable
+/// re-exported by `build.rs` (`SCODE_BENCH_OPT_LEVEL`) and is
+/// `"unknown"` otherwise. The two new
+/// fields use `#[serde(default)]` so pre-existing baseline files
+/// without them still load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildInfo {
     pub profile: String,
     pub lto: String,
     pub pgo: bool,
+    #[serde(default)]
+    pub debug_assertions: bool,
+    #[serde(default)]
+    pub opt_level: String,
     pub features: Vec<String>,
 }
 
@@ -257,6 +266,10 @@ impl BuildInfo {
             },
             lto: "unknown".to_string(),
             pgo: false,
+            debug_assertions: cfg!(debug_assertions),
+            opt_level: option_env!("SCODE_BENCH_OPT_LEVEL")
+                .unwrap_or("unknown")
+                .to_string(),
             features: Vec::new(),
         }
     }
@@ -266,6 +279,8 @@ impl BuildInfo {
             profile: "unknown".to_string(),
             lto: "unknown".to_string(),
             pgo: false,
+            debug_assertions: false,
+            opt_level: "unknown".to_string(),
             features: Vec::new(),
         }
     }

@@ -1,0 +1,282 @@
+//! Self-audit of scenario records against the PRD performance budgets.
+//!
+//! Budgets applied here (PRD 100 section 2 gates are p95-based):
+//! - diff at 256 KiB: p95 at most 5 ms (`tasks/M1.md` M1-03).
+//! - diff at 10 MiB: p95 at most 5 ms (`docs/prd/040-editor-substrate.md`
+//!   section 8).
+//! - observe to mirror delta on the 10k-line fixture: p95 at most 2 ms
+//!   (`docs/prd/030-architecture.md` section 5). That PRD budget is
+//!   stated for files up to 256 KiB, where large files defer mirroring
+//!   to idle; this harness applies it to the 10k-line scenario only as
+//!   a v0 gate and leaves the 1 MiB / 10 MiB typing scenarios without
+//!   a budget (`NoBudget`) for the same deferred-to-idle reason. A
+//!   failure here therefore means "slower than the v0 gate", not by
+//!   itself a PRD budget violation for the large fixtures.
+//! - Every other scenario/metric pair has no PRD p95 budget yet and is
+//!   reported as `NoBudget`. The LSP didChange enqueue budget is out
+//!   of scope for this root-core harness (no app/LSP parts exist yet).
+
+use crate::stats::BenchRecord;
+use std::fmt::Write as _;
+
+/// Verdict of one record against its p95 budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// p95 is at or under the budget.
+    Pass,
+    /// p95 is over the budget.
+    Fail,
+    /// No p95 budget applies to this scenario/metric pair.
+    NoBudget,
+}
+
+impl Verdict {
+    /// Uppercase table flag for this verdict.
+    pub fn flag(&self) -> &'static str {
+        match self {
+            Verdict::Pass => "PASS",
+            Verdict::Fail => "FAIL",
+            Verdict::NoBudget => "NO-BUDGET",
+        }
+    }
+}
+
+impl std::fmt::Display for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.flag())
+    }
+}
+
+/// One audited record: its p50/p95/p99, the p95 budget that applies
+/// (if any), and the resulting verdict. All times are in milliseconds
+/// (records in a non-ms unit have no budget here).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditRow {
+    pub scenario: String,
+    pub fixture: String,
+    pub metric: String,
+    pub p50: f64,
+    pub p95: f64,
+    pub p99: f64,
+    pub budget_p95: Option<f64>,
+    pub verdict: Verdict,
+}
+
+/// The p95 budget (ms) applying to a record, if any. Matching is on
+/// `(scenario, metric)`; non-ms records never match.
+pub fn budget_p95_for(record: &BenchRecord) -> Option<f64> {
+    if record.unit != "ms" {
+        return None;
+    }
+    match (record.scenario.as_str(), record.metric.as_str()) {
+        ("diff_256kb_scattered", "diff_ms") => Some(5.0),
+        ("diff_10mb", "diff_ms") => Some(5.0),
+        ("observe_typing_10k_lines", "observe_to_delta_ms") => Some(2.0),
+        _ => None,
+    }
+}
+
+/// Pure verdict logic: at-or-under budget passes, over budget fails,
+/// no budget is `NoBudget`.
+pub fn verdict_for(p95: f64, budget_p95: Option<f64>) -> Verdict {
+    match budget_p95 {
+        None => Verdict::NoBudget,
+        Some(budget) if p95 <= budget => Verdict::Pass,
+        Some(_) => Verdict::Fail,
+    }
+}
+
+/// Audit one record.
+pub fn audit_record(record: &BenchRecord) -> AuditRow {
+    let budget_p95 = budget_p95_for(record);
+    AuditRow {
+        scenario: record.scenario.clone(),
+        fixture: record.fixture.clone(),
+        metric: record.metric.clone(),
+        p50: record.p50,
+        p95: record.p95,
+        p99: record.p99,
+        budget_p95,
+        verdict: verdict_for(record.p95, budget_p95),
+    }
+}
+
+/// Audit every record, preserving input order.
+pub fn audit_records(records: &[BenchRecord]) -> Vec<AuditRow> {
+    records.iter().map(audit_record).collect()
+}
+
+/// True when any row failed its budget.
+pub fn has_failures(rows: &[AuditRow]) -> bool {
+    rows.iter().any(|row| row.verdict == Verdict::Fail)
+}
+
+/// Render the audit table as plain text. Times are milliseconds,
+/// printed to four decimal places; a missing budget prints as "-".
+pub fn format_audit_table(rows: &[AuditRow]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{:<28} {:<30} {:<22} {:>10} {:>10} {:>10} {:>10}  Verdict",
+        "Scenario", "Fixture", "Metric", "p50", "p95", "p99", "Budget p95"
+    );
+    let _ = writeln!(
+        out,
+        "{:-<28} {:-<30} {:-<22} {:->10} {:->10} {:->10} {:->10}  {:-<9}",
+        "", "", "", "", "", "", "", ""
+    );
+    if rows.is_empty() {
+        let _ = writeln!(out, "(no records)");
+        return out;
+    }
+    for row in rows {
+        let budget = match row.budget_p95 {
+            Some(budget) => format!("{budget:.2}"),
+            None => "-".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "{:<28} {:<30} {:<22} {:>10.4} {:>10.4} {:>10.4} {:>10}  {}",
+            row.scenario,
+            row.fixture,
+            row.metric,
+            row.p50,
+            row.p95,
+            row.p99,
+            budget,
+            row.verdict.flag()
+        );
+    }
+    out
+}
+
+/// Print the audit table to stdout.
+pub fn print_audit_table(rows: &[AuditRow]) {
+    print!("{}", format_audit_table(rows));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stats::{BuildInfo, MachineInfo};
+
+    fn record(scenario: &str, metric: &str, p95: f64) -> BenchRecord {
+        record_unit(scenario, metric, "ms", p95)
+    }
+
+    fn record_unit(scenario: &str, metric: &str, unit: &str, p95: f64) -> BenchRecord {
+        let mut r = BenchRecord::new(
+            "test-commit",
+            scenario,
+            metric,
+            "test-fixture",
+            unit,
+            vec![p95],
+        );
+        r.p95 = p95;
+        r.machine = MachineInfo::unknown();
+        r.build = BuildInfo::unknown();
+        r
+    }
+
+    #[test]
+    fn verdict_logic_pass_fail_and_boundary() {
+        assert_eq!(verdict_for(4.9, Some(5.0)), Verdict::Pass);
+        assert_eq!(verdict_for(5.0, Some(5.0)), Verdict::Pass);
+        assert_eq!(verdict_for(5.1, Some(5.0)), Verdict::Fail);
+        assert_eq!(verdict_for(0.0, Some(5.0)), Verdict::Pass);
+        assert_eq!(verdict_for(999.0, None), Verdict::NoBudget);
+    }
+
+    #[test]
+    fn diff_budgets_pass_and_fail() {
+        let pass = audit_record(&record("diff_256kb_scattered", "diff_ms", 4.9));
+        assert_eq!(pass.budget_p95, Some(5.0));
+        assert_eq!(pass.verdict, Verdict::Pass);
+
+        let fail = audit_record(&record("diff_256kb_scattered", "diff_ms", 5.1));
+        assert_eq!(fail.budget_p95, Some(5.0));
+        assert_eq!(fail.verdict, Verdict::Fail);
+
+        let pass10 = audit_record(&record("diff_10mb", "diff_ms", 5.0));
+        assert_eq!(pass10.budget_p95, Some(5.0));
+        assert_eq!(pass10.verdict, Verdict::Pass);
+
+        let fail10 = audit_record(&record("diff_10mb", "diff_ms", 9.0));
+        assert_eq!(fail10.verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn observe_budget_applies_only_to_10k_scenario() {
+        let pass = audit_record(&record(
+            "observe_typing_10k_lines",
+            "observe_to_delta_ms",
+            1.0,
+        ));
+        assert_eq!(pass.budget_p95, Some(2.0));
+        assert_eq!(pass.verdict, Verdict::Pass);
+
+        let fail = audit_record(&record(
+            "observe_typing_10k_lines",
+            "observe_to_delta_ms",
+            2.1,
+        ));
+        assert_eq!(fail.budget_p95, Some(2.0));
+        assert_eq!(fail.verdict, Verdict::Fail);
+
+        // Large-file typing is deferred to idle per PRD 030 section 5.
+        let large = audit_record(&record("observe_typing_large", "observe_to_delta_ms", 9.0));
+        assert_eq!(large.budget_p95, None);
+        assert_eq!(large.verdict, Verdict::NoBudget);
+    }
+
+    #[test]
+    fn scenarios_without_budget_are_no_budget() {
+        for (scenario, metric) in [
+            ("diff_single_line_5mb", "diff_ms"),
+            ("coords_batch_5k", "coords_batch_ms"),
+            ("apply_local_echo_reconcile", "apply_local_echo_ms"),
+            ("snapshot_10mb", "snapshot_ms"),
+            ("unknown_scenario", "diff_ms"),
+            ("diff_10mb", "some_other_metric"),
+        ] {
+            let row = audit_record(&record(scenario, metric, 123.0));
+            assert_eq!(row.budget_p95, None, "{scenario}/{metric}");
+            assert_eq!(row.verdict, Verdict::NoBudget, "{scenario}/{metric}");
+        }
+    }
+
+    #[test]
+    fn non_ms_records_have_no_budget() {
+        let row = audit_record(&record_unit("diff_10mb", "diff_ms", "us", 1.0));
+        assert_eq!(row.budget_p95, None);
+        assert_eq!(row.verdict, Verdict::NoBudget);
+    }
+
+    #[test]
+    fn audit_records_has_failures_and_table() {
+        let records = vec![
+            record("diff_256kb_scattered", "diff_ms", 4.0),
+            record("coords_batch_5k", "coords_batch_ms", 1.0),
+            record("diff_10mb", "diff_ms", 6.0),
+        ];
+        let rows = audit_records(&records);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].verdict, Verdict::Pass);
+        assert_eq!(rows[1].verdict, Verdict::NoBudget);
+        assert_eq!(rows[2].verdict, Verdict::Fail);
+        assert!(has_failures(&rows));
+        assert!(!has_failures(&rows[..2]));
+
+        let table = format_audit_table(&rows);
+        assert!(table.contains("diff_256kb_scattered"), "{table}");
+        assert!(table.contains("coords_batch_5k"), "{table}");
+        assert!(table.contains("PASS"), "{table}");
+        assert!(table.contains("FAIL"), "{table}");
+        assert!(table.contains("NO-BUDGET"), "{table}");
+        assert!(table.contains("5.00"), "{table}");
+
+        assert!(format_audit_table(&[]).contains("(no records)"));
+        assert!(!has_failures(&[]));
+    }
+}
