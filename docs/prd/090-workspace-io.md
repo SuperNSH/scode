@@ -77,19 +77,24 @@ pub trait FileSystem: Send + Sync {
 - Quick open (Ctrl+P): query is parsed by fff (supporting path fragments, typo tolerance); results
   limited to 50; UI renders 12; p95 first results ≤ 50 ms at 100k files warm, ≤ 80 ms cold while
   indexing.
-- Ignore parity: excluded files **may enter** fff's index (its walker ignores only gitignore-style
-  rules); `search_paths`/`search_text` post-filter with the same rules until the M1 spike decides
-  between that and a one-function walker patch. `.gitignore` changes trigger a targeted rescan.
+- Ignore parity: search uses `ignore` directly, so gitignore/global excludes apply; the fff
+  quick-open index may still contain custom-excluded files until the wrapper post-filters them
+  (M1 spike: post-filter vs walker patch). `.gitignore` changes trigger a targeted rescan.
 - Privacy: index contents stay local; no telemetry; a "Clear index" command deletes it.
 
 ## 5. Workspace search
 
-- Engine: `fff-search`'s grep engine (re-exported; no direct `fff-grep` dependency) for
-  literal/regex, in-process, parallel; no child process per search.
+- Engine: `grep-searcher` + `grep-regex` in-process (`scode-search`), parallel walk via
+  `ignore`; no child process per search, no fff-grep. Streaming via `Sink` callbacks; the sink
+  checks the search token per match and the walker per file, so Esc cancels at line/file
+  granularity. mmap off by default; opt-in auto-mmap only for files >1 MiB on non-macOS, never
+  for files open writable in the editor. A bigram prefilter over the fff index is a fallback
+  only if the 100k-file budget fails in benchmarks.
 - Query: pattern, case (smart/sensitive/insensitive), whole word, regex, include/exclude globs,
   max results (default 10k), context lines (P1).
-- Streaming: results in file order with a cursor; UI batches at 30 Hz; first results ≤ 1.5 s on
-  100k files; cancel kills workers at file boundaries.
+- Streaming: results in walk order with a cursor; UI batches at 30 Hz; first results ≤ 1.5 s on
+  100k files; cancel kills workers at match boundaries (Sink) and file boundaries (walker);
+  reaching the result cap sets `truncated=true`.
 - Binary/large files skipped by default (> 5 MB, NUL bytes); symlinks not followed unless enabled.
 - Replace in files (P1): preview + per-file atomic apply through the file service; one undo per file.
 - Structural search is separate (`ast-grep`, [050](050-syntax-intel.md)).

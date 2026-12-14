@@ -127,10 +127,11 @@ Corpus in `fuzz/corpus/<target>`; crashes are release blockers; OSS-Fuzz later i
 | `tla` | Linux | TLC on changed specs + nightly all |
 | `fuzz` | Linux | nightly |
 | `security` | Linux | cargo-deny, cargo-vet, sandbox tests |
+| `nsh-compat` | Linux | run NSH `tests/compat` apps on every NSH bump; adopt `cargo xtask compat` once `nsh-compat` records a release |
 | `package` | per OS | `nsh package`, signature verify, smoke launch |
 
 Release gates:
-1. All P0 feature acceptance tests green on macOS + Linux.
+1. All P0 feature acceptance tests green on macOS + Linux; the NSH compat suite passes on the pinned NSH version.
 2. TLA specs green; property tests green.
 3. Perf budgets met (hard fails block).
 4. Security suite + dependency audit clean.

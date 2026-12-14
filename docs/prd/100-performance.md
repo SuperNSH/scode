@@ -50,6 +50,8 @@ p50 values are **expected** until the first harness run; only p95/p99 gates are 
 | Open 100 MB file → first screen | read-only | 800 ms | 1.5 s | 3 s | release |
 | Save 1 MB | — | 5 ms | 20 ms | 50 ms | merge |
 | External reload 10 MB | clean | 50 ms | 150 ms | 300 ms | release |
+| Mount 1k-row virtual list | — | 8 ms | 16 ms | 33 ms | release |
+| Tab switch into 150-row list | — | 8 ms | 16 ms | 33 ms | release |
 
 ### Intelligence
 
@@ -70,6 +72,10 @@ p50 values are **expected** until the first harness run; only p95/p99 gates are 
 ### Extensions (M4)
 
 All extension numbers are **proposed** and measured in S8; none is sourced.
+
+S8 protocol: report host binary size by feature set; cold start split engine/deserialize/
+instantiate/first-call; RPC round-trip p95; fuel, epoch and memory-limit stop latencies on loop/alloc
+fixtures; 10-ext/5-active RSS; kill→reactivate time. Every value uses the §6 schema and ≥30 runs.
 
 | Metric | Target (proposed; S8) |
 |---|---|
@@ -109,6 +115,18 @@ All extension numbers are **proposed** and measured in S8; none is sourced.
 5. **Process startup:** `hyperfine` against the packaged app with a marker file/event; 50 runs.
 6. **Memory:** `dhat` (dev), `/proc/self/smaps` (Linux), `footprint` (macOS); allocation counts for
    hot paths.
+7. **Search harness:** Criterion `grep_bench`/`fuzzy_search_bench`; dual-corpus comparison against
+   `rg` (many-small-files and few-large-files) with matched-line-count assertions; Esc-cancel
+   latency on normal files and a 100 MB single-line file; bigram candidate filter measured before
+   adoption. NSH's in-tree `editor/bench.rs` uses a fake 8 px/char measure; pair it with real-font
+   S4 runs before any large-mode claim.
+
+### Methodology borrowed from nsh-perf-bench
+
+`longbridge/nsh-perf-bench` has **no license**: copy its methodology, never its code. Use its phase
+schedule (warmup/measure/cooldown), `Metrics` fields (work-start→draw-end, timeout frames,
+applied→frame latency), metadata capture (commit, dirty flag, binary SHA-256) and ≥3 interleaved
+full runs. Its finance numbers are context, not scode baselines.
 
 ### Result schema
 
@@ -192,8 +210,10 @@ fixtures, reporting only p50, hiding outliers.
 
 ## 8. Known performance risks (from research)
 
-- NSH's engine commits are cheap, but sustained 20k signal updates/s measured 73–78% of a core vs
-  25% for GPUI Fast (vendor comparison). Keep hot updates in Rust or animated values.
+- NSH native (GTK) backend: sustained 20k updates/s measured **73–78% of a core vs ~27% on GPUI
+  Fast**, 1k animated boxes 40–52% vs ~15%, tab switch 22 ms vs ~5 ms (nsh-perf-bench, Linux).
+  Pango measure was 67% of engine samples; GTK keeps one widget per node. This is why ADR-0009
+  makes GPUI a leading candidate and why every list must be virtualized.
 - `Editor.onChange` whole-value copies may dominate at 200k lines (S4). Source review found a
   stronger issue: the Editor allocates the whole text per edit and keeps up to 64 unechoed copies in
   uncontrolled mode (≈640 MB at 10 MB); the upstream delta/ack patch is the M1 gate (ADR-0002, R3).

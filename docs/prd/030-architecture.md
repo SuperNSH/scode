@@ -109,15 +109,15 @@ graph TD
 | Crate | Responsibility | Depends on | Forbidden |
 |---|---|---|---|
 | `scode-proto` | IDs, ranges, positions (UTF-8/UTF-16), revisions, deltas, error codes, RPC DTOs | serde, smallvec | tokio, nsh, UI |
-| `scode-doc` | Shadow document of the Editor, diff (imara-diff), revision stream, line index, UTF-16 conversion, save snapshot | proto | tree-sitter, LSP, I/O, nsh |
-| `scode-syntax` | tree-sitter grammar host, queries, highlighter implementation for NSH's `register_highlighter`, fold data | proto, tree-sitter | LSP, UI, disk (loaders injected), doc |
+| `scode-doc` | Shadow document of the Editor, diff (imara-diff), revision stream, line index, UTF-16 conversion, save snapshot | proto, ropey (=1.6.1), imara-diff (=0.2.0) | tree-sitter, LSP, I/O, nsh |
+| `scode-syntax` | tree-sitter grammar host, queries, highlighter implementation for NSH's `register_highlighter`, fold data | proto, tree-sitter (=0.28.0), tree-sitter-highlight (=0.28.0) | LSP, UI, disk (loaders injected), doc |
 | `scode-languages` | Language packs: grammar crate, queries, comment/indent metadata, LSP recipe id | syntax, proto | UI, LSP |
-| `scode-search` | Workspace text search (fff-search grep engine), ast-grep structural engine, result streaming | doc, syntax, index, proto | UI |
+| `scode-search` | Workspace text search (grep-searcher/grep-regex), ast-grep structural engine, result streaming/cancellation | doc, syntax, index, proto, grep-searcher (=0.1.18), grep-regex (=0.1.15), regex (=1.13.2), memchr (=2.8.4), ignore (=0.4.35), nucleo-matcher (=0.3.1, M2) | UI |
 | `scode-workspace` | FS abstraction, watcher, encoding, settings, session, backup | proto | text/editor |
-| `scode-index` | `FileIndex` trait, `fff-search` wrapper (frecency, watcher, snapshot), ignore fallback, quick-open ranking | proto | UI, LSP |
-| `scode-lsp` | Client, transport, lifecycle, routing, position mapping, capability cache | proto, doc (read-only) | UI |
-| `scode-ext` | Extension ABI, wasmtime host, capability checks, RPC | proto | doc (snapshots only) |
-| `scode-native` (ext/) | nshm exports, command registry glue, Editor event wiring, language registration | all cores, nsh-core, nsh-base | business logic |
+| `scode-index` | `FileIndex` trait, `fff-search` wrapper (frecency, watcher, snapshot), ignore fallback, quick-open ranking | proto, fff-search (=0.12.0), ignore | UI, LSP, text search |
+| `scode-lsp` | Client, transport, lifecycle, routing, position mapping, capability cache | proto, doc (read-only), async-lsp (=0.2.4), lsp-types (=0.95.1), tokio | UI |
+| `scode-ext` | Extension ABI, wasmtime host, capability checks, RPC | proto, wasmtime (=50.0.4), wasmtime-wasi (=50.0.4, p2) | doc (snapshots only) |
+| `scode-native` (ext/) | nshm exports, command registry glue, Editor event wiring, language registration, i18n | all cores, nsh-core, nsh-base, rust-i18n (=4.2.4) | business logic |
 | `scode-bench` | Divan/Criterion benches, fixtures, result schema | all cores | release binary |
 
 Rules enforced in CI:
@@ -252,6 +252,9 @@ scode/
 ## 11. Build and packaging
 
 - Cargo workspace, `resolver = "3"`, edition 2024; MSRV 1.97 (the floor `nsh-base 0.9.0` declares).
+- NSH is pinned `=0.9.0` with a matching CLI; `nsh-compat` has no frozen release yet, so upgrades
+  run the compat suite and a UI smoke first. Vendor an `nsh-base` patch only for a documented U
+  item (ADR-0002/0011).
 - Dev: `cargo check`, `nsh run --target macos`, `nsh test`.
 - Release: `lto = "thin"`, `codegen-units = 1`, `strip = "debuginfo"`; split symbols archived.
 - Linker: lld (Linux), system ld64/ld64.lld (macOS), link.exe (Windows); sccache in CI.
@@ -269,6 +272,10 @@ scode/
 6. Child processes are supervised with exponential backoff (max 5, then manual).
 7. No core crate reads the network.
 8. Any persisted state is schema-versioned and validated on read.
+9. Locale is a scode-owned reactive signal; `rust_i18n::set_locale` is called only from the
+   locale store, never from render paths or static caches.
+10. No `salsa` (or another incremental query engine) enters a core until the M1 gates in
+   `research/rust-runtime-audit.md` §4 pass with measurements.
 
 ## 13. Open questions
 

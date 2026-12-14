@@ -138,7 +138,7 @@ Priorities: **P0** MVP, **P1** next, **P2** later/never. Each row is testable.
 
 | ID | Feature | P | Acceptance criteria |
 |---|---|---|---|
-| F-60 | Workspace text search | P0 | Literal/regex via the `fff-search` grep engine, case/word, include/exclude globs; streams first results ≤ 1.5 s on 100k files; cancellable; respects ignore files |
+| F-60 | Workspace text search | P0 | Literal/regex via `grep-searcher`/`grep-regex`, case/word, include/exclude globs; first results ≤1.5 s on 100k files; Esc cancels per match/file; respects ignore files |
 | F-61 | Replace in files | P1 | Preview list, per-file apply, single undo per file, refuses binary |
 | F-62 | Structural search (ast-grep) | P1 | Pattern + YAML rule, language picker, preview matches, rewrite preview, apply as workspace edit |
 | F-63 | Outline / breadcrumbs | P1 | Symbols from tree-sitter + LSP; breadcrumbs clickable |

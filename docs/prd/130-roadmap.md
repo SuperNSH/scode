@@ -45,7 +45,7 @@ Exit criteria:
 Scope:
 - LSP: completion, hover, definition, references, rename, format, code actions (TS + Rust + Python).
 - 6 language packs; folds/brackets and Editor auto-indent (grammar indent only if U10); outline P1.
-- Workspace search (fff-search grep engine) with include/exclude; find/replace; multi-cursor polish.
+- Workspace search (`grep-searcher`/`grep-regex`) with include/exclude; find/replace; multi-cursor polish.
 - Settings JSON + UI for common keys; keybinding editor; themes.
 - TLA: `DocSync`, `SaveWatch`, `LspSync` green; property tests wired.
 
@@ -70,7 +70,7 @@ Exit:
 ### M4 — Extensions (6–8 agent-weeks)
 
 Scope:
-- `scode-ext` WASM host, host process, API v1 (commands/status/decorations/diagnostics/read/config/
+- `scode-ext` WASM host (wasmtime 50.0.4 direct, component model), host process, API v1 (commands/status/decorations/diagnostics/read/config/
   storage), manifest/permissions, signed `.scx`, example extension.
 - Extension panel UI; capability prompts; host crash/restart; `ExtRpc.tla` green.
 - `.nshpkg` UI slot prototype (P2 behind flag).
@@ -171,7 +171,7 @@ Slack: 20% per milestone; any slip > 1 week re-plans the next milestone, not the
 | R5 | LSP server instability | H | M | LSP owner | Circuit breaker, restart, mock tests |
 | R6 | Scope creep | H | H | lead | Scope doc gate; ADR for exceptions |
 | R7 | Windows IME/packaging slip | M | M | platform owner | Start spike at M4; beta may launch macOS+Linux |
-| R8 | WASM host perf/complexity | L | M | ext owner | Prototype at M3; fall back to E2 design if needed |
+| R8 | WASM host perf/complexity | L | M | ext owner | Prototype wasmtime 50.0.4 at M3; S8 gates budgets; fall back to E2 design if needed |
 | R9 | Agent code drift | H | M | orchestrator | ADRs, invariants, per-crate benches, review |
 | R10 | Perf CI noise | M | M | perf owner | Instruction counts, dedicated runners, medians |
 | R11 | fff installs a process-wide SIGSEGV handler and links libgit2 by default | M | M | workspace owner | Feature audit in M1; disable handler/libgit2 or fall back to IgnoreIndex (ADR-0010) |
@@ -189,7 +189,7 @@ Slack: 20% per milestone; any slip > 1 week re-plans the next milestone, not the
 
 ## 8. Immediate next steps (after approval)
 
-1. Approve ADR-0001/0002/0010. File the upstream NSH issues **first**: (a) `onChange({value, edits})`
+1. Approve ADR-0001/0002/0009/0010/0011/0012. Pin `nsh =0.9.0`; file the upstream NSH issues **first**: (a) `onChange({value, edits})`
    with inserted text (extend `Change` to an `EditorEdit` shape) + echo/ack, (b) composition event
    from `composition_rev`.
 2. Run S4 **before** building a diff layer: measure the whole-text copy and the 64-copy buffer at

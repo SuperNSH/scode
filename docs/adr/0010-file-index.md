@@ -5,18 +5,19 @@
 
 ## Context
 
-Quick open (Ctrl+P) and workspace text search need a warm index and a watcher. Building ranking,
+Quick open (Ctrl+P) needs a warm index and a watcher; workspace text search needs a streaming
+engine (ADR-0011). Building ranking,
 frecency, ignore handling and a persistent index is weeks of work; `fff` (MIT) already powers
 opencode and nushell with a Rust core, LMDB frecency, notify-based watcher and grep engine.
 
 ## Decision
 
 - `scode-index` wraps `fff-search` behind a `FileIndex` trait: `open`, `wait_ready`,
-  `search_paths`, `search_text` (paged + abort flag), `watch`, `record_open`, `stats`,
+  `search_paths`, `watch`, `record_open`, `stats`,
   `reset_persistent`.
-- Depend on **one** crate: `fff-search = { version = "=0.12.0", default-features = false,
-  features = ["ripgrep", "gitoxide"] }`; `fff-grep` is not a direct dependency in v1 (its engine is
-  re-exported). No `zlob` (needs Zig), no `libgit2`.
+- Depend on **one** fff crate: `fff-search = { version = "=0.12.0", default-features = false,
+  features = ["ripgrep", "gitoxide"] }`. `fff-grep` is **not** used: fff-grep is slice-only; text
+  search is `grep-searcher`/`grep-regex` in `scode-search` (ADR-0011). No `zlob`, no `libgit2`.
 - **`FilePickerOptions`:** `enable_mmap_cache=false`, `enable_content_indexing=false`,
   `cache_budget=ContentCacheBudget::zero()` until benched, `mode=Neovim`, `follow_symlinks=false`,
   `watch=true`.
@@ -28,8 +29,9 @@ opencode and nushell with a Rust core, LMDB frecency, notify-based watcher and g
   versioned directories and no migration promise.
 - Enforce the 500k-file cap in the wrapper (fff has no file-count cap); single-instance is a
   precondition for sharing workspace state dirs.
-- Structural search stays in `scode-search` (ast-grep). Fallback `IgnoreIndex` (ignore +
-  grep-searcher) if fff fails, memory exceeds caps, or the audit fails.
+- Structural search stays in `scode-search` (ast-grep). If fff fails, memory exceeds caps or the
+  audit fails, `IgnoreIndex` (ignore walker) keeps quick open alive; text search is unaffected
+  because it already uses `grep-searcher`.
 - Benchmark before trusting vendor numbers: quick open p95 ≤ 50 ms at 100k files, index build ≤ 2 s
   warm, RSS overhead ≤ 80 MB at 200k files.
 

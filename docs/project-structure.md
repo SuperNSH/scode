@@ -20,10 +20,10 @@ scode/
 │  └─ src/{lib,lsp,workspace,search,index,settings,editors}.rs
 ├─ crates/
 │  ├─ scode-proto/              # ids, ranges, UTF-16, errors, DTOs
-│  ├─ scode-doc/                # shadow doc, diff, revisions, line index
+│  ├─ scode-doc/                # shadow doc (ropey), imara-diff, line index, UTF-16
 │  ├─ scode-index/              # FileIndex trait + fff wrapper + ignore fallback
-│  ├─ scode-search/             # fff-search grep + ast-grep structural search
-│  ├─ scode-syntax/             # tree-sitter host + language packs
+│  ├─ scode-search/             # grep-searcher/grep-regex + ast-grep structural
+│  ├─ scode-syntax/             # tree-sitter 0.28 + tree-sitter-highlight + packs
 │  ├─ scode-lsp/                # client, transport, router, sync, positions
 │  ├─ scode-workspace/          # fs, watcher, encoding, config, session, backup
 │  ├─ scode-ext/                # wasm host, ABI, capabilities (M4)
@@ -64,15 +64,15 @@ graph LR
 | Crate | Public API (sketch) | Depends | Bench |
 |---|---|---|---|
 | `scode-proto` | `DocId`, `Revision`, `TextRange`, `TextEdit`, `ScodeError`, config schema | serde, smallvec | serialization, conversions |
-| `scode-doc` | `ShadowDoc::{observe, apply_local, resync, snapshot, delta}`, `diff` | proto, imara-diff | diff, line index, UTF-16 |
-| `scode-index` | `FileIndex::{open, wait_ready, search_paths, search_text(paged+abort), watch, record_open, stats, reset_persistent, close}` | proto, fff-search, ignore | query p50/p95, index build, RSS |
-| `scode-search` | `TextQuery`, `StructuralQuery`, `MatchSink`, `CancelToken` | doc, syntax, index | search, ast-grep |
-| `scode-syntax` | `Highlighter`, `Pack`, grammar registry, query cache | proto, tree-sitter | parse, query, tokens; no NSH types |
-| `scode-lsp` | `Client::{start, request, notify, shutdown}`, `Router` | proto, doc | framing, positions, mock RTT |
+| `scode-doc` | `ShadowDoc::{observe, apply_local, resync, snapshot, delta}`, `diff` | proto, ropey (=1.6.1), imara-diff (=0.2.0) | diff, line index, UTF-16 |
+| `scode-index` | `FileIndex::{open, wait_ready, search_paths, watch, record_open, stats, reset_persistent, close}` | proto, fff-search (=0.12.0), ignore (=0.4.35) | query p50/p95, index build, RSS |
+| `scode-search` | `TextQuery`, `StructuralQuery`, `MatchSink`, `CancelToken` | doc, syntax, index, grep-searcher (=0.1.18), grep-regex (=0.1.15), regex (=1.13.2), memchr (=2.8.4), ignore (=0.4.35), nucleo-matcher (=0.3.1, M2) | search, ast-grep, fuzzy palette |
+| `scode-syntax` | `Highlighter`, `Pack`, grammar registry, query cache | proto, tree-sitter (=0.28.0), tree-sitter-highlight (=0.28.0) | parse, query, tokens; no NSH types |
+| `scode-lsp` | `Client::{start, request, notify, shutdown}`, `Router` | proto, doc, async-lsp (=0.2.4), lsp-types (=0.95.1), tokio | framing, positions, mock RTT |
 | `scode-workspace` | `FileSystem`, `Watcher`, `Settings`, `Session`, `Backup` | proto | save, watch, encode |
-| `scode-ext` | `Manifest`, `Host`, `Capability`, `Limits` | proto, wasmtime | cold start, RPC, limits |
+| `scode-ext` | `Manifest`, `Host`, `Capability`, `Limits` | proto, wasmtime (=50.0.4), wasmtime-wasi (=50.0.4) | cold start, RPC, limits |
 | `scode-languages` | `packs() -> &[Pack]` | syntax | pack load |
-| `scode-native` | nshm `#[native_module("scode-native")]` exports | all + nsh | — |
+| `scode-native` | nshm `#[native_module("scode-native")]` exports | all + nsh, rust-i18n (=4.2.4) | — |
 
 ## 3. Dependency rules (CI-enforced)
 

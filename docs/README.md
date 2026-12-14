@@ -86,7 +86,7 @@ Primary persona for prioritization: **P1**, then **P2**.
 | Editing | NSH Editor: insert/delete, selection, multi-caret, undo/redo, find/replace, go-to-line, auto-indent, comment toggle, clipboard, IME | Folding (P1), Vim mode, macros, soft wrap (Editor supports it; off by default) |
 | Syntax | 6 language packs (TS/TSX, Rust, Python, JSON, Markdown, Go) via tree-sitter highlighters registered with NSH; bracket data | Fold/indent data (P1), semantic tokens UI, injection beyond Markdown/TSX |
 | LSP | Diagnostics, completion, hover, definition, references, rename, format, code actions; 3 recipes (rust-analyzer, typescript-language-server, pyright) | Signature help, inlay hints, call hierarchy |
-| Search | In-file find (Editor built-in), workspace literal + regex via the `fff-search` grep engine, quick open via the `fff-search` index | Structural (ast-grep) search UI — engine shipped, UI P1 |
+| Search | In-file find (Editor built-in), workspace literal/regex via `grep-searcher`/`grep-regex`, quick open via the `fff-search` index | Structural (ast-grep) search UI — engine shipped, UI P1 |
 | Files | Open folder/file, create/rename/delete, external-change reload, atomic save, encoding/EOL detection | Remote FS, virtual FS |
 | Extensions | Declarative (themes/keybindings/snippets) P0; WASM host + API v1 at M4; commands, status bar, decorations, config, read-only access | JS/Node host, VS Code API, UI extensions |
 | Platforms | macOS arm64, Linux x86_64 (X11 + Wayland) | Windows x64 (P1, M5), mobile, web product, ARM Linux/Windows |
@@ -173,7 +173,7 @@ Details: [060-lsp.md](prd/060-lsp.md), [070-extensions.md](prd/070-extensions.md
      renders composition in place, but `EditorRef` has no `onCompositionChange`/`commitComposition`.
      Ask: expose the existing state as an event. Fallback: rely on native in-row composition; IME
      correctness tests remain a release gate.
-- **Backends:** native AppKit first (macOS), GTK 4 second (Linux). GPUI is a spike/fallback, not the default.
+- **Backends:** chosen per OS after S1/S4 (ADR-0009). GPUI Fast is the leading candidate on Linux/Windows (2.5–3× lower CPU at high update rates); AppKit remains the macOS candidate for text/IME. Never assume native.
 - **No canvas editor.** NSH's canvas has no paragraph layout/hit-testing; a Skia ParagraphBuilder API is not exposed (research verified). Canvas remains for minimaps/overlays only.
 
 Spike plan and exit criteria: [080-ui-nsh.md](prd/080-ui-nsh.md).
@@ -206,6 +206,7 @@ Roadmap detail, demos and staffing: [130-roadmap.md](prd/130-roadmap.md).
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
 | Editor delta event never lands; full-sync LSP too slow at scale | Medium | High | Diff fallback in Rust; large-file LSP opt-out; upstream PR early |
+| NSH API is not frozen (`nsh-compat` has no recorded release); 0.9.x may move | Medium | High | Pin exact `nsh`/`nsh-base`/`nsh.lock`; vendor a patch when U1/U5 must land; re-audit on upgrade |
 | NSH Editor IME/accessibility gaps on Linux/Windows | Medium | High | S2/S6 spikes; upstream issues with repros; native fallback component pre-scoped |
 | Whole-value `onChange` boundary cost at 200k lines | Medium | High | Echoing controlled is default; upstream U1(a)/(b) or vendored stop-gap; S4 measures 1/10 MB |
 | FFI boundary chattiness | Medium | Medium | Coarse API, batching, paging; benchmark boundary explicitly |
@@ -227,8 +228,10 @@ Roadmap detail, demos and staffing: [130-roadmap.md](prd/130-roadmap.md).
 | [0006](adr/0006-process-model.md) | Single process MVP; extension host process at M4 | Proposed |
 | [0007](adr/0007-tree-sitter-packaging.md) | Statically linked grammar packs; dynamic user grammars P2 | Proposed |
 | [0008](adr/0008-state-storage.md) | JSON state + SQLite only when an index/history needs it | Proposed |
-| [0009](adr/0009-desktop-backend.md) | Native AppKit/GTK first; GPUI spike; web only for tests/demos | Proposed |
-| [0010](adr/0010-file-index.md) | File index + quick open + text search on `fff` (MIT) behind a `FileIndex` trait; ast-grep for structural | Proposed |
+| [0009](adr/0009-desktop-backend.md) | Backend chosen per OS by S1/S4; GPUI Fast leading on Linux/Windows, AppKit candidate on macOS | Proposed |
+| [0010](adr/0010-file-index.md) | Quick-open index on `fff-search` (MIT); search is `grep-searcher`, not fff-grep | Proposed |
+| [0011](adr/0011-rust-core-crates.md) | ropey + imara-diff mirror, static tree-sitter 0.28, grep-searcher; nucleo-matcher M2 | Proposed |
+| [0012](adr/0012-ecosystem-dependencies.md) | Pin NSH, depend rust-i18n, gpui-fast indirect; longbridge reference; skia/webgpu deferred | Proposed |
 
 ## 15. Documentation map
 
@@ -267,9 +270,18 @@ Roadmap detail, demos and staffing: [130-roadmap.md](prd/130-roadmap.md).
 
 ## 17. Research inputs
 
-- Reference checkouts (on usr1, gitignored): `references/{rscode,lapce,vscode,zed,ast-grep,fff}`.
+- Reference checkouts (on usr1, gitignored): 30+ shallow clones; see
+  [reference-inventory.md](../research/reference-inventory.md) (NSH, gpui-fast/kit, SuperNSH modules,
+  ropey/crop/xi/helix/nucleo, tree-sitter, rust-analyzer, async-lsp/lsp-types/tower-lsp, wasmtime,
+  extism, salsa, ripgrep/memchr/regex, fff, rscode/lapce/vscode/zed/ast-grep).
 - [reference-mining.md](../research/reference-mining.md) — architecture and borrow list with file paths.
 - [web-research.md](../research/web-research.md) — external evidence, numbers, disagreements.
 - [nsh-integration.md](../research/nsh-integration.md) — verified NSH capabilities, Editor discovery, gaps.
-- [fff-analysis.md](../research/fff-analysis.md) — file index/search engine assessment (MIT).
-- [synthesis.md](../research/synthesis.md) — orchestrator's decision matrix and open questions.
+- [nsh-ecosystem-audit.md](../research/nsh-ecosystem-audit.md) — full NSH repo, perf bench, GPUI, components.
+- [rust-core-audit.md](../research/rust-core-audit.md) — rope/diff/syntax/fuzzy crates.
+- [rust-runtime-audit.md](../research/rust-runtime-audit.md) — LSP, wasmtime/extism, salsa.
+- [rust-search-audit.md](../research/rust-search-audit.md) — grep/ignore/regex/nucleo and harnesses.
+- [fff-analysis.md](../research/fff-analysis.md) — file index assessment (MIT).
+- [synthesis.md](../research/synthesis.md) / [rust-synthesis.md](../research/rust-synthesis.md) —
+  orchestrator decision matrices; [final-check.md](../research/final-check.md) and
+  [verification-pass.md](../research/verification-pass.md) — adversarial re-checks.

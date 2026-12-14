@@ -73,8 +73,9 @@
 ## 6. Supply chain
 
 - `Cargo.lock` committed; CI builds with `--locked`; release builds reproducible where possible.
-- `cargo-deny`: advisory DB, license allowlist (Apache-2.0, MIT, BSD-2/3, ISC, MPL-2.0 reviewed,
-  Unicode-3.0), ban unknown registries/git sources except pinned.
+- `cargo-deny`: advisory DB, license allowlist (Apache-2.0, Apache-2.0 WITH LLVM-exception for
+  wasmtime, MIT, BSD-2/3, ISC, Unlicense/MIT for ripgrep crates, MPL-2.0 reviewed — currently only
+  `nucleo-matcher` at M2, Unicode-3.0), ban unknown registries/git sources except pinned.
 - `cargo-vet` for crates touching parsing, networking, wasm, crypto; audit notes in `supply-chain/`.
 - Zed crates are mostly GPL-3.0; research A counted 211 GPL / 20 Apache-2.0, but the Apache list is
   unrecorded. Treat all Zed crates as **reference only** until an explicit license audit lands.

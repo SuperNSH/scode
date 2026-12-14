@@ -34,7 +34,7 @@ caret", and `bench.rs` ships ignored benches at 200,000 lines. Full source map i
 | LSP surface | `onCompletionRequest/Accept`, `onInlineCompletionRequest`, `onDefinitionRequest` (+ hover-only underline via `presentDefinitionLink`), `onHover/onHoverEnd`, `onCodeActionRequest`, diagnostics props, decorations, `edit()`, `offsetToPosition`/`positionToOffset` | `base.d.ts`, `mod.rs` |
 | Snippets | LSP snippet placeholders (defaults/empty only); Tab/Shift+Tab walk; Escape/edit ends the walk; insertion is one undo step, later placeholder typing coalesces like normal typing | `completion.rs`, `snippet.rs` |
 | Styling | Per-part `classes`/`styles`, 8 theme token kinds, decorations (range/line), gutter and overview marks, block widgets with `renderBlock`; extra classes (variables/operators/punctuation) need decorations, not tokens | docs + source |
-| Scale | Only visible row views are built; display/token/fold indexes are O(lines); ignored benches at 200k lines | docs + `bench.rs` |
+| Scale | Only visible row views are built; display/token/fold indexes are O(lines); ignored benches at 200k lines. NSH's own 2026-12-10 bench: `rows_height` after an edit on a 200k-line file ~20 ns (soft wrap), 60 visible rows + width ~0.37 µs | docs + `bench.rs`, `nsh/docs/dev/performance.md` |
 | Read-only surfaces | `TextView` (Markdown/HTML/code), `DiffView` (side-by-side/unified, word highlights) | docs |
 
 ## 3. What NSH does not provide (gaps and our workaround)
@@ -88,7 +88,7 @@ These gaps are tracked as risks R2–R4, R11 in the research doc and are release
 | `onChange({value})` | `scode-doc.observe(value)` → delta; dirty mark |
 | `onSelectionChange({selections})` | status bar; LSP context on demand |
 | `onCompletionRequest({id, offset, position, query, trigger})` | LSP completion; reply `presentCompletions(id, items)` |
-| `onCompletionAccept({item})` | telemetry-free local metric; apply `textEdit` if server provided |
+| `onCompletionAccept({item})` | telemetry-free local metric; the Editor already applied `insertText`/`range`; apply only `additionalTextEdits` via `edit()` if present |
 | `onDefinitionRequest({id, position, trigger})` | LSP definition; open/reveal app-side (await ref); `presentDefinitionLink` only for hover underline |
 | `onHover({position, pageBounds, ...})` / `onHoverEnd` | LSP hover; render `Overlay` anchored at bounds |
 | `onCodeActionRequest({range, position, bounds})` | LSP code actions; render menu; apply workspace edit |
@@ -147,7 +147,9 @@ Questions:
    release gate, not an optimization.
 1. Cost of `onChange` whole-value at 10k / 100k / 200k lines: copy, JS boundary, diff, GC.
 2. Controlled vs uncontrolled per keystroke: `workCounts()` ops, text measures, frame time.
-3. Editor 200k-line benches (from `nsh-base`) on Linux x86_64 and macOS arm64.
+3. Editor 200k-line benches from `nsh-base` on Linux x86_64 and macOS arm64 — **real-font
+   variants** (the in-tree benches use a fake measure at `editor/bench.rs:83-84`), plus
+   `bench_highlight_200k`/`bench_wrap_200k`.
 4. Diagnostics storm: 5k diagnostics, 10 updates/s; frame time and decoration diff cost.
 5. Multi-caret: 1k cursors, typing burst.
 

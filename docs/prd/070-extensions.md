@@ -56,9 +56,11 @@ Additions require an API version bump and a security review.
 
 ### ABI and transport
 
-- **Provisional ABI:** component model (WIT) with a JSON payload for v1 (CBOR P1). The exact
-  host-function calling convention is decided by the M4 prototype; do not build against
-  `(ptr,len)` details before then.
+- **ABI:** wasmtime component model (WIT) generated with `bindgen!`, JSON payloads for v1
+  (CBOR P1); guests target `wasm32-wasip2` but import only `scode:*` host interfaces — no
+  filesystem/env/network/clock authority, empty WASI context, no preopens. Pin
+  `wasmtime = =50.0.4` and re-verify the API at spike. Components only (no WAT); compile at
+  install (`precompile_component`), activate by deserializing.
 - Every call has a deadline (default 50 ms, `editor.read` 200 ms); host cancels and returns
   `E_TIMEOUT`.
 - Extension entry: `activate(ctx)`, optional `deactivate()`; activation events from the manifest.
@@ -187,8 +189,8 @@ Plan for M5 spike:
 
 ## 13. Open questions
 
-- Component model vs core wasm + manual ABI: WIT is nicer but adds toolchain friction for extension
-  authors; decide at M4 after a prototype.
+- M4 spike verifies WIT/component-model ergonomics for extension authors; core wasm + manual ABI
+  would require a new ADR and is not the plan.
 - Whether `documents.onDidChange` should stream deltas or trigger a pull; deltas are cheaper but
   require ordering guarantees (TLA+ covers it).
 - Storage: per-extension JSON vs SQLite KV; start with JSON + 1 MB cap.

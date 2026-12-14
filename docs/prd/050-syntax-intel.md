@@ -60,6 +60,8 @@ version = 1
 ```
 
 Rules:
+- Pins: `tree-sitter = =0.28.0`, `tree-sitter-highlight = =0.28.0` (MIT); grammar crates
+  statically linked with an ABI assert at build. `tree-house` (dynamic loading) is P2, not v1.
 - Grammars are **statically linked** crates in v1 (no dylib loading, no network installs).
   A pack may be feature-gated per platform only if size demands it.
 - Queries are compiled at startup for the active grammar; a broken query disables that aspect

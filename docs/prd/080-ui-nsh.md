@@ -34,7 +34,7 @@ src/
 │  ├─ rename.tsx              inline overlay input for LSP rename
 │  └─ decorations.ts          diagnostics/search/extension decorations
 ├─ explorer/Tree.tsx          List-based tree, file ops, reveal
-├─ search/Panel.tsx           workspace search (fff-search grep) results
+├─ search/Panel.tsx           workspace search (grep-searcher) results
 ├─ palette/CommandPalette.tsx fuzzy commands + files
 ├─ settings/Settings.tsx      schema-driven form + JSON editor
 ├─ problems/Panel.tsx         diagnostics list
@@ -61,6 +61,14 @@ src/
   diagnostics counts, extension status).
 - **Overlays:** command palette (centered), completion (anchored by bounds from Editor), hover,
   context menu, rename input, toasts. One overlay stack with Esc handling.
+- **Component sources:** Dock, StatusBar and Editor styling come from `nsh-base` (no look of its
+  own). `nsh-longbridge` (Apache-2.0) has Tree/Command/Resizable/ScrollArea patterns but no Dock,
+  StatusBar or Editor; adopt its conventions now and consider a pinned dependency only after S9.
+- **i18n:** `rust-i18n = "4"` (MIT) for Rust strings + a scode-owned reactive locale signal for
+  TSX; `rust_i18n::set_locale` is called only from that store.
+- **Minimap (P2):** first cut uses NSH Canvas + the Editor overview ruler; `SuperNSH/starter`'s
+  `Density`/`Projection` minimap math is the reference. `nsh-skia`/`nsh-webgpu` need a post-M1 ADR
+  with a size/platform budget before adoption.
 
 ## 3. Editor integration rules
 
@@ -105,6 +113,14 @@ src/
 
 ## 6. Platform behaviour matrix (what we rely on)
 
+### 6.1 Backend choice (ADR-0009)
+
+`nsh-perf-bench` (Linux, GTK vs GPUI Fast) measured native GTK at 73–78% CPU for 20k updates/s vs
+~27% on GPUI, 40–52% vs ~15% for 1k animated boxes, and 22 ms vs ~5 ms to switch into a 150-row
+list. Pango text measurement is ~67% of native engine-thread samples; GTK keeps one widget per
+node. The provisional decision is **GPUI Fast on Linux/Windows, AppKit still the macOS candidate**
+until S1/S4 measure it. Report every number per backend; never mix GTK and GPUI.
+
 | Concern | macOS (AppKit) | Linux (GTK 4) | Windows (Win32) |
 |---|---|---|---|
 | Editor/IME | Native input at caret; CoreText | Pango; IBus/fcitx composition | DirectWrite + TSF |
@@ -123,15 +139,16 @@ drag/drop from Finder/Explorer, multi-monitor scaling, native menu accelerators 
 
 | # | Spike | Method | Exit criterion |
 |---|---|---|---|
-| S1 | Editor on macOS + Linux | Mixed app, type/select/multi-caret/fold/wrap/find on macOS and Linux (Xvfb + real); log divergences | Core parity; no platform where IME commit/caret placement fails |
+| S1 | Editor + backend on macOS/Linux | Mixed app on native and GPUI: type/select/multi-caret/fold/wrap/find; 20k diagnostic updates; 1k-row tree mount; tab switch; log CPU/frame/IME/a11y | Core parity; backend chosen per OS by measured CPU + input/a11y, not assumption |
 | S1w | Editor on Windows (M5) | Same checklist on Windows x64, TSF IME | Parity or a documented M5 blocker |
 | S2 | IME deep-dive | Pinyin/kana/dead keys; composition cancel/commit; focus loss; Linux emptied-sink retype | No loss/duplication; undo groups sane; document any app-visible gaps |
 | S3 | LSP round-trip | Mock server + rust-analyzer/tsserver: diagnostics, completion, hover, definition, rename, format, code actions | Correct UTF-16 positions; stale ids dropped; ≤ budgets |
-| S4 | Scale/perf | 10k/100k/200k fixtures; controlled vs uncontrolled; `workCounts()`, `--trace --fps`; nsh-base 200k benches | p95 keystroke→paint ≤ 16 ms @10k; ≤ 25 ms @100k large mode; controlled-echo cost measured at 1/10 MB |
+| S4 | Scale/perf | 10k/100k/200k fixtures; native vs GPUI; controlled vs uncontrolled; `workCounts()`, `--trace --fps`; nsh-base 200k benches | p95 keystroke→paint ≤ 16 ms @10k; ≤ 25 ms @100k large mode; mount/filter within 100 §2 |
 | S5 | Shell surfaces | DockArea save/restore, terminal P2, menus, palette, file open from OS, second instance | Layout survives restart; shortcuts fire; file-open handoff works on Win/Linux |
 | S6 | Accessibility/keyboard-only | Full session keyboard-only; screen reader smoke (label/focus/announcements) | No mouse-required core flow; gaps logged with upstream issues |
 | S7 | Headless/CI | `nsh test` headless + `--target tui` Cell snapshots + `xvfb-run -a --target linux` | Green on display-less Linux; screenshots only on real-platform jobs |
 | S8 | Extension sandbox | Signed `.nshpkg` panel + WASM extension under lowered limits/grants | Refusals correct; cannot exceed grants; host keeps frame budget |
+| S9 | Component coexistence | `nsh-longbridge` Tree/Command/menus beside a stock Editor, one theme file | No color literals; theme drives both; no frame regression |
 
 S1–S4 run at M1; S5–S7 at M2; S8 at M4.
 
@@ -174,7 +191,8 @@ S1–S4 run at M1; S5–S7 at M2; S8 at M4.
 | Editor lacks composition events | S2 | Native composition rendering; defer auto-save; upstream ask |
 | Whole-value onChange cost | S4 | Echoing controlled + upstream U1(a)/(b); no uncontrolled default |
 | DockArea restore bugs | S5 | Feature-flag custom chrome; fall back to simple split layout |
-| GPUI backend differences | S1 | Native backends first; GPUI only if required for Linux/Wayland |
+| GPUI parity gaps (AccessKit, IME, menus) | S1 | Native fallback; gate the backend on input/a11y, not CPU alone |
+| Native backend per-node cost | S1/S4 | GPUI Fast candidate; virtualize every list; cap mounted widgets |
 | Linux GTK 4.14 availability | CI | Target Debian 13/Ubuntu 24.04; document requirement |
 | Menu/keybinding conflicts | S5 | One command registry; test accelerators per platform |
 
