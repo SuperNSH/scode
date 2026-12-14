@@ -3,7 +3,10 @@
 //! MaxRev=4): `Type` → [`DocFileState::type_edit`], `Save` →
 //! [`DocFileState::save`], `ExternalWriteDirty`/`ExternalWriteClean` →
 //! [`DocFileState::external_write`], `KeepMine` →
-//! [`DocFileState::keep_mine`], `Reload` → [`DocFileState::reload`].
+//! [`DocFileState::keep_mine`], `Reload` → [`DocFileState::reload`],
+//! `Deleted` → [`DocFileState::deleted_on_disk`] (W12 LOW-6: the
+//! spec gained the `deleted` variable/action and the
+//! `conflict \/ deleted` KeepMine/Reload guards).
 //!
 //! Invariants are checked exactly as written in the spec:
 //! `SavedNotAhead` (`saved_rev <= buf_rev`), `ConflictVisible`
@@ -199,8 +202,7 @@ impl DocFileState {
 
     /// Observes the file deleted on disk (watcher Remove). Dirty
     /// buffers surface a conflict; either way [`Self::conflict`]
-    /// reports `DeletedOnDisk`. This extends the TLA model, which
-    /// has no deletion action.
+    /// reports `DeletedOnDisk`. (TLA `Deleted`, added W12 LOW-6.)
     pub fn deleted_on_disk(&mut self) {
         self.deleted = true;
         if self.is_dirty() {
@@ -438,6 +440,7 @@ mod tests {
         consented: bool,
         last_overwrote: bool,
         last_consented: bool,
+        deleted: bool,
     }
 
     impl Model {
@@ -451,6 +454,7 @@ mod tests {
                 consented: false,
                 last_overwrote: false,
                 last_consented: false,
+                deleted: false,
             }
         }
         fn dirty(&self) -> bool {
@@ -460,7 +464,7 @@ mod tests {
             self.buf += 1;
         }
         fn save(&mut self) -> bool {
-            if self.conflict {
+            if self.conflict || (self.deleted && !self.consented) {
                 return false;
             }
             self.last_overwrote = self.disk != self.base;
@@ -470,6 +474,7 @@ mod tests {
             self.base = self.disk;
             self.conflict = false;
             self.consented = false;
+            self.deleted = false;
             true
         }
         fn external_write(&mut self) {
@@ -482,17 +487,27 @@ mod tests {
                 self.saved = self.disk;
                 self.base = self.disk;
                 self.conflict = false;
+                self.deleted = false;
+            }
+        }
+        fn deleted_on_disk(&mut self) {
+            // TLA Deleted (W12 LOW-6): dirty buffers also gain a
+            // visible conflict and lose consent.
+            self.deleted = true;
+            if self.dirty() {
+                self.conflict = true;
+                self.consented = false;
             }
         }
         fn keep_mine(&mut self) {
-            if self.conflict {
+            if self.conflict || self.deleted {
                 self.consented = true;
                 self.conflict = false;
             }
         }
         fn reload(&mut self) {
-            // TLA Reload precondition: conflict (M7 gate).
-            if !self.conflict {
+            // TLA Reload precondition: conflict or deleted (M7 gate).
+            if !self.conflict && !self.deleted {
                 return;
             }
             self.buf = self.disk;
@@ -500,6 +515,7 @@ mod tests {
             self.base = self.disk;
             self.conflict = false;
             self.consented = false;
+            self.deleted = false;
         }
         fn invariants_hold(&self) -> bool {
             self.saved <= self.buf
@@ -517,6 +533,7 @@ mod tests {
         assert_eq!(state.consented, model.consented);
         assert_eq!(state.last_overwrote, model.last_overwrote);
         assert_eq!(state.last_consented, model.last_consented);
+        assert_eq!(state.deleted, model.deleted);
         assert_eq!(state.dirty, model.dirty());
         state.assert_invariants().unwrap();
         assert!(model.invariants_hold());
@@ -529,6 +546,7 @@ mod tests {
         ExternalWrite,
         KeepMine,
         Reload,
+        Deleted,
     }
 
     fn action_strategy() -> impl Strategy<Value = Action> {
@@ -538,6 +556,7 @@ mod tests {
             Just(Action::ExternalWrite),
             Just(Action::KeepMine),
             Just(Action::Reload),
+            Just(Action::Deleted),
         ]
     }
 
@@ -574,6 +593,10 @@ mod tests {
                     Action::Reload => {
                         state.reload();
                         model.reload();
+                    }
+                    Action::Deleted => {
+                        state.deleted_on_disk();
+                        model.deleted_on_disk();
                     }
                 }
                 assert_matches_model(&state, &model);

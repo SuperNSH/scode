@@ -336,9 +336,11 @@ pub trait FileIndex: Send + Sync {
     }
 }
 
-/// Opens the best available engine for `root`: fff when it initialises,
-/// otherwise [`IgnoreIndex`] with the fff error recorded as a warning
-/// (see [`FileIndex::warnings`]). Never panics on fff init failure.
+/// Opens the best available engine for `root`: fff when it initialises
+/// (trees over the entry cap delegate to the capped [`IgnoreIndex`] and
+/// report [`EngineId::Ignore`]), otherwise [`IgnoreIndex`] with the fff
+/// error recorded as a warning (see [`FileIndex::warnings`]). Never
+/// panics on fff init failure.
 pub fn open_best(
     root: &Path,
     storage: &StoragePaths,

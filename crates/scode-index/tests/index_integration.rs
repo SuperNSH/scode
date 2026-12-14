@@ -171,6 +171,65 @@ fn lowered_cap_sets_capped_and_still_answers() {
 
 #[cfg(feature = "fff")]
 #[test]
+fn fff_pre_count_counts_skipped_name_files_w12l4() {
+    // W11 LOW-4: a non-dir path with a skipped-name component
+    // (a file named "target") must count toward the cap
+    // pre-count; 3 files with cap 2 delegate to IgnoreIndex.
+    let dir = TestDir::new("fff-precount-skipped");
+    let root = dir.sub("root");
+    write(&root.join("target"), "junk");
+    write(&root.join("a.rs"), "a");
+    write(&root.join("b.rs"), "b");
+    let storage = StoragePaths::new(dir.sub("storage"));
+    let fff = FffIndex::open_with_cap(&root, &storage, 2).unwrap();
+    let stats = fff.wait_ready(Duration::from_secs(30)).unwrap();
+    assert_eq!(stats.engine, EngineId::Ignore, "{stats:?}");
+    assert!(stats.capped, "{stats:?}");
+    fff.close().unwrap();
+}
+
+#[cfg(feature = "fff")]
+#[test]
+fn fff_search_excludes_skipped_dir_hits_w12l8() {
+    // W11 LOW-8: fff indexes target/ but the wrapper must not
+    // return hits under skipped dirs (Ignore parity), including
+    // when the skipped hit would consume the whole limit.
+    let dir = TestDir::new("fff-target-hits");
+    let root = dir.sub("root");
+    write(&root.join("src/zzneedle.rs"), "src");
+    write(&root.join("target/zzneedle.rs"), "target");
+    write(&root.join("target/targetonly.rs"), "target only");
+    let storage = StoragePaths::new(dir.sub("storage"));
+    let fff = FffIndex::open(&root, &storage).unwrap();
+    fff.wait_ready(Duration::from_secs(30)).unwrap();
+    let hits = fff.search_paths("zzneedle", 10).unwrap();
+    assert!(
+        hits.iter()
+            .all(|h| !h.path.components().any(|c| c.as_os_str() == "target")),
+        "skipped-dir hit returned: {hits:?}"
+    );
+    assert!(
+        hits.iter().any(|h| h.path.ends_with("src/zzneedle.rs")),
+        "{hits:?}"
+    );
+    let top = fff.search_paths("zzneedle", 1).unwrap();
+    assert_eq!(top.len(), 1, "limit-1 search: {top:?}");
+    assert!(
+        top[0].path.ends_with("src/zzneedle.rs"),
+        "limit-1 search must skip over target hits: {top:?}"
+    );
+    let only = fff.search_paths("targetonly", 10).unwrap();
+    assert!(only.is_empty(), "target-only hit returned: {only:?}");
+    // LOW-3: repeated stats() agree (cached picker fold must not
+    // change values).
+    let s1 = fff.stats();
+    let s2 = fff.stats();
+    assert_eq!((s1.files, s1.dirs, s1.bytes), (s2.files, s2.dirs, s2.bytes));
+    fff.close().unwrap();
+}
+
+#[cfg(feature = "fff")]
+#[test]
 fn garbage_lmdb_is_destroyed_and_reset_deletes_envs() {
     let dir = TestDir::new("garbage-lmdb");
     let root = dir.sub("root");

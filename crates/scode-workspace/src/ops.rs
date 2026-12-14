@@ -71,6 +71,67 @@ pub struct OptimisticOp {
     pub existed_before: bool,
     /// Set once [`rollback`] has run.
     pub rolled_back: bool,
+    /// `(st_dev, st_ino)` of the created path captured at create
+    /// time (Unix only; `None` elsewhere or when unavailable).
+    /// Rollback refuses to delete a path whose identity changed
+    /// — it was replaced after creation (W12 LOW-9).
+    pub identity: Option<(u64, u64)>,
+    /// Byte length at create time for files (created files are
+    /// empty; folders record 0 and skip the length check).
+    /// Rollback refuses when the length changed (W12 LOW-9).
+    pub len: u64,
+}
+
+/// Captures `(identity, len)` for a just-created path via
+/// `symlink_metadata` (the link itself, never a target).
+/// Best-effort: any failure yields `(None, 0)` and rollback
+/// falls back to its pre-W12 behaviour for that check.
+fn created_identity(path: &Path, is_dir: bool) -> (Option<(u64, u64)>, u64) {
+    let Ok(md) = std::fs::symlink_metadata(path) else {
+        return (None, 0);
+    };
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt as _;
+        Some((md.dev(), md.ino()))
+    };
+    #[cfg(not(unix))]
+    let identity = None;
+    let len = if is_dir { 0 } else { md.len() };
+    (identity, len)
+}
+
+/// `Some(conflict)` when the path at `op.path` is no longer the
+/// object created by the optimistic op (identity or, for files,
+/// length changed). `None` when it still matches, is gone, or
+/// cannot be checked (best-effort, mirroring `created_identity`).
+/// Uses `std::fs` directly, never the trait `FileSystem`, so a
+/// lying/faulty fs implementation cannot talk rollback into
+/// deleting a replacement. A check-then-remove race remains
+/// between this verification and the removal itself.
+fn replaced_error(op: &OptimisticOp) -> Option<ScodeError> {
+    let md = std::fs::symlink_metadata(&op.path).ok()?;
+    if let Some((dev, ino)) = op.identity {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if md.dev() != dev || md.ino() != ino {
+                return Some(ScodeError::conflict(format!(
+                    "rollback {}: path was replaced after creation; keeping it",
+                    op.path.display()
+                )));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (dev, ino, &md);
+    }
+    if !op.is_dir && md.len() != op.len {
+        return Some(ScodeError::conflict(format!(
+            "rollback {}: file changed after creation; keeping it",
+            op.path.display()
+        )));
+    }
+    None
 }
 
 /// Creates an empty file at `path` (fails `E_CONFLICT` if it exists).
@@ -94,11 +155,14 @@ pub fn create_folder(fs: &dyn FileSystem, path: &Path) -> ScodeResult<()> {
 pub fn create_file_optimistic(fs: &dyn FileSystem, path: &Path) -> ScodeResult<OptimisticOp> {
     let existed = fs.metadata(path).is_ok();
     create_file(fs, path)?;
+    let (identity, len) = created_identity(path, false);
     Ok(OptimisticOp {
         path: path.to_path_buf(),
         is_dir: false,
         existed_before: existed,
         rolled_back: false,
+        identity,
+        len,
     })
 }
 
@@ -106,22 +170,32 @@ pub fn create_file_optimistic(fs: &dyn FileSystem, path: &Path) -> ScodeResult<O
 pub fn create_folder_optimistic(fs: &dyn FileSystem, path: &Path) -> ScodeResult<OptimisticOp> {
     let existed = fs.metadata(path).is_ok();
     create_folder(fs, path)?;
+    let (identity, len) = created_identity(path, true);
     Ok(OptimisticOp {
         path: path.to_path_buf(),
         is_dir: true,
         existed_before: existed,
         rolled_back: false,
+        identity,
+        len,
     })
 }
 
 /// Rolls back an optimistic create: deletes the created file, or the
 /// created directory only when it is still empty (never recursive —
 /// a folder the user populated meanwhile is kept and reported).
-/// No-op for pre-existing paths and repeat rollbacks.
+/// No-op for pre-existing paths and repeat rollbacks. W12 LOW-9:
+/// the recorded identity/length is re-verified first; a path that
+/// was replaced or rewritten after creation is kept and reported
+/// (refused rollbacks leave `rolled_back` false, like the
+/// non-empty-folder refusal).
 pub fn rollback(fs: &dyn FileSystem, op: &mut OptimisticOp) -> ScodeResult<()> {
     if op.rolled_back || op.existed_before {
         op.rolled_back = true;
         return Ok(());
+    }
+    if let Some(err) = replaced_error(op) {
+        return Err(err);
     }
     if op.is_dir {
         // M6: rmdir-only removal — an empty-check followed by a
@@ -563,5 +637,39 @@ mod tests {
         fs.armed.store(true, Ordering::SeqCst);
         rollback(&fs, &mut op).unwrap();
         assert!(op.rolled_back);
+    }
+
+    #[test]
+    fn rollback_file_replaced_after_create_keeps_replacement_w12l9() {
+        // W11 LOW-9: contents written externally after the
+        // optimistic create must not be deleted by rollback.
+        let (_dir, fs, root) = setup("ops-rollback-replaced-file");
+        let path = root.join("new.txt");
+        let mut op = create_file_optimistic(&fs, &path).unwrap();
+        std::fs::write(&path, b"precious").unwrap();
+        let err = rollback(&fs, &mut op).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
+        assert!(!op.rolled_back, "refused rollback marked rolled_back");
+        assert_eq!(std::fs::read(&path).unwrap(), b"precious");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_dir_replaced_after_create_keeps_replacement_w12l9() {
+        // W11 LOW-9: a directory removed and recreated (new inode)
+        // after the optimistic create is not ours to delete.
+        let (_dir, fs, root) = setup("ops-rollback-replaced-dir");
+        let folder = root.join("sub");
+        let mut op = create_folder_optimistic(&fs, &folder).unwrap();
+        // Replace the directory with one created while the
+        // original still existed (guaranteed distinct inode;
+        // a bare remove+recreate may reuse the freed inode).
+        let sibling = root.join("sub.new");
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::rename(&sibling, &folder).unwrap();
+        let err = rollback(&fs, &mut op).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
+        assert!(folder.exists(), "rollback deleted the replacement dir");
     }
 }

@@ -464,7 +464,82 @@ fn sjis_two_byte_dominant(sample: &[u8]) -> bool {
             return false;
         }
     }
-    two >= 4 && single * 10 <= two
+    // W12 MEDIUM-2: threshold re-measured (was single * 10 <= two,
+    // which marginal SJIS+ASCII prose fails: a 41-two-byte/
+    // 5-single sample needs <= 8). The dominance scan is only a
+    // coarse shape check now (ASCII singles must stay below
+    // twice the two-byte count — strict inequality, so a genuine
+    // short Han text scanning as exactly 4 pairs + 8 singles is
+    // not blocked); the error-free SJIS decode + comparable-
+    // score + control/PUA conditions in sjis_blocks_utf16 carry
+    // the discrimination. A/B re-fuzz: genuine UTF-16 buckets
+    // unchanged at this threshold, SJIS mixed-ASCII
+    // false-UTF-16 ~0 even at 40% ASCII chars.
+    two >= 4 && single < two * 2
+}
+
+/// W12 MEDIUM-2: SJIS guard shared by every UTF-16 claim path
+/// (byte-statistics, scored, and the chardetng name arms). Runs
+/// on the full capped sample *untruncated*: an odd-length SJIS
+/// text ending in a double-byte char plus trailing ASCII lost
+/// its last SJIS pair to the even-truncated UTF-16 sample, the
+/// guard scan returned false, and SJIS prose was stolen by
+/// UTF-16. Returns true when the bytes scan as predominantly
+/// two-byte SJIS, decode error-free as SJIS with a comparable,
+/// control/PUA-free score.
+fn sjis_blocks_utf16(bytes: &[u8], utf16_score: f64) -> bool {
+    let sample = &bytes[..bytes.len().min(8192)];
+    if !sjis_two_byte_dominant(sample) {
+        return false;
+    }
+    let (sjis_text, _, sjis_had_errors) = encoding_rs::SHIFT_JIS.decode(sample);
+    if sjis_had_errors {
+        return false;
+    }
+    let total = sjis_text.chars().count().max(1) as f64;
+    let sjis_ctrl = sjis_text
+        .chars()
+        .filter(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        .count() as f64
+        / total;
+    let sjis_pua = sjis_text
+        .chars()
+        .filter(|c| ('\u{E000}'..='\u{F8FF}').contains(c))
+        .count() as f64
+        / total;
+    sjis_ctrl <= 0.02 && sjis_pua <= 0.02 && f64::from(text_score(&sjis_text)) >= utf16_score - 0.25
+}
+
+/// Latin-1 (byte-as-char) plausibility mean over the capped
+/// sample (W12 MEDIUM-3). UTF-16 candidates on the weaker
+/// evidence paths must beat this by a margin, as the scored path
+/// already required. Latin-1 only, not windows-1252: scoring the
+/// 0x80-0x9F range as punctuation overstates single-byte
+/// plausibility for genuine CJK UTF-16, whose high bytes land in
+/// that range by the thousand (re-fuzz A/B vs pre-fix: the
+/// windows-1252 max cost ~0.4% of long Han texts, Latin-1-only
+/// does not).
+fn single_byte_score(bytes: &[u8]) -> f64 {
+    let sample = &bytes[..bytes.len().min(8192)];
+    if sample.is_empty() {
+        return -5.0;
+    }
+    let latin1: f32 = sample.iter().map(|b| char_weight(char::from(*b))).sum();
+    f64::from(latin1 / sample.len() as f32)
+}
+
+/// W12 MEDIUM-3 gate: a UTF-16 hypothesis must beat the Latin-1
+/// score, *unless* its byte structure is already decisive —
+/// many units (>= 128: Latin-1 prose at that length does not
+/// produce the narrow-span/margin pattern) or a high-byte
+/// fraction >= 0.35 (single-accent Latin-1 prose sits far below;
+/// genuine CJK UTF-16 sits above). A/B fuzz vs pre-fix showed a
+/// bare score margin also blocks ~0.4% of long Han texts whose
+/// Latin-1 score happens to exceed 3.0; this scoping keeps the
+/// Latin-1-prose protection (short/mid, low high-byte fraction)
+/// without that regression.
+fn utf16_beats_single(stats: &Utf16Stats, bytes: &[u8]) -> bool {
+    stats.units >= 128 || stats.hi_frac >= 0.35 || stats.score >= single_byte_score(bytes)
 }
 /// Strong byte-statistics UTF-16 candidate (W9 HIGH-1): one of
 /// several sufficient-evidence paths must fire for the winning
@@ -495,6 +570,17 @@ fn byte_stats_utf16(bytes: &[u8]) -> Option<Encoding> {
     let margin_score = best.score - other.score;
     let margin_surr = best.surr_frac - other.surr_frac;
     let span_ok = best.span_high <= 0x6B && other.span_high >= best.span_high.saturating_add(16);
+    // W12 MEDIUM-3: Latin-1 prose (accented bytes in the low-byte
+    // position) decodes to plausible CJK with a narrow span and a
+    // decisive margin over the swapped decode, while the
+    // single-byte interpretation scores higher still. Only the
+    // span+margin path below is gated on beating the single-byte
+    // score (see utf16_beats_single for the structural
+    // exemptions): the cb>=0.04 and hi_frac>=0.20 paths carry
+    // their own structural requirements that Latin-1 prose
+    // rarely meets, and gating them too measurably blocked
+    // genuine Han texts in A/B re-fuzz.
+    let beats_single = utf16_beats_single(best, bytes);
     let strong = (best.cb_frac >= 0.08
         && (best.diff >= 0.4
             || span_ok
@@ -516,6 +602,7 @@ fn byte_stats_utf16(bytes: &[u8]) -> Option<Encoding> {
         || (span_ok
             && best.score >= 2.5
             && margin_score >= 1.0
+            && beats_single
             && best.diff >= 0.0
             && best.units >= 6)
         // Narrow high-byte span with many high bytes overall:
@@ -532,30 +619,9 @@ fn byte_stats_utf16(bytes: &[u8]) -> Option<Encoding> {
     if !strong {
         return None;
     }
-    // Shift_JIS guard: genuine SJIS decodes error-free with a
-    // comparable, control-free score; UTF-16 bytes essentially
-    // never do over a full sample.
-    let sample = &bytes[..sample_len];
-    let (sjis_text, _, sjis_had_errors) = encoding_rs::SHIFT_JIS.decode(sample);
-    if !sjis_had_errors {
-        let total = sjis_text.chars().count().max(1) as f64;
-        let sjis_ctrl = sjis_text
-            .chars()
-            .filter(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-            .count() as f64
-            / total;
-        let sjis_pua = sjis_text
-            .chars()
-            .filter(|c| ('\u{E000}'..='\u{F8FF}').contains(c))
-            .count() as f64
-            / total;
-        if sjis_two_byte_dominant(sample)
-            && sjis_ctrl <= 0.02
-            && sjis_pua <= 0.02
-            && f64::from(text_score(&sjis_text)) >= best.score - 0.25
-        {
-            return None;
-        }
+    // Shift_JIS guard (W12 MEDIUM-2): full untruncated sample.
+    if sjis_blocks_utf16(bytes, best.score) {
+        return None;
     }
     Some(kind)
 }
@@ -603,6 +669,7 @@ fn scored_utf16_candidate(bytes: &[u8], single_byte_score: f32) -> Option<Encodi
         && best_score >= other_score + 0.15
         && best_score >= single_byte_score + 0.35
         && stats_consistent(&stats)
+        && !sjis_blocks_utf16(bytes, f64::from(best_score))
     {
         Some(best_kind)
     } else {
@@ -701,14 +768,24 @@ fn detect_inner(bytes: &[u8]) -> (Encoding, Option<String>, bool) {
         // honoured only with byte-statistics consistency; else
         // fall back to lossless Latin-1 (never lossy UTF-16).
         "UTF-16LE" => {
-            if stats_consistent(&utf16_stats(bytes, true)) {
+            // W12 MEDIUM-2/3: the chardetng UTF-16 arms also need
+            // the SJIS guard and the single-byte margin.
+            let stats = utf16_stats(bytes, true);
+            if stats_consistent(&stats)
+                && !sjis_blocks_utf16(bytes, stats.score)
+                && utf16_beats_single(&stats, bytes)
+            {
                 (Encoding::Utf16Le, None, false)
             } else {
                 (Encoding::Latin1, None, false)
             }
         }
         "UTF-16BE" => {
-            if stats_consistent(&utf16_stats(bytes, false)) {
+            let stats = utf16_stats(bytes, false);
+            if stats_consistent(&stats)
+                && !sjis_blocks_utf16(bytes, stats.score)
+                && utf16_beats_single(&stats, bytes)
+            {
                 (Encoding::Utf16Be, None, false)
             } else {
                 (Encoding::Latin1, None, false)
@@ -1187,6 +1264,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sjis_ascii_mixed_not_stolen_by_utf16_w12m2() {
+        // W11 MEDIUM-2: genuine SJIS prose (kana/kanji, ~10% ASCII
+        // singles, odd length 87 with trailing ASCII) was claimed
+        // as UTF-16LE: the guard saw only the even-truncated
+        // sample (last pair lost -> scan false) on one claim path,
+        // and the dominance threshold rejected marginal samples.
+        let bytes: [u8; 87] = [
+            130, 185, 139, 158, 130, 162, 138, 119, 130, 194, 130, 173, 130, 164, 100, 137, 74,
+            143, 72, 130, 166, 116, 130, 183, 130, 168, 137, 74, 130, 203, 100, 130, 204, 130, 177,
+            130, 183, 130, 181, 137, 74, 145, 229, 150, 123, 130, 168, 147, 140, 144, 236, 144,
+            182, 145, 229, 137, 223, 147, 126, 130, 191, 130, 177, 130, 168, 144, 182, 98, 130,
+            201, 130, 201, 130, 179, 130, 181, 130, 164, 130, 189, 106, 130, 202, 130, 160, 130,
+            196,
+        ];
+        let decoded = decode(&bytes);
+        assert_ne!(decoded.encoding, Encoding::Utf16Le, "{decoded:?}");
+        assert_ne!(decoded.encoding, Encoding::Utf16Be, "{decoded:?}");
+        let (expected, _, _) = encoding_rs::SHIFT_JIS.decode(&bytes);
+        assert_eq!(decoded.text, expected.as_ref(), "{decoded:?}");
+    }
+
+    #[test]
+    fn latin1_prose_not_stolen_by_utf16_w12m3() {
+        // W11 MEDIUM-3: Latin-1 prose whose accented bytes land in
+        // the low-byte position decodes to plausible CJK under one
+        // UTF-16 endianness; the single-byte score is higher, so
+        // the UTF-16 claim must be rejected.
+        let bytes: [u8; 25] = [
+            101, 99, 111, 252, 108, 101, 32, 97, 117, 115, 115, 244, 105, 32, 101, 252, 116, 101,
+            32, 104, 111, 109, 109, 239, 101,
+        ];
+        let decoded = decode(&bytes);
+        assert_eq!(decoded.encoding, Encoding::Latin1, "{decoded:?}");
+        assert!(!decoded.lossy, "{decoded:?}");
+        assert_eq!(
+            decoded.text, "eco\u{fc}le auss\u{f4}i e\u{fc}te homm\u{ef}e",
+            "{decoded:?}"
+        );
     }
 
     #[test]

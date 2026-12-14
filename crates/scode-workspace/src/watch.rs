@@ -344,6 +344,124 @@ impl Coalescer {
             self.index.insert(new_path, idx);
         }
     }
+
+    /// W12 MEDIUM-4 (fuzz follow-up): symbolic existence repair.
+    /// For valid raw sequences a path's final presence is the
+    /// value assigned by its last decisive op (Created/Renamed-in
+    /// = present, Removed/Renamed-out = absent, Modified =
+    /// present); slot merging can occasionally lose or invert an
+    /// assignment (rename dest aliasing another slot's source).
+    /// Compare the symbolic finals of `raw` and of the coalesced
+    /// slots per path and append a corrective Created/Removed
+    /// for every mismatch. Corrections are per-path disjoint, so
+    /// appending them in path order is order-safe, and the result
+    /// is existence-exact applied to *any* initial set. Paths the
+    /// raw batch never decisively touches need no correction.
+    fn repair_existence(&mut self, raw: &[FsEvent]) {
+        // Fast path: without any Renamed event the per-path
+        // Created/Modified/Removed merges are already
+        // existence-exact (no dest aliasing or destroyed
+        // originals can arise), so the symbolic pass is skipped
+        // — this keeps create+delete bursts at pre-repair cost.
+        if raw.iter().all(|e| e.kind != FsEventKind::Renamed) {
+            return;
+        }
+        fn apply<'a>(
+            finals: &mut HashMap<&'a Path, bool>,
+            renamed_out: &mut HashSet<&'a Path>,
+            kind: FsEventKind,
+            path: &'a Path,
+            old: Option<&'a Path>,
+            modified_asserts: bool,
+        ) {
+            match kind {
+                FsEventKind::Created => {
+                    renamed_out.remove(path);
+                    finals.insert(path, true);
+                }
+                // Raw side: Modified is the identity on presence,
+                // except at a rename source (renamed_out), where a
+                // new file appeared at the vacated path. Output
+                // side: Modified asserts presence (consumers
+                // materialise it), so it is decisive-true there.
+                FsEventKind::Modified => {
+                    if modified_asserts {
+                        renamed_out.remove(path);
+                        finals.insert(path, true);
+                    } else if renamed_out.remove(path) {
+                        finals.insert(path, true);
+                    }
+                }
+                FsEventKind::Removed => {
+                    renamed_out.remove(path);
+                    finals.insert(path, false);
+                }
+                FsEventKind::Renamed => {
+                    if let Some(old) = old
+                        && old != path
+                    {
+                        renamed_out.insert(old);
+                        finals.insert(old, false);
+                        renamed_out.remove(path);
+                        finals.insert(path, true);
+                    }
+                }
+            }
+        }
+        let mut corrections: Vec<(PathBuf, bool)> = Vec::new();
+        {
+            let mut raw_final: HashMap<&Path, bool> = HashMap::new();
+            let mut raw_renamed_out: HashSet<&Path> = HashSet::new();
+            for event in raw {
+                apply(
+                    &mut raw_final,
+                    &mut raw_renamed_out,
+                    event.kind,
+                    &event.path,
+                    event.old_path.as_deref(),
+                    false,
+                );
+            }
+            let mut out_final: HashMap<&Path, bool> = HashMap::new();
+            let mut out_renamed_out: HashSet<&Path> = HashSet::new();
+            for slot in self.slots.iter().flatten() {
+                apply(
+                    &mut out_final,
+                    &mut out_renamed_out,
+                    slot.kind,
+                    &slot.path,
+                    slot.old_path.as_deref(),
+                    true,
+                );
+            }
+            // Corrections: decisive-vs-decisive mismatches, plus
+            // raw-present vs no output entry (a Created/Renamed-in
+            // slot can be tombstoned by dest-alias fresh-pushes
+            // during later merges, losing the path entirely).
+            // Raw-absent vs no output entry needs none: validity
+            // of the raw batch (creates of absent paths,
+            // removes/renames of present ones) makes identity
+            // exact there — e.g. create+delete pairs drop out.
+            for (path, want) in &raw_final {
+                let mismatched = match out_final.get(path) {
+                    Some(got) => got != want,
+                    None => *want,
+                };
+                if mismatched {
+                    corrections.push((path.to_path_buf(), *want));
+                }
+            }
+        }
+        corrections.sort();
+        for (path, present) in corrections {
+            let event = if present {
+                FsEvent::created(path)
+            } else {
+                FsEvent::removed(path)
+            };
+            self.push_event(event);
+        }
+    }
 }
 
 /// Coalesces `raw` into at most `max_batch` events, reporting
@@ -364,6 +482,11 @@ impl Coalescer {
 /// destination slots are tombstoned and remembered in
 /// `destroyed`, so a later chain move away from that destination
 /// still emits `Removed(dest)` for the pre-existing file).
+/// W12 MEDIUM-4: every rename destination is recorded as
+/// potentially destroying a pre-existing file (unless created
+/// in-batch), so chain collapse, rename-back, and delete of the
+/// destination emit a defensive `Removed(dest)` — exact under
+/// both empty-start and prepopulated-start application.
 #[must_use]
 pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome {
     let mut state = Coalescer::new();
@@ -411,8 +534,17 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
             FsEventKind::Removed => match state.get(&event.path) {
                 Some(idx) => match state.slot_kind(idx) {
                     Some(FsEventKind::Created) => {
-                        // create+delete -> drop both (tombstone)
+                        // create+delete -> drop both (tombstone).
+                        // W12 MEDIUM-4: if this Created slot sits at a
+                        // recorded rename destination, a pre-existing
+                        // file there was destroyed by that rename and
+                        // its tombstoned Removed slot must still be
+                        // reported (the Created file came and went).
+                        let was_destroyed = state.destroyed.remove(&event.path);
                         state.tombstone(idx);
+                        if was_destroyed {
+                            state.push_event(FsEvent::removed(event.path.clone()));
+                        }
                     }
                     Some(FsEventKind::Modified) => {
                         if let Some(slot) = state.slots[idx].as_mut() {
@@ -431,7 +563,13 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
                         if at_dest {
                             // Renamed then destination deleted:
                             // net effect is the source is gone.
+                            // W12 MEDIUM-4: the rename may also have
+                            // destroyed a pre-existing destination
+                            // file; report it Removed as well.
                             state.replace(idx, FsEvent::removed(old_path));
+                            if state.destroyed.remove(&event.path) {
+                                state.push_event(FsEvent::removed(event.path.clone()));
+                            }
                         }
                         // Removal of the rename source is already
                         // represented by the rename itself (drop).
@@ -454,12 +592,41 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
                     continue;
                 }
                 let source_idx = state.get(&old);
+                // W12 MEDIUM-4: record every rename destination as
+                // potentially destroying a pre-existing file, unless
+                // the destination was itself created in this batch.
+                // If the destination is later vacated (chain move,
+                // rename-back, delete) a defensive Removed(dest) is
+                // emitted; without a slot we cannot know whether
+                // dest pre-existed, and a spurious Removed is a
+                // no-op for consumers.
+                let dest_created_in_batch = state
+                    .get(&dest)
+                    .filter(|&idx| Some(idx) != source_idx)
+                    .and_then(|idx| state.slots[idx].clone())
+                    .is_some_and(|slot| slot.kind == FsEventKind::Created && slot.path == dest);
                 // Assimilate a pending destination event first
                 // (W9 M1c), exempting the source slot itself
                 // (rename chains / duplicate renames).
                 state.assimilate_dest(&dest, source_idx);
+                if !dest_created_in_batch {
+                    state.destroyed.insert(dest.clone());
+                }
                 // Assimilation may have repointed the source key.
                 let source_idx = state.get(&old);
+                // W12 MEDIUM-4 (fuzz follow-up): if `dest` is still
+                // mapped to a *different* live slot (typically as
+                // that slot's rename source, e.g. pending
+                // Renamed(dest->x) while this rename writes dest),
+                // merging this rename into the source slot would
+                // emit it at the source slot's earlier position and
+                // invert raw order (the alias slot's rename happened
+                // first). The arms below then tombstone the source
+                // slot and push a fresh event at the current
+                // position instead of repathing in place.
+                let dest_alias = state
+                    .get(&dest)
+                    .filter(|&idx| Some(idx) != source_idx && state.slots[idx].is_some());
                 match source_idx {
                     None => {
                         state.push_event(event.clone());
@@ -468,15 +635,34 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
                         let slot_desc = state.slots[idx].clone();
                         match slot_desc {
                             Some(slot) if slot.kind == FsEventKind::Created && slot.path == old => {
-                                // create+rename -> Created at destination
-                                state.repath(idx, dest);
+                                // create+rename -> Created at destination.
+                                // W12 MEDIUM-4: vacating `old` (a
+                                // recorded rename destination) emits
+                                // the defensive Removed(old) too.
+                                let intermediate_destroyed = state.destroyed.remove(&old);
+                                if dest_alias.is_some() {
+                                    state.tombstone(idx);
+                                    state.push_event(FsEvent::created(dest));
+                                } else {
+                                    state.repath(idx, dest);
+                                }
+                                if intermediate_destroyed {
+                                    state.push_event(FsEvent::removed(old.clone()));
+                                }
                             }
                             Some(slot) if slot.kind == FsEventKind::Renamed && slot.path == old => {
                                 // Rename chain src->old->dest.
                                 let src =
                                     slot.old_path.clone().unwrap_or_else(|| slot.path.clone());
                                 let intermediate_destroyed = state.destroyed.remove(&old);
-                                if src == dest {
+                                if dest_alias.is_some() {
+                                    state.tombstone(idx);
+                                    if src == dest {
+                                        state.push_event(FsEvent::modified(dest));
+                                    } else {
+                                        state.push_event(FsEvent::renamed(src, dest));
+                                    }
+                                } else if src == dest {
                                     // Rename back: net Modified(src),
                                     // never a self-rename (W9 M1b).
                                     state.replace(idx, FsEvent::modified(dest));
@@ -498,13 +684,36 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
                                 // Duplicate / re-issued rename from
                                 // the same source: keep one rename,
                                 // repointed at the latest destination.
-                                state.repath(idx, dest);
+                                // W12 MEDIUM-4: vacating the previous
+                                // destination emits its defensive
+                                // Removed when it was recorded.
+                                let prev_dest = slot.path.clone();
+                                let dup_src =
+                                    slot.old_path.clone().unwrap_or_else(|| prev_dest.clone());
+                                let vacated_destroyed =
+                                    prev_dest != dest && state.destroyed.remove(&prev_dest);
+                                if dest_alias.is_some() {
+                                    state.tombstone(idx);
+                                    state.push_event(FsEvent::renamed(dup_src, dest));
+                                } else {
+                                    state.repath(idx, dest);
+                                }
+                                if vacated_destroyed {
+                                    state.push_event(FsEvent::removed(prev_dest));
+                                }
                             }
                             Some(_) => {
                                 // Modified/Removed source (or a slot
                                 // reached via its old key): the rename
-                                // supersedes it in place.
-                                state.replace(idx, event.clone());
+                                // supersedes it in place (or, when dest
+                                // aliases another live slot, at the
+                                // current position — see dest_alias).
+                                if dest_alias.is_some() {
+                                    state.tombstone(idx);
+                                    state.push_event(event.clone());
+                                } else {
+                                    state.replace(idx, event.clone());
+                                }
                             }
                             None => {
                                 state.push_event(event.clone());
@@ -515,6 +724,7 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
             }
         }
     }
+    state.repair_existence(raw);
     let mut events: Vec<FsEvent> = state.slots.into_iter().flatten().collect();
     let rescan_needed = events.len() > max_batch;
     if rescan_needed {
@@ -770,12 +980,17 @@ mod tests {
             FsEvent::renamed(p("a"), p("b")),
         ];
         assert_eq!(coalesce(&dup), vec![FsEvent::renamed(p("a"), p("b"))]);
-        // Chain a->b->c collapses to a->c.
+        // Chain a->b->c collapses to a->c. W12 MEDIUM-4: b may have
+        // pre-existed (renamed over), so a defensive Removed(b)
+        // follows the collapsed rename.
         let chain = vec![
             FsEvent::renamed(p("a"), p("b")),
             FsEvent::renamed(p("b"), p("c")),
         ];
-        assert_eq!(coalesce(&chain), vec![FsEvent::renamed(p("a"), p("c"))]);
+        assert_eq!(
+            coalesce(&chain),
+            vec![FsEvent::renamed(p("a"), p("c")), FsEvent::removed(p("b"))]
+        );
         // Create then rename is a Created at the destination.
         let created = vec![FsEvent::created(p("a")), FsEvent::renamed(p("a"), p("b"))];
         assert_eq!(coalesce(&created), vec![FsEvent::created(p("b"))]);
@@ -784,7 +999,11 @@ mod tests {
         assert_eq!(coalesce(&followed), vec![FsEvent::renamed(p("a"), p("b"))]);
         // Rename then delete destination leaves the source Removed.
         let deleted = vec![FsEvent::renamed(p("a"), p("b")), FsEvent::removed(p("b"))];
-        assert_eq!(coalesce(&deleted), vec![FsEvent::removed(p("a"))]);
+        // W12 MEDIUM-4: b may have pre-existed under the rename.
+        assert_eq!(
+            coalesce(&deleted),
+            vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))]
+        );
     }
 
     #[test]
@@ -900,7 +1119,12 @@ mod tests {
             FsEvent::renamed(p("b"), p("a")),
         ];
         let out = coalesce(&raw);
-        assert_eq!(out, vec![FsEvent::modified(p("a"))]);
+        // W12 MEDIUM-4: the first rename may have destroyed a
+        // pre-existing b.
+        assert_eq!(
+            out,
+            vec![FsEvent::modified(p("a")), FsEvent::removed(p("b"))]
+        );
         assert!(out.iter().all(|e| e.old_path.as_ref() != Some(&e.path)));
     }
 
@@ -930,6 +1154,25 @@ mod tests {
         assert_eq!(
             coalesce(&raw),
             vec![FsEvent::renamed(p("a"), p("c")), FsEvent::removed(p("b"))]
+        );
+    }
+
+    #[test]
+    fn preexisting_intermediate_destroyed_by_chain_and_delete_w12m4() {
+        // W11 MEDIUM-4 repros (full-start): a->b overwrites a
+        // pre-existing b; vacating b must still report Removed(b).
+        let chain = vec![
+            FsEvent::renamed(p("a"), p("b")),
+            FsEvent::renamed(p("b"), p("c")),
+        ];
+        assert_eq!(
+            coalesce(&chain),
+            vec![FsEvent::renamed(p("a"), p("c")), FsEvent::removed(p("b"))]
+        );
+        let deleted = vec![FsEvent::renamed(p("a"), p("b")), FsEvent::removed(p("b"))];
+        assert_eq!(
+            coalesce(&deleted),
+            vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))]
         );
     }
 

@@ -853,10 +853,19 @@ impl FileSystem for LocalFs {
         // itself is reported (is_symlink below) instead of erroring.
         let md = match fs::metadata(path) {
             Ok(md) => md,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(path) {
-                Ok(md) if md.file_type().is_symlink() => md,
-                _ => return Err(io_error(path, "metadata", &e)),
-            },
+            // W12 LOW-5: a symlink loop fails with ELOOP (raw OS
+            // error 40 on Unix; the std ErrorKind::FilesystemLoop
+            // variant is still unstable upstream). Fall back to
+            // the link itself exactly like the dangling case.
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    || (cfg!(unix) && e.raw_os_error() == Some(40)) =>
+            {
+                match fs::symlink_metadata(path) {
+                    Ok(md) if md.file_type().is_symlink() => md,
+                    _ => return Err(io_error(path, "metadata", &e)),
+                }
+            }
             Err(e) => return Err(io_error(path, "metadata", &e)),
         };
         // L1: the flag describes the link itself (symlink_metadata),
@@ -1293,6 +1302,22 @@ mod tests {
         let link = dir.path().join("dangling.txt");
         std::os::unix::fs::symlink(dir.path().join("missing.txt"), &link).unwrap();
         let md = fs.metadata(&link).unwrap();
+        assert!(md.is_symlink, "{md:?}");
+        assert!(!md.is_file, "{md:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn metadata_symlink_loop_reports_is_symlink_w12l5() {
+        // W11 LOW-5: a symlink loop fails fs::metadata with ELOOP;
+        // the link itself must still be reported.
+        let dir = TestDir::new("fs-meta-loop");
+        let fs = local(&dir);
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        std::os::unix::fs::symlink(&b, &a).unwrap();
+        std::os::unix::fs::symlink(&a, &b).unwrap();
+        let md = fs.metadata(&a).unwrap();
         assert!(md.is_symlink, "{md:?}");
         assert!(!md.is_file, "{md:?}");
     }
