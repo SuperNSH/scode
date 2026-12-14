@@ -75,3 +75,35 @@ TLC actually run for the first time (tla2tools from the v1.7.4 release, Java 21)
 - `docs/START-HERE.md` says `Approved: no`; implementation proceeded on the user's explicit instruction.
 - `DocSync.tla` growth-only `MirrorNotAhead` vs the Rust's shrink/equal-length acceptance (documented, tested).
 - `SearchCancel.tla` is being written now (PRD 120 §3 required it before the code).
+
+## 7. The review loop (W7 -> W8 -> W9) and what it caught
+
+Three independent audits of the wave-5 crates (each with a differential fuzz and a claims audit against the code) found **1 critical / 11 high / 16 medium / 20 low**. Every finding had a reproducer. The ones that matter most:
+
+| Crate | Finding | Why it matters |
+|---|---|---|
+| scode-lsp | C1 multi-edit `DocDelta` corrupted the server mirror (ascending pre-edit coords vs LSP's sequential `contentChanges`) | 787k divergences in fuzz; the in-tree model tracked versions only, so no test could see it. Fixed + text-oracle proptest (now 14.19M episodes, 0 divergences) |
+| scode-lsp | H1 destructive flush before a successful send; H2 non-atomic plan execution; H3 handle retention; H4 header alloc before the cap check | Fixed red-first; typed diagnostics decode took the real path from 32 ms to 3 ms |
+| scode-syntax | H1 `edited()` forgot pending length across calls (dropped valid edits past the original EOF: 10k per-call edits -> 197 kept) | Exactly NSH's per-change usage pattern; would have desynced highlighting |
+| scode-syntax | H2 budget unbounded on pathological first lines (7 s at a 1 ms budget); H3 engine cached incomplete batches | PRD 050 §8 "100% within budget" was false in general |
+| scode-workspace | H1 trust store failed OPEN (revoke lost when the path did not exist yet); H2 no-BOM CJK UTF-16 misdetected as windows-1252 and rewritten on save | Security + data integrity |
+| scode-workspace/index | H3 watcher coalesce quadratic (926 ms adversarial); H4 `IgnoreIndex` watch burned 114% of a core idle | Fixed in W8 |
+
+Harness bugs the loop also surfaced: `serde_json`'s default float parser is 1 ULP off on some values (broke `BenchRecord` round-trips and `--compare` baselines; `float_roundtrip` enabled), and two tests asserted exact values from the process-global counting allocator under parallel tests.
+
+### Status of the fix wave
+- `scode-lsp`: all 20 findings CLOSED red-first (merged; workspace 398 green).
+- `scode-syntax`, `scode-workspace`/`scode-index`: fix in progress. The muse-ember free endpoint went down mid-wave (both provider routes); the fixers were resumed on their saved sessions with `opencode/deepseek-v4.1-flash-free`. Switch back to muse-ember when it recovers.
+- `scode-search`: merged (39 tests, TLC green + mutation-verified, rg parity exact); its first independent audit is the next review pass.
+
+### Proposed amendment texts for the owner (from research/notes/W8-fix-lsp.md, "For the owner")
+1. **ADR-0004**: "async-lsp 0.2.4 was evaluated against gates G1-G4 and rejected (uncapped Content-Length allocation, unbounded internal channel, first malformed frame exits the loop, no outgoing $/cancelRequest). The in-house MainLoop+ReqQueue in transport.rs/server.rs is load-bearing; the async-lsp dependency was removed."
+2. **060 §5**: "75 ms debounce counts from the last edit; the client flushes via an internal timer (no external poll tick required). Full sync >= 150 ms apart; > 200 changes collapse to full text."
+3. **060 §4/§8**: implemented as written (lazy spawn after language detection; first Ready server with the method's capability wins).
+4. **060 §3**: "blocking reads on dedicated threads" -> "stdio reads on async tasks (measured mock roundtrip 56-75 us << 5 ms overhead budget; moving fds needs unsafe, unjustified)".
+5. **060 §10**: env wording -> "exact-name allowlist (PATH/HOME/RUSTUP_HOME/CARGO_HOME/SSL_CERT_FILE/TMPDIR/...) minus secret keys; recipe env added explicitly" (safer than minus-secrets).
+6. **LspSync.tla**: add a text/content variable with sequential-apply semantics (the version-only model structurally missed C1); covered by the Rust text-oracle proptest until then.
+7. **ADR-0010**: the 500k cap cannot be enforced inside fff (it has no walker cap); either pre-count with `ignore` and route > 500k to a capped IgnoreIndex, or accept a frozen/stale index via `picker.cancel()`. Also decide dotfile semantics (W7 ws-index M2) and record the transitive `serde_json` via heed.
+8. **ADR-0008**: carve out `trust.json` (fail-closed Err) from the general corrupt -> .bak + clean rule.
+9. **SaveWatch.tla**: gate Rust `reload` on conflict or amend the `Reload` precondition and add a `DeletedOnDisk` action.
+10. **PRD 050 §8**: `register_pack` <= 5 ms/pack is unreachable for the Rust grammar on this VM (~18 ms is `Query::new` for the shipped 94-pattern highlights; pruned+lazy ~17-19 ms, estimate); waive for Rust with the lazy/active-pack fallback or gate on target hardware.
