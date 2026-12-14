@@ -35,7 +35,7 @@ use crate::hash::FastHasher64;
 
 /// One content-defined chunk of a large-document middle span:
 /// its absolute start byte in its own document, its length, and
-/// the 4-lane `FastHasher64` hash of its bytes.
+/// the CDC chunk hash of its bytes.
 struct CdcChunk {
     start: u32,
     len: u32,
@@ -1210,17 +1210,26 @@ fn tier2_window_diff(
 #[inline(always)]
 fn gear_low6(block: &[u8; CDC_BLOCK_BYTES]) -> u8 {
     let w = u64::from_le_bytes(block[CDC_BLOCK_BYTES - 8..].try_into().unwrap());
+    gear_low6_from_word(w)
+}
+
+/// The same low-6-bits gear predicate computed from the last
+/// 8 bytes of a block held in a register (the hot loop loads
+/// that word for hashing anyway). The last 6 bytes are the
+/// top 6 bytes of `w`: pair table entries for byte pairs
+/// (26, 27), (28, 29) and (30, 31) of the block.
+#[inline(always)]
+fn gear_low6_from_word(w: u64) -> u8 {
     let p0 = u32::from(GEAR_PAIR_LOW6[((w >> 16) & 0xFFFF) as usize]);
     let p1 = u32::from(GEAR_PAIR_LOW6[((w >> 32) & 0xFFFF) as usize]);
     let p2 = u32::from(GEAR_PAIR_LOW6[((w >> 48) & 0xFFFF) as usize]);
     ((p0 << 4) + (p1 << 2) + p2) as u8 & 0x3F
 }
-
 /// Streaming CDC scanner over one middle span. Bytes are consumed
 /// into 32-byte blocks (assembled across arbitrary rope-chunk
 /// splits with a small carry buffer; the new-text side feeds its
 /// single slice directly). Each completed block is fed into the
-/// current chunk's 4-lane `FastHasher64` while hot; once the
+/// current chunk's CDC hash while hot; once the
 /// chunk reaches `CDC_MIN_BYTES`, the gear predicate (and the
 /// `CDC_MAX_BYTES` hard cut) is evaluated at block boundaries;
 /// a cut whose block ends mid-char lands at the block's last complete
@@ -1261,8 +1270,134 @@ fn complete_char_prefix(block: &[u8; CDC_BLOCK_BYTES]) -> usize {
     }
 }
 
+/// Mix step of the CDC chunk hasher (same shape as the
+/// `FastHasher64` lane mix in `hash.rs`): rotate, xor, multiply.
+#[inline]
+fn cdc_hash_mix(state: u64, word: u64) -> u64 {
+    (state.rotate_left(5) ^ word).wrapping_mul(CDC_HASH_PRIME)
+}
+
+const CDC_HASH_PRIME: u64 = 0x517c_c1b7_2722_0a95;
+const CDC_HASH_AVALANCHE: u64 = 0xd6e8_feb8_6659_fd93;
+
+/// SWAR fold of one 32-byte block into a single mix word: the
+/// four `u64` words are rotated by distinct amounts and xor-ed
+/// together, so every byte of the block influences the result
+/// (a single-byte change anywhere in the block changes the
+/// fold). One multiply per block replaces the four lane
+/// multiplies of `FastHasher64`; the four rotating lanes below
+/// keep those multiplies independent so the chain latency is
+/// hidden (one mix per lane per four blocks).
+#[inline(always)]
+fn cdc_fold_block(block: &[u8; CDC_BLOCK_BYTES]) -> u64 {
+    let (words, _) = block.as_chunks::<8>();
+    u64::from_le_bytes(words[0])
+        ^ u64::from_le_bytes(words[1]).rotate_left(17)
+        ^ u64::from_le_bytes(words[2]).rotate_left(34)
+        ^ u64::from_le_bytes(words[3]).rotate_left(51)
+}
+
+/// Streaming hash of one CDC chunk's bytes, segmentation
+/// independent exactly like `FastHasher64`: bytes that do not
+/// yet complete a 32-byte block are held in a 32-byte tail, so
+/// blocks are always formed from the start of the chunk stream
+/// and the result depends only on the chunk's bytes. Completed
+/// blocks fold into lanes `0..4` in rotation (`next_lane` is
+/// the block index mod 4); `finish` combines the lanes, mixes
+/// in a zero-padded partial tail block through `FastHasher64`,
+/// the total length and an avalanche finalizer. This hash is a token identity
+/// for chunking only: a collision can merge two distinct chunk
+/// tokens, which `verify_whole` catches (single-edit fallback).
+#[derive(Default)]
+struct CdcChunkHasher {
+    lane0: u64,
+    lane1: u64,
+    lane2: u64,
+    lane3: u64,
+    next_lane: u8,
+    tail: [u8; CDC_BLOCK_BYTES],
+    tail_len: u8,
+    total_len: u64,
+}
+
+impl CdcChunkHasher {
+    #[inline(always)]
+    fn process_block(&mut self, block: &[u8; CDC_BLOCK_BYTES]) {
+        let folded = cdc_fold_block(block);
+        match self.next_lane {
+            0 => self.lane0 = cdc_hash_mix(self.lane0, folded),
+            1 => self.lane1 = cdc_hash_mix(self.lane1, folded),
+            2 => self.lane2 = cdc_hash_mix(self.lane2, folded),
+            _ => self.lane3 = cdc_hash_mix(self.lane3, folded),
+        }
+        self.next_lane = (self.next_lane + 1) & 3;
+    }
+
+    #[inline(always)]
+    fn write_block(&mut self, block: &[u8; CDC_BLOCK_BYTES]) {
+        debug_assert_eq!(self.tail_len, 0);
+        self.total_len = self.total_len.saturating_add(CDC_BLOCK_BYTES as u64);
+        self.process_block(block);
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.total_len = self.total_len.saturating_add(bytes.len() as u64);
+        let mut rest = bytes;
+        if self.tail_len > 0 {
+            let start = self.tail_len as usize;
+            let need = (CDC_BLOCK_BYTES - start).min(rest.len());
+            self.tail[start..start + need].copy_from_slice(&rest[..need]);
+            self.tail_len += need as u8;
+            rest = &rest[need..];
+            if self.tail_len as usize == CDC_BLOCK_BYTES {
+                let block = self.tail;
+                self.tail_len = 0;
+                self.process_block(&block);
+            }
+            if rest.is_empty() {
+                return;
+            }
+        }
+        let (blocks, remainder) = rest.as_chunks::<CDC_BLOCK_BYTES>();
+        for block in blocks {
+            self.process_block(block);
+        }
+        self.tail[..remainder.len()].copy_from_slice(remainder);
+        self.tail_len = remainder.len() as u8;
+    }
+
+    #[inline(always)]
+    fn tail_is_empty(&self) -> bool {
+        self.tail_len == 0
+    }
+
+    fn finish(&self) -> u64 {
+        let mut h = cdc_hash_mix(self.lane0, self.lane1);
+        h = cdc_hash_mix(h, self.lane2);
+        h = cdc_hash_mix(h, self.lane3);
+        if !self.tail_is_empty() {
+            // The partial tail block (zero-padded) goes through
+            // `FastHasher64`'s established block path instead of a
+            // fold lane, so padding never enters a rotating lane
+            // as if it were a full block's fold.
+            let mut block = [0u8; CDC_BLOCK_BYTES];
+            block[..self.tail_len as usize].copy_from_slice(&self.tail[..self.tail_len as usize]);
+            let mut tail_hasher = FastHasher64::new();
+            if tail_hasher.tail_is_empty() {
+                tail_hasher.write_block(&block);
+                h = cdc_hash_mix(h, tail_hasher.finish());
+            }
+        }
+        h ^= self.total_len.wrapping_mul(CDC_HASH_PRIME);
+        h ^= h >> 32;
+        h = h.wrapping_mul(CDC_HASH_AVALANCHE);
+        h ^= h >> 32;
+        h
+    }
+}
+
 struct CdcScanner {
-    hasher: FastHasher64,
+    hasher: CdcChunkHasher,
     chunk_start: usize,
     chunk_len: usize,
     abs_pos: usize,
@@ -1273,7 +1408,7 @@ struct CdcScanner {
 impl CdcScanner {
     fn new(start: usize) -> Self {
         Self {
-            hasher: FastHasher64::new(),
+            hasher: CdcChunkHasher::default(),
             chunk_start: start,
             chunk_len: 0,
             abs_pos: start,
@@ -1326,7 +1461,7 @@ impl CdcScanner {
         // whose every block boundary is mid-char can no longer defer every
         // cut without bound.
         let carried = CDC_BLOCK_BYTES - cut_in_block;
-        self.hasher = FastHasher64::new();
+        self.hasher = CdcChunkHasher::default();
         if carried > 0 {
             self.hasher.write(&block[cut_in_block..]);
         }
@@ -1351,21 +1486,110 @@ impl CdcScanner {
                 }
                 continue;
             }
-            let (blocks, remainder) = data.as_chunks::<CDC_BLOCK_BYTES>();
-            for block in blocks {
+            // Fast path: hash a whole 128-byte run at once when no cut
+            // can land inside it. A cut in a run can only come from the
+            // gear predicate (evaluated at the block where
+            // `chunk_len + 32` is a multiple of `CDC_EVAL_STEP_BYTES`)
+            // or from the hard bound near `CDC_MAX_BYTES`. With
+            // `chunk_len` aligned to 128 the only evaluation block in
+            // the run is its last block, so one gear test on that
+            // block (from its last word, already needed for hashing)
+            // plus the bound check `chunk_len + 128 + 64 <= MAX`
+            // prove the run cut-free; runs failing either test fall
+            // through to the per-block path below, unchanged. The
+            // lanes live in locals across the run (loaded/flushed
+            // once per run, and the tail must be empty with
+            // `next_lane == 0`, both guaranteed at a 128-aligned
+            // chunk position), which keeps the four hash lanes in
+            // registers instead of spilling to the hasher struct
+            // on every block. Hashing the run super-at-a-time folds
+            // each 32-byte sub-block into its rotating lane exactly
+            // as four `process_block` calls would.
+            if data.len() >= CDC_EVAL_STEP_BYTES
+                && self.hasher.tail_is_empty()
+                && self.hasher.next_lane == 0
+                && self.chunk_len & (CDC_EVAL_STEP_BYTES - 1) == 0
+            {
+                let (mut lane0, mut lane1, mut lane2, mut lane3) = (
+                    self.hasher.lane0,
+                    self.hasher.lane1,
+                    self.hasher.lane2,
+                    self.hasher.lane3,
+                );
+                let (supers, _) = data.as_chunks::<CDC_EVAL_STEP_BYTES>();
+                // Whole supers that cannot reach the hard bound:
+                // super i (0-based) is safe while
+                // `chunk_len + consumed + 128 + 64 <= CDC_MAX_BYTES`,
+                // i.e. at most `(MAX - 64 - chunk_len) / 128` of them.
+                let hard_supers = (CDC_MAX_BYTES - 2 * CDC_BLOCK_BYTES)
+                    .saturating_sub(self.chunk_len)
+                    / CDC_EVAL_STEP_BYTES;
+                let run_supers = supers.len().min(hard_supers);
+                let mut consumed = 0usize;
+                for super_block in &supers[..run_supers] {
+                    if self.chunk_len + consumed + CDC_EVAL_STEP_BYTES >= CDC_MIN_BYTES {
+                        let last_word = u64::from_le_bytes(
+                            super_block[CDC_EVAL_STEP_BYTES - 8..].try_into().unwrap(),
+                        );
+                        if gear_low6_from_word(last_word) == 0 {
+                            break;
+                        }
+                    }
+                    lane0 = cdc_hash_mix(
+                        lane0,
+                        cdc_fold_block(super_block[..CDC_BLOCK_BYTES].try_into().unwrap()),
+                    );
+                    lane1 = cdc_hash_mix(
+                        lane1,
+                        cdc_fold_block(
+                            super_block[CDC_BLOCK_BYTES..2 * CDC_BLOCK_BYTES]
+                                .try_into()
+                                .unwrap(),
+                        ),
+                    );
+                    lane2 = cdc_hash_mix(
+                        lane2,
+                        cdc_fold_block(
+                            super_block[2 * CDC_BLOCK_BYTES..3 * CDC_BLOCK_BYTES]
+                                .try_into()
+                                .unwrap(),
+                        ),
+                    );
+                    lane3 = cdc_hash_mix(
+                        lane3,
+                        cdc_fold_block(
+                            super_block[3 * CDC_BLOCK_BYTES..CDC_EVAL_STEP_BYTES]
+                                .try_into()
+                                .unwrap(),
+                        ),
+                    );
+                    consumed += CDC_EVAL_STEP_BYTES;
+                }
+                self.hasher.lane0 = lane0;
+                self.hasher.lane1 = lane1;
+                self.hasher.lane2 = lane2;
+                self.hasher.lane3 = lane3;
+                self.hasher.total_len = self.hasher.total_len.saturating_add(consumed as u64);
+                if consumed > 0 {
+                    self.chunk_len += consumed;
+                    self.abs_pos += consumed;
+                    data = &data[consumed..];
+                    continue;
+                }
+            }
+            if data.len() >= CDC_BLOCK_BYTES {
+                let block: &[u8; CDC_BLOCK_BYTES] = data[..CDC_BLOCK_BYTES].try_into().unwrap();
                 self.abs_pos += CDC_BLOCK_BYTES;
                 self.process_block(block, out);
+                data = &data[CDC_BLOCK_BYTES..];
+                continue;
             }
-            if remainder.is_empty() {
-                break;
-            }
-            self.block_buf[..remainder.len()].copy_from_slice(remainder);
-            self.block_len = remainder.len();
-            self.abs_pos += remainder.len();
+            self.block_buf[..data.len()].copy_from_slice(data);
+            self.block_len = data.len();
+            self.abs_pos += data.len();
             break;
         }
     }
-
     fn finish(&mut self, out: &mut Vec<CdcChunk>) {
         if self.block_len > 0 {
             let n = self.block_len;
@@ -2103,6 +2327,320 @@ mod tests {
             );
             if seed == 0 {
                 first_len = scratch.block_interner.len();
+            }
+        }
+    }
+
+    #[test]
+    fn gear_low6_matches_full_rolling_hash_over_5m_positions() {
+        // W3-review standard: a full byte-by-byte rolling gear
+        // (`h = (h << 1) + GEAR[b]`, never reset) low-6-bits
+        // reference vs the fast predicate (pair table on the last
+        // word) over >= 5M positions of a deterministic stream
+        // whose alphabet includes newline, carriage return and
+        // multi-byte UTF-8 lead/continuation byte values.
+        let mut state = 0x243f_6a88_85a3_08d3u64;
+        let mut next = move || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let n = 5_000_100usize;
+        let mut data = vec![0u8; n];
+        for b in &mut data {
+            *b = (next() >> 32) as u8;
+        }
+        for i in (0..n).step_by(61) {
+            data[i] = b'\n';
+        }
+        for i in (17..n).step_by(83) {
+            data[i] = b'\r';
+        }
+        for i in (31..n).step_by(97) {
+            data[i] = 0xF0;
+        }
+        for i in (43..n).step_by(103) {
+            data[i] = 0x80;
+        }
+        let mut rolling = 0u64;
+        let mut mismatches = 0u64;
+        let mut positions = 0u64;
+        for (index, &b) in data.iter().enumerate() {
+            rolling = (rolling << 1).wrapping_add(GEAR[b as usize]);
+            if index >= 31 {
+                positions += 1;
+                let block: &[u8; CDC_BLOCK_BYTES] = data[index - 31..=index].try_into().unwrap();
+                let expected = (rolling & 0x3F) as u8;
+                if gear_low6(block) != expected {
+                    mismatches += 1;
+                }
+                let last_word = u64::from_le_bytes(block[24..].try_into().unwrap());
+                if gear_low6_from_word(last_word) != expected {
+                    mismatches += 1;
+                }
+            }
+        }
+        assert!(positions >= 5_000_000, "positions {positions}");
+        assert_eq!(
+            mismatches, 0,
+            "gear predicate mismatches over {positions} positions"
+        );
+    }
+
+    // Reference per-block scanner: the pre-W4 `process_block`/`feed`
+    // logic verbatim (32-byte blocks, gear evaluated per block),
+    // sharing only the production `gear_low6`, `complete_char_prefix`
+    // and `CdcChunkHasher` primitives (each pinned by its own test).
+    struct RefCdcScanner {
+        hasher: CdcChunkHasher,
+        chunk_start: usize,
+        chunk_len: usize,
+        abs_pos: usize,
+        block_buf: [u8; CDC_BLOCK_BYTES],
+        block_len: usize,
+    }
+
+    impl RefCdcScanner {
+        fn new(start: usize) -> Self {
+            Self {
+                hasher: CdcChunkHasher::default(),
+                chunk_start: start,
+                chunk_len: 0,
+                abs_pos: start,
+                block_buf: [0; CDC_BLOCK_BYTES],
+                block_len: 0,
+            }
+        }
+
+        fn process_block(&mut self, block: &[u8; CDC_BLOCK_BYTES], out: &mut Vec<CdcChunk>) {
+            let may_cut = self.chunk_len + CDC_BLOCK_BYTES >= CDC_MIN_BYTES;
+            let hard_cut = self.chunk_len + 2 * CDC_BLOCK_BYTES > CDC_MAX_BYTES;
+            let want_cut = may_cut
+                && (hard_cut
+                    || ((self.chunk_len + CDC_BLOCK_BYTES) & (CDC_EVAL_STEP_BYTES - 1) == 0
+                        && gear_low6(block) == 0));
+            if !want_cut {
+                if self.hasher.tail_is_empty() {
+                    self.hasher.write_block(block);
+                } else {
+                    self.hasher.write(block);
+                }
+                self.chunk_len += CDC_BLOCK_BYTES;
+                return;
+            }
+            let cut_in_block = complete_char_prefix(block);
+            self.hasher.write(&block[..cut_in_block]);
+            let len = self.chunk_len + cut_in_block;
+            out.push(CdcChunk {
+                start: crate::hash::u32_saturating(self.chunk_start),
+                len: crate::hash::u32_saturating(len),
+                hash: self.hasher.finish(),
+            });
+            let carried = CDC_BLOCK_BYTES - cut_in_block;
+            self.hasher = CdcChunkHasher::default();
+            if carried > 0 {
+                self.hasher.write(&block[cut_in_block..]);
+            }
+            self.chunk_len = carried;
+            self.chunk_start = self.abs_pos - carried;
+        }
+
+        fn feed(&mut self, mut data: &[u8], out: &mut Vec<CdcChunk>) {
+            while !data.is_empty() {
+                if self.block_len > 0 {
+                    let take = (CDC_BLOCK_BYTES - self.block_len).min(data.len());
+                    self.block_buf[self.block_len..self.block_len + take]
+                        .copy_from_slice(&data[..take]);
+                    self.block_len += take;
+                    self.abs_pos += take;
+                    data = &data[take..];
+                    if self.block_len == CDC_BLOCK_BYTES {
+                        let block = self.block_buf;
+                        self.block_len = 0;
+                        self.process_block(&block, out);
+                    }
+                    continue;
+                }
+                let (blocks, remainder) = data.as_chunks::<CDC_BLOCK_BYTES>();
+                for block in blocks {
+                    self.abs_pos += CDC_BLOCK_BYTES;
+                    self.process_block(block, out);
+                }
+                if remainder.is_empty() {
+                    break;
+                }
+                self.block_buf[..remainder.len()].copy_from_slice(remainder);
+                self.block_len = remainder.len();
+                self.abs_pos += remainder.len();
+                break;
+            }
+        }
+
+        fn finish(&mut self, out: &mut Vec<CdcChunk>) {
+            if self.block_len > 0 {
+                let n = self.block_len;
+                let buf = self.block_buf;
+                self.block_len = 0;
+                self.hasher.write(&buf[..n]);
+                self.chunk_len += n;
+            }
+            if self.chunk_len > 0 || out.is_empty() {
+                out.push(CdcChunk {
+                    start: crate::hash::u32_saturating(self.chunk_start),
+                    len: crate::hash::u32_saturating(self.chunk_len),
+                    hash: self.hasher.finish(),
+                });
+            }
+        }
+    }
+
+    fn chunk_tuples(chunks: &[CdcChunk]) -> Vec<(u32, u32, u64)> {
+        chunks.iter().map(|c| (c.start, c.len, c.hash)).collect()
+    }
+
+    #[test]
+    fn cdc_fast_path_boundaries_and_hashes_match_reference_on_random_texts() {
+        // 200 deterministic random texts (ASCII, CRLF/CR breaks,
+        // 2/3/4-byte chars, combining marks; every tenth case is
+        // large enough to force hard `CDC_MAX_BYTES` cuts). The
+        // optimized scanner (128-byte fast runs + register lanes)
+        // must produce byte-identical (start, len, hash) chunks to
+        // the reference per-block scanner, and the chunks must
+        // tile the span on char boundaries within the size bound.
+        let alphabet: [char; 13] = [
+            'a',
+            'm',
+            'Z',
+            '0',
+            ' ',
+            '_',
+            '\n',
+            '\r',
+            '\u{4e2d}',
+            '\u{6587}',
+            '\u{1f980}',
+            '\u{1f600}',
+            '\u{301}',
+        ];
+        let mut state = 0x853c_49e6_748f_ea9bu64;
+        let mut rnd = move |bound: u64| -> usize {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 33) % bound) as usize
+        };
+        let check_text = |text: &str, optimized: &mut Vec<CdcChunk>| {
+            let bytes = text.as_bytes();
+            let mut reference: Vec<CdcChunk> = Vec::new();
+            let mut ref_scanner = RefCdcScanner::new(0);
+            ref_scanner.feed(bytes, &mut reference);
+            ref_scanner.finish(&mut reference);
+            cdc_tokenize_new(bytes, 0, bytes.len(), optimized);
+            assert_eq!(
+                chunk_tuples(optimized),
+                chunk_tuples(&reference),
+                "chunk (start,len,hash) mismatch"
+            );
+            let mut pos = 0usize;
+            for c in optimized.iter() {
+                assert_eq!(c.start as usize, pos, "chunks must tile the span");
+                assert!(
+                    (c.len as usize) <= CDC_MAX_BYTES,
+                    "chunk exceeds CDC_MAX_BYTES: {}",
+                    c.len
+                );
+                pos += c.len as usize;
+                assert!(text.is_char_boundary(pos), "cut mid-char at {pos}");
+            }
+            assert_eq!(pos, bytes.len());
+        };
+        let mut optimized: Vec<CdcChunk> = Vec::new();
+        for case in 0..200usize {
+            let nchars = if case % 10 == 0 {
+                60_000 + rnd(20_000)
+            } else {
+                500 + rnd(12_000)
+            };
+            let mut text = String::new();
+            for _ in 0..nchars {
+                text.push(alphabet[rnd(alphabet.len() as u64)]);
+            }
+            check_text(&text, &mut optimized);
+        }
+        // Structured extremes: every 32-byte block boundary mid-char,
+        // CRLF-only line endings, and one long line with no breaks.
+        let mut emoji = String::with_capacity(300 * 1024);
+        while emoji.len() < 300 * 1024 {
+            emoji.push_str("0123456789012345678901234567890\u{1F980}");
+        }
+        check_text(&emoji, &mut optimized);
+        let crlf: String = (0..4000).map(|i| format!("line {i} content\r\n")).collect();
+        check_text(&crlf, &mut optimized);
+        let single_line: String = "x".repeat(200_000) + "tail";
+        check_text(&single_line, &mut optimized);
+    }
+
+    #[test]
+    fn cdc_chunk_hasher_is_segmentation_independent() {
+        // The hasher result must depend only on the chunk bytes:
+        // whole-slice writes, byte-at-a-time dribbles and 32-byte
+        // `write_block` feeding (the scanner's hot path) agree,
+        // at lengths straddling block boundaries. A one-byte
+        // change at either end must change the hash (the fold +
+        // bijective lane chain detect it).
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next_byte = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 40) as u8
+        };
+        for len in [
+            0usize, 1, 3, 31, 32, 33, 63, 64, 65, 100, 127, 128, 129, 1000,
+        ] {
+            let bytes: Vec<u8> = (0..len).map(|_| next_byte()).collect();
+            let whole = {
+                let mut h = CdcChunkHasher::default();
+                h.write(&bytes);
+                h.finish()
+            };
+            let dribble = {
+                let mut h = CdcChunkHasher::default();
+                for b in &bytes {
+                    h.write(&[*b]);
+                }
+                h.finish()
+            };
+            let blocked = {
+                let mut h = CdcChunkHasher::default();
+                let (blocks, remainder) = bytes.as_chunks::<CDC_BLOCK_BYTES>();
+                for block in blocks {
+                    h.write_block(block);
+                }
+                h.write(remainder);
+                h.finish()
+            };
+            assert_eq!(whole, dribble, "len {len}");
+            assert_eq!(whole, blocked, "len {len}");
+            if len > 0 {
+                let mut flipped_first = bytes.clone();
+                flipped_first[0] ^= 0x5A;
+                let h_first = {
+                    let mut h = CdcChunkHasher::default();
+                    h.write(&flipped_first);
+                    h.finish()
+                };
+                assert_ne!(whole, h_first, "len {len} first-byte change undetected");
+                let mut flipped_last = bytes.clone();
+                flipped_last[len - 1] ^= 0x5A;
+                let h_last = {
+                    let mut h = CdcChunkHasher::default();
+                    h.write(&flipped_last);
+                    h.finish()
+                };
+                assert_ne!(whole, h_last, "len {len} last-byte change undetected");
             }
         }
     }
