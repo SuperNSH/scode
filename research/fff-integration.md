@@ -1,3 +1,5 @@
+> **Post-audit correction (2026-12-14):** crates.io `fff-search 0.12.0` exposes no `gitoxide` feature; the pin is `default-features=false, features=["ripgrep"]`. See `dependency-pin-check.md`.
+
 # fff integration audit — how scode should depend on fff
 
 | | |

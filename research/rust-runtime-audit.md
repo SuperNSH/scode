@@ -1,3 +1,5 @@
+> **Post-audit correction (2026-12-14):** `async-lsp 0.2.4` has no `tokio` feature; use `omni-trait,tracing` and depend on `tokio` separately. See `research/dependency-pin-check.md`.
+
 # Track K — Rust runtime audit: LSP client, rust-analyzer patterns, wasmtime/extism, salsa
 
 | | |

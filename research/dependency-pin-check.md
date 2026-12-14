@@ -26,3 +26,8 @@ Three audit pins were wrong and are corrected in the docs:
 Method: `GET https://crates.io/api/v1/crates/<name>`; version list + per-version feature map.
 Re-run before the scaffold and on every pin bump. Any missing pin blocks `cargo add`; do not
 "fix" it by trusting a Git checkout version.
+
+Resolution check (usr1, 2026-12-14): a throwaway crate with these exact pins and features ran
+`cargo metadata` successfully (`METADATA_OK`, 5,282 package entries; 87 crates downloaded).
+`cargo tree -e features -i gix` finds no gix; `fff-grep` is transitive via `fff-search`'s
+`ripgrep` feature and is not used directly. No `libgit2` package resolved.

@@ -115,7 +115,9 @@ fixtures; 10-ext/5-active RSS; kill→reactivate time. Every value uses the §6 
 5. **Process startup:** `hyperfine` against the packaged app with a marker file/event; 50 runs.
 6. **Memory:** `dhat` (dev), `/proc/self/smaps` (Linux), `footprint` (macOS); allocation counts for
    hot paths.
-7. **Search harness:** Criterion `grep_bench`/`fuzzy_search_bench`; dual-corpus comparison against
+7. **NSH in-tree:** `nsh-base` editor benches + `examples/bench/jank` budgets, run per NSH bump
+   (real-font variants; the in-tree `editor/bench.rs` uses a fake 8 px/char measure).
+8. **Search harness:** Criterion `grep_bench`/`fuzzy_search_bench`; dual-corpus comparison against
    `rg` (many-small-files and few-large-files) with matched-line-count assertions; Esc-cancel
    latency on normal files and a 100 MB single-line file; bigram candidate filter measured before
    adoption. NSH's in-tree `editor/bench.rs` uses a fake 8 px/char measure; pair it with real-font

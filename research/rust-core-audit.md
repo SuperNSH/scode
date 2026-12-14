@@ -1,3 +1,5 @@
+> **Post-audit correction (2026-12-14):** crates.io has no tree-sitter 0.28; the pin is **0.27.3** (default features). See `research/dependency-pin-check.md`.
+
 # Track J — Rust text, syntax and diff cores audit
 
 | | |

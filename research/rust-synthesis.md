@@ -1,3 +1,5 @@
+> **Post-synthesis correction (2026-12-14):** tree-sitter 0.28 does not exist (use 0.27.3); `fff-search` has no `gitoxide` feature; `async-lsp` has no `tokio` feature. See `research/dependency-pin-check.md`.
+
 # Track S2 — Rust ecosystem synthesis
 
 | | |
