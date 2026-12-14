@@ -1,0 +1,72 @@
+[package]
+name = "scode-search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Standalone-workspace shim (see research/notes/W6-search.md): the root
+# workspace `members` list does not include this crate yet and root
+# Cargo.toml is outside this brief's scope. When the orchestrator adds
+# "crates/scode-search" to root members, delete the [workspace],
+# [workspace.package] and [workspace.dependencies] tables below; the
+# identical pins in the root workspace then apply unchanged.
+[workspace]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+scode-proto = { path = "../scode-proto" }
+scode-doc = { path = "../scode-doc" }
+scode-syntax = { path = "../scode-syntax" }
+scode-languages = { path = "../scode-languages" }
+scode-index = { path = "../scode-index" }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+ast-grep-core = "=0.51.4"
+ast-grep-language = "=0.51.4"
+serde-saphyr = "3.1"
+grep-searcher = "=0.1.18"
+grep-regex = "=0.1.15"
+regex = "=1.13.2"
+memchr = "=2.8.4"
+ignore = "=0.4.35"
+# Replicated root pins that affect resolution of fff-search's notify graph
+# (see root Cargo.toml): without these the standalone workspace resolves
+# notify 9.0.0 stable and fff-notify-debouncer-full fails to compile.
+notify = "=9.0.0-rc.8"
+notify-debouncer-full = "=0.8.0-rc.3"
+proptest = "1.11"
+divan = "0.1"
+tempfile = "3.27"
+
+[dependencies]
+scode-proto.workspace = true
+scode-doc.workspace = true
+scode-syntax.workspace = true
+scode-index.workspace = true
+serde.workspace = true
+grep-searcher.workspace = true
+grep-regex.workspace = true
+regex.workspace = true
+memchr.workspace = true
+ignore.workspace = true
+ast-grep-core.workspace = true
+ast-grep-language = { workspace = true, default-features = false, features = ["tree-sitter-rust", "tree-sitter-json"] }
+serde-saphyr.workspace = true
+
+[dev-dependencies]
+scode-languages.workspace = true
+tempfile.workspace = true
+proptest.workspace = true
+divan.workspace = true
+serde_json.workspace = true
+
+[[bench]]
+name = "search_bench"
+harness = false
