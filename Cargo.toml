@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/scode-proto",
+    "crates/scode-doc",
+    "crates/scode-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+scode-proto = { path = "crates/scode-proto" }
+scode-doc = { path = "crates/scode-doc" }
+ropey = { version = "=1.6.1", default-features = false, features = ["simd", "cr_lines"] }
+imara-diff = { version = "=0.2.0", default-features = false }
+memchr = "=2.8.4"
+serde = { version = "1.0", features = ["derive", "rc"] }
+smallvec = { version = "1.15", features = ["serde", "union", "const_generics"] }
+thiserror = "2.0"
+proptest = "1.11"
+divan = "0.1"
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+inherits = "release"
+debug = 1
