@@ -1,0 +1,537 @@
+//! `FffIndex`: wrapper over `fff_search::FilePicker` with the exact
+//! options from ADR-0010, verified against the crates.io 0.12.0 source
+//! (`~/.cargo/registry/src/*/fff-search-0.12.0/src/file_picker.rs`:
+//! `FilePickerOptions` fields at lines 657-680, `FFFMode::Neovim`,
+//! `ContentCacheBudget::zero()` in `types.rs`).
+
+use crate::{
+    EngineId, FileIndex, IndexEvent, IndexEventKind, IndexStats, MatchSource, PathMatch,
+    StoragePaths, WatchHandle, current_rss_bytes, err, sort_matches, watch_channel,
+};
+use fff_search::{
+    ContentCacheBudget, FFFMode, FilePicker, FilePickerOptions, FrecencyTracker,
+    FuzzySearchOptions, PaginationArgs, QueryParser, QueryTracker, SharedFilePicker,
+    SharedFrecency, SharedQueryTracker, WatchOptions,
+};
+use parking_lot::Mutex;
+use scode_proto::{ErrorCode, ScodeResult};
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+const FRECENCY_ERASE_BYTES: u64 = 12 * 1024 * 1024;
+const QUERY_ERASE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// File index backed by `fff-search`. The fff scan/watcher run on fff's
+/// own background threads; this wrapper owns the shared handles and the
+/// two LMDB envs (frecency + query history only) under
+/// [`StoragePaths`]. The file index itself is in-memory inside fff.
+pub struct FffIndex {
+    root: PathBuf,
+    storage: StoragePaths,
+    picker: SharedFilePicker,
+    frecency: SharedFrecency,
+    queries: SharedQueryTracker,
+    cap: usize,
+    throttled: AtomicBool,
+    watch_started: AtomicBool,
+    watch_registry: Arc<Mutex<Vec<mpsc::Sender<IndexEvent>>>>,
+    frecency_counts: Mutex<HashMap<PathBuf, u32>>,
+    warnings: Mutex<Vec<String>>,
+}
+
+fn map_fff_error(error: fff_search::Error) -> scode_proto::ScodeError {
+    err(ErrorCode::Internal, format!("fff: {error}"))
+}
+
+fn open_tracker_with_recovery<T>(
+    path: &Path,
+    erase_bytes: u64,
+    label: &str,
+    mut open: impl FnMut(&Path) -> Result<T, fff_search::Error>,
+    warnings: &Mutex<Vec<String>>,
+) -> Option<T> {
+    if StoragePaths::dir_size(path) > erase_bytes {
+        warnings.lock().push(format!(
+            "{label} LMDB exceeded {} bytes; destroyed and recreated",
+            erase_bytes
+        ));
+        let _ = std::fs::remove_dir_all(path);
+        if let Err(e) = std::fs::create_dir_all(path) {
+            warnings.lock().push(format!(
+                "{label} LMDB recreate failed ({e}); using noop store"
+            ));
+            return None;
+        }
+    }
+    match open(path) {
+        Ok(tracker) => Some(tracker),
+        Err(first) => {
+            warnings.lock().push(format!(
+                "{label} LMDB open failed ({first}); destroyed and recreated under storage root"
+            ));
+            let _ = std::fs::remove_dir_all(path);
+            if let Err(e) = std::fs::create_dir_all(path) {
+                warnings.lock().push(format!(
+                    "{label} LMDB recreate failed ({e}); using noop store"
+                ));
+                return None;
+            }
+            match open(path) {
+                Ok(tracker) => Some(tracker),
+                Err(second) => {
+                    warnings.lock().push(format!(
+                        "{label} LMDB reopen failed ({second}); using noop store, ranking degraded"
+                    ));
+                    None
+                }
+            }
+        }
+    }
+}
+
+impl FffIndex {
+    /// Opens an fff-backed index on `root`, persisting LMDB state only
+    /// under `storage`. Starts fff's background scan and watcher.
+    pub fn open(root: &Path, storage: &StoragePaths) -> ScodeResult<Self> {
+        Self::open_with_cap(root, storage, crate::MAX_ENTRIES)
+    }
+
+    /// Opens an fff-backed index with a custom entry cap (see [`crate::MAX_ENTRIES`]).
+    pub fn open_with_cap(root: &Path, storage: &StoragePaths, cap: usize) -> ScodeResult<Self> {
+        let canonical = root.canonicalize()?;
+        let root_str = canonical.to_str().ok_or_else(|| {
+            err(
+                ErrorCode::Encoding,
+                format!("root is not valid UTF-8: {}", canonical.display()),
+            )
+        })?;
+        storage.ensure()?;
+        let warnings = Mutex::new(Vec::new());
+        let frecency_path = storage.frecency_dir();
+        let queries_path = storage.queries_dir();
+        let frecency_tracker = open_tracker_with_recovery(
+            &frecency_path,
+            FRECENCY_ERASE_BYTES,
+            "frecency",
+            |p: &Path| FrecencyTracker::open(p),
+            &warnings,
+        );
+        let query_tracker = open_tracker_with_recovery(
+            &queries_path,
+            QUERY_ERASE_BYTES,
+            "query",
+            |p: &Path| QueryTracker::open(p),
+            &warnings,
+        );
+        let picker = SharedFilePicker::default();
+        let frecency = SharedFrecency::default();
+        let queries = SharedQueryTracker::default();
+        let mut degraded = false;
+        let frecency_missing = frecency_tracker.is_none();
+        let query_missing = query_tracker.is_none();
+        match frecency_tracker {
+            Some(tracker) => {
+                if let Err(e) = frecency.init(tracker) {
+                    warnings
+                        .lock()
+                        .push(format!("frecency init failed ({e}); ranking degraded"));
+                    degraded = true;
+                }
+            }
+            None => degraded = true,
+        }
+        match query_tracker {
+            Some(tracker) => {
+                if let Err(e) = queries.init(tracker) {
+                    warnings
+                        .lock()
+                        .push(format!("query tracker init failed ({e}); ranking degraded"));
+                    degraded = true;
+                }
+            }
+            None => degraded = true,
+        }
+        if degraded && frecency_missing && query_missing {
+            warnings
+                .lock()
+                .push("both LMDB stores unavailable; search still works".to_string());
+        }
+        // Exact ADR-0010 options (field names verified in 0.12.0 source).
+        let options = FilePickerOptions {
+            base_path: root_str.to_string(),
+            enable_mmap_cache: false,
+            enable_content_indexing: false,
+            mode: FFFMode::Neovim,
+            cache_budget: Some(ContentCacheBudget::zero()),
+            watch: true,
+            follow_symlinks: false,
+            enable_fs_root_scanning: false,
+            enable_home_dir_scanning: false,
+            git_recency: Default::default(),
+        };
+        FilePicker::new_with_shared_state(picker.clone(), frecency.clone(), options)
+            .map_err(map_fff_error)?;
+        Ok(Self {
+            root: canonical,
+            storage: storage.clone(),
+            picker,
+            frecency,
+            queries,
+            cap: cap.max(1),
+            throttled: AtomicBool::new(false),
+            watch_started: AtomicBool::new(false),
+            watch_registry: Arc::new(Mutex::new(Vec::new())),
+            frecency_counts: Mutex::new(HashMap::new()),
+            warnings,
+        })
+    }
+
+    /// Root being indexed.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Persistent-state locations owned by this index.
+    #[must_use]
+    pub fn storage(&self) -> &StoragePaths {
+        &self.storage
+    }
+
+    /// Runtime self-test (ADR-0010): installs a custom panic hook, opens
+    /// and closes a throwaway index under a temp/cache dir, triggers a
+    /// controlled panic on a spawned thread, and asserts the custom hook
+    /// ran and (on Linux) the `SigCgt`/`SigIgn` masks in
+    /// `/proc/self/status` are unchanged (SIGSEGV is mask bit 11
+    /// zero-indexed / signal 11; the full masks are compared).
+    pub fn self_test_hooks_unchanged() -> ScodeResult<()> {
+        #[cfg(target_os = "linux")]
+        let before = read_signal_masks()?;
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_inner = Arc::clone(&ran);
+        let previous = Arc::new(std::panic::take_hook());
+        let previous_for_hook = Arc::clone(&previous);
+        std::panic::set_hook(Box::new(move |info| {
+            ran_inner.store(true, Ordering::Release);
+            previous_for_hook(info);
+        }));
+        let init_result = (|| -> ScodeResult<()> {
+            let base = self_test_base()?;
+            let _ = std::fs::remove_dir_all(&base);
+            let root = base.join("root");
+            let storage = StoragePaths::new(base.join("storage"));
+            std::fs::create_dir_all(&root)?;
+            std::fs::write(root.join("probe.rs"), "fn probe() {}\n")?;
+            let index = FffIndex::open(&root, &storage)?;
+            let _ = index.wait_ready(Duration::from_secs(10));
+            index.close()?;
+            drop(storage);
+            let _ = std::fs::remove_dir_all(&base);
+            Ok(())
+        })();
+        let joined = std::thread::spawn(|| panic!("scode-index self-test controlled panic")).join();
+        let installed = std::panic::take_hook();
+        drop(installed);
+        std::panic::set_hook(Box::new(move |info| previous(info)));
+        init_result?;
+        if joined.is_ok() {
+            return Err(err(
+                ErrorCode::Internal,
+                "self-test controlled panic did not panic",
+            ));
+        }
+        if !ran.load(Ordering::Acquire) {
+            return Err(err(
+                ErrorCode::Internal,
+                "self-test custom panic hook did not run after fff init",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let after = read_signal_masks()?;
+            if after != before {
+                return Err(err(
+                    ErrorCode::Internal,
+                    format!(
+                        "signal masks changed across fff init: before {before:?} after {after:?}"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_watch_subscription(&self) -> ScodeResult<()> {
+        if self.watch_started.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        // The fff callback must be 'static, so it owns a clone of the
+        // shared sender registry; `watch()` pushes raw-sender clones
+        // into that same registry before subscribing.
+        let registry = Arc::clone(&self.watch_registry);
+        let callback = move |_id: fff_search::WatchId, events: &[fff_search::WatchEvent]| {
+            let mapped: Vec<IndexEvent> = events
+                .iter()
+                .map(|e| IndexEvent {
+                    kind: match e.kind {
+                        fff_search::WatchEventKind::Created => IndexEventKind::Created,
+                        fff_search::WatchEventKind::Modified => IndexEventKind::Modified,
+                        fff_search::WatchEventKind::Removed => IndexEventKind::Removed,
+                        fff_search::WatchEventKind::Renamed => IndexEventKind::Renamed,
+                        fff_search::WatchEventKind::Rescan => IndexEventKind::Rescan,
+                    },
+                    path: e.path.clone(),
+                    old_path: e.from.clone(),
+                })
+                .collect();
+            let mut guard = registry.lock();
+            guard.retain(|tx| {
+                for ev in &mapped {
+                    if tx.send(ev.clone()).is_err() {
+                        return false;
+                    }
+                }
+                true
+            });
+        };
+        // The watcher-ready signal can lag scan completion; wait briefly
+        // instead of surfacing fff's WatcherNotReady to callers that
+        // already waited for the scan.
+        if !self.picker.wait_for_watcher(Duration::from_secs(5)) {
+            self.watch_started.store(false, Ordering::Release);
+            return Err(err(
+                ErrorCode::Internal,
+                "fff: File system watcher is not ready",
+            ));
+        }
+        match self.picker.watch("", WatchOptions::default(), callback) {
+            Ok(_id) => Ok(()),
+            Err(e) => {
+                self.watch_started.store(false, Ordering::Release);
+                Err(map_fff_error(e))
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_signal_masks() -> ScodeResult<(u64, u64)> {
+    let mut file = std::fs::File::open("/proc/self/status")?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let (mut cgt, mut ign) = (0u64, 0u64);
+    let mut seen = false;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("SigCgt:") {
+            cgt = u64::from_str_radix(rest.trim(), 16).map_err(|_| {
+                err(
+                    ErrorCode::Internal,
+                    "unparseable SigCgt in /proc/self/status",
+                )
+            })?;
+        } else if let Some(rest) = line.strip_prefix("SigIgn:") {
+            ign = u64::from_str_radix(rest.trim(), 16).map_err(|_| {
+                err(
+                    ErrorCode::Internal,
+                    "unparseable SigIgn in /proc/self/status",
+                )
+            })?;
+            seen = true;
+        }
+    }
+    if !seen {
+        return Err(err(
+            ErrorCode::Internal,
+            "SigCgt/SigIgn missing in /proc/self/status",
+        ));
+    }
+    Ok((cgt, ign))
+}
+
+fn self_test_base() -> ScodeResult<PathBuf> {
+    let pid = std::process::id();
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return Ok(PathBuf::from(home)
+            .join("cache/w5-index-fixtures/selftest")
+            .join(pid.to_string()));
+    }
+    Ok(std::env::temp_dir().join(format!("scode-index-selftest-{pid}")))
+}
+
+impl FileIndex for FffIndex {
+    fn wait_ready(&self, timeout: Duration) -> ScodeResult<IndexStats> {
+        let _ = self.picker.wait_for_scan(timeout);
+        let stats = self.stats();
+        if stats.files > self.cap && !self.throttled.swap(true, Ordering::AcqRel) {
+            // Raise the scan throttle above the cap: keep background
+            // indexing on the halved pool (fff default) rather than the
+            // full search pool. NOTE: this is process-global in fff.
+            fff_search::set_full_parallel_indexing(false);
+        }
+        Ok(stats)
+    }
+
+    fn search_paths(&self, query: &str, limit: usize) -> ScodeResult<Vec<PathMatch>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let guard = self.picker.read().map_err(map_fff_error)?;
+        let picker = guard
+            .as_ref()
+            .ok_or_else(|| err(ErrorCode::Internal, "fff FilePicker not initialized"))?;
+        let qt_guard = self.queries.read().map_err(map_fff_error)?;
+        let parser = QueryParser::default();
+        let parsed = parser.parse(query);
+        let result = picker.fuzzy_search(
+            &parsed,
+            qt_guard.as_ref(),
+            FuzzySearchOptions {
+                max_threads: 0,
+                current_file: None,
+                project_path: Some(&self.root),
+                pagination: PaginationArgs { offset: 0, limit },
+                ..Default::default()
+            },
+        );
+        let counts = self.frecency_counts.lock();
+        let mut out: Vec<PathMatch> = Vec::with_capacity(result.items.len());
+        for (i, item) in result.items.iter().enumerate() {
+            let path = item.absolute_path(picker, &self.root);
+            let score = result.scores.get(i).map(|s| s.total as f32).unwrap_or(0.0);
+            let rel = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
+            let recorded = counts
+                .get(&rel)
+                .copied()
+                .unwrap_or(0)
+                .max(counts.get(&path).copied().unwrap_or(0));
+            let frecency = (item.total_frecency_score().max(0) as u32).max(recorded);
+            out.push(PathMatch {
+                path,
+                score,
+                frecency,
+                source: MatchSource::Fff,
+            });
+        }
+        drop(counts);
+        sort_matches(&mut out);
+        Ok(out)
+    }
+
+    fn watch(&self) -> ScodeResult<WatchHandle> {
+        let (raw_tx, handle, _alive) = watch_channel();
+        self.watch_registry.lock().push(raw_tx);
+        self.ensure_watch_subscription()?;
+        Ok(handle)
+    }
+
+    fn record_open(&self, path: &Path) {
+        let rel = path
+            .strip_prefix(&self.root)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| path.to_path_buf());
+        {
+            let mut counts = self.frecency_counts.lock();
+            let entry = counts.entry(rel).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+        let frecency_guard = match self.frecency.read() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let Some(tracker) = frecency_guard.as_ref() else {
+            return;
+        };
+        let _ = tracker.track_access(path);
+        if let Ok(mut picker_guard) = self.picker.write()
+            && let Some(picker) = picker_guard.as_mut()
+        {
+            let _ = picker.update_single_file_frecency(path, tracker);
+        }
+    }
+
+    fn stats(&self) -> IndexStats {
+        let mut stats = IndexStats {
+            files: 0,
+            dirs: 0,
+            bytes: 0,
+            complete: false,
+            capped: false,
+            engine: EngineId::Fff,
+            rss_bytes: current_rss_bytes(),
+        };
+        if let Ok(guard) = self.picker.read()
+            && let Some(picker) = guard.as_ref()
+        {
+            let progress = picker.get_scan_progress();
+            stats.files = picker.live_file_count();
+            stats.dirs = picker.get_dirs().iter().filter(|d| !d.is_deleted()).count();
+            stats.bytes = picker
+                .get_files()
+                .iter()
+                .filter(|f| !f.is_deleted())
+                .map(|f| f.size)
+                .sum();
+            stats.complete = !progress.is_scanning;
+            stats.capped = stats.files > self.cap;
+        }
+        stats
+    }
+
+    fn reset_persistent(&self) -> ScodeResult<()> {
+        self.frecency.destroy().map_err(map_fff_error)?;
+        self.queries.destroy().map_err(map_fff_error)?;
+        for dir in [self.storage.frecency_dir(), self.storage.queries_dir()] {
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir)?;
+            }
+        }
+        self.frecency_counts.lock().clear();
+        self.storage.ensure()?;
+        let warnings = Mutex::new(Vec::new());
+        if let Some(tracker) = open_tracker_with_recovery(
+            &self.storage.frecency_dir(),
+            FRECENCY_ERASE_BYTES,
+            "frecency",
+            |p: &Path| FrecencyTracker::open(p),
+            &warnings,
+        ) {
+            // If the shared handle was a noop, init is a no-op in fff;
+            // the reopened env on disk is still fresh, which is what
+            // reset promises. Ranking reads degrade gracefully.
+            let _ = self.frecency.init(tracker);
+        }
+        if let Some(tracker) = open_tracker_with_recovery(
+            &self.storage.queries_dir(),
+            QUERY_ERASE_BYTES,
+            "query",
+            |p: &Path| QueryTracker::open(p),
+            &warnings,
+        ) {
+            let _ = self.queries.init(tracker);
+        }
+        self.warnings.lock().extend(warnings.into_inner());
+        Ok(())
+    }
+
+    fn close(self) -> ScodeResult<()> {
+        self.picker.shutdown_watches();
+        self.picker.cancel();
+        if let Ok(mut guard) = self.picker.write()
+            && let Some(picker) = guard.as_mut()
+        {
+            picker.stop_background_monitor();
+        }
+        Ok(())
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        self.warnings.lock().clone()
+    }
+}

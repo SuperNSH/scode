@@ -5,4 +5,29 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# FffIndex is behind a non-default feature: on a fresh workspace
+# resolution fff-search 0.12.0 currently fails to BUILD (its
+# fff-notify-debouncer-full 0.9.4 fork expects notify 9.0.0-rc.x while
+# the resolver picks notify 9.0.0; see research/notes/W5-index.md).
+# Enable with `--features fff` once the workspace root pins
+# notify =9.0.0-rc.8 in Cargo.lock. Default builds ship trait +
+# IgnoreIndex green (brief BLOCKED path).
+default = []
+fff = ["dep:fff-search"]
+
 [dependencies]
+scode-proto.workspace = true
+fff-search = { workspace = true, optional = true }
+ignore.workspace = true
+memchr.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+divan.workspace = true
+
+[[bench]]
+name = "index_bench"
+harness = false
