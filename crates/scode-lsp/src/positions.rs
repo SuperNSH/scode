@@ -61,10 +61,16 @@ pub fn line_col_to_lsp(
     enc: PositionEncoding,
 ) -> ScodeResult<Position> {
     match enc {
-        PositionEncoding::Utf16 => Ok(Position {
-            line: pos.line,
-            character: pos.column_utf16,
-        }),
+        PositionEncoding::Utf16 => {
+            // M1: even the passthrough encoding is bounds-checked
+            // against the mirrored document; u32::MAX / line-999999
+            // server or editor positions are errors, never Ok.
+            coords.line_col_to_utf16(pos)?;
+            Ok(Position {
+                line: pos.line,
+                character: pos.column_utf16,
+            })
+        }
         PositionEncoding::Utf8 => {
             let byte = coords.line_col_to_byte(pos)?;
             let lcb: LineColByte = coords.byte_to_line_col_byte(byte)?;
@@ -85,10 +91,16 @@ pub fn lsp_to_line_col(
     enc: PositionEncoding,
 ) -> ScodeResult<LineCol> {
     match enc {
-        PositionEncoding::Utf16 => Ok(LineCol {
-            line: pos.line,
-            column_utf16: pos.character,
-        }),
+        PositionEncoding::Utf16 => {
+            coords.line_col_to_utf16(LineCol {
+                line: pos.line,
+                column_utf16: pos.character,
+            })?;
+            Ok(LineCol {
+                line: pos.line,
+                column_utf16: pos.character,
+            })
+        }
         PositionEncoding::Utf8 => {
             let lcb = LineColByte {
                 line: pos.line,
@@ -246,8 +258,13 @@ mod tests {
             lsp_to_line_col(&pos(u32::MAX, u32::MAX), &coords, PositionEncoding::Utf8).is_err()
         );
         assert!(
-            lsp_to_utf16_offset(&pos(0, 999), &coords, PositionEncoding::Utf16).is_ok() || true
+            lsp_to_utf16_offset(&pos(0, 999), &coords, PositionEncoding::Utf16).is_err(),
+            "utf16 passthrough must bounds-check against coords"
         );
+        assert!(
+            lsp_to_line_col(&pos(u32::MAX, u32::MAX), &coords, PositionEncoding::Utf16).is_err()
+        );
+        assert!(line_col_to_lsp(LineCol::new(99, 0), &coords, PositionEncoding::Utf16).is_err());
     }
 
     #[test]

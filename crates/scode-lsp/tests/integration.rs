@@ -6,13 +6,16 @@
 mod common;
 
 use common::{mock_args, mock_exe, read_record, wait_for_record};
-use scode_lsp::features::path_to_file_uri;
+use scode_lsp::features::{FileOps, path_to_file_uri};
 use scode_lsp::router::{Recipe, Recipes};
-use scode_lsp::server::ServerState;
+use scode_lsp::server::{
+    DiagnosticsStore, HookSlot, ServerState, ServerSupervisor, SupervisorConfig,
+};
 use scode_lsp::{Client, ClientConfig, WorkspaceTrust};
 use scode_proto::{DocDelta, DocId, EditList, ErrorCode, LineCol, Revision, TextEdit};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -123,6 +126,15 @@ fn make_client(
 
 impl Harness {
     fn wait_ready(&self) {
+        // Lazy spawn (M6): opening a doc for the language is the
+        // trigger; open+close here so the pre-existing call order
+        // (wait_ready before open) still works.
+        if self.client.document_revision(self.doc).is_none() {
+            let _ = self
+                .client
+                .open_document(self.doc, &self.uri, "rust", "fn main() {}\n");
+            let _ = self.client.close_document(self.doc);
+        }
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let st = self.client.status();
@@ -492,7 +504,7 @@ fn rename_prepare_and_plan_version_checked() {
     let plan =
         h.rt.block_on(h.client.rename(doc, LineCol::new(0, 1), "renamed"))
             .unwrap();
-    assert_eq!(plan.ops.len(), 1);
+    assert_eq!(plan.len(), 1);
     // Execute against the memory store: version 1 must match.
     let store = scode_lsp::MemoryFileOps::new();
     store.insert(&h.uri, 1, "hello\n");
@@ -570,6 +582,19 @@ fn leak_10k_requests_bounded_queue_and_memory() {
     assert!(successes <= 512, "admitted {successes} > 512");
     drop(pendings);
     std::thread::sleep(Duration::from_millis(200));
+    // H3: dropping pendings must cancel/release their queue slots.
+    let drain_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if h.client.queue_len("mock") == 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < drain_deadline,
+            "queue never drained after dropping pendings: {}",
+            h.client.queue_len("mock")
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let delta = live_bytes().saturating_sub(before);
     assert!(
         delta < 32 * 1024 * 1024,
@@ -589,14 +614,241 @@ fn position_encoding_utf8_request_reaches_mock_in_bytes() {
     let _items =
         h.rt.block_on(h.client.completion(doc, LineCol::new(0, 4)))
             .unwrap();
-    // The mock records only method names; assert the round-trip
-    // succeeded via utf-8 conversion (positions unit tests pin
-    // the exact numbers). Record proves the request arrived.
+    // Byte-exact wire assertion: utf-16 col 4 on "a<e-acute><crab>b"
+    // must reach the server as utf-8 byte column 7 on line 0.
     assert!(
-        wait_for_record(&h.record, "frame method=completion", Duration::from_secs(5)),
+        wait_for_record(
+            &h.record,
+            "frame method=completion position=0:7",
+            Duration::from_secs(5)
+        ),
         "record: {}",
         read_record(&h.record)
     );
     let _: &Path = h.dir.path();
+    h.finish();
+}
+
+#[test]
+fn m5_supervisor_start_without_attach_self_reaches_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("mock-record.txt");
+    let marker = dir.path().join("mock-marker.txt");
+    let mut recipe = Recipe::new("mock", &mock_exe().to_string_lossy(), &["rust"]);
+    recipe.args = mock_args();
+    recipe.env.insert("SCODE_MOCK_LSP".into(), "normal".into());
+    recipe.env.insert(
+        "SCODE_MOCK_RECORD".into(),
+        record.to_string_lossy().into_owned().into_boxed_str(),
+    );
+    recipe.env.insert(
+        "SCODE_MOCK_MARKER".into(),
+        marker.to_string_lossy().into_owned().into_boxed_str(),
+    );
+    let sup_config = SupervisorConfig {
+        init_timeout: Duration::from_secs(3),
+        shutdown_timeout: Duration::from_millis(600),
+        ..SupervisorConfig::default()
+    };
+    let sup = Arc::new(ServerSupervisor::new(
+        "mock",
+        recipe,
+        dir.path().to_path_buf(),
+        sup_config,
+        Arc::new(DiagnosticsStore::new()),
+        Arc::new(HookSlot::new()),
+        Arc::new(|_| None),
+    ));
+    // Deliberately no attach_self call.
+    let rt = runtime();
+    let r = rt.block_on(sup.start());
+    assert!(
+        r.is_ok() && sup.status().state == ServerState::Ready,
+        "start() without attach_self must reach Ready: {r:?} status={:?}",
+        sup.status()
+    );
+    let _ = rt.block_on(sup.shutdown());
+    rt.shutdown_timeout(Duration::from_secs(3));
+}
+
+#[test]
+fn m6_servers_spawn_lazily_on_first_open() {
+    let h = make_client("normal", &[], &[], &|_| {});
+    std::thread::sleep(Duration::from_millis(400));
+    let st = h.client.status();
+    assert_eq!(
+        st[0].state,
+        ServerState::Stopped,
+        "no server may spawn before first open/feature for its language: {st:?}"
+    );
+    assert!(
+        !h.record.exists(),
+        "mock process must not have been spawned before first open"
+    );
+    h.open("fn main() {}\n");
+    h.wait_ready();
+    h.finish();
+}
+
+#[test]
+fn m7_dropping_client_shuts_down_servers() {
+    let h = make_client("normal", &[], &[], &|_| {});
+    h.wait_ready();
+    let _doc = h.open("fn main() {}\n");
+    let record = h.record.clone();
+    drop(h.client);
+    assert!(
+        wait_for_record(&record, "frame method=shutdown", Duration::from_secs(5)),
+        "dropping Client must shut servers down: {}",
+        read_record(&record)
+    );
+    h.rt.shutdown_timeout(Duration::from_secs(3));
+}
+
+#[test]
+fn m4_manual_restart_after_give_up_resets_failures() {
+    // Five unstable crash cycles (marker removed between cycles)
+    // drive the supervisor to Failed; a manual restart reaching
+    // Ready must reset the failure counter (M4), otherwise the
+    // next single crash would immediately give up again.
+    let h = make_client("crash_on_change", &[], &[], &|c| {
+        c.supervisor_config.stable_after = Duration::from_secs(60);
+    });
+    h.wait_ready();
+    let doc = h.open("fn main() {}\n");
+    let marker = h.dir.path().join("mock-marker.txt");
+    for cycle in 0..5u64 {
+        let _ = h.wait_diagnostics_nonempty();
+        let _ = std::fs::remove_file(&marker);
+        let delta = h.insert_delta(doc, cycle, 0, "x", 14 + cycle as u32);
+        h.client.did_change(&delta).unwrap();
+        h.client.flush_documents(true).unwrap();
+        // Wait for the disconnect (diagnostics cleared).
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if h.client.diagnostics(&h.uri).is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "disconnect never processed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if cycle < 4 {
+            h.wait_ready();
+        }
+    }
+    h.wait_state(ServerState::Failed);
+    let st = h.client.status();
+    assert_eq!(
+        st[0].failures, 5,
+        "gave-up state must carry 5 failures: {st:?}"
+    );
+    let _ = std::fs::remove_file(&marker);
+    h.rt.block_on(h.client.restart_server("mock")).unwrap();
+    let st = h.client.status();
+    assert_eq!(
+        st[0].failures, 0,
+        "manual restart reaching Ready must reset failures: {st:?}"
+    );
+    assert_eq!(st[0].state, ServerState::Ready);
+    h.finish();
+}
+
+#[test]
+fn l8_debounce_timer_flushes_without_manual_poll() {
+    let h = make_client("normal", &[], &[], &|_| {});
+    h.wait_ready();
+    let doc = h.open("fn main() {}\n");
+    let delta = h.insert_delta(doc, 0, 0, "x", 14);
+    h.client.did_change(&delta).unwrap();
+    // No flush_documents call: the debounce timer must flush.
+    assert!(
+        wait_for_record(&h.record, "frame method=didChange", Duration::from_secs(5)),
+        "debounced didChange never flushed without manual poll: {}",
+        read_record(&h.record)
+    );
+    h.finish();
+}
+
+#[test]
+fn l3_client_fileops_rejects_outside_root() {
+    let h = make_client("normal", &[], &[], &|_| {});
+    let outside_dir = std::env::temp_dir().join(format!("w8-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let path = outside_dir.join("evil.txt");
+    let _ = std::fs::remove_file(&path);
+    let uri = path_to_file_uri(&path);
+    let ops = h.client.file_ops();
+    let r = ops.write_text(&uri, "evil");
+    let created = path.exists();
+    if created {
+        let _ = std::fs::remove_file(&path);
+    }
+    assert!(
+        r.is_err() && r.as_ref().unwrap_err().code == ErrorCode::Permission,
+        "outside-root write via ClientFileOps must be E_PERMISSION: {r:?} created={created}"
+    );
+    let _ = std::fs::remove_dir(&outside_dir);
+    h.finish();
+}
+
+#[test]
+fn m2_capability_routing_skips_server_without_completion() {
+    let h = make_client("normal", &[], &[], &|config| {
+        let root = config.workspace_root.clone();
+        let mk = |id: &str, script: &str, rec: &str| {
+            let mut r = Recipe::new(id, &mock_exe().to_string_lossy(), &["rust"]);
+            r.args = mock_args();
+            r.env.insert("SCODE_MOCK_LSP".into(), script.into());
+            r.env.insert(
+                "SCODE_MOCK_RECORD".into(),
+                root.join(rec)
+                    .to_string_lossy()
+                    .into_owned()
+                    .into_boxed_str(),
+            );
+            r.env.insert(
+                "SCODE_MOCK_MARKER".into(),
+                root.join("marker.txt")
+                    .to_string_lossy()
+                    .into_owned()
+                    .into_boxed_str(),
+            );
+            r
+        };
+        let mut recipes = Recipes::empty();
+        recipes.upsert(mk("mocka", "nocaps", "record-a.txt"));
+        recipes.upsert(mk("mockb", "normal", "record-b.txt"));
+        config.recipes = recipes;
+    });
+    let doc = h.open("fn main() {}\n");
+    // Both rust servers must come up (open triggers the language).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let st = h.client.status();
+        let ready: Vec<&str> = st
+            .iter()
+            .filter(|s| s.state == ServerState::Ready)
+            .map(|s| s.server_id.as_ref())
+            .collect();
+        if ready.contains(&"mocka") && ready.contains(&"mockb") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "servers never ready: {st:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let items =
+        h.rt.block_on(h.client.completion(doc, LineCol::new(0, 3)))
+            .unwrap();
+    assert_eq!(items.len(), 1);
+    let rec_a = read_record(&h.dir.path().join("record-a.txt"));
+    let rec_b = read_record(&h.dir.path().join("record-b.txt"));
+    assert!(
+        rec_b.contains("frame method=completion"),
+        "capable server must receive completion: {rec_b}"
+    );
+    assert!(
+        !rec_a.contains("frame method=completion"),
+        "capability-less primary must not receive completion: {rec_a}"
+    );
     h.finish();
 }

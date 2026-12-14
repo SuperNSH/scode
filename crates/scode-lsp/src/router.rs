@@ -413,6 +413,13 @@ impl RequestHandle {
         *self.inner.cancel_hook.lock() = Some(hook);
     }
 
+    /// Drops the cancellation hook, releasing whatever it
+    /// captures (e.g. the server connection Arc, H3) once the
+    /// request is resolved.
+    pub fn clear_cancel_hook(&self) {
+        *self.inner.cancel_hook.lock() = None;
+    }
+
     /// Marks cancelled and notifies. Safe to call repeatedly;
     /// only the first call runs the hook.
     pub fn cancel(&self) {
@@ -435,7 +442,12 @@ pub struct Pending<T> {
     current_rev: Arc<dyn Fn() -> Revision + Send + Sync>,
     doc_closed: Arc<dyn Fn() -> bool + Send + Sync>,
     convert: Arc<dyn Fn(serde_json::Value) -> ScodeResult<T> + Send + Sync>,
-    on_forget: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Cleanup hooks (coalesce forget, client live-handle
+    /// removal, ...), run exactly once on finish OR drop (H3).
+    cleanups: Vec<Arc<dyn Fn() + Send + Sync>>,
+    /// Set by finish() so Drop does not re-cancel a resolved
+    /// wire request.
+    finished: bool,
 }
 
 impl<T> Pending<T> {
@@ -456,7 +468,8 @@ impl<T> Pending<T> {
             current_rev,
             doc_closed,
             convert,
-            on_forget: None,
+            cleanups: Vec::new(),
+            finished: false,
         }
     }
 
@@ -466,33 +479,39 @@ impl<T> Pending<T> {
         &self.handle
     }
 
-    /// Sets the cleanup hook run when this pending resolves
-    /// (router coalescing bookkeeping).
+    /// Adds a cleanup hook run exactly once when this pending
+    /// resolves by finish(), by drop, or by its finish future
+    /// being dropped (H3; e.g. coalesce forget + live-handle
+    /// removal compose here).
     pub fn set_on_forget(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
-        self.on_forget = Some(hook);
+        self.cleanups.push(hook);
     }
 
     /// Waits for the response, enforcing the Apply guard
     /// (responded_at == current revision, not cancelled, doc
     /// still open). Cancelled/stale resolves to E_CANCELLED.
-    pub async fn finish(self) -> ScodeResult<T> {
+    pub async fn finish(mut self) -> ScodeResult<T> {
+        // NOTE: no inner async block moving fields out of self:
+        // Pending implements Drop, so fields stay borrowed.
         let handle = self.handle.clone();
-        let on_forget = self.on_forget.clone();
-        let result = async {
-            let raw = match self.rx.await {
-                Ok(r) => r?,
+        let result: ScodeResult<T> = 'outer: {
+            let raw = match (&mut self.rx).await {
+                Ok(r) => match r {
+                    Ok(v) => v,
+                    Err(e) => break 'outer Err(e),
+                },
                 Err(_) => {
                     if handle.is_cancelled() {
-                        return Err(ScodeError::cancelled());
+                        break 'outer Err(ScodeError::cancelled());
                     }
-                    return Err(ScodeError::new(
+                    break 'outer Err(ScodeError::new(
                         scode_proto::ErrorCode::Lsp,
                         "request waiter dropped (connection closed)",
                     ));
                 }
             };
             if handle.is_cancelled() {
-                return Err(ScodeError::cancelled());
+                break 'outer Err(ScodeError::cancelled());
             }
             let meta = crate::features::ResponseMeta {
                 request_id: handle.id(),
@@ -502,14 +521,40 @@ impl<T> Pending<T> {
                 doc_closed: (self.doc_closed)(),
                 inflight: true,
             };
-            crate::features::apply_response(&meta)?;
-            (self.convert)(raw)
-        }
-        .await;
-        if let Some(hook) = on_forget {
+            match crate::features::apply_response(&meta) {
+                Ok(()) => (self.convert)(raw),
+                Err(e) => Err(e),
+            }
+        };
+        // Resolved: run cleanups exactly once and disarm the
+        // Drop cancel (the wire request already answered or was
+        // cancelled by the user). Dropping the (now empty)
+        // cleanup list in Drop afterwards is a no-op.
+        self.finished = true;
+        let hooks = std::mem::take(&mut self.cleanups);
+        for hook in hooks {
             hook();
         }
+        self.handle.clear_cancel_hook();
         result
+    }
+}
+
+impl<T> Drop for Pending<T> {
+    /// Dropping an unresolved Pending (including dropping its
+    /// finish future) cancels the wire request and runs the
+    /// cleanup hooks exactly once (H3), so handles, queue slots,
+    /// and connection Arcs are never retained by a forgotten
+    /// pending.
+    fn drop(&mut self) {
+        let hooks = std::mem::take(&mut self.cleanups);
+        for hook in hooks {
+            hook();
+        }
+        if !self.finished {
+            self.handle.cancel();
+        }
+        self.handle.clear_cancel_hook();
     }
 }
 
@@ -581,7 +626,9 @@ impl Router {
     pub fn next_request_id(&self) -> RequestId {
         let mut guard = self.inner.lock();
         let id = RequestId::new(guard.next_request);
-        guard.next_request = guard.next_request.wrapping_add(1);
+        // L4: checked increment; resets to 1 only after
+        // u64::MAX ids in one session (unreachable).
+        guard.next_request = guard.next_request.checked_add(1).unwrap_or(1);
         if guard.next_request == 0 {
             guard.next_request = 1;
         }
@@ -717,5 +764,34 @@ mod tests {
         h.cancel();
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert!(h.is_cancelled());
+    }
+
+    #[test]
+    fn h3_pending_drop_runs_cleanup() {
+        let (tx, rx): (
+            tokio::sync::oneshot::Sender<ScodeResult<serde_json::Value>>,
+            tokio::sync::oneshot::Receiver<ScodeResult<serde_json::Value>>,
+        ) = tokio::sync::oneshot::channel();
+        let handle = RequestHandle::new(RequestId::new(1), 1, "s");
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c2 = Arc::clone(&count);
+        let mut p: Pending<serde_json::Value> = Pending::new(
+            handle,
+            rx,
+            Revision::ZERO,
+            Arc::new(|| Revision::ZERO),
+            Arc::new(|| false),
+            Arc::new(Ok),
+        );
+        p.set_on_forget(Arc::new(move || {
+            c2.fetch_add(1, Ordering::SeqCst);
+        }));
+        drop(p);
+        drop(tx);
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "Pending drop must run cleanup hooks"
+        );
     }
 }

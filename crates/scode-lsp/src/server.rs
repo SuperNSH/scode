@@ -34,7 +34,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 
@@ -85,43 +85,9 @@ pub fn backoff_for(attempt: u32, base: Duration) -> Duration {
     std::cmp::min(scaled, cap)
 }
 
-/// Typed lifecycle/diagnostic events a supervisor can report to
-/// its owner (status polling uses ServerStatus snapshots; this
-/// enum names the transitions behind those snapshots).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ServerEvent {
-    /// Server reached Ready.
-    Ready {
-        /// Server id.
-        server_id: Box<str>,
-    },
-    /// Server degraded (disconnect/timeout; restart pending).
-    Degraded {
-        /// Server id.
-        server_id: Box<str>,
-        /// Human-readable reason category.
-        reason: Box<str>,
-    },
-    /// Server gave up or was stopped for framing abuse.
-    Failed {
-        /// Server id.
-        server_id: Box<str>,
-        /// Human-readable reason category.
-        reason: Box<str>,
-    },
-    /// Server stopped cleanly.
-    Stopped {
-        /// Server id.
-        server_id: Box<str>,
-    },
-    /// Diagnostics published for a URI.
-    DiagnosticsUpdated {
-        /// Server id.
-        server_id: Box<str>,
-        /// Document URI.
-        uri: Box<str>,
-    },
-}
+// ServerEvent was removed (L6 dead surface): it was never
+// emitted; ServerStatus snapshots + ServerHooks are the
+// reporting surface.
 
 /// Cached negotiated server capabilities.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +179,12 @@ impl HookSlot {
         *self.inner.lock() = Some(hooks);
     }
 
+    /// Removes the hook implementation (breaks the
+    /// supervisor<->owner reference cycle on shutdown, M7).
+    pub fn clear(&self) {
+        *self.inner.lock() = None;
+    }
+
     fn fire_ready(&self, server_id: &str) {
         let hook = self.inner.lock().clone();
         if let Some(hook) = hook {
@@ -232,19 +204,28 @@ impl HookSlot {
 /// reading for unmirrored files).
 pub type CoordsHook = Arc<dyn Fn(&str) -> Option<Arc<DocCoords>> + Send + Sync>;
 
+/// Sync-version lookup by uri for the diagnostics floor (L2).
+pub type VersionHook = Arc<dyn Fn(&str) -> Option<i32> + Send + Sync>;
+
 /// Latest-per-(server, uri) diagnostics store with version
 /// filtering. Diagnostics are replaced wholesale per publish,
 /// never appended to unboundedly.
 #[derive(Default)]
 pub struct DiagnosticsStore {
     entries: Mutex<HashMap<DiagKey, DiagEntry>>,
+    dropped_ranges: AtomicUsize,
 }
 
 type DiagKey = (Box<str>, Box<str>);
 
 struct DiagEntry {
-    version: Option<i32>,
-    diagnostics: Vec<DiagnosticOut>,
+    /// Highest params version ever accepted for this
+    /// (server, uri). Preserved across unversioned publishes
+    /// (L2): a None publish must not reset the stale filter.
+    max_version: Option<i32>,
+    /// Stored shared (opt #4): snapshots that need only one
+    /// server's batch clone the Arc, not every diagnostic.
+    diagnostics: Arc<[DiagnosticOut]>,
     updated: Instant,
 }
 
@@ -256,8 +237,9 @@ impl DiagnosticsStore {
     }
 
     /// Publishes one batch. Returns false when dropped as stale
-    /// (params version older than the last accepted version for
-    /// this server+uri).
+    /// (params version older than the highest version ever
+    /// accepted for this server+uri; an unversioned publish is
+    /// accepted but does not lower that maximum, L2).
     pub fn publish(
         &self,
         server_id: &str,
@@ -265,23 +247,88 @@ impl DiagnosticsStore {
         params_version: Option<i32>,
         diagnostics: Vec<DiagnosticOut>,
     ) -> bool {
+        self.publish_with_floor(server_id, uri, params_version, None, diagnostics)
+    }
+
+    /// Publishes one batch with an additional floor: a
+    /// versioned push older than `floor` (the sync layer's
+    /// last-sent server_version for the document) is stale even
+    /// when it is the first push ever seen for this uri (L2).
+    pub fn publish_with_floor(
+        &self,
+        server_id: &str,
+        uri: &str,
+        params_version: Option<i32>,
+        floor: Option<i32>,
+        diagnostics: Vec<DiagnosticOut>,
+    ) -> bool {
         let key: DiagKey = (server_id.into(), uri.into());
         let mut guard = self.entries.lock();
-        if let (Some(new_v), Some(entry)) = (params_version, guard.get(&key))
-            && let Some(old_v) = entry.version
-            && new_v < old_v
-        {
-            return false;
+        let max_seen = guard.get(&key).and_then(|e| e.max_version);
+        if let Some(new_v) = params_version {
+            if let Some(m) = max_seen
+                && new_v < m
+            {
+                return false;
+            }
+            if let Some(f) = floor
+                && new_v < f
+            {
+                return false;
+            }
         }
+        let new_max = match (max_seen, params_version) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        };
         guard.insert(
             key,
             DiagEntry {
-                version: params_version,
-                diagnostics,
+                max_version: new_max,
+                diagnostics: Arc::from(diagnostics),
                 updated: Instant::now(),
             },
         );
         true
+    }
+
+    /// Counts diagnostics dropped for unconvertible ranges
+    /// (M1 drop-with-count).
+    pub(crate) fn add_dropped_ranges(&self, n: usize) {
+        self.dropped_ranges.fetch_add(n, Ordering::SeqCst);
+    }
+
+    /// Total diagnostics dropped for unconvertible ranges.
+    #[must_use]
+    pub fn dropped_range_count(&self) -> usize {
+        self.dropped_ranges.load(Ordering::SeqCst)
+    }
+
+    /// Shared merged snapshot (opt #4): with a single server's
+    /// entry this clones one Arc, not every DiagnosticOut.
+    #[must_use]
+    pub fn snapshot_shared(&self, uri: &str) -> Arc<[DiagnosticOut]> {
+        let guard = self.entries.lock();
+        let mut servers: Vec<Box<str>> = guard
+            .keys()
+            .filter(|(_, u)| u.as_ref() == uri)
+            .map(|(s, _)| (*s).clone())
+            .collect();
+        servers.sort();
+        if servers.len() == 1
+            && let Some(only) = servers.first()
+            && let Some(entry) = guard.get(&(only.clone(), uri.into()))
+        {
+            return Arc::clone(&entry.diagnostics);
+        }
+        let mut out = Vec::new();
+        for server in &servers {
+            if let Some(entry) = guard.get(&(server.clone(), uri.into())) {
+                out.extend(entry.diagnostics.iter().cloned());
+            }
+        }
+        Arc::from(out)
     }
 
     /// Merged diagnostics for one uri across servers (severity
@@ -385,12 +432,16 @@ impl Default for SupervisorConfig {
     }
 }
 
-/// Environment allowlist prefixes/names inherited by children.
-/// Anything else from the parent environment is dropped; recipe
-/// env is added explicitly; secret keys are always stripped.
+/// Environment allowlist: exact variable names inherited by
+/// children (not prefixes, L6). Anything else from the parent
+/// environment is dropped; recipe env is added explicitly;
+/// secret keys are always stripped.
 const ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "SSL_CERT_FILE",
     "LANG",
     "LC_ALL",
     "LC_CTYPE",
@@ -600,9 +651,13 @@ impl ServerConn {
     /// exactly once (queue removal makes the reader's later
     /// completion a no-op).
     pub(crate) fn cancel_wire(&self, wire_id: i64) {
-        let _ = self.req_queue.cancel(wire_id);
-        self.release();
-        self.send_cancel(wire_id);
+        // L1: release only when the queue entry actually existed;
+        // a racing reader completion already released the slot,
+        // and a second cancel must not release someone else's.
+        if self.req_queue.cancel(wire_id) {
+            self.release();
+            self.send_cancel(wire_id);
+        }
     }
 }
 
@@ -621,7 +676,13 @@ pub struct ServerSupervisor {
     stopping: AtomicBool,
     fatal_stop: AtomicBool,
     disconnect_notify: tokio::sync::Notify,
-    self_handle: Mutex<Option<Arc<ServerSupervisor>>>,
+    /// Set by signal_disconnect before notifying (M4): the
+    /// watchdog checks this flag + state on every wakeup, so a
+    /// signal issued before the watchdog first polls is not lost.
+    disconnect_pending: AtomicBool,
+    /// Sync-version lookup by uri for the diagnostics floor
+    /// (L2); installed by the client via set_version_hook.
+    version_hook: Mutex<Option<VersionHook>>,
     conn_rx: Mutex<Option<mpsc::Receiver<Vec<u8>>>>,
 }
 
@@ -661,7 +722,8 @@ impl ServerSupervisor {
             stopping: AtomicBool::new(false),
             fatal_stop: AtomicBool::new(false),
             disconnect_notify: tokio::sync::Notify::new(),
-            self_handle: Mutex::new(None),
+            disconnect_pending: AtomicBool::new(false),
+            version_hook: Mutex::new(None),
             conn_rx: Mutex::new(None),
         }
     }
@@ -723,12 +785,16 @@ impl ServerSupervisor {
     /// supervisor Degraded/Failed with detail; the watchdog
     /// (spawn_watchdog) owns retry timing.
     pub async fn start(self: &Arc<Self>) -> ScodeResult<()> {
-        {
+        // M5: start already owns an Arc<Self> and passes clones
+        // of it directly to reader/writer/stderr tasks, so no
+        // caller-side attach step is needed (or consulted).
+        let was_failed = {
             let guard = self.inner.lock();
             if guard.state == ServerState::Ready {
                 return Ok(());
             }
-        }
+            guard.state == ServerState::Failed
+        };
         self.stopping.store(false, Ordering::SeqCst);
         self.fatal_stop.store(false, Ordering::SeqCst);
         let Some(resolved) = crate::router::resolve_binary(&self.recipe.command, None) else {
@@ -786,15 +852,24 @@ impl ServerSupervisor {
         {
             let mut guard = self.inner.lock();
             guard.pid = pid;
-            guard.generation = guard.generation.wrapping_add(1);
+            // L4: checked increment; resets to 1 only after
+            // u64::MAX generations (unreachable), never wraps to
+            // alias a live generation 0.
+            guard.generation = guard.generation.checked_add(1).unwrap_or(1);
         }
         let generation = self.inner.lock().generation;
         let (conn, out_rx) = ServerConn::new(self.config.queue_capacity);
         *self.conn_rx.lock() = Some(out_rx);
         *self.conn.lock() = Some(Arc::clone(&conn));
         *self.child.lock() = Some(child);
-        self.spawn_connection(Arc::clone(&conn), generation, stdin, stdout);
-        self.spawn_stderr(stderr);
+        self.spawn_connection(
+            Arc::clone(self),
+            Arc::clone(&conn),
+            generation,
+            stdin,
+            stdout,
+        );
+        ServerSupervisor::spawn_stderr(Arc::clone(self), stderr);
         self.set_state(ServerState::Initializing, "initializing");
         // initialize params (060 section 4)
         let root_uri = crate::features::path_to_file_uri(&self.workspace_root);
@@ -856,7 +931,7 @@ impl ServerSupervisor {
             Err(e) => {
                 self.kill_child();
                 self.set_state(ServerState::Degraded, "initialize failed");
-                self.disconnect_notify.notify_waiters();
+                self.signal_disconnect();
                 return Err(e);
             }
         };
@@ -865,7 +940,17 @@ impl ServerSupervisor {
             let mut guard = self.inner.lock();
             guard.caps = caps;
             guard.malformed = 0;
+            // M4: a manual restart that reaches Ready after the
+            // supervisor gave up (Failed) starts with a clean
+            // consecutive-failure counter. Plain watchdog restarts
+            // deliberately do NOT reset here (crash-on-didOpen
+            // loops must still accumulate to give-up; the counter
+            // resets on a stable run in handle_disconnect).
+            if was_failed {
+                guard.failures = 0;
+            }
             guard.ready_since = Some(Instant::now());
+            self.disconnect_pending.store(false, Ordering::SeqCst);
         }
         let _ = conn.send_notification("initialized", serde_json::json!({}));
         self.set_state(ServerState::Ready, "ready");
@@ -904,6 +989,10 @@ impl ServerSupervisor {
             guard.detail = "stopped".into();
             guard.pid = None;
         }
+        // Break the supervisor<->owner hook cycle (M7) so both
+        // sides can actually drop after shutdown.
+        self.hooks.clear();
+        self.disconnect_notify.notify_waiters();
         Ok(())
     }
 
@@ -919,13 +1008,62 @@ impl ServerSupervisor {
     /// backoff then start(); after MAX_RESTART_FAILURES
     /// consecutive failures the server is Failed (gave up) until
     /// a manual start. Returns the task handle.
+    /// Records a disconnect signal (flag first, then notify)
+    /// so the watchdog can never miss it (M4).
+    fn signal_disconnect(&self) {
+        self.disconnect_pending.store(true, Ordering::SeqCst);
+        self.disconnect_notify.notify_one();
+    }
+
+    /// State-checking wait for the next disconnect (M4): returns
+    /// true when a disconnect is pending, false when stopping
+    /// (watchdog should exit, M7). Polls the flag + Degraded
+    /// state with a short timeout so a notify_waiters fired
+    /// before this task ever polled is still observed.
+    async fn wait_for_disconnect(this: &Arc<Self>) -> bool {
+        loop {
+            if this.stopping.load(Ordering::SeqCst) || this.fatal_stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            if this.disconnect_pending.swap(false, Ordering::SeqCst) {
+                return true;
+            }
+            if this.inner.lock().state == ServerState::Degraded {
+                this.disconnect_pending.store(false, Ordering::SeqCst);
+                return true;
+            }
+            let notified = this.disconnect_notify.notified();
+            tokio::pin!(notified);
+            let _ = notified.as_mut().enable();
+            if this.disconnect_pending.swap(false, Ordering::SeqCst) {
+                return true;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(25), notified).await;
+        }
+    }
+
+    /// Installs the sync-version lookup used as the diagnostics
+    /// floor (L2): uri -> server_version last sent, if mirrored.
+    pub fn set_version_hook(&self, hook: VersionHook) {
+        *self.version_hook.lock() = Some(hook);
+    }
+
+    /// Drops the owner hooks (shutdown/drop path, M7).
+    pub(crate) fn clear_hooks(&self) {
+        self.hooks.clear();
+    }
+
+    /// Spawns the restart watchdog: on unexpected disconnect,
+    /// backoff then start(); after MAX_RESTART_FAILURES
+    /// consecutive failures the server is Failed (gave up) until
+    /// a manual start. Returns the task handle. The task exits
+    /// when the supervisor is shut down (M7).
     pub fn spawn_watchdog(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             loop {
-                this.disconnect_notify.notified().await;
-                if this.stopping.load(Ordering::SeqCst) || this.fatal_stop.load(Ordering::SeqCst) {
-                    continue;
+                if !Self::wait_for_disconnect(&this).await {
+                    break;
                 }
                 // One restart episode for this disconnect.
                 loop {
@@ -963,31 +1101,30 @@ impl ServerSupervisor {
         })
     }
 
-    fn spawn_stderr(&self, stderr: tokio::process::ChildStderr) {
+    fn spawn_stderr(supervisor: Arc<Self>, stderr: tokio::process::ChildStderr) {
         // Ring-buffer capture without logging verbatim: lines are
-        // sanitised (control chars stripped) and capped.
-        let supervisor = self.clone_supervisor_shallow();
+        // sanitised (control chars stripped) and capped. Reads
+        // are bounded (H4): an endless stderr line is consumed
+        // in discarded chunks, never materialised whole.
         tokio::spawn(async move {
             let mut reader = BufReader::new(stderr);
-            let mut line = String::new();
+            let mut line: Vec<u8> = Vec::new();
             loop {
-                line.clear();
-                match reader.read_line(&mut line).await {
-                    Ok(0) => break,
+                match crate::transport::read_line_bounded(&mut reader, &mut line, 8192).await {
+                    Ok((0, _)) => break,
                     Ok(_) => {
-                        let sanitized: String = line
+                        let text = String::from_utf8_lossy(&line);
+                        let sanitized: String = text
                             .trim_end_matches(['\r', '\n'])
                             .chars()
                             .filter(|c| !c.is_control())
                             .take(500)
                             .collect();
-                        if let Some(sup) = supervisor.as_ref() {
-                            let mut guard = sup.inner.lock();
-                            if guard.stderr.len() >= STDERR_RING_LINES {
-                                guard.stderr.pop_front();
-                            }
-                            guard.stderr.push_back(sanitized.into_boxed_str());
+                        let mut guard = supervisor.inner.lock();
+                        if guard.stderr.len() >= STDERR_RING_LINES {
+                            guard.stderr.pop_front();
                         }
+                        guard.stderr.push_back(sanitized.into_boxed_str());
                     }
                     Err(_) => break,
                 }
@@ -995,25 +1132,15 @@ impl ServerSupervisor {
         });
     }
 
-    // Supervisor is used behind Arc by clients; stderr capture
-    // needs a second handle. Clients construct the supervisor in
-    // an Arc and call start() through it; this helper is replaced
-    // there by setting `self_handle` before start (see
-    // attach_self). Internal fallback: None keeps the ring empty.
-    fn clone_supervisor_shallow(&self) -> Option<Arc<ServerSupervisor>> {
-        // SAFETY of logic: ServerSupervisor has no safe self-Arc
-        // without the client-supplied Arc. attach_self stores it.
-        self.self_handle.lock().clone()
-    }
-
-    /// Stores the owning Arc (called by Client right after
-    /// construction) so tasks can hold a strong self reference.
-    pub fn attach_self(&self, me: Arc<ServerSupervisor>) {
-        *self.self_handle.lock() = Some(me);
-    }
+    /// Legacy no-op (M5): start() receives an `Arc<Self>` and
+    /// hands clones to its tasks directly, so no caller-side
+    /// attach step is required for reader/stderr tasks to run.
+    /// Kept for source compatibility with existing callers.
+    pub fn attach_self(&self, _me: Arc<ServerSupervisor>) {}
 
     fn spawn_connection(
         &self,
+        sup: Arc<Self>,
         conn: Arc<ServerConn>,
         generation: u64,
         stdin: ChildStdin,
@@ -1042,11 +1169,9 @@ impl ServerSupervisor {
                 }
             });
         }
-        // Reader: capped framing + dispatch.
-        let sup = self.clone_supervisor_shallow();
-        let Some(sup) = sup else {
-            return;
-        };
+        // Reader: capped framing + dispatch. The supervisor Arc
+        // comes from start() itself (M5), never from an optional
+        // attach_self slot, so the reader always spawns.
         tokio::spawn(async move {
             sup.reader_loop(conn, generation, stdout).await;
         });
@@ -1056,10 +1181,25 @@ impl ServerSupervisor {
         let mut reader = CappedLspReader::new(BufReader::new(stdout));
         let mut frame_buf: Vec<u8> = Vec::new();
         loop {
-            match reader.next_frame().await {
+            match reader.next_frame_with_body(&mut frame_buf).await {
                 Ok(Some(())) => {
-                    frame_buf.clear();
-                    frame_buf.extend_from_slice(reader.body());
+                    // Opt #1: publishDiagnostics takes the typed
+                    // direct decode (one parse into
+                    // PublishDiagnosticsParams), gated by a cheap
+                    // method-substring scan (memchr via windows).
+                    // Anything else, and any typed-parse failure,
+                    // falls through to the generic Value path
+                    // unchanged (malformed counting preserved).
+                    let is_diag = frame_buf
+                        .windows(b"textDocument/publishDiagnostics".len())
+                        .any(|w| w == b"textDocument/publishDiagnostics");
+                    if is_diag
+                        && let Ok(Some(params)) =
+                            crate::features::parse_publish_diagnostics_envelope(&frame_buf)
+                    {
+                        self.handle_diagnostics_typed(params);
+                        continue;
+                    }
                     match parse_message(&frame_buf) {
                         Ok(msg) => match msg {
                             IncomingMessage::Response { wire_id, result } => {
@@ -1124,12 +1264,28 @@ impl ServerSupervisor {
         let Ok(params) = serde_json::from_value::<lsp_types::PublishDiagnosticsParams>(v) else {
             return;
         };
+        self.handle_diagnostics_typed(params);
+    }
+
+    fn handle_diagnostics_typed(&self, params: lsp_types::PublishDiagnosticsParams) {
         let uri = params.uri.as_str().to_string();
         let coords = (self.coords_hook)(&uri);
         let enc = self.inner.lock().caps.encoding;
+        let total = params.diagnostics.len();
         let converted = convert_diagnostics(&params, coords.as_deref(), enc);
+        // M1 drop-with-count: diagnostics whose ranges could not
+        // be converted for a mirrored doc were dropped inside
+        // convert_diagnostics; record how many.
+        let dropped = total.saturating_sub(converted.len());
+        if dropped > 0 {
+            self.diagnostics.add_dropped_ranges(dropped);
+            tracing::warn!(server = %self.id, uri = %uri, dropped, "dropped diagnostics with unconvertible ranges");
+        }
+        // L2: floor the accepted version at the sync layer's
+        // last-sent server_version for this uri (when mirrored).
+        let floor = self.version_hook.lock().clone().and_then(|hook| hook(&uri));
         self.diagnostics
-            .publish(&self.id, &uri, params.version, converted);
+            .publish_with_floor(&self.id, &uri, params.version, floor, converted);
     }
 
     fn reply_to_server_request(&self, conn: &Arc<ServerConn>, wire_id: &RpcIdValue, method: &str) {
@@ -1210,7 +1366,7 @@ impl ServerSupervisor {
         // watchdog restarts and on_ready reopens docs.
         self.set_state(ServerState::Degraded, "disconnected; restart pending");
         self.hooks.fire_disconnect(&self.id);
-        self.disconnect_notify.notify_waiters();
+        self.signal_disconnect();
     }
 }
 
@@ -1256,28 +1412,173 @@ fn parse_capabilities(value: &serde_json::Value) -> CapabilityCache {
                 Some(b) => b,
                 None => false,
             };
-            if let Some(ds) = v.get("save") {
-                caps.did_save = true;
-                caps.did_save_include_text = match ds.get("includeText").and_then(|b| b.as_bool()) {
-                    Some(b) => b,
-                    None => false,
-                };
+            // M2: save is bool | {includeText?: bool}. false
+            // means no didSave; true means didSave without text;
+            // an object means didSave with optional text.
+            match v.get("save") {
+                Some(serde_json::Value::Bool(b)) => {
+                    caps.did_save = *b;
+                    caps.did_save_include_text = false;
+                }
+                Some(ds) if !ds.is_null() => {
+                    caps.did_save = true;
+                    caps.did_save_include_text =
+                        match ds.get("includeText").and_then(|b| b.as_bool()) {
+                            Some(b) => b,
+                            None => false,
+                        };
+                }
+                _ => {}
             }
         }
         None => {}
     }
     let td = sc.get("textDocument");
-    let has = |obj: Option<&serde_json::Value>, key: &str| -> bool {
-        obj.and_then(|t| t.get(key)).is_some_and(|v| !v.is_null())
+    // M2: a provider advertised as `false` (or null) is absent;
+    // true | object counts as present. Providers live at the
+    // capabilities top level in real servers (rust-analyzer);
+    // the textDocument sub-object is accepted as a fallback
+    // shape for nonstandard servers.
+    let has = |key: &str| -> bool {
+        let present = |obj: Option<&serde_json::Value>| {
+            obj.and_then(|t| t.get(key))
+                .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+        };
+        present(Some(sc)) || present(td)
     };
-    caps.completion = has(td, "completionProvider");
-    caps.hover = has(td, "hoverProvider");
-    caps.definition = has(td, "definitionProvider")
-        || has(td, "declarationProvider")
-        || has(td, "typeDefinitionProvider");
-    caps.references = has(td, "referencesProvider");
-    caps.rename = has(td, "renameProvider");
-    caps.formatting = has(td, "documentFormattingProvider");
-    caps.code_action = has(td, "codeActionProvider");
+    caps.completion = has("completionProvider");
+    caps.hover = has("hoverProvider");
+    caps.definition =
+        has("definitionProvider") || has("declarationProvider") || has("typeDefinitionProvider");
+    caps.references = has("referencesProvider");
+    caps.rename = has("renameProvider");
+    caps.formatting = has("documentFormattingProvider");
+    caps.code_action = has("codeActionProvider");
     caps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scode_proto::{LineCol, LineColRange};
+
+    fn diag(msg: &str) -> DiagnosticOut {
+        DiagnosticOut {
+            range: LineColRange::new_unchecked_ordered(LineCol::new(0, 0), LineCol::new(0, 1)),
+            severity: 1,
+            message: msg.into(),
+            source: None,
+            code: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn m4_watchdog_wakes_even_if_signal_precedes_polling() {
+        let cfg = SupervisorConfig {
+            backoff_base: Duration::from_millis(5),
+            ..SupervisorConfig::default()
+        };
+        let recipe =
+            crate::router::Recipe::new("missing", "definitely-not-installed-w8-bin", &["rust"]);
+        let sup = Arc::new(ServerSupervisor::new(
+            "missing",
+            recipe,
+            PathBuf::from("."),
+            cfg,
+            Arc::new(DiagnosticsStore::new()),
+            Arc::new(HookSlot::new()),
+            Arc::new(|_| None),
+        ));
+        // Simulate a disconnect already processed before the
+        // watchdog task ever polls: state Degraded + notify_waiters
+        // with no waiter registered (the lost-wakeup shape).
+        {
+            let mut guard = sup.inner.lock();
+            guard.state = ServerState::Degraded;
+            guard.detail = "disconnected; restart pending".into();
+        }
+        sup.disconnect_notify.notify_waiters();
+        let _handle = sup.spawn_watchdog();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let st = sup.status();
+            if st.failures >= 1 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "watchdog lost wakeup: status={st:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[test]
+    fn l2_unversioned_publish_does_not_reset_version_filter() {
+        let store = DiagnosticsStore::new();
+        assert!(store.publish("s", "file:///x", Some(5), vec![diag("v5")]));
+        assert!(store.publish("s", "file:///x", None, vec![diag("unversioned")]));
+        let accepted = store.publish("s", "file:///x", Some(3), vec![diag("stale-v3")]);
+        assert!(
+            !accepted,
+            "v3 after v5+unversioned must be dropped as stale"
+        );
+        let snap = store.snapshot("file:///x");
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].message.as_ref(), "unversioned");
+    }
+
+    #[test]
+    fn l1_cancel_wire_releases_exactly_once() {
+        let (conn, _rx) = ServerConn::new(512);
+        let (id1, _r1) = conn.send_request("m", serde_json::json!(null)).unwrap();
+        let (id2, _r2) = conn.send_request("m", serde_json::json!(null)).unwrap();
+        conn.cancel_wire(id1);
+        conn.cancel_wire(id1);
+        assert_eq!(
+            conn.queue_len(),
+            1,
+            "second cancel must not release id2's slot"
+        );
+        assert!(conn.queue().complete(id2, Ok(serde_json::json!(null))));
+        conn.release();
+        assert_eq!(conn.queue_len(), 0);
+    }
+
+    #[test]
+    fn m2_parse_capabilities_false_means_absent() {
+        let v = serde_json::json!({"capabilities": {
+            "textDocumentSync": {"change": 2, "save": false, "willSave": false},
+            "textDocument": {"hoverProvider": false, "completionProvider": {}, "definitionProvider": true}
+        }});
+        let caps = parse_capabilities(&v);
+        assert!(!caps.did_save, "save:false must not register didSave");
+        assert!(!caps.hover, "hoverProvider:false must not count as present");
+        assert!(caps.completion);
+        assert!(caps.definition);
+        let v2 = serde_json::json!({"capabilities": {
+            "textDocumentSync": {"change": 2, "save": true}
+        }});
+        let caps2 = parse_capabilities(&v2);
+        assert!(caps2.did_save);
+        assert!(!caps2.did_save_include_text);
+    }
+
+    #[test]
+    fn l6_filtered_env_includes_toolchain_vars() {
+        let base = vec![
+            ("RUSTUP_HOME".to_string(), "/r".to_string()),
+            ("CARGO_HOME".to_string(), "/c".to_string()),
+            ("SSL_CERT_FILE".to_string(), "/s".to_string()),
+            ("PATH".to_string(), "/p".to_string()),
+            ("SOME_SECRET".to_string(), "no".to_string()),
+        ];
+        let out = filtered_env(&BTreeMap::new(), &[], base.into_iter());
+        let keys: Vec<&str> = out.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"RUSTUP_HOME"), "keys: {keys:?}");
+        assert!(keys.contains(&"CARGO_HOME"), "keys: {keys:?}");
+        assert!(keys.contains(&"SSL_CERT_FILE"), "keys: {keys:?}");
+        assert!(keys.contains(&"PATH"));
+        assert!(!keys.contains(&"SOME_SECRET"));
+    }
 }

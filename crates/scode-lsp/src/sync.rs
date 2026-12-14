@@ -280,8 +280,16 @@ impl DocumentSync {
                 return Err(ScodeError::conflict("revision gap on gated document"));
             }
             let new_text = apply_edits_to_string(&st.text, delta.edits_slice())?;
+            let new_coords = Arc::new(DocCoords::new(&new_text));
+            if new_coords.len_utf16() != delta.full_len_utf16 {
+                return Err(ScodeError::conflict(format!(
+                    "delta full_len_utf16 {} != mirrored length {}",
+                    delta.full_len_utf16,
+                    new_coords.len_utf16()
+                )));
+            }
             st.text = new_text;
-            st.coords = Arc::new(DocCoords::new(&st.text.clone()));
+            st.coords = new_coords;
             st.client_rev = delta.to;
             return Ok(());
         }
@@ -292,10 +300,16 @@ impl DocumentSync {
             )));
         }
         // Convert edits against the pre-edit coords/encoding.
+        // C1: queue each delta's edits in DESCENDING order. LSP
+        // servers apply contentChanges sequentially against the
+        // evolving text, so pre-edit coordinates only line up if
+        // later edits land first. (Multiple deltas stay in delta
+        // order: each delta is descending w.r.t. the text the
+        // server holds when that delta starts applying.)
         let old_coords = Arc::clone(&st.coords);
         let mut converted: Vec<ContentChangeOut> = Vec::with_capacity(delta.edits.len());
         if st.kind == SyncKind::Incremental {
-            for edit in delta.edits_slice() {
+            for edit in delta.edits_slice().iter().rev() {
                 let start_lc = old_coords.utf16_to_line_col(edit.start_utf16)?;
                 let end_lc = old_coords.utf16_to_line_col(edit.end_utf16)?;
                 let range = LspRange {
@@ -318,9 +332,9 @@ impl DocumentSync {
             )));
         }
         let lsp_version = lsp_version_of(delta.to)?;
-        if st.pending_since.is_none() {
-            st.pending_since = Some(Instant::now());
-        }
+        // L8: debounce counts from the LAST edit (060 section 5),
+        // so every change restarts the window.
+        st.pending_since = Some(Instant::now());
         match st.kind {
             SyncKind::Incremental => {
                 st.pending.extend(converted);
@@ -343,14 +357,18 @@ impl DocumentSync {
         Ok(())
     }
 
-    /// Emits due didChange notifications. Incremental batches wait
-    /// for the debounce window unless force; Full sends wait for
-    /// the full interval unless force. More than max_changes
-    /// pending changes collapse to one full-text change.
+    /// Peeks due didChange notifications WITHOUT advancing any
+    /// state (H1 peek/commit split): pending changes and
+    /// server_version are unchanged until commit_flush is called
+    /// for the subset actually enqueued to a server. Incremental
+    /// batches wait for the debounce window (from the last edit)
+    /// unless force; Full sends wait for the full interval unless
+    /// force. More than max_changes pending changes collapse to
+    /// one full-text change.
     pub fn flush_due(&self, now: Instant, force: bool) -> ScodeResult<Vec<DidChangeOut>> {
         let mut out = Vec::new();
-        let mut guard = self.docs.lock();
-        for st in guard.values_mut() {
+        let guard = self.docs.lock();
+        for st in guard.values() {
             if !st.enabled || st.pending.is_empty() || st.kind == SyncKind::None {
                 continue;
             }
@@ -365,16 +383,14 @@ impl DocumentSync {
             if !due {
                 continue;
             }
+            if st.pending_version <= st.server_version {
+                continue;
+            }
             if st.kind == SyncKind::Full {
                 if !force
                     && let Some(last) = st.last_full_sent
                     && now.duration_since(last) < self.config.full_interval
                 {
-                    continue;
-                }
-                if st.pending_version <= st.server_version {
-                    st.pending.clear();
-                    st.pending_since = None;
                     continue;
                 }
                 out.push(DidChangeOut {
@@ -385,36 +401,58 @@ impl DocumentSync {
                         text: st.text.clone().into(),
                     }],
                 });
-                st.server_version = st.pending_version;
-                st.last_full_sent = Some(now);
-                st.pending.clear();
-                st.pending_since = None;
                 continue;
             }
             // Incremental.
-            if st.pending_version <= st.server_version {
-                st.pending.clear();
-                st.pending_since = None;
-                continue;
-            }
             let changes = if st.pending.len() > self.config.max_changes {
                 vec![ContentChangeOut {
                     range: None,
                     text: st.text.clone().into(),
                 }]
             } else {
-                std::mem::take(&mut st.pending)
+                st.pending.clone()
             };
             out.push(DidChangeOut {
                 uri: st.uri.clone(),
                 version: st.pending_version,
                 changes,
             });
-            st.server_version = st.pending_version;
-            st.pending.clear();
-            st.pending_since = None;
         }
         Ok(out)
+    }
+
+    /// Commits a peeked flush for exactly the notifications the
+    /// caller successfully enqueued: server_version advances to
+    /// the peeked version and pending changes for that version
+    /// are dropped. Notifications not committed stay pending and
+    /// will be peeked again by the next flush_due.
+    pub fn commit_flush(&self, flushed: &[DidChangeOut], now: Instant) {
+        let mut guard = self.docs.lock();
+        for change in flushed {
+            for st in guard.values_mut() {
+                if st.uri.as_ref() == change.uri.as_ref()
+                    && st.pending_version == change.version
+                    && st.server_version < change.version
+                {
+                    st.server_version = change.version;
+                    if st.kind == SyncKind::Full {
+                        st.last_full_sent = Some(now);
+                    }
+                    st.pending.clear();
+                    st.pending_since = None;
+                }
+            }
+        }
+    }
+
+    /// Whether any document has queued (uncommitted) changes.
+    /// Used by the client debounce timer to know when to stop.
+    #[must_use]
+    pub fn any_pending(&self) -> bool {
+        self.docs
+            .lock()
+            .values()
+            .any(|st| st.enabled && !st.pending.is_empty() && st.kind != SyncKind::None)
     }
 
     /// Closes a document, dropping its pending changes. Returns
@@ -590,6 +628,7 @@ mod tests {
         let out = sync.flush_due(Instant::now(), true).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].version, 2);
+        sync.commit_flush(&out, Instant::now());
         assert_eq!(sync.text_snapshot(doc).unwrap(), "hello!\n");
         // Second change without flush-force is debounced.
         sync.did_change(&delta(doc, 1, vec![TextEdit::insert(6, "?")], 8))
@@ -598,6 +637,7 @@ mod tests {
         assert!(out.is_empty());
         let out = sync.flush_due(Instant::now(), true).unwrap();
         assert_eq!(out[0].version, 3);
+        sync.commit_flush(&out, Instant::now());
         assert!(sync.server_version(doc).unwrap() <= 4);
     }
 
@@ -640,6 +680,7 @@ mod tests {
         assert_eq!(out[0].changes.len(), 1);
         assert!(out[0].changes[0].range.is_none());
         assert_eq!(out[0].changes[0].text.as_ref(), "oneX\n");
+        sync.commit_flush(&out, t0);
         sync.did_change(&delta(doc, 1, vec![TextEdit::insert(4, "Y")], 6))
             .unwrap();
         // Within 150 ms and not forced: held back.
@@ -668,6 +709,93 @@ mod tests {
         assert_eq!(out[0].changes.len(), 1);
         assert!(out[0].changes[0].range.is_none());
         assert_eq!(out[0].changes[0].text.len(), 201);
+    }
+
+    #[test]
+    fn c1_minimal_multi_edit_matches_sequential_server() {
+        use scode_proto::LineCol;
+        let sync = DocumentSync::new(SyncConfig::default());
+        let doc = DocId::new(11);
+        sync.did_open(doc, "file:///c1.rs", "rust", "abcd").unwrap();
+        sync.did_change(&delta(
+            doc,
+            0,
+            vec![TextEdit::insert(1, "XX"), TextEdit::insert(3, "Y")],
+            7,
+        ))
+        .unwrap();
+        let out = sync.flush_due(Instant::now(), true).unwrap();
+        assert_eq!(out[0].changes.len(), 2);
+        let mut server = String::from("abcd");
+        for change in &out[0].changes {
+            let range = change.range.as_ref().unwrap();
+            let coords = DocCoords::new(&server);
+            let s = coords
+                .line_col_to_byte(LineCol::new(range.start.line, range.start.character))
+                .unwrap() as usize;
+            let e = coords
+                .line_col_to_byte(LineCol::new(range.end.line, range.end.character))
+                .unwrap() as usize;
+            server.replace_range(s..e, &change.text);
+        }
+        assert_eq!(server, "aXXbcYd");
+        assert_eq!(server, sync.text_snapshot(doc).unwrap());
+    }
+
+    #[test]
+    fn h1_flush_due_is_peek_until_commit() {
+        let sync = DocumentSync::new(SyncConfig::default());
+        let doc = DocId::new(12);
+        sync.did_open(doc, "file:///h1.rs", "rust", "hello\n")
+            .unwrap();
+        sync.did_change(&delta(doc, 0, vec![TextEdit::insert(5, "!")], 7))
+            .unwrap();
+        let out = sync.flush_due(Instant::now(), true).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            sync.pending_count(doc),
+            1,
+            "flush_due must not discard pending before send succeeds"
+        );
+        assert_eq!(sync.server_version(doc), Some(1));
+    }
+
+    #[test]
+    fn l5_gated_branch_validates_full_len_utf16() {
+        let big = "x".repeat(LARGE_FILE_BYTES + 1);
+        let sync = DocumentSync::new(SyncConfig::default());
+        let doc = DocId::new(13);
+        sync.did_open(doc, "file:///big.rs", "rust", &big).unwrap();
+        let bad = delta(
+            doc,
+            0,
+            vec![TextEdit::insert((LARGE_FILE_BYTES + 1) as u32, "y")],
+            5,
+        );
+        let r = sync.did_change(&bad);
+        assert!(
+            r.is_err() && r.as_ref().unwrap_err().code == ErrorCode::Conflict,
+            "gated branch must validate full_len_utf16: {r:?}"
+        );
+        assert_eq!(sync.text_snapshot(doc).unwrap().len(), big.len());
+    }
+
+    #[test]
+    fn l8_debounce_counts_from_last_edit() {
+        let sync = DocumentSync::new(SyncConfig::default());
+        let doc = DocId::new(14);
+        sync.did_open(doc, "file:///l8.rs", "rust", "abc\n")
+            .unwrap();
+        sync.did_change(&delta(doc, 0, vec![TextEdit::insert(3, "d")], 5))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(90));
+        sync.did_change(&delta(doc, 1, vec![TextEdit::insert(4, "e")], 6))
+            .unwrap();
+        let out = sync.flush_due(Instant::now(), false).unwrap();
+        assert!(
+            out.is_empty(),
+            "75ms debounce must count from last edit, not first: {out:?}"
+        );
     }
 
     #[test]
@@ -727,6 +855,7 @@ mod tests {
                             prop_assert_eq!(out.len(), 1);
                             prop_assert!(out[0].version > last_sent);
                             prop_assert!(out[0].version <= (rev as i32) + 1);
+                            sync.commit_flush(&out, Instant::now());
                             last_sent = out[0].version;
                             prop_assert_eq!(sync.server_version(doc).unwrap(), last_sent);
                             prop_assert_eq!(sync.text_snapshot(doc).unwrap(), text.clone());
@@ -746,6 +875,102 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    proptest! {
+        /// C1 text oracle: a server applying the flushed
+        /// contentChanges sequentially (real LSP semantics) must
+        /// end with the mirrored text, for multi-edit deltas in
+        /// both encodings over multibyte text.
+        #[test]
+        fn c1_multi_edit_text_oracle(
+            seed in prop::collection::vec(
+                prop_oneof![Just('a'), Just('b'), Just('\u{e9}'), Just('\u{1f980}'), Just('\u{4e2d}')],
+                1..10usize),
+            picks in prop::collection::vec((0u32..24, 0u8..4), 1..6),
+            enc_utf8 in any::<bool>(),
+        ) {
+            use scode_proto::{LineCol, LineColByte};
+            let initial: String = seed.into_iter().collect();
+            // Valid utf16 char-boundary offsets only (never split
+            // a surrogate pair); inclusive of end-of-text.
+            let mut bounds: Vec<u32> = vec![0];
+            let mut acc: u32 = 0;
+            for ch in initial.chars() {
+                acc += ch.len_utf16() as u32;
+                bounds.push(acc);
+            }
+            let total = acc;
+            let mut offsets: Vec<(u32, u32)> = picks
+                .iter()
+                .map(|(p, _)| {
+                    let idx = (*p as usize) % bounds.len();
+                    let start = bounds[idx];
+                    let next = if idx + 1 < bounds.len() {
+                        bounds[idx + 1]
+                    } else {
+                        start
+                    };
+                    (start, next)
+                })
+                .collect();
+            offsets.sort_unstable();
+            offsets.dedup_by_key(|(start, _)| *start);
+            let mut edits: Vec<TextEdit> = Vec::new();
+            for (idx, (off, next)) in offsets.iter().enumerate() {
+                let kind = picks.get(idx).map_or(0, |(_, k)| *k);
+                if kind == 3 && *off < total {
+                    edits.push(TextEdit::replace(*off, *next, "Y").unwrap());
+                } else {
+                    let ins = match kind {
+                        0 => "X",
+                        1 => "\u{e9}",
+                        2 => "\u{1f980}",
+                        _ => "Z",
+                    };
+                    edits.push(TextEdit::insert(*off, ins));
+                }
+            }
+            if edits.is_empty() {
+                return Ok(());
+            }
+            let expected = apply_edits_to_string(&initial, &edits).unwrap();
+            let full_len = DocCoords::new(&expected).len_utf16();
+            let sync = DocumentSync::new(SyncConfig::default());
+            let doc = DocId::new(15);
+            sync.did_open(doc, "file:///oracle.rs", "rust", &initial).unwrap();
+            let enc = if enc_utf8 { PositionEncoding::Utf8 } else { PositionEncoding::Utf16 };
+            sync.set_server_params(doc, enc, SyncKind::Incremental);
+            let mut list = scode_proto::EditList::new();
+            list.extend(edits);
+            let d = DocDelta::new(doc, Revision::ZERO, Revision::new(1),
+                scode_proto::ChangeOrigin::UserTyping, list, full_len);
+            prop_assert!(sync.did_change(&d).is_ok());
+            let out = sync.flush_due(Instant::now(), true).unwrap();
+            prop_assert_eq!(out.len(), 1);
+            let mut server = initial.clone();
+            for change in &out[0].changes {
+                if let Some(range) = &change.range {
+                    let coords = DocCoords::new(&server);
+                    let to_byte = |line: u32, ch: u32| -> ScodeResult<u32> {
+                        match enc {
+                            PositionEncoding::Utf16 => coords.line_col_to_byte(LineCol::new(line, ch)),
+                            PositionEncoding::Utf8 => coords.line_col_byte_to_byte(LineColByte { line, column_byte: ch }),
+                        }
+                    };
+                    let s = to_byte(range.start.line, range.start.character);
+                    let e = to_byte(range.end.line, range.end.character);
+                    prop_assert!(s.is_ok() && e.is_ok(), "server range oob: {s:?} {e:?} range={range:?} server={server:?}");
+                    let (s, e) = (s.unwrap() as usize, e.unwrap() as usize);
+                    prop_assert!(s <= e && e <= server.len() && server.is_char_boundary(s) && server.is_char_boundary(e));
+                    server.replace_range(s..e, &change.text);
+                } else {
+                    server = (*change.text).to_string();
+                }
+            }
+            prop_assert_eq!(server.clone(), expected.clone());
+            prop_assert_eq!(sync.text_snapshot(doc).unwrap(), expected);
         }
     }
 }

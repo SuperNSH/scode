@@ -25,6 +25,67 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
 /// Maximum number of header lines per frame.
 pub const MAX_HEADERS: usize = 32;
+/// Maximum preamble junk lines skipped before one frame header
+/// before the frame is reported Malformed (countable by the
+/// server loop; H4). Libtest banners and similar stdio noise are
+/// a handful of lines, well under this cap.
+pub const MAX_PREAMBLE_LINES: usize = 32;
+/// Maximum preamble junk bytes skipped before one frame header.
+pub const MAX_PREAMBLE_BYTES: usize = 8 * 1024;
+
+/// Reads one line (through newline, or to EOF) into out (cleared
+/// first), storing at most cap bytes. Memory is bounded by cap
+/// plus the underlying buffer: an over-long line is consumed to
+/// its newline in discarded chunks and reported via the returned
+/// truncated flag instead of materialising the whole line (H4
+/// bounded header reads, opt #2). Returns (total_line_bytes,
+/// truncated); total is 0 only on EOF with no input.
+pub(crate) async fn read_line_bounded<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    cap: usize,
+) -> Result<(usize, bool), TransportError> {
+    out.clear();
+    let mut total = 0usize;
+    let mut truncated = false;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok((total, truncated));
+        }
+        match buf.iter().position(|&b| b == b'\n') {
+            Some(idx) => {
+                let take = &buf[..=idx];
+                if !truncated {
+                    let room = cap.saturating_sub(out.len());
+                    if take.len() > room {
+                        out.extend_from_slice(&take[..room]);
+                        truncated = true;
+                    } else {
+                        out.extend_from_slice(take);
+                    }
+                }
+                total += idx + 1;
+                reader.consume(idx + 1);
+                return Ok((total, truncated));
+            }
+            None => {
+                let len = buf.len();
+                if !truncated {
+                    let room = cap.saturating_sub(out.len());
+                    if len > room {
+                        out.extend_from_slice(&buf[..room]);
+                        truncated = true;
+                    } else {
+                        out.extend_from_slice(buf);
+                    }
+                }
+                total += len;
+                reader.consume(len);
+            }
+        }
+    }
+}
 
 /// Transport-level failures. Server-controlled bytes are untrusted:
 /// every path here returns an error instead of panicking.
@@ -86,7 +147,7 @@ impl From<TransportError> for ScodeError {
 /// allocations per frame on the hot path).
 pub struct CappedLspReader<R> {
     inner: R,
-    header_line: String,
+    header_line: Vec<u8>,
     body: Vec<u8>,
 }
 
@@ -95,7 +156,7 @@ impl<R> CappedLspReader<R> {
     pub fn new(inner: R) -> Self {
         Self {
             inner,
-            header_line: String::new(),
+            header_line: Vec::new(),
             body: Vec::new(),
         }
     }
@@ -109,13 +170,27 @@ impl<R> CappedLspReader<R> {
 
     /// Takes the body buffer, leaving an empty one behind. Hands
     /// ownership to the caller so reader tasks can parse without a
-    /// copy; call next_frame_with_body to recycle it.
+    /// copy; call next_frame_with_body to recycle the caller's
+    /// buffer into the reader instead.
     pub fn take_body(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.body)
     }
 }
 
 impl<R: AsyncBufRead + Unpin> CappedLspReader<R> {
+    /// Reads one frame into the caller's body buffer (swapped
+    /// with the reader's own buffer, so capacity is recycled in
+    /// both directions and no per-frame copy is needed).
+    pub async fn next_frame_with_body(
+        &mut self,
+        body: &mut Vec<u8>,
+    ) -> Result<Option<()>, TransportError> {
+        std::mem::swap(&mut self.body, body);
+        let result = self.next_frame().await;
+        std::mem::swap(&mut self.body, body);
+        result
+    }
+
     /// Reads one frame into the reused body buffer. Returns
     /// Ok(None) on clean EOF at a frame boundary, Err(OversizedFrame)
     /// before allocating for an over-cap claim, and Err(Malformed)
@@ -124,9 +199,24 @@ impl<R: AsyncBufRead + Unpin> CappedLspReader<R> {
         let mut content_len: Option<u64> = None;
         let mut seen_any = false;
         let mut headers = 0usize;
+        let mut preamble_lines = 0usize;
+        let mut preamble_bytes = 0usize;
         loop {
-            self.header_line.clear();
-            let n = self.inner.read_line(&mut self.header_line).await?;
+            // H4/opt#2: bounded header reads. The line is capped
+            // at MAX_HEADER_LINE_BYTES of storage however long
+            // the wire line is; over-long lines are consumed
+            // (discarded) to their newline, never materialised.
+            let (n, truncated) = read_line_bounded(
+                &mut self.inner,
+                &mut self.header_line,
+                MAX_HEADER_LINE_BYTES,
+            )
+            .await?;
+            if truncated {
+                return Err(TransportError::Malformed(
+                    "header line exceeds cap".to_string(),
+                ));
+            }
             if n == 0 {
                 if seen_any {
                     return Err(TransportError::Io("EOF inside frame headers".to_string()));
@@ -134,20 +224,30 @@ impl<R: AsyncBufRead + Unpin> CappedLspReader<R> {
                 return Ok(None);
             }
             seen_any = true;
-            if self.header_line.len() > MAX_HEADER_LINE_BYTES {
-                return Err(TransportError::Malformed(
-                    "header line exceeds cap".to_string(),
-                ));
-            }
-            let line = self
-                .header_line
+            let header_text = match std::str::from_utf8(&self.header_line) {
+                Ok(s) => s.to_string(),
+                Err(_) => {
+                    return Err(TransportError::Malformed(
+                        "header line is not valid UTF-8".to_string(),
+                    ));
+                }
+            };
+            let line = header_text
                 .strip_suffix("\r\n")
-                .or_else(|| self.header_line.strip_suffix('\n'))
-                .map_or(self.header_line.as_str(), |s| s);
+                .or_else(|| header_text.strip_suffix('\n'))
+                .map_or(header_text.as_str(), |s| s);
             if line.is_empty() {
                 if headers == 0 && content_len.is_none() {
                     // Leading blank lines at a frame boundary are
-                    // skipped (stdio preamble resync).
+                    // skipped (stdio preamble resync), but counted
+                    // toward the preamble cap (H4).
+                    preamble_lines += 1;
+                    preamble_bytes += 1;
+                    if preamble_lines > MAX_PREAMBLE_LINES || preamble_bytes > MAX_PREAMBLE_BYTES {
+                        return Err(TransportError::Malformed(
+                            "preamble junk exceeds cap".to_string(),
+                        ));
+                    }
                     continue;
                 }
                 break;
@@ -171,6 +271,16 @@ impl<R: AsyncBufRead + Unpin> CappedLspReader<R> {
             };
             let Some((name, value)) = effective.split_once(':') else {
                 if headers == 0 && content_len.is_none() {
+                    // Preamble junk: skipped, but bounded and
+                    // countable (H4) so the server malformed budget
+                    // stays reachable.
+                    preamble_lines += 1;
+                    preamble_bytes += effective.len();
+                    if preamble_lines > MAX_PREAMBLE_LINES || preamble_bytes > MAX_PREAMBLE_BYTES {
+                        return Err(TransportError::Malformed(
+                            "preamble junk exceeds cap".to_string(),
+                        ));
+                    }
                     continue;
                 }
                 return Err(TransportError::Malformed(format!(
@@ -560,6 +670,34 @@ mod tests {
         let (id2, rx2) = q.register().unwrap();
         assert!(q.cancel(id2));
         assert!(rx2.blocking_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn h4_preamble_junk_is_bounded() {
+        let mut data: Vec<u8> = Vec::new();
+        for _ in 0..5000 {
+            data.extend_from_slice(b"junk line\n");
+        }
+        data.extend_from_slice(b"Content-Length: 2\r\n\r\n{}");
+        let cursor = std::io::Cursor::new(data);
+        let mut reader = CappedLspReader::new(BufReader::new(cursor));
+        let r = reader.next_frame().await;
+        assert!(
+            matches!(&r, Err(TransportError::Malformed(_))),
+            "unbounded preamble junk must surface as Malformed (countable), got {r:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn h4_non_utf8_header_is_malformed_not_io() {
+        let data = b"\xff\xfe Content-Length: 2\r\n\r\n{}";
+        let cursor = std::io::Cursor::new(data.to_vec());
+        let mut reader = CappedLspReader::new(BufReader::new(cursor));
+        let r = reader.next_frame().await;
+        assert!(
+            matches!(&r, Err(TransportError::Malformed(_))),
+            "non-UTF8 header must be Malformed, got {r:?}"
+        );
     }
 
     #[test]

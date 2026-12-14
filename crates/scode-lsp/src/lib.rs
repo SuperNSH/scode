@@ -22,7 +22,7 @@
 //! The async-lsp dependency was removed once the fallback became
 //! load-bearing (ADR-0004 names it as the framework only while its
 //! gates hold); proposed ADR-0004 amendment text is in
-//! research/notes/ROOT-CORE-SUMMARY.md.
+//! research/notes/W8-fix-lsp.md ("For the owner" section).
 
 /// Client facade: start/shutdown/status and typed P0 features.
 pub mod client;
@@ -43,12 +43,12 @@ pub use client::{Client, ClientConfig, FeatureTimeouts, RESTRICTED_MODE_STATUS, 
 pub use features::{
     ApplyPlan, CodeActionOut, CompletionItemOut, DiagnosticOut, FileOps, HoverOut, IncomingEditOp,
     IncomingTextEdit, LocationOut, MemoryFileOps, PathPolicy, PlannedOp, ResponseMeta,
-    apply_response, execute_plan, plan_workspace_edit,
+    apply_response, execute_plan, execute_plan_with_policy, plan_workspace_edit,
 };
 pub use positions::PositionEncoding;
 pub use router::{CircuitBreaker, Pending, Recipe, RecipeStatus, Recipes, RequestHandle, Router};
 pub use server::{
-    CapabilityCache, DiagnosticsStore, ServerEvent, ServerState, ServerStatus, ServerSupervisor,
+    CapabilityCache, DiagnosticsStore, ServerState, ServerStatus, ServerSupervisor,
     SupervisorConfig, backoff_for, filtered_env,
 };
 pub use sync::{DocumentSync, MAX_CHANGES_PER_NOTIFICATION, SyncConfig, SyncKind};

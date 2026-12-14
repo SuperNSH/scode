@@ -67,6 +67,34 @@ fn oversized_claim_allocates_nothing_proportional() {
 }
 
 #[test]
+fn huge_header_line_allocates_nothing_proportional() {
+    let _serial = SERIAL.lock().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut data = vec![b'x'; 4 * 1024 * 1024];
+    data.extend_from_slice(b"\r\nContent-Length: 2\r\n\r\n{}");
+    MAX_SINGLE.store(0, Ordering::SeqCst);
+    TRACK.store(true, Ordering::SeqCst);
+    let r = rt.block_on(async {
+        let mut reader = CappedLspReader::new(BufReader::new(std::io::Cursor::new(data)));
+        reader.next_frame().await
+    });
+    TRACK.store(false, Ordering::SeqCst);
+    assert!(
+        matches!(&r, Err(TransportError::Malformed(_))),
+        "oversized header line must be Malformed, got {r:?}"
+    );
+    let max = MAX_SINGLE.load(Ordering::SeqCst);
+    assert!(
+        max < 1024 * 1024,
+        "header line rejection allocated {max} bytes single (cap is {} bytes)",
+        scode_lsp::transport::MAX_HEADER_LINE_BYTES
+    );
+}
+
+#[test]
 fn frame_at_cap_boundary_reads() {
     let _serial = SERIAL.lock().unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
