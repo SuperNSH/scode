@@ -49,6 +49,7 @@ toml = "1.2"
 # --- search (scode-search) ---
 ast-grep-core = "=0.51.4"
 ast-grep-language = "=0.51.4"
+serde-saphyr = "3.1"
 grep-searcher = "=0.1.18"
 grep-regex = "=0.1.15"
 regex = "=1.13.2"
