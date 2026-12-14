@@ -1,0 +1,85 @@
+# W7-review-lsp — independent audit: `scode-lsp`
+
+| | |
+|---|---|
+| Status | **CHANGES NEEDED** — 1 critical / 4 high / 7 medium / 8 low (20 findings) |
+| Owner | W7-review-lsp agent |
+| Last updated | 2026-12-14 |
+| Depends on | `research/notes/W5-lsp.md`, `research/briefs/W5-lsp.md`, `docs/prd/060-lsp.md`, `docs/adr/0004-lsp.md`, `specs/tla/LspSync.tla`, `docs/prd/110-security.md` |
+| Method | Read all crate sources/tests/benches/PRD/ADR/TLA; `cargo test -p scode-lsp` 47 pass (27 unit + 2 frame + 18 integration; 1 ignored RA pass 1.513 s), clippy `-D warnings` clean, workspace 332 pass; scratch fuzz crate under `$HOME/cache/w7-lsp` (deleted after) 330 s + probes/mock/RA; Divan re-run. Every shell: brief env + `export TMPDIR=$HOME/cache/tmp`. |
+
+## Claims audit (W5-lsp report vs code)
+
+| Claim | Verdict | Evidence |
+|---|---|---|
+| No panic on public/server input; no unwrap/expect/assert/panic! outside tests | PARTIAL | Spellings: grep src non-test = none (all in `#[cfg(test)]`). Fuzz 17.2M reader + 8.8M JSON-RPC cases + mock garbage: 0 panics (release). BUT debug-only panic: inverted server range → `new_unchecked_ordered` fallback debug_asserts (scode-proto position.rs:387) at features.rs:111/client.rs:1426 (release: silent inverted range). |
+| Exact 090 §2 signatures | PARTIAL/N-A | scode-lsp has no 090 `FileSystem`; its `FileOps` (features.rs:304) is LSP-specific. The workspace trait presumably meant matches §2 method-for-method (scode-workspace fs.rs:183-206). Worker never claimed it. |
+| Invariants checked (LspSync ServerNotAhead/AppliedWasAnswered/NoApplyAfterCancel/ClosedHasNoInflight) | PARTIAL | Mapping: DidChange→sync.rs:267 + `sync_versions`:693, Apply→features.rs:41 + `stale_apply`:950 (specs/tla/README.md:42-43). No production invariant assert; TLA/proptest model versions only, no text — cannot see C1. Rev numbering differs (prod did_open rev0 sync.rs:220 vs model rev1 features.rs:961). |
+| Dependency direction (none of nsh/tree-sitter/hyper/reqwest) | VERIFIED | `cargo tree -p scode-lsp -e normal` (run): tokio/serde/serde_json/lsp-types/parking_lot/tracing/scode-{doc,proto} + transitives; none banned. |
+| async-lsp retained-but-unused (brief pin) | FALSE (superseded) | Root removed it: Cargo.toml:74-76, lib.rs:17-24; absent from tree. Gates G1-G4 re-verified in registry async-lsp-0.2.4: lib.rs:445 `vec![0u8;content_len]` uncapped, :503 `mpsc::unbounded()`, :555 `msg.expect(..)?` exits run() on first bad frame, no outgoing $/cancelRequest (incoming-only, omni_trait_generated.rs:72). |
+| serde_json normal dep, never in public API | VERIFIED | scode-lsp/Cargo.toml serde_json.workspace; pub-signature grep: Value only in pub(crate) transport.rs:284,363,377; Pending::new pub(crate) router.rs:446; parse_publish_diagnostics returns lsp_types type (features.rs:142). |
+| Bounded-512 ReqQueue, malformed counted, 11th stops | PARTIAL | Admission CAS server.rs:490; 10k test: 512 admitted, live Δ396,098 B (my run). But cancel race double-releases (L1); preamble junk never counted (H4); non-UTF8 header → Io/disconnect not malformed (fuzz probe). 11th-stop verified by integration test. |
+| Debounce 75 ms / cap 200 / Full 150 ms / >20 MB gate | PARTIAL | Constants sync.rs:23-27,71-79; >200→full verified (integration + probe match). Debounce is throttle-from-first-edit (sync.rs:322), pull-only: pending=1 after 300 ms with no poll (probe); worker disclosed pull-based. |
+| Untrusted→E_PERMISSION zero spawns; no shell; env minus secrets | VERIFIED | client.rs:293-300 returns before any spawn; argv-only Command + env_clear/allowlist (server.rs:413,745-760); integration no-shell/secret test passes. Allowlist is stricter than "minus secrets" (L6). |
+| Budgets: overhead ≤5 ms, diag 5k ≤20 ms, position 5k ≤1 ms, RA ≤3 s, mem ≤10 MB | PARTIAL | Bench numbers reproduce on bench fixtures (below), but real diag path exceeds budget via Value route (opt #1) and overhead bench excludes tasks/pipe (real mock roundtrip median 55.9-75.2 µs, still ≤5 ms). RA 1.513 s ✓, RSS Δ593,212 KB ✓ (RA itself). |
+| Crash→restart clears diag/preserves rev; 5 crashes→Failed | VERIFIED | Integration tests pass (my run). Caveats M4 (lost wakeup, failures not reset on manual restart). |
+
+## Findings (severity, file:line, fix)
+
+| # | Sev | Finding + fix |
+|---|---|---|
+| C1 | CRIT | Multi-edit DocDelta corrupts server mirror: edits converted against pre-edit coords ascending (sync.rs:296-310), batched in one didChange (sync.rs:326), but LSP applies contentChanges sequentially against evolving text. Minimal repro vs real DocumentSync: `abcd` + ins XX@1, ins Y@3 (pre-edit) → client `aXXbcYd`, sequential server `aXXYbcd`. Fix: reverse each delta's edits (descending) before queueing; add text-oracle proptest. Phase C: 787,216 divergences + 2,999,939 range-fails / 5,406,821 episodes. |
+| H1 | HIGH | flush_due destructive before send succeeds: sync advances server_version/clears pending (sync.rs:388,413), then Client::flush_documents silently drops not-Ready/no-conn (client.rs:499-520 `continue`) or aborts on queue-full `?` (client.rs:540) — mirror claims server has edits it never got. Fix: peek/commit split (advance only after enqueue), per-doc Ready gate, requeue failures. |
+| H2 | HIGH | execute_plan neither rechecks version nor is atomic: PlannedOp.version ignored (features.rs:717 `..`), ops sequential (features.rs:714-750). Probes: stale plan on changed text gave "HELLOetely different"; edit+create-existing left first edit persisted on Err. Fix: re-validate versions/paths at execute; snapshot+rollback or document non-atomicity (060§7). |
+| H3 | HIGH | Unbounded handle retention: live_handles inserted (client.rs:765) never removed (only doc_handles on close, client.rs:574); Pending has no Drop (router.rs:431-511, cleanup only in finish) — finished and dropped pendings retained forever; cancel hooks capture Arc<ServerConn> (client.rs:732) pinning old conns/writer tasks across restarts. Mock probe live Δ49,280 B / 200 completions (indicative). Fix: remove on finish + Drop; compose with coalesce hook. |
+| H4 | HIGH | Header bound checked after unbounded alloc: read_line (transport.rs:129) materializes whole line, cap at :137; probe 4 MiB no-newline header → max single alloc 8,388,608 B before Malformed. Junk lines with headers==0 skipped unboundedly (transport.rs:148,173; probe 200k junk lines accepted, never counted → 11-stop unreachable). Same pattern stderr (server.rs:975). Fix: bounded header reads; count preamble toward malformed budget. |
+| M1 | MED | Server ranges unchecked/fabricated: Utf16 passthrough has no bounds check (positions.rs:88-91; probe u32::MAX → Ok); on conversion error, diag/hover/format/location fall back to raw unchecked ranges (features.rs:106,229; client.rs:1136,1301,1426) — probe line-999999 diag accepted both encodings; inverted range debug-panics/silently inverts. Phase B: 44/46 converted ranges OOB. Fix: bounds-check Utf16 vs coords; drop-with-count on failure for mirrored docs. |
+| M2 | MED | Capabilities ignored in routing + bool misparse: first_with_capability (router.rs:568) never called by Client; issue picks first Ready only (client.rs:676-720) so capability-less primary gets the request. parse_capabilities: `"save":false` → did_save=true (server.rs:1260); provider `false` counts present via has() (server.rs:1270). Fix: consult caps in issue; parse bool-or-object correctly. |
+| M3 | MED | on_ready clobbers all docs: set_server_params_all (client.rs:185; sync.rs:195-203) applies one server's encoding/kind to every doc and clears all pending — wrong for docs whose primary is another server. Fix: set params only for docs whose primary == ready server (loop computes it at client.rs:196). |
+| M4 | MED | Watchdog lost wakeup + stale failures: waits notified() (server.rs:925) but signals use notify_waiters (server.rs:859,1213) — lost if not yet polling (Client spawns watchdog then start, client.rs:371-375); start() success never resets failures (only reset server.rs:1204) so manual restart after give-up inherits 5. Fix: notify_one/state-check loop; failures=0 on Ready. |
+| M5 | MED | ServerSupervisor::start without attach_self silently never reads: writer spawned (server.rs:1033) then spawn_connection returns if self_handle empty (server.rs:1046-1050) → initialize hangs to 10 s timeout. Client always attaches (client.rs:365); direct pub users hang. Fix: pass Arc<Self> clone from start(&Arc<Self>) into spawn_connection/stderr. |
+| M6 | MED | Eager spawn of all installed recipes: Client::start spawns every installed non-disabled recipe (client.rs:341-375) regardless of languages present, vs 060§4 spawn-after-language-detection. Fix: lazy spawn on first open/feature per language. |
+| M7 | MED | Dropping Client leaks servers/tasks: no Drop impl in crate (grep empty); watchdog holds Arc<ServerSupervisor> forever (server.rs:922-965); kill_on_drop (server.rs:759) fires only at runtime teardown. Fix: Drop spawning shutdown, or document runtime-lifetime contract. |
+| L1 | LOW | cancel_wire double-release race: unconditional release (server.rs:602-605) despite "exactly once" doc; racing reader complete()+release (server.rs:1066-1067) undercounts outstanding (512 bound transiently exceeded). Fix: release only if req_queue.cancel() returned true. |
+| L2 | LOW | Diagnostics filter reset by None: publish overwrites entry version with None (server.rs:261-285) so later stale versioned push passes; first-stale push accepted (no sync-version comparison). diagnostics_accepted (features.rs:86) unused by server path. Fix: track max-seen per (server,uri); compare vs sync server_version. |
+| L3 | LOW | Plan/execute TOCTOU + bypass: plan canonicalizes (features.rs:444-489; symlink-parent escape correctly rejected, probe) but execution writes raw uri_to_path (ClientFileOps client.rs:1446,1469,1488) unchecked; ApplyPlan/PlannedOp fields pub (features.rs:602-641) so hand-built plans skip policy. Fix: recheck policy in execute_plan; private fields + validated constructor. |
+| L4 | LOW | Wrapping allocators vs "checked" comments: next_request_id wrapping_add (router.rs:581-588, comment :578), generation wrapping_add (server.rs:789). Unreachable; fix comments or checked_add with error. |
+| L5 | LOW | Gated large-file branch skips full_len_utf16 validation (sync.rs:279-287) enforced in enabled branch (sync.rs:314-320). Fix: same check both branches. |
+| L6 | LOW | Dead/stale surface: ServerEvent never emitted (server.rs:92); take_body doc cites nonexistent next_frame_with_body (transport.rs:111-113), take_body unused (reader copies via frame_buf server.rs:1062); lib.rs:22-24 points to ROOT-CORE-SUMMARY.md for ADR amendment text that is not there; filtered_env exact-match list documented as "prefixes" (server.rs:383-413), omits RUSTUP_HOME/CARGO_HOME/SSL_CERT_FILE. |
+| L7 | LOW | Test-quality gaps: tautology `is_ok()\|\|true` (positions.rs:249); utf8 wire test asserts only mock method record, not bytes despite name (tests/integration.rs:584-602); leak test drops pendings without finish (hits H3) and asserts <32 MiB vs reported 400 KiB; stale_apply model mirrors impl formula (features.rs:947-1031), zero sensitivity to text bugs. Disposition: Improve all; add multi-edit text-oracle proptest + byte-exact mock assertions. |
+| L8 | LOW | Debounce is throttle-from-first-edit (sync.rs:322), not 75 ms after typing stops (060§5); final batch waits for next edit/save/poll (Client flushes per edit, client.rs:490). Probe: poll-10ms latency 81.0 ms. Fix or amend 060§5 + require ext poll tick ≤16 ms. |
+
+## Fuzz + correctness runs (scratch crate under `$HOME/cache/w7-lsp`, deleted; release)
+
+- (a) Reader 150 s: 8,359,481 cases (mutations, Content-Length lies incl. 70 MiB/u64max/-3, split headers 1/3/7 B chunks Ok, preamble junk, random bytes, EOF half-close): 0 panics, body ≤64 MiB asserted; oversized rejected pre-body (frame_caps max alloc 8,192 B). Exceptions H4; non-UTF8 header → Io/disconnect, not Malformed.
+- (b) JSON-RPC/router: direct-API fuzz 60 s / 8,845,897 cases (wrong-typed/huge/negative/float fields, 5000-deep nesting, byte mutations, apply model, plan/execute): 0 panics, apply_mismatch=0, parse_ok=23 (pool mostly invalid by construction), 44/46 converted ranges OOB (M1). Mock-client garbage phase (own mock binary): 90-frame burst (unknown-id responses, server requests, bad diags, 5 parse-malformed) + 35 garbage completions → 33 Parse + 2 LspTimeout, hover Ok, stayed Ready, valid diagnostics arrived, no panic/hang.
+- (c) didChange differential 120 s: 5,406,821 episodes / 34,040,512 deltas vs independent sequential-apply oracle (multibyte/CJK/emoji/combining, Utf16+Utf8, Incremental+Full, multi-edit deltas; >200-collapse probe matches): 787,216 text divergences + 2,999,939 range-fails, 0 sync errors — C1. No in-tree TLA/proptest caught it (version-only model).
+- Existing suites: `cargo test -p scode-lsp` (debug) 27+2+18 pass, 1 ignored RA pass; clippy `-D warnings` clean; past-Instant duration_since probes: no panic (hypothesis rejected).
+
+## Benches (re-run: `cargo bench -p scode-lsp`, Divan)
+
+| Bench | Median (mine) | Budget | Verdict |
+|---|---|---|---|
+| client_overhead_encode_decode_mock_reply | 916.2 ns (mean 1.219 µs) | ≤5 ms p95 | PASS on fixture; excludes channel/task/pipe — real mock roundtrip median 55.9-75.2 µs, still ≤5 ms |
+| diagnostics_batch_5k | 4.355 ms | ≤20 ms | PASS bench-direct; real server Value-route prototype 24.4-33.7 ms FAILS equivalent budget (opt #1) |
+| position_batch_5k | 20.64 µs | ≤1 ms | PASS |
+| leak 10k (integration, counting allocator) | successes=512, queue=512, live Δ396,098 B | ≤10 MB, queue ≤512 | PASS fixture (H3 long-session caveat) |
+| Real rust-analyzer first diagnostics | 1.513 s (ignored test); scratch: Ready 22-46 ms, open→diag 0.86-1.62 s | ≤3 s | PASS; spawn+initialize ~3%, RA indexing after didOpen dominates |
+
+## Ranked optimizations (measured where stated; estimates labelled)
+
+| # | Opt | Evidence / proving bench |
+|---|---|---|
+| 1 | Typed direct decode for publishDiagnostics in reader dispatch (skip Value parse + params clone + from_value; use take_body/no-copy): prototype direct 4.1-5.9 ms vs Value-route 24.4-33.7 ms, convert-only ~1.0-1.3 ms (5k, release, medians of 30). Est. saving ~20-28 ms/batch (~80%). | New server-route diag bench + existing diagnostics_batch_5k |
+| 2 | Bounded header parsing (no read_line alloc): probe 4 MiB line → 8 MiB alloc. | Header-flood microbench; fixes H4 |
+| 3 | Avoid full DocCoords rebuild per did_change; don't hold docs lock across rebuild: measured 0.62-0.66 ms @210 KB (est. ~3 ms/MB, ~60 ms @20 MB — estimate). | New did_change bench on 1-10 MB text; position_batch_5k guard |
+| 4 | DiagnosticsStore snapshot without per-entry Box<str> key clones + deep-cloning every DiagnosticOut (server.rs:291-310); return Arc<[DiagnosticOut]>. | New snapshot bench on 5k-diag store |
+| 5 | Debounce timer vs polling: poll-10ms latency 81.0 ms vs 75 ms target (no-poll = unbounded). Dedicated-thread reader NOT justified: async mock roundtrip 55.9-75.2 µs ≪ 5 ms, wakeup/pipe dominates (thread benefit estimate, unmeasured). | Existing client_overhead bench + mock roundtrip harness; debounce latency probe |
+
+## Reviewer notes for owner
+
+- ADR-0004 amendment required: async-lsp evaluated-and-rejected, in-house MainLoop load-bearing (Cargo.toml:74, lib.rs:17-24), but ADR still names async-lsp as framework and promised amendment text is missing (L6). Record the deviation in ADR-0004.
+- 060 deviations to amend or fix: §5 debounce-after-typing-stops vs throttle+pull (L8); §8 first-with-capability routing (M2); §4 spawn-after-language-detection vs eager spawn (M6); §3 blocking-reads-on-dedicated-threads vs async tasks (justified by opt #5 measurement; fd move needs unsafe — amend wording); §10 env "minus secrets" vs allowlist (safer — amend wording).
+- LspSync.tla needs a text/content variable (or Rust text-oracle proptest): version-only model structurally cannot catch C1. In-tree sync_versions is ASCII single-insert only (sync.rs:693-749).
+- Merge interactions OK: scode-lsp reuses scode_doc::DocCoords (positions.rs:11,58-162, thin wrappers; no second mapper except M1 fallbacks) and scode_proto::{TextEdit,DocDelta,Revision,RequestId} (sync.rs:17, router.rs:14, features.rs:13). Workspace FsEvent (watch.rs:52) vs index IndexEvent (lib.rs:109): identical fields kind/path/old_path (IndexEventKind adds Rescan vs workspace WatchEvent::RescanNeeded) but no From converter in either crate — trivial manual map at integration. scode-languages consumes scode_syntax::PackSpec correctly as PreparedPack (lib.rs:26,181-196). Whole workspace `cargo test --workspace --no-fail-fast`: 332 passed, 0 failed.
+- Security positives verified: no-shell spawn, env_clear + allowlist, secret stripping, untrusted zero-spawn, component-wise canonical PathPolicy (symlink-parent probe rejected), outside-root definition E_PERMISSION. Residual: L3 execution TOCTOU.
