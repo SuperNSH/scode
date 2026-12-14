@@ -331,11 +331,16 @@ mod tests {
 
     #[test]
     fn snapshot_now_and_helpers() {
+        // The counters are process-global and tests run in parallel: other
+        // tests allocate between any two snapshots, so only monotonic
+        // relationships and per-snapshot helper consistency are asserted.
         let s = snapshot();
-        assert_eq!(s, AllocSnapshot::now());
+        let s2 = AllocSnapshot::now();
+        assert!(s2.alloc_count >= s.alloc_count, "{s:?} -> {s2:?}");
+        assert!(s2.bytes_allocated >= s.bytes_allocated, "{s:?} -> {s2:?}");
+        assert!(s2.dealloc_count >= s.dealloc_count, "{s:?} -> {s2:?}");
         // Cumulative allocated must cover currently-live bytes in-process.
-        assert!(s.bytes_allocated >= s.live_bytes);
-        assert_eq!(live_bytes(), AllocSnapshot::now().live_bytes);
+        assert!(s.bytes_allocated >= s.live_bytes, "{s:?}");
         let d = s.elapsed_since();
         assert_eq!(d.live_bytes_start, s.live_bytes);
         let d2 = s.delta_until(AllocSnapshot::now());

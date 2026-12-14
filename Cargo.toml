@@ -79,7 +79,9 @@ tracing = "0.1"
 
 # --- shared ---
 serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
+# float_roundtrip: serde_json's default float parser is not correctly rounded (off by
+# 1 ULP on some values), which broke BenchRecord JSON round-trips and --compare baselines.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 smallvec = { version = "1.15", features = ["serde", "union", "const_generics"] }
 thiserror = "2.0"
 parking_lot = "0.13"

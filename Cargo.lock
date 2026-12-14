@@ -1609,7 +1609,12 @@ name = "scode-bench"
 version = "0.1.0"
 dependencies = [
  "scode-doc",
+ "scode-index",
+ "scode-languages",
+ "scode-lsp",
  "scode-proto",
+ "scode-syntax",
+ "scode-workspace",
  "serde",
  "serde_json",
 ]
