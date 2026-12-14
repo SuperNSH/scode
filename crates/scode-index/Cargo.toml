@@ -6,14 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-# FffIndex is behind a non-default feature: on a fresh workspace
-# resolution fff-search 0.12.0 currently fails to BUILD (its
-# fff-notify-debouncer-full 0.9.4 fork expects notify 9.0.0-rc.x while
-# the resolver picks notify 9.0.0; see research/notes/W5-index.md).
-# Enable with `--features fff` once the workspace root pins
-# notify =9.0.0-rc.8 in Cargo.lock. Default builds ship trait +
-# IgnoreIndex green (brief BLOCKED path).
-default = []
+# fff-search is the default engine (ADR-0010). It requires the whole graph on
+# one notify release: the workspace root pins notify =9.0.0-rc.8 and
+# notify-debouncer-full =0.8.0-rc.3 because fff-search 0.12.0 and its fork
+# fff-notify-debouncer-full 0.9.4 are written against the rc API and break on
+# notify 9.0.0 stable (research/notes/W5-index.md, "Resolution"). Disable with
+# `--no-default-features` to build without fff (trait + IgnoreIndex only).
+default = ["fff"]
 fff = ["dep:fff-search"]
 
 [dependencies]

@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 scode-proto.workspace = true
 scode-doc.workspace = true
-async-lsp.workspace = true
 lsp-types.workspace = true
 tokio.workspace = true
 tracing.workspace = true

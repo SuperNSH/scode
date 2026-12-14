@@ -40,10 +40,9 @@ tree-sitter-highlight = "=0.27.3"
 tree-sitter-language = "0.1"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-json = "=0.24.8"
-tree-sitter-typescript = "=0.23.2"
-tree-sitter-python = "=0.25.0"
-tree-sitter-go = "=0.25.0"
-tree-sitter-md = "=0.5.4"
+# Remaining P0 packs (typescript =0.23.2, python =0.25.0, go =0.25.0, md =0.5.4) are
+# verified on crates.io but not pinned here until a crate consumes them (cargo warns
+# on unused workspace dependencies).
 toml = "1.2"
 
 # --- search (scode-search) ---
@@ -60,13 +59,20 @@ ignore = "=0.4.35"
 fff-search = { version = "=0.12.0", default-features = false, features = ["ripgrep"] }
 
 # --- workspace I/O (scode-workspace) ---
-notify = "=9.0.0"
-notify-debouncer-full = "=0.8.0"
+# notify must be a single copy across the graph: fff-search 0.12.0 and its fork
+# fff-notify-debouncer-full 0.9.4 are written against the 9.0.0-rc API (WatchedPath)
+# and their pre-release caret requirements are satisfied by 9.0.0 stable, which cargo
+# then unifies to, breaking fff's build. notify-debouncer-full 0.8.0-rc.3 is the
+# debouncer release that targets rc.8. This is the release-candidate notify pin
+# ADR-0010 anticipated; revisit when fff-search publishes a stable-notify release.
+notify = "=9.0.0-rc.8"
+notify-debouncer-full = "=0.8.0-rc.3"
 chardetng = "=1.0.0"
 encoding_rs = "=0.8.44"
 
 # --- LSP (scode-lsp) ---
-async-lsp = { version = "=0.2.4", features = ["omni-trait", "tracing"] }
+# async-lsp (=0.2.4) was evaluated and rejected: its published source fails the ADR-0004
+# gates G1-G4 (see research/notes/W5-lsp.md); scode-lsp ships the ADR's in-house fallback.
 lsp-types = "=0.95.1"
 tokio = { version = "1.54", features = ["rt-multi-thread", "io-util", "process", "sync", "time", "macros"] }
 tracing = "0.1"

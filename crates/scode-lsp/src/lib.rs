@@ -19,9 +19,10 @@
 //! (unchecked Content-Length allocation, unbounded internal
 //! channel, first malformed frame exits the loop, outgoing
 //! $/cancelRequest unsupported); see research/notes/W5-lsp.md.
-//! The async-lsp dependency is declared per the brief pin and
-//! its default/stdio features were confirmed on crates.io, but
-//! no execution path depends on its MainLoop.
+//! The async-lsp dependency was removed once the fallback became
+//! load-bearing (ADR-0004 names it as the framework only while its
+//! gates hold); proposed ADR-0004 amendment text is in
+//! research/notes/ROOT-CORE-SUMMARY.md.
 
 /// Client facade: start/shutdown/status and typed P0 features.
 pub mod client;

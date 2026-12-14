@@ -41,3 +41,6 @@
 ## Open questions / reviewer focus
 - Root: pin notify rc8 (above) or bump fff fork for notify 9.0.0 stable; then flip default feature. Also decide literal `serde_json`-free tree rule vs heed transitive exception.
 - Review focus: panic-hook restore in self-test (own test binary, serialized), 5 s `wait_for_watcher` in `watch()`, LMDB reset re-init on noop handles, fff 500k hard-cap gap, `.scodeignore` for fff ripgrep walker (fff-integration Q1, unchanged).
+
+## Resolution (orchestrator, after merge)
+The BLOCKED was resolved without touching fff: the whole graph now pins `notify =9.0.0-rc.8` + `notify-debouncer-full =0.8.0-rc.3` (the debouncer release targeting rc.8), so cargo resolves ONE notify copy that fff-search 0.12.0, its fork and `scode-workspace` all compile against. Root cause, verified on crates.io: fff-search 0.12.0 (published 2026-12-14) and `fff-notify-debouncer-full 0.9.4` carry pre-release caret requirements (`^9.0.0-rc.8`, `^9.0.0-rc.4`) that notify 9.0.0 stable (2026-11-21) satisfies, so cargo unifies to the stable whose `WatchedPath` API the fork predates. `fff` is now the default feature; `--no-default-features` builds trait + IgnoreIndex only. Full workspace: 332 tests green, LMDB/heed/fff compile. This is the release-candidate notify pin ADR-0010 anticipated; revisit when fff-search publishes a stable-notify release.

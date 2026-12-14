@@ -719,11 +719,19 @@ mod tests {
         let record = snapshot_record(&text, &scale).expect("snapshot record");
         assert_eq!(record.samples.len(), scale.samples);
         assert!(
-            record.bytes_per_op > 0.0,
-            "snapshot clones the line-start table: {:?}",
-            record
+            record.p95 >= record.p50 && record.p99 >= record.p95,
+            "{record:?}"
         );
-        assert!(record.allocs_per_op >= 1.0, "{record:?}");
+        // Since wave 2 a snapshot is an O(1) rope clone plus scalar copies with
+        // a lazily shared line-start table, so its own allocation count is 0.
+        // The counting allocator is global and tests run in parallel, so other
+        // tests' allocations can land inside this window: only the sanity
+        // bounds are asserted here. The 0-alloc property itself is covered by
+        // scode-doc's snapshot tests and the release audit (bytes/op = 0).
+        assert!(
+            record.allocs_per_op >= 0.0 && record.bytes_per_op >= 0.0,
+            "{record:?}"
+        );
     }
 
     #[test]
