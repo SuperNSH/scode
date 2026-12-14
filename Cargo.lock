@@ -439,6 +439,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "scode-index"
+version = "0.1.0"
+
+[[package]]
+name = "scode-languages"
+version = "0.1.0"
+
+[[package]]
+name = "scode-lsp"
+version = "0.1.0"
+
+[[package]]
 name = "scode-proto"
 version = "0.1.0"
 dependencies = [
@@ -449,6 +461,14 @@ dependencies = [
  "smallvec",
  "thiserror",
 ]
+
+[[package]]
+name = "scode-syntax"
+version = "0.1.0"
+
+[[package]]
+name = "scode-workspace"
+version = "0.1.0"
 
 [[package]]
 name = "serde"
