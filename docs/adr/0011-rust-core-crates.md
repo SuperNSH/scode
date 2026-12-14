@@ -18,7 +18,8 @@ candidate crates by API, license, maintenance and fit; nothing was benchmarked b
   layer and `imara-diff = "=0.2.0"` for diffs (already used by `nsh-base`/Helix). One rope,
   one diff engine. `crop`, `xi-rope`, VS Code piece tree and `similar` are learn-only or
   dev-oracle, not dependencies.
-- **`scode-syntax`:** `tree-sitter = "=0.28.0"` + `tree-sitter-highlight = "=0.28.0"`, with
+- **`scode-syntax`:** `tree-sitter = "=0.27.3"` + `tree-sitter-highlight = "=0.27.3"` (default
+  features), with
   statically linked grammar crates per ADR-0007. Assert grammar ABI at build. `tree-house`
   is deferred to P2 (it dynamic-loads grammars); `rowan` is learn-only.
 - **`scode-search`:** `grep-searcher = "=0.1.18"`, `grep-regex = "=0.1.15"`, `regex =
@@ -26,7 +27,7 @@ candidate crates by API, license, maintenance and fit; nothing was benchmarked b
   search engine (its `fff-grep` is slice-only). M1 command palette uses a small MIT subsequence
   scorer over `memchr`; `nucleo-matcher = "=0.3.1"` (MPL-2.0) is deferred to M2 for symbol lists
   >500 items, after legal review. File paths stay on fff's frizbee.
-- **`scode-lsp`:** `async-lsp = "=0.2.4"` (`omni-trait,tokio,tracing`) + `lsp-types =
+- **`scode-lsp`:** `async-lsp = "=0.2.4"` (`omni-trait,tracing`, `tokio` separate) + `lsp-types =
   "=0.95.1"`, gated by G1–G3 (64 MiB frame cap, bounded 512 queue, outgoing cancel). Fallback is
   an in-house `MainLoop` + `ReqQueue`.
 - **`scode-ext` (M4):** `wasmtime = "=50.0.4"` + `wasmtime-wasi = "=50.0.4"` (p2, empty

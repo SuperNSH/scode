@@ -16,7 +16,8 @@ opencode and nushell with a Rust core, LMDB frecency, notify-based watcher and g
   `search_paths`, `watch`, `record_open`, `stats`,
   `reset_persistent`.
 - Depend on **one** fff crate: `fff-search = { version = "=0.12.0", default-features = false,
-  features = ["ripgrep", "gitoxide"] }`. `fff-grep` is **not** used: fff-grep is slice-only; text
+  features = ["ripgrep"] }` (0.12.0 exposes no `gitoxide` feature; Git status is deferred).
+  `fff-grep` is **not** used: fff-grep is slice-only; text
   search is `grep-searcher`/`grep-regex` in `scode-search` (ADR-0011). No `zlob`, no `libgit2`.
 - **`FilePickerOptions`:** `enable_mmap_cache=false`, `enable_content_indexing=false`,
   `cache_budget=ContentCacheBudget::zero()` until benched, `mode=Neovim`, `follow_symlinks=false`,

@@ -67,7 +67,7 @@ graph LR
 | `scode-doc` | `ShadowDoc::{observe, apply_local, resync, snapshot, delta}`, `diff` | proto, ropey (=1.6.1), imara-diff (=0.2.0) | diff, line index, UTF-16 |
 | `scode-index` | `FileIndex::{open, wait_ready, search_paths, watch, record_open, stats, reset_persistent, close}` | proto, fff-search (=0.12.0), ignore (=0.4.35) | query p50/p95, index build, RSS |
 | `scode-search` | `TextQuery`, `StructuralQuery`, `MatchSink`, `CancelToken` | doc, syntax, index, grep-searcher (=0.1.18), grep-regex (=0.1.15), regex (=1.13.2), memchr (=2.8.4), ignore (=0.4.35), nucleo-matcher (=0.3.1, M2) | search, ast-grep, fuzzy palette |
-| `scode-syntax` | `Highlighter`, `Pack`, grammar registry, query cache | proto, tree-sitter (=0.28.0), tree-sitter-highlight (=0.28.0) | parse, query, tokens; no NSH types |
+| `scode-syntax` | `Highlighter`, `Pack`, grammar registry, query cache | proto, tree-sitter (=0.27.3), tree-sitter-highlight (=0.27.3) | parse, query, tokens; no NSH types |
 | `scode-lsp` | `Client::{start, request, notify, shutdown}`, `Router` | proto, doc, async-lsp (=0.2.4), lsp-types (=0.95.1), tokio | framing, positions, mock RTT |
 | `scode-workspace` | `FileSystem`, `Watcher`, `Settings`, `Session`, `Backup` | proto | save, watch, encode |
 | `scode-ext` | `Manifest`, `Host`, `Capability`, `Limits` | proto, wasmtime (=50.0.4), wasmtime-wasi (=50.0.4) | cold start, RPC, limits |

@@ -110,7 +110,7 @@ graph TD
 |---|---|---|---|
 | `scode-proto` | IDs, ranges, positions (UTF-8/UTF-16), revisions, deltas, error codes, RPC DTOs | serde, smallvec | tokio, nsh, UI |
 | `scode-doc` | Shadow document of the Editor, diff (imara-diff), revision stream, line index, UTF-16 conversion, save snapshot | proto, ropey (=1.6.1), imara-diff (=0.2.0) | tree-sitter, LSP, I/O, nsh |
-| `scode-syntax` | tree-sitter grammar host, queries, highlighter implementation for NSH's `register_highlighter`, fold data | proto, tree-sitter (=0.28.0), tree-sitter-highlight (=0.28.0) | LSP, UI, disk (loaders injected), doc |
+| `scode-syntax` | tree-sitter grammar host, queries, highlighter implementation for NSH's `register_highlighter`, fold data | proto, tree-sitter (=0.27.3), tree-sitter-highlight (=0.27.3) | LSP, UI, disk (loaders injected), doc |
 | `scode-languages` | Language packs: grammar crate, queries, comment/indent metadata, LSP recipe id | syntax, proto | UI, LSP |
 | `scode-search` | Workspace text search (grep-searcher/grep-regex), ast-grep structural engine, result streaming/cancellation | doc, syntax, index, proto, grep-searcher (=0.1.18), grep-regex (=0.1.15), regex (=1.13.2), memchr (=2.8.4), ignore (=0.4.35), nucleo-matcher (=0.3.1, M2) | UI |
 | `scode-workspace` | FS abstraction, watcher, encoding, settings, session, backup | proto | text/editor |

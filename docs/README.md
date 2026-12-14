@@ -281,6 +281,7 @@ Roadmap detail, demos and staffing: [130-roadmap.md](prd/130-roadmap.md).
 - [rust-core-audit.md](../research/rust-core-audit.md) — rope/diff/syntax/fuzzy crates.
 - [rust-runtime-audit.md](../research/rust-runtime-audit.md) — LSP, wasmtime/extism, salsa.
 - [rust-search-audit.md](../research/rust-search-audit.md) — grep/ignore/regex/nucleo and harnesses.
+- [dependency-pin-check.md](../research/dependency-pin-check.md) — crates.io verification of every pin.
 - [fff-analysis.md](../research/fff-analysis.md) — file index assessment (MIT).
 - [synthesis.md](../research/synthesis.md) / [rust-synthesis.md](../research/rust-synthesis.md) —
   orchestrator decision matrices; [final-check.md](../research/final-check.md) and

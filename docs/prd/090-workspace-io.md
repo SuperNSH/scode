@@ -57,7 +57,8 @@ pub trait FileSystem: Send + Sync {
 
 - Engine: `scode-index` wraps `fff-search` (`FilePicker`) behind a `FileIndex` trait; fallback
   `IgnoreIndex` (no persistence) if fff fails to initialize or the audit fails. Pin
-  `fff-search = "=0.12.0"` with `default-features = false, features = ["ripgrep", "gitoxide"]`;
+  `fff-search = "=0.12.0"` with `default-features = false, features = ["ripgrep"]` (0.12.0 has
+  no `gitoxide` feature; Git status deferred);
   never enable `zlob` or `libgit2`; `FilePickerOptions` disables the mmap/content cache
   (`enable_mmap_cache=false`, `enable_content_indexing=false`, zero cache budget) until benched;
   never call fff's `init_tracing`/`install_panic_hook` (ADR-0010). A runtime self-test asserts our

@@ -23,6 +23,7 @@ Inputs for the PRD. Not specs. Each track owns one file; cite sources inline.
 | H3 | final-check-3.md | opencode worker H (ecosystem wave) | done |
 | H4 | final-check-4.md | opencode worker H (re-check) | done |
 | — | reference-inventory.md | lead (generated) | done |
+| — | dependency-pin-check.md | lead (crates.io) | done |
 
 Rules: read-only on references/; every numeric claim carries a source and date; conflicting
 evidence goes in a "disagreements" section, not averaged away. `synthesis.md` and the audits are
