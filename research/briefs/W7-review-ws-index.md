@@ -1,0 +1,25 @@
+# Brief W7-review — independent audit of the merged core crates: ws-index
+
+Repository: `/home/thragg/nsh/scode` worktree `/home/thragg/nsh/scode-wt-w6-rev-ws-index` (branch `opt/w6-rev-ws-index`, off `feat/root-core` HEAD b8ecfa1).
+Scope: **READ-ONLY on code.** Write ONLY `research/notes/W7-review-ws-index.md`. Scratch crates under `$HOME/cache/w7-ws-index` (never `/tmp`); delete them afterwards. Do NOT commit code; commit only the report on your worktree branch.
+
+## Environment
+- `export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"`; `export CARGO_TARGET_DIR=$HOME/cache/w7-ws-index-target`; `export TMPDIR=$HOME/cache/tmp`.
+- Skills: /home/thragg/nsh/scode/references/hmziqrs-ai/coding/test-quality-audit/SKILL.md, /home/thragg/nsh/scode/references/hmziqrs-ai/languages/rust/rust-fast-path-equivalence/SKILL.md, /home/thragg/nsh/scode/references/hmziqrs-ai/languages/rust/rust-ownership-reuse/SKILL.md.
+
+## Your crates: `crates/scode-workspace` (report `research/notes/W5-workspace.md`, brief `W5-workspace.md`; PRD 090, ADR-0008, `specs/tla/SaveWatch.tla`) and `crates/scode-index` (report `research/notes/W5-index.md` incl. the orchestrator's Resolution section, brief `W5-index.md`; ADR-0010, PRD 090 §4).
+
+## Read first
+The workers' reports for your crates (`research/notes/W5-*.md` named above), the briefs (`research/briefs/W5-*.md`), the PRD chapters and ADRs those briefs cite, the TLA specs they claim traceability to (`specs/tla/*.tla`), and every source file of the crates. The standard to meet is `research/notes/W3-review.md` (verified-against-code, `file:line`, severity, concrete fix, measured prototypes).
+
+## Tasks
+1. **Claims audit**: for every claim in the worker's report ("no panic on public input", "exact 090 §2 signatures", "invariants checked", "no `unwrap` outside tests", dependency direction, budget numbers), verify it in the code with `file:line` or a command you ran. Table: claim -> VERIFIED / PARTIAL / FALSE.
+2. **Correctness**: panics reachable from public input (indexing, `unwrap`, `expect`, arithmetic overflow at boundaries), error-path behaviour, state-machine traceability to the TLA+ actions and invariants (name the exact Rust lines), race conditions in anything threaded (index walker, watcher, lsp reader/writer, pool shutdown), resource leaks (threads, file handles, temp files, LMDB envs), TOCTOU on paths, canonicalisation/symlink handling, and the "no shell / env minus secrets / untrusted -> zero spawn" security claims. Run `cargo test -p <crate> -- --nocapture` and `cargo clippy -p <crate> --all-targets -- -D warnings`; run `#[ignore]` tests too.
+3. **Differential / property fuzz** in a scratch crate (>= 5 minutes): workspace: random byte strings (incl. BOMs, lone surrogates, truncated UTF-8, mixed EOL, NULs) through `detect`/`decode`/`encode` with `allow_lossy` both ways: no panic, `encode(decode(x)) == x` for every valid single-style input, lossy flagged exactly when U+FFFD was inserted; random SaveWatch action sequences vs a naive model with `assert_invariants` after each step; random JSONC (comments, trailing commas, BOM, duplicate keys, deep nesting) through `strip_jsonc` + `SettingsStore::load_from_sources`. index: random query strings (empty, unicode, path separators, glob metacharacters, 1-char) through `search_paths` on both engines: no panic, deterministic order across two opens, `limit == 0` handled.
+4. **Performance audit**: re-run each crate's Divan benches; list ranked optimizations with a scratch-prototype measurement where cheap (label estimates), and name the bench that proves each. Pay special attention to: workspace: `save_1mb_ack` split (write vs fsync file vs fsync dir vs rename) with the policy numbers; `Watcher` coalescing cost on a 10k-event burst; `read` chunk size choice for a 100 MB file. index: IgnoreIndex walker parallelism and the 50 ms polling watch cost on a 100k tree (CPU %), the scorer's per-query cost at 100k entries (6.1 ms p95 -> where does it go?), fff wrapper overhead vs raw fff, and the 500k cap gap (fff cannot be stopped) with a proposed mechanism.
+5. **Merge-interaction check**: the crates were written in parallel; check every cross-crate assumption (e.g. `scode-lsp`'s use of `scode_doc::coords` and `scode_proto::{TextEdit, DocDelta, Revision, RequestId}`; `scode-workspace`'s `FsEvent` shape vs `scode-index`'s `IndexEvent`; `scode-languages` consuming `scode_syntax::PackSpec`) and that the whole workspace still passes (`cargo test --workspace --no-fail-fast`).
+
+## Report (<= 90 lines) `research/notes/W7-review-ws-index.md`
+Verdict PASS / CHANGES NEEDED; claims table; findings by severity with `file:line` + concrete fix; fuzz result; bench table; ranked optimizations; reviewer notes for the owner (spec deviations, ADR amendments needed).
+Commit only the report on your branch: `git add research/notes/W7-review-ws-index.md && git commit -m "docs(review): W7 audit of ws-index"`. Then `hc send t5g 'w7-review-ws-index: DONE <verdict> <counts: critical/high/medium/low>'`.
+Do NOT start subagents.
