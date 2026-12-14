@@ -154,7 +154,7 @@ fn yaml_rule_inside_has_not_constraints_fix() {
     let (reg, rust, _) = registry();
     let rule = RuleSpec::from_yaml(
         "pattern: \"let $X = $Y;\"\n\
-         inside:\n  pattern: \"fn outer($$$ARGS) { $$$BODY }\"\n\
+         inside:\n  pattern: \"fn outer($$$ARGS) { $$$BODY }\"\n  stopBy: end\n\
          has:\n  pattern: \"add($$$ARGS)\"\n\
          not:\n  pattern: \"let $X = 0;\"\n\
          matches: \"^let\"\n\
@@ -420,4 +420,409 @@ fn language_resolution_errors() {
     assert_eq!(format!("{lang:?}"), "Rust");
     let err = support_lang_for(&reg, LanguageId::new(999)).expect_err("unknown id");
     assert_eq!(err.code.as_str(), "E_UNSUPPORTED");
+}
+
+fn search_rule(root: &Path, reg: &Registry, lang: LanguageId, yaml: &str) -> Vec<StructuralMatch> {
+    let rule = RuleSpec::from_yaml(yaml).expect("yaml rule");
+    let q = StructuralQuery {
+        language: lang,
+        rule: Some(rule),
+        ..StructuralQuery::default()
+    };
+    let mut sink = Collect::default();
+    search_structural(None, root, reg, &q, &mut sink, &CancelToken::new(), 2).expect("search");
+    sink.matches
+}
+
+#[test]
+fn m3_stopby_neighbor_default_inside() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.rs"), "fn outer() {\n    let x = 1;\n}\n").expect("write");
+    let (reg, rust, _) = registry();
+    // Default stopBy is neighbor (upstream): parent of the let is the
+    // block, not the fn, so 0 matches. Pre-fix end semantics gave 1.
+    let got = search_rule(
+        dir.path(),
+        &reg,
+        rust,
+        "pattern: \"let $X = $Y;\"\ninside:\n  pattern: \"fn outer($$$A) { $$$B }\"\n",
+    );
+    assert_eq!(
+        got.len(),
+        0,
+        "default inside must be neighbor-only: {got:?}"
+    );
+    let got = search_rule(
+        dir.path(),
+        &reg,
+        rust,
+        "pattern: \"let $X = $Y;\"\ninside:\n  pattern: \"fn outer($$$A) { $$$B }\"\n  stopBy: end\n",
+    );
+    assert_eq!(got.len(), 1, "stopBy: end searches all ancestors: {got:?}");
+}
+
+#[test]
+fn m3_stopby_neighbor_default_has() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("a.rs"),
+        "fn f() {\n    {\n        let x = 1;\n    }\n}\n",
+    )
+    .expect("write");
+    let (reg, rust, _) = registry();
+    let got = search_rule(
+        dir.path(),
+        &reg,
+        rust,
+        "kind: \"function_item\"\nhas:\n  pattern: \"let $X = $Y;\"\n",
+    );
+    assert_eq!(
+        got.len(),
+        0,
+        "default has must be direct children only: {got:?}"
+    );
+    let got = search_rule(
+        dir.path(),
+        &reg,
+        rust,
+        "kind: \"function_item\"\nhas:\n  pattern: \"let $X = $Y;\"\n  stopBy: end\n",
+    );
+    assert_eq!(
+        got.len(),
+        1,
+        "stopBy: end searches all descendants: {got:?}"
+    );
+}
+
+#[test]
+fn m3_regex_alias_filters_node_text() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("a.rs"),
+        "fn f() {\n    let x = 1;\n    let y = 2;\n}\n",
+    )
+    .expect("write");
+    let (reg, rust, _) = registry();
+    let got = search_rule(
+        dir.path(),
+        &reg,
+        rust,
+        "pattern: \"let $X = $Y;\"\nregex: \"^let x\"\n",
+    );
+    assert_eq!(got.len(), 1, "upstream regex: field must filter: {got:?}");
+    assert!(got[0].matched_text.starts_with("let x"));
+}
+
+#[test]
+fn m3_unknown_yaml_fields_rejected() {
+    for yaml in [
+        "pattern: \"let $X = $Y;\"\nzzunknown: 1\n",
+        "pattern: \"let $X = $Y;\"\ncontstraints:\n  X: \"^x$\"\n",
+        "pattern: \"let $X = $Y;\"\ninside:\n  pattern: \"fn f() {}\"\n  stopBy: bogus\n",
+    ] {
+        let err = RuleSpec::from_yaml(yaml).expect_err("unknown/invalid field must be E_PARSE");
+        assert_eq!(err.code.as_str(), "E_PARSE", "yaml={yaml:?} err={err}");
+    }
+}
+
+#[test]
+fn m3_field_relation_restricts_edge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("a.rs"),
+        "fn f() {\n    if true {\n        let x = 1;\n    }\n}\n",
+    )
+    .expect("write");
+    let (reg, rust, _) = registry();
+    // The let reaches the if via the then_statement edge, not condition.
+    let got = search_rule(
+        dir.path(),
+        &reg,
+        rust,
+        "pattern: \"let $X = $Y;\"\ninside:\n  pattern: \"if $C { $$$B }\"\n  stopBy: end\n  field: condition\n",
+    );
+    assert_eq!(
+        got.len(),
+        0,
+        "field: condition must not match the then-branch let: {got:?}"
+    );
+    let got = search_rule(
+        dir.path(),
+        &reg,
+        rust,
+        "pattern: \"let $X = $Y;\"\ninside:\n  pattern: \"if $C { $$$B }\"\n  stopBy: end\n  field: consequence\n",
+    );
+    assert_eq!(got.len(), 1, "field: consequence must match: {got:?}");
+}
+
+#[test]
+fn m4_fuel_counts_relational_has() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut src = String::from("fn f() { let v = ");
+    for _ in 0..2000 {
+        src.push_str("g(");
+    }
+    src.push('1');
+    for _ in 0..2000 {
+        src.push(')');
+    }
+    src.push_str("; }\n");
+    std::fs::write(dir.path().join("a.rs"), &src).expect("write");
+    let (reg, rust, _) = registry();
+    let rule = RuleSpec::from_yaml(
+        "kind: \"call_expression\"\nhas:\n  pattern: \"absent_zzz($$$A)\"\n  stopBy: end\n",
+    )
+    .expect("yaml");
+    let q = StructuralQuery {
+        language: rust,
+        rule: Some(rule),
+        fuel_nodes: 20_000,
+        ..StructuralQuery::default()
+    };
+    let mut sink = Collect::default();
+    let err = search_structural(
+        None,
+        dir.path(),
+        &reg,
+        &q,
+        &mut sink,
+        &CancelToken::new(),
+        1,
+    )
+    .expect_err("relational attempts must exhaust fuel");
+    assert_eq!(err.code.as_str(), "E_UNSUPPORTED", "{err}");
+}
+
+#[test]
+fn l6_not_only_vars_rejected_for_constraints_and_fix() {
+    let (reg, rust, _) = registry();
+    let rule = RuleSpec::from_yaml(
+        "pattern: \"let $X = $Y;\"\nnot:\n  pattern: \"let $Z = $Y;\"\nconstraints:\n  Z: \"^z$\"\n",
+    )
+    .expect("yaml");
+    let q = StructuralQuery {
+        language: rust,
+        rule: Some(rule),
+        ..StructuralQuery::default()
+    };
+    let err = q
+        .validate(&reg)
+        .expect_err("constraint var defined only inside not must be rejected");
+    assert_eq!(err.code.as_str(), "E_PARSE", "{err}");
+    let rule = RuleSpec::from_yaml(
+        "pattern: \"let $X = $Y;\"\nnot:\n  pattern: \"let $Z = $Y;\"\nfix: \"let $Z = 9;\"\n",
+    )
+    .expect("yaml");
+    let q = StructuralQuery {
+        language: rust,
+        rule: Some(rule),
+        ..StructuralQuery::default()
+    };
+    let err = q
+        .validate(&reg)
+        .expect_err("fix var defined only inside not must be rejected");
+    assert_eq!(err.code.as_str(), "E_PARSE", "{err}");
+}
+
+#[test]
+fn l7_walker_uses_registry_extension_case() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("A.RS"), "fn f() { let x = 1; }\n").expect("write");
+    std::fs::write(dir.path().join("b.rs"), "fn f() { let x = 1; }\n").expect("write");
+    let (reg, rust, _) = registry();
+    let got = search_pattern(dir.path(), &reg, rust, "let $X = $Y;");
+    assert_eq!(
+        got.len(),
+        2,
+        "walker must use the registry extension table like the index path: {got:?}"
+    );
+}
+
+#[test]
+fn l5_max_results_zero_structural() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.rs"), "fn f() { let x = 1; }\n").expect("write");
+    let (reg, rust, _) = registry();
+    let q = StructuralQuery {
+        max_results: 0,
+        ..StructuralQuery::new(rust, "let $X = $Y;")
+    };
+    let mut sink = Collect::default();
+    let report = search_structural(
+        None,
+        dir.path(),
+        &reg,
+        &q,
+        &mut sink,
+        &CancelToken::new(),
+        1,
+    )
+    .expect("search");
+    assert_eq!(report.matches, 0);
+    assert!(report.truncated);
+    assert!(
+        sink.files.is_empty(),
+        "max_results=0 must not call on_file: {:?}",
+        sink.files
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn m2_structural_index_skips_symlink_files() {
+    use scode_index::FileIndex as _;
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.rs"), "fn f() { let x = 1; }\n").expect("write");
+    std::os::unix::fs::symlink(dir.path().join("a.rs"), dir.path().join("link.rs"))
+        .expect("symlink");
+    let (reg, rust, _) = registry();
+    let index = scode_index::IgnoreIndex::open(dir.path()).expect("open index");
+    let _ = index
+        .wait_ready(std::time::Duration::from_secs(10))
+        .expect("ready");
+    let q = StructuralQuery::new(rust, "let $X = $Y;");
+    let mut sink = Collect::default();
+    let report = search_structural(
+        Some(&index),
+        dir.path(),
+        &reg,
+        &q,
+        &mut sink,
+        &CancelToken::new(),
+        2,
+    )
+    .expect("search");
+    assert_eq!(
+        report.matches, 1,
+        "structural index path must skip file symlinks by default: {:?}",
+        sink.matches
+    );
+}
+
+struct DoneLenStructuralSink {
+    done_lens: Vec<usize>,
+    done_calls: usize,
+    seen: usize,
+    false_on_first: bool,
+}
+
+impl StructuralSink for DoneLenStructuralSink {
+    fn on_file(&mut self, _path: &Path) -> bool {
+        true
+    }
+    fn on_match(&mut self, _m: StructuralMatch) -> bool {
+        self.seen += 1;
+        !self.false_on_first
+    }
+    fn on_file_done(&mut self, _path: &Path, matches: &[StructuralMatch]) {
+        self.done_calls += 1;
+        self.done_lens.push(matches.len());
+    }
+}
+
+#[test]
+fn l2_structural_done_prefix_and_false_suppresses() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut src = String::new();
+    for i in 0..10 {
+        src.push_str(&format!("fn f{i}() {{ let x{i} = {i}; }}\n"));
+    }
+    std::fs::write(dir.path().join("a.rs"), &src).expect("write");
+    let (reg, rust, _) = registry();
+    let q = StructuralQuery {
+        max_results: 3,
+        ..StructuralQuery::new(rust, "let $X = $Y;")
+    };
+    let mut sink = DoneLenStructuralSink {
+        done_lens: Vec::new(),
+        done_calls: 0,
+        seen: 0,
+        false_on_first: false,
+    };
+    let report = search_structural(
+        None,
+        dir.path(),
+        &reg,
+        &q,
+        &mut sink,
+        &CancelToken::new(),
+        1,
+    )
+    .expect("search");
+    assert_eq!(report.matches, 3);
+    assert_eq!(
+        sink.done_lens,
+        vec![3],
+        "on_file_done receives only the emitted prefix"
+    );
+    let q = StructuralQuery::new(rust, "let $X = $Y;");
+    let mut sink = DoneLenStructuralSink {
+        done_lens: Vec::new(),
+        done_calls: 0,
+        seen: 0,
+        false_on_first: true,
+    };
+    let _ = search_structural(
+        None,
+        dir.path(),
+        &reg,
+        &q,
+        &mut sink,
+        &CancelToken::new(),
+        1,
+    )
+    .expect("search");
+    assert_eq!(
+        sink.done_calls, 0,
+        "no sink calls after on_match returns false"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn m2_structural_follow_symlinks_opt_in() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let outside = tempfile::tempdir().expect("outside");
+    std::fs::write(dir.path().join("a.rs"), "fn f() { let x = 1; }\n").expect("write");
+    std::fs::write(outside.path().join("b.rs"), "fn g() { let y = 2; }\n").expect("write");
+    std::os::unix::fs::symlink(dir.path().join("a.rs"), dir.path().join("link.rs"))
+        .expect("symlink");
+    std::os::unix::fs::symlink(outside.path().join("b.rs"), dir.path().join("extlink.rs"))
+        .expect("symlink");
+    let (reg, rust, _) = registry();
+    let got = search_pattern(dir.path(), &reg, rust, "let $X = $Y;");
+    assert_eq!(
+        got.len(),
+        1,
+        "walker skips file symlinks by default: {got:?}"
+    );
+    let q = StructuralQuery {
+        follow_symlinks: true,
+        ..StructuralQuery::new(rust, "let $X = $Y;")
+    };
+    let mut sink = Collect::default();
+    let report = search_structural(
+        None,
+        dir.path(),
+        &reg,
+        &q,
+        &mut sink,
+        &CancelToken::new(),
+        2,
+    )
+    .expect("search");
+    assert_eq!(
+        report.matches, 3,
+        "follow_symlinks=true searches real + both links: {:?}",
+        sink.matches
+    );
+}
+
+#[test]
+fn m3_stopby_rule_object_is_parse_error_not_silent() {
+    let err = RuleSpec::from_yaml(
+        "pattern: \"let $X = $Y;\"\ninside:\n  pattern: \"fn f() { let $X = $Y; }\"\n  stopBy:\n    pattern: \"block\"\n",
+    )
+    .expect_err("rule-object stopBy is unsupported and must fail loudly");
+    assert_eq!(err.code.as_str(), "E_PARSE", "{err}");
 }

@@ -15,11 +15,13 @@
 //! rule fields; where they differ from the upstream config crate
 //! the difference is noted on [`RuleSpec`].
 //!
-//! Fuel: before matching, each file's tree is walked and counted;
-//! the same counter bounds match attempts. Exceeding
-//! `fuel_nodes` (default 2_000_000, PRD 050 §6) aborts the search
-//! with `E_UNSUPPORTED` ("rule too expensive"). Cancellation is
-//! checked every 2_000 nodes. Files > 2 MiB are skipped unless
+//! Fuel: one counter per file charges every top-level node,
+//! every pattern/kind attempt (including inside `all`/`any`/
+//! `not`), and every relational ancestor/descendant visit
+//! (W9 M4). Exceeding `fuel_nodes` (default 2_000_000,
+//! PRD 050 \u00a76) aborts the search with `E_UNSUPPORTED`
+//! ("rule too expensive"). Cancellation is checked on the
+//! same counter every 2_048 charges. Files > 2 MiB are skipped unless
 //! `opt_in_large`. Rewrites are dry-run only: matches carry a
 //! `fix_preview` fragment, and [`build_apply_plan`] turns matches
 //! into an [`ApplyPlan`] whose edits come from
@@ -136,6 +138,20 @@ impl<'de> serde::Deserialize<'de> for ConstraintSpec {
     }
 }
 
+/// Relational search bound (`stopBy:` in YAML), following
+/// upstream ast-grep: `neighbor` (default) limits the search
+/// to the parent / direct children, `end` lifts the limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+pub enum StopBy {
+    /// Only the immediate parent (inside) or children (has).
+    #[default]
+    #[serde(rename = "neighbor")]
+    Neighbor,
+    /// All ancestors (inside) or descendants (has).
+    #[serde(rename = "end")]
+    End,
+}
+
 /// A YAML structural rule (ast-grep `rule:` object) parsed with
 /// `serde-saphyr`:
 ///
@@ -154,16 +170,25 @@ impl<'de> serde::Deserialize<'de> for ConstraintSpec {
 ///
 /// Field semantics: `pattern`/`kind` are the positive term
 /// (both given: both must hold). `inside` requires an ancestor
-/// matching the sub-rule; `has` requires a descendant matching
-/// it; `not` requires the candidate itself *not* matching it.
-/// `all`/`any` compose sub-rules against the candidate node.
-/// `matches` is a regex searched in the node's text.
+/// matching the sub-rule and `has` a descendant matching it,
+/// both with upstream ast-grep bounds: by default `stopBy:
+/// neighbor` considers only the parent (inside) or direct
+/// children (has); `stopBy: end` considers all ancestors /
+/// descendants. An optional `field:` restricts the relational
+/// step to the named tree-sitter field (the matched ancestor
+/// must be reached via that field edge; for `has`, only
+/// children in that field are searched). `stopBy`/`field` are
+/// rejected outside `inside`/`has` sub-rules. `not` requires
+/// the candidate itself *not* matching it. `all`/`any` compose
+/// sub-rules against the candidate node. `matches` (alias:
+/// upstream `regex`) is a regex searched in the node's text.
 /// `constraints` keys are capture names (with or without `$`);
 /// the regex must search-match at least one capture of that
 /// name. A rule with only relational fields matches every node
 /// satisfying them (match-all base). `fix` is a replacement
 /// template over captured variables (`$NAME`, `$$$NAME`).
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleSpec {
     /// ast-grep pattern source, e.g. `fn $NAME($$$ARGS) { $$$BODY }`.
     #[serde(default)]
@@ -180,6 +205,16 @@ pub struct RuleSpec {
     /// Candidate itself must not match this sub-rule.
     #[serde(default)]
     pub not: Option<Box<RuleSpec>>,
+    /// Relational bound for this rule when used as an
+    /// `inside`/`has` sub-rule (`stopBy:`). `None` means the
+    /// upstream default (`neighbor`). Rejected elsewhere.
+    #[serde(default, rename = "stopBy")]
+    pub stop_by: Option<StopBy>,
+    /// Tree-sitter field name restricting the relational step
+    /// when used as an `inside`/`has` sub-rule. Rejected
+    /// elsewhere and when the language has no such field.
+    #[serde(default)]
+    pub field: Option<String>,
     /// All sub-rules must match the candidate.
     #[serde(default)]
     pub all: Vec<RuleSpec>,
@@ -187,7 +222,8 @@ pub struct RuleSpec {
     #[serde(default)]
     pub any: Vec<RuleSpec>,
     /// Regex that must search-match in the candidate's text.
-    #[serde(default)]
+    /// Upstream ast-grep spells this field `regex:`.
+    #[serde(default, alias = "regex")]
     pub matches: Option<String>,
     /// Capture name -> regex constraint on the captured text.
     #[serde(default)]
@@ -238,8 +274,13 @@ pub struct StructuralQuery {
     pub opt_in_large: bool,
     /// Maximum matches delivered before truncation.
     pub max_results: usize,
-    /// Per-file tree-node visit budget ("fuel").
+    /// Per-file tree-node visit budget ("fuel"). Counts every
+    /// pattern/kind attempt and relational ancestor/descendant
+    /// visit, not just top-level DFS nodes (W9 M4).
     pub fuel_nodes: u64,
+    /// Follow symlinked files/directories during the walk and
+    /// in index enumeration (default false, PRD 090 \u00a75).
+    pub follow_symlinks: bool,
 }
 
 impl Default for StructuralQuery {
@@ -252,6 +293,7 @@ impl Default for StructuralQuery {
             opt_in_large: false,
             max_results: crate::DEFAULT_MAX_RESULTS,
             fuel_nodes: crate::DEFAULT_FUEL_NODES,
+            follow_symlinks: false,
         }
     }
 }
@@ -297,7 +339,7 @@ impl StructuralQuery {
     pub fn validate(&self, registry: &Registry) -> ScodeResult<()> {
         let lang = support_lang_for(registry, self.language)?;
         let spec = self.effective_spec()?;
-        compile_spec(&spec, lang, 0)?;
+        compile_spec(&spec, lang, 0, false)?;
         Ok(())
     }
 }
@@ -329,7 +371,9 @@ pub trait StructuralSink {
     fn on_file(&mut self, path: &Path) -> bool;
     /// Called per match. `false` stops the search.
     fn on_match(&mut self, m: StructuralMatch) -> bool;
-    /// Called after all of a file's matches.
+    /// Called after a file's emitted matches, with exactly the
+    /// matches delivered via `on_match` for this file. Not
+    /// called after `on_match` returns `false` or on cancel.
     fn on_file_done(&mut self, path: &Path, matches: &[StructuralMatch]);
     /// Whether this sink considers itself truncated.
     fn truncated(&self) -> bool {
@@ -423,11 +467,18 @@ struct Capture {
 }
 
 #[derive(Clone)]
+struct CompiledRelation {
+    rule: Box<CompiledRule>,
+    stop_by: StopBy,
+    field_id: Option<u16>,
+}
+
+#[derive(Clone)]
 struct CompiledRule {
     pattern: Option<Pattern>,
     kind: Option<KindMatcher>,
-    inside: Option<Box<CompiledRule>>,
-    has: Option<Box<CompiledRule>>,
+    inside: Option<Box<CompiledRelation>>,
+    has: Option<Box<CompiledRelation>>,
     not: Option<Box<CompiledRule>>,
     all: Vec<CompiledRule>,
     any: Vec<CompiledRule>,
@@ -441,7 +492,26 @@ fn strip_dollar(name: &str) -> &str {
     name.strip_prefix('$').unwrap_or(name)
 }
 
-fn compile_spec(spec: &RuleSpec, lang: SupportLang, depth: usize) -> ScodeResult<CompiledRule> {
+fn compile_spec(
+    spec: &RuleSpec,
+    lang: SupportLang,
+    depth: usize,
+    in_relation: bool,
+) -> ScodeResult<CompiledRule> {
+    // stopBy/field are meaningful only on inside/has sub-rules;
+    // accepting them elsewhere would silently ignore them.
+    if !in_relation && (spec.stop_by.is_some() || spec.field.is_some()) {
+        return Err(parse_err(
+            "stopBy/field are only valid inside inside/has relational rules".to_string(),
+        ));
+    }
+    if let Some(field) = &spec.field
+        && lang.field_to_id(field).is_none()
+    {
+        return Err(parse_err(format!(
+            "relational rule contains invalid field {field:?}"
+        )));
+    }
     if depth > 32 {
         return Err(parse_err(
             "structural rule nesting exceeds 32 levels".to_string(),
@@ -485,31 +555,39 @@ fn compile_spec(spec: &RuleSpec, lang: SupportLang, depth: usize) -> ScodeResult
         ),
         None => None,
     };
+    let compile_relation = |s: &RuleSpec| -> ScodeResult<CompiledRelation> {
+        let rule = compile_spec(s, lang, depth + 1, true)?;
+        Ok(CompiledRelation {
+            rule: Box::new(rule),
+            stop_by: s.stop_by.unwrap_or_default(),
+            field_id: s.field.as_deref().and_then(|f| lang.field_to_id(f)),
+        })
+    };
     let inside = spec
         .inside
         .as_ref()
-        .map(|s| compile_spec(s, lang, depth + 1))
+        .map(|s| compile_relation(s))
         .transpose()?
         .map(Box::new);
     let has = spec
         .has
         .as_ref()
-        .map(|s| compile_spec(s, lang, depth + 1))
+        .map(|s| compile_relation(s))
         .transpose()?
         .map(Box::new);
     let not = spec
         .not
         .as_ref()
-        .map(|s| compile_spec(s, lang, depth + 1))
+        .map(|s| compile_spec(s, lang, depth + 1, false))
         .transpose()?
         .map(Box::new);
     let mut all = Vec::with_capacity(spec.all.len());
     for s in &spec.all {
-        all.push(compile_spec(s, lang, depth + 1)?);
+        all.push(compile_spec(s, lang, depth + 1, false)?);
     }
     let mut any = Vec::with_capacity(spec.any.len());
     for s in &spec.any {
-        any.push(compile_spec(s, lang, depth + 1)?);
+        any.push(compile_spec(s, lang, depth + 1, false)?);
     }
     let mut defined_vars: HashSet<String> = HashSet::new();
     if let Some(p) = &pattern {
@@ -517,8 +595,13 @@ fn compile_spec(spec: &RuleSpec, lang: SupportLang, depth: usize) -> ScodeResult
             defined_vars.insert(v.to_string());
         }
     }
-    for c in [&inside, &has, &not].into_iter().flatten() {
-        defined_vars.extend(c.defined_vars.iter().cloned());
+    // inside/has captures are retained by eval_rule, so their
+    // variables count as defined here. `not` captures are
+    // discarded (eval only tests existence), so variables
+    // defined only inside `not` must not validate constraints
+    // or fix templates at this level (W9 L6).
+    for c in [&inside, &has].into_iter().flatten() {
+        defined_vars.extend(c.rule.defined_vars.iter().cloned());
     }
     for c in &all {
         defined_vars.extend(c.defined_vars.iter().cloned());
@@ -611,61 +694,170 @@ fn extend_dedup(dst: &mut Vec<Capture>, src: Vec<Capture>) {
     }
 }
 
-fn eval_rule(rule: &CompiledRule, node: &Node<'_, Doc>) -> Option<Vec<Capture>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FuelAbort {
+    Exhausted,
+    Cancelled,
+}
+
+struct Fuel<'a> {
+    used: u64,
+    limit: u64,
+    cancel: &'a CancelToken,
+    generation: u64,
+}
+
+impl Fuel<'_> {
+    fn charge(&mut self) -> Result<(), FuelAbort> {
+        self.used += 1;
+        if self.used > self.limit {
+            return Err(FuelAbort::Exhausted);
+        }
+        if self.used.is_multiple_of(2048) && !self.cancel.is_current(self.generation) {
+            return Err(FuelAbort::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+type EvalResult = Result<Option<Vec<Capture>>, FuelAbort>;
+
+fn eval_inside(
+    relation: &CompiledRelation,
+    node: &Node<'_, Doc>,
+    fuel: &mut Fuel<'_>,
+) -> EvalResult {
+    match relation.stop_by {
+        StopBy::Neighbor => {
+            let Some(parent) = node.parent() else {
+                return Ok(None);
+            };
+            fuel.charge()?;
+            if let Some(field_id) = relation.field_id
+                && !parent
+                    .children_by_field_id(field_id)
+                    .any(|n| n.node_id() == node.node_id())
+            {
+                return Ok(None);
+            }
+            eval_rule(&relation.rule, &parent, fuel)
+        }
+        StopBy::End => {
+            let mut prev_id = node.node_id();
+            for ancestor in node.ancestors() {
+                fuel.charge()?;
+                let step_ok = match relation.field_id {
+                    None => true,
+                    Some(field_id) => ancestor
+                        .children_by_field_id(field_id)
+                        .any(|n| n.node_id() == prev_id),
+                };
+                prev_id = ancestor.node_id();
+                if !step_ok {
+                    continue;
+                }
+                if let Some(caps) = eval_rule(&relation.rule, &ancestor, fuel)? {
+                    return Ok(Some(caps));
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn eval_has(relation: &CompiledRelation, node: &Node<'_, Doc>, fuel: &mut Fuel<'_>) -> EvalResult {
+    match (relation.stop_by, relation.field_id) {
+        (StopBy::Neighbor, Some(field_id)) => {
+            for child in node.children_by_field_id(field_id) {
+                if let Some(caps) = eval_rule(&relation.rule, &child, fuel)? {
+                    return Ok(Some(caps));
+                }
+            }
+            Ok(None)
+        }
+        (StopBy::Neighbor, None) => {
+            for child in node.children() {
+                if let Some(caps) = eval_rule(&relation.rule, &child, fuel)? {
+                    return Ok(Some(caps));
+                }
+            }
+            Ok(None)
+        }
+        (StopBy::End, Some(field_id)) => {
+            for root in node.children_by_field_id(field_id) {
+                for descendant in root.dfs() {
+                    if let Some(caps) = eval_rule(&relation.rule, &descendant, fuel)? {
+                        return Ok(Some(caps));
+                    }
+                }
+            }
+            Ok(None)
+        }
+        (StopBy::End, None) => {
+            for descendant in node.dfs().skip(1) {
+                if let Some(caps) = eval_rule(&relation.rule, &descendant, fuel)? {
+                    return Ok(Some(caps));
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn eval_rule(rule: &CompiledRule, node: &Node<'_, Doc>, fuel: &mut Fuel<'_>) -> EvalResult {
+    fuel.charge()?;
     let mut captures: Vec<Capture> = Vec::new();
     if let Some(pattern) = &rule.pattern {
-        let matched = pattern.match_node(node.clone())?;
+        let Some(matched) = pattern.match_node(node.clone()) else {
+            return Ok(None);
+        };
         extend_dedup(&mut captures, captures_from_env(matched.get_env()));
     }
-    if let Some(kind) = &rule.kind {
-        kind.match_node(node.clone())?;
+    if let Some(kind) = &rule.kind
+        && kind.match_node(node.clone()).is_none()
+    {
+        return Ok(None);
     }
     for sub in &rule.all {
-        let sub_caps = eval_rule(sub, node)?;
+        let Some(sub_caps) = eval_rule(sub, node, fuel)? else {
+            return Ok(None);
+        };
         extend_dedup(&mut captures, sub_caps);
     }
     if !rule.any.is_empty() {
         let mut any_ok = false;
         for sub in &rule.any {
-            if let Some(sub_caps) = eval_rule(sub, node) {
+            if let Some(sub_caps) = eval_rule(sub, node, fuel)? {
                 extend_dedup(&mut captures, sub_caps);
                 any_ok = true;
                 break;
             }
         }
         if !any_ok {
-            return None;
+            return Ok(None);
         }
     }
     if let Some(inside) = &rule.inside {
-        let mut found = None;
-        for ancestor in node.ancestors() {
-            if let Some(caps) = eval_rule(inside, &ancestor) {
-                found = Some(caps);
-                break;
-            }
-        }
-        extend_dedup(&mut captures, found?);
+        let Some(caps) = eval_inside(inside, node, fuel)? else {
+            return Ok(None);
+        };
+        extend_dedup(&mut captures, caps);
     }
     if let Some(has) = &rule.has {
-        let mut found = None;
-        for descendant in node.dfs().skip(1) {
-            if let Some(caps) = eval_rule(has, &descendant) {
-                found = Some(caps);
-                break;
-            }
-        }
-        extend_dedup(&mut captures, found?);
+        let Some(caps) = eval_has(has, node, fuel)? else {
+            return Ok(None);
+        };
+        extend_dedup(&mut captures, caps);
     }
     if let Some(not) = &rule.not
-        && eval_rule(not, node).is_some()
+        && eval_rule(not, node, fuel)?.is_some()
     {
-        return None;
+        return Ok(None);
     }
     if let Some(re) = &rule.matches_re
         && !re.is_match(&node.text())
     {
-        return None;
+        return Ok(None);
     }
     for (var, re) in &rule.constraints {
         let mut satisfied = false;
@@ -676,10 +868,10 @@ fn eval_rule(rule: &CompiledRule, node: &Node<'_, Doc>) -> Option<Vec<Capture>> 
             }
         }
         if !satisfied {
-            return None;
+            return Ok(None);
         }
     }
-    Some(captures)
+    Ok(Some(captures))
 }
 
 fn scan_fix_vars(template: &str) -> Vec<String> {
@@ -790,10 +982,17 @@ struct EmitState<'a> {
 
 impl EmitState<'_> {
     fn emit_file(&mut self, path: &Path, items: Vec<StructuralMatch>) -> bool {
+        {
+            let mut counters = self.counters.lock().unwrap_or_else(|e| e.into_inner());
+            if counters.emitted >= self.max_results && !items.is_empty() {
+                counters.truncated = true;
+                return false;
+            }
+        }
         if !self.sink.on_file(path) {
             return false;
         }
-        for m in &items {
+        for (idx, m) in items.iter().enumerate() {
             if !self.cancel.is_current(self.generation) {
                 return false;
             }
@@ -802,18 +1001,65 @@ impl EmitState<'_> {
                 if counters.emitted >= self.max_results {
                     counters.truncated = true;
                     drop(counters);
-                    self.sink.on_file_done(path, &items);
+                    self.sink.on_file_done(path, &items[..idx]);
                     return false;
                 }
                 counters.emitted += 1;
             }
             if !self.sink.on_match(m.clone()) {
-                self.sink.on_file_done(path, &items);
                 return false;
             }
         }
         self.sink.on_file_done(path, &items);
         true
+    }
+}
+
+/// Unified walker/index language filter (W9 L7): ast-grep's
+/// extension table OR the registry's (case-insensitive
+/// extensions, exact filenames), snapshotted into owned sets
+/// that resolve to the requested language id so worker and
+/// walker threads share one predicate without borrowing the
+/// registry.
+#[derive(Clone)]
+struct LangFileFilter {
+    lang: SupportLang,
+    exts: Arc<HashSet<String>>,
+    files: Arc<HashSet<String>>,
+}
+
+impl LangFileFilter {
+    fn new(registry: &Registry, want: LangId, lang: SupportLang) -> Self {
+        let (exts, files) = match registry.get(want) {
+            Some(pack) => (pack.extensions.clone(), pack.filenames.clone()),
+            None => (Vec::new(), Vec::new()),
+        };
+        let exts: HashSet<String> = exts
+            .iter()
+            .filter_map(|e| {
+                let key = e.trim_start_matches('.').to_ascii_lowercase();
+                (registry.by_path(Path::new(&format!("x.{key}"))) == Some(want)).then_some(key)
+            })
+            .collect();
+        let files: HashSet<String> = files
+            .into_iter()
+            .filter(|name| registry.by_path(Path::new(name)) == Some(want))
+            .collect();
+        Self {
+            lang,
+            exts: Arc::new(exts),
+            files: Arc::new(files),
+        }
+    }
+
+    fn allows(&self, p: &Path) -> bool {
+        support_lang_from_path(p) == Some(self.lang)
+            || self
+                .files
+                .contains(p.file_name().and_then(|n| n.to_str()).unwrap_or(""))
+            || p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| self.exts.contains(&e.to_ascii_lowercase()))
     }
 }
 
@@ -835,7 +1081,7 @@ pub fn search_structural(
     let started = Instant::now();
     let lang = support_lang_for(registry, q.language)?;
     let spec = q.effective_spec()?;
-    let compiled = Arc::new(compile_spec(&spec, lang, 0)?);
+    let compiled = Arc::new(compile_spec(&spec, lang, 0, false)?);
     if !root.exists() {
         return Err(ScodeError::new(
             ErrorCode::NotFound,
@@ -850,23 +1096,40 @@ pub fn search_structural(
             matches: 0,
             truncated: false,
             cancelled: true,
+            partial: false,
+            binary_skipped: 0,
             elapsed: started.elapsed(),
         });
     }
-    let is_lang_file = {
-        let want = q.language;
-        move |p: &Path, reg: Option<&Registry>| {
-            support_lang_from_path(p) == Some(lang)
-                || reg.is_some_and(|r| r.by_path(p) == Some(want))
-        }
-    };
+    if q.max_results == 0 {
+        return Ok(SearchReport {
+            files: 0,
+            matches: 0,
+            truncated: true,
+            cancelled: false,
+            partial: false,
+            binary_skipped: 0,
+            elapsed: started.elapsed(),
+        });
+    }
+    // Unified language filter (W9 L7): ast-grep extension table OR
+    // the registry table (case-insensitive extensions, exact
+    // filenames), snapshotted into owned sets so the walker
+    // thread can use it without borrowing the registry.
+    let lang_filter = LangFileFilter::new(registry, q.language, lang);
+    let mut enumeration_partial = false;
     let index_list: Option<Vec<PathBuf>> = match index {
-        Some(idx) => Some(
-            index_paths(idx)?
-                .into_iter()
-                .filter(|p| is_lang_file(p, Some(registry)))
-                .collect(),
-        ),
+        Some(idx) => {
+            let enumeration = index_paths(idx, root, q.follow_symlinks)?;
+            enumeration_partial = enumeration.partial;
+            Some(
+                enumeration
+                    .paths
+                    .into_iter()
+                    .filter(|p| lang_filter.allows(p))
+                    .collect(),
+            )
+        }
         None => None,
     };
     let root_buf = root.to_path_buf();
@@ -876,6 +1139,7 @@ pub fn search_structural(
     let opt_in_large = q.opt_in_large;
     let fuel = q.fuel_nodes;
     let max_per_file = q.max_results;
+    let follow_symlinks = q.follow_symlinks;
     let outcome = pool::run_ordered(
         workers,
         cancel,
@@ -890,7 +1154,7 @@ pub fn search_structural(
             }
             let mut builder = ignore::WalkBuilder::new(&root_buf);
             builder
-                .follow_links(false)
+                .follow_links(follow_symlinks)
                 .threads(resolved_workers)
                 .hidden(true)
                 .git_ignore(true)
@@ -903,12 +1167,16 @@ pub fn search_structural(
             let producer_base = producer.clone();
             walk.run(|| {
                 let prod = producer_base.clone();
+                let filter = lang_filter.clone();
                 Box::new(move |entry| {
                     let Ok(dent) = entry else {
                         return ignore::WalkState::Continue;
                     };
-                    let is_file = dent.file_type().is_some_and(|ft| ft.is_file());
-                    if !is_file || support_lang_from_path(dent.path()) != Some(lang) {
+                    let is_file = dent.file_type().is_some_and(|ft| ft.is_file())
+                        || ((follow_symlinks || dent.depth() == 0)
+                            && dent.file_type().is_some_and(|ft| ft.is_symlink())
+                            && crate::text::is_plain_file(dent.path()));
+                    if !is_file || !filter.allows(dent.path()) {
                         return ignore::WalkState::Continue;
                     }
                     if prod.send(dent.path().to_path_buf()) {
@@ -957,6 +1225,8 @@ pub fn search_structural(
         matches: counters.emitted,
         truncated,
         cancelled,
+        partial: enumeration_partial,
+        binary_skipped: 0,
         elapsed: started.elapsed(),
     })
 }
@@ -994,26 +1264,30 @@ fn search_one_file(
         return Ok(Vec::new());
     };
     let ast = lang.ast_grep(source);
-    let mut visits: u64 = 0;
+    let mut mapper = crate::text::Utf16Mapper::new(source);
+    let mut fuel_counter = Fuel {
+        used: 0,
+        limit: fuel,
+        cancel,
+        generation,
+    };
     let mut out: Vec<StructuralMatch> = Vec::new();
     for node in ast.root().dfs() {
-        visits += 1;
-        if visits > fuel {
-            return Err(ScodeError::new(
-                ErrorCode::Unsupported,
-                "rule too expensive",
-            ));
-        }
-        if visits.is_multiple_of(2048) && !cancel.is_current(generation) {
-            return Ok(out);
-        }
-        let Some(captures) = eval_rule(rule, &node) else {
-            continue;
+        let captures = match eval_rule(rule, &node, &mut fuel_counter) {
+            Err(FuelAbort::Exhausted) => {
+                return Err(ScodeError::new(
+                    ErrorCode::Unsupported,
+                    "rule too expensive",
+                ));
+            }
+            Err(FuelAbort::Cancelled) => return Ok(out),
+            Ok(None) => continue,
+            Ok(Some(captures)) => captures,
         };
         let range = node.range();
-        let to_range = |start: usize, end: usize| TextRange {
-            start: crate::text::byte_to_utf16_lenient(source, start),
-            end: crate::text::byte_to_utf16_lenient(source, end),
+        let mut to_range = |start: usize, end: usize| TextRange {
+            start: mapper.utf16_at(start),
+            end: mapper.utf16_at(end),
         };
         let capture_ranges: Vec<(String, TextRange)> = captures
             .iter()
@@ -1030,7 +1304,7 @@ fn search_one_file(
             captures: capture_ranges,
             fix_preview,
         });
-        if out.len() >= max_per_file {
+        if out.len() > max_per_file {
             break;
         }
     }
