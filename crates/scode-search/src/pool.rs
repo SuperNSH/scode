@@ -179,6 +179,16 @@ impl Producer {
         }
         true
     }
+
+    /// Whether the pool window has been stopped (cancelled,
+    /// sink refusal/panic, or a worker error). Producers doing
+    /// unbounded pre-dispatch work (the index prefilter scan,
+    /// W11 N5) poll this to abort promptly instead of running
+    /// to completion while the dispatcher is already tearing
+    /// down and waiting to join.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.window.is_stopped()
+    }
 }
 
 /// What a pool run ended with.

@@ -18,6 +18,15 @@
 //! `follow_symlinks` is set (an explicitly-passed symlink file as
 //! the root is still searched, as `rg` does).
 //!
+//! Index enumeration limitation (W11 N4): with
+//! `follow_symlinks` set, the walker follows directory symlinks,
+//! but an `scode-index` enumeration never contains files under a
+//! directory symlink (the index walks with `follow_links(false)`),
+//! so index-path searches silently miss those descendants (file
+//! symlinks present in the index are followed per policy). The
+//! enumeration fix belongs to `scode-index`; the divergence is
+//! pinned by `n4_index_follow_symlinks_misses_dirlink_descendants_documented`.
+//!
 //! Per file: files > 5 MiB or containing a NUL byte anywhere are
 //! skipped (counted in `SearchReport::binary_skipped`), the file
 //! is read (never mmap: `MmapChoice::never()`) and searched as a
@@ -61,8 +70,9 @@ pub(crate) fn is_plain_file(path: &Path) -> bool {
 /// Case sensitivity of a text query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Case {
-    /// Sensitive iff the pattern contains an uppercase letter,
-    /// insensitive otherwise (grep-regex smart case).
+    /// Insensitive iff the pattern contains a literal and no
+    /// uppercase literal (grep-regex smart case; see
+    /// [`TextQuery::case_insensitive_resolved`]).
     #[default]
     Smart,
     /// Always case-sensitive.
@@ -91,7 +101,9 @@ pub struct TextQuery {
     /// Maximum matches delivered before `truncated` stops the run.
     /// Default 10_000 (PRD 090 §5).
     pub max_results: usize,
-    /// Follow symlinked directories during the walk.
+    /// Follow symlinked directories during the walk. With an
+    /// index supplied, directory-symlink descendants are still
+    /// unreachable (W11 N4; see the module docs).
     pub follow_symlinks: bool,
 }
 
@@ -116,13 +128,25 @@ fn parse_err(message: String) -> ScodeError {
 
 impl TextQuery {
     /// Whether matching is effectively case-insensitive, resolving
-    /// [`Case::Smart`] against the pattern text.
+    /// [`Case::Smart`] against the pattern with the same semantics
+    /// as grep-regex smart case (W11 N1): for regex patterns, an
+    /// AST analysis over literal nodes only (`any_literal &&
+    /// !any_uppercase`; uppercase in escapes/classes/properties
+    /// such as `\p{Lu}` does not count, an escaped literal such as
+    /// `\x41` does); for literal patterns every character is a
+    /// literal node once escaped, so the character scan applies.
     #[must_use]
     pub fn case_insensitive_resolved(&self) -> bool {
         match self.case {
             Case::Sensitive => false,
             Case::Insensitive => true,
-            Case::Smart => !self.pattern.chars().any(char::is_uppercase),
+            Case::Smart => {
+                if self.is_regex {
+                    smart_case_insensitive_regex(&self.pattern)
+                } else {
+                    !self.pattern.is_empty() && !self.pattern.chars().any(char::is_uppercase)
+                }
+            }
         }
     }
 
@@ -193,6 +217,426 @@ impl TextQuery {
     }
 }
 
+/// Whether a regex pattern resolves case-insensitively under
+/// grep-regex smart case: `any_literal && !any_uppercase` over
+/// literal AST nodes (grep-regex `AstAnalysis`, crate-private).
+/// This scanner mirrors that analysis without a new dependency:
+/// it walks the pattern structure (groups, alternation,
+/// quantifiers, bracketed classes, escapes) and notes only
+/// characters that become literal AST nodes - plain characters,
+/// escapes decoding to a character (`\x41`, `\.`, `\n`, ...),
+/// and class items/range endpoints. Class escapes (`\d`, `\p{..}`),
+/// assertions (`\b`, `^`), the dot, group headers/names/flags, and
+/// quantifier bodies contribute nothing. Malformed patterns
+/// (rejected later by matcher construction) scan best-effort and
+/// resolve sensitive once both facts are known.
+fn smart_case_insensitive_regex(pattern: &str) -> bool {
+    let mut scan = SmartScan {
+        chars: pattern.chars().collect(),
+        pos: 0,
+        any_literal: false,
+        any_uppercase: false,
+        ignore_ws: false,
+        depth: 0,
+    };
+    scan.parse_alt();
+    scan.any_literal && !scan.any_uppercase
+}
+
+struct SmartScan {
+    chars: Vec<char>,
+    pos: usize,
+    any_literal: bool,
+    any_uppercase: bool,
+    ignore_ws: bool,
+    depth: usize,
+}
+
+const SMART_SCAN_MAX_DEPTH: usize = 250;
+
+fn is_ascii_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+}
+
+impl SmartScan {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn peek2(&self) -> Option<char> {
+        self.chars.get(self.pos + 1).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek();
+        if c.is_some() {
+            self.pos += 1;
+        }
+        c
+    }
+
+    fn note(&mut self, c: char) {
+        self.any_literal = true;
+        if c.is_uppercase() {
+            self.any_uppercase = true;
+        }
+    }
+
+    fn skip_until(&mut self, delim: char) {
+        while let Some(c) = self.bump() {
+            if c == delim {
+                break;
+            }
+        }
+    }
+
+    fn parse_alt(&mut self) {
+        loop {
+            self.parse_concat();
+            if self.peek() == Some('|') {
+                self.bump();
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn parse_concat(&mut self) {
+        while let Some(c) = self.peek() {
+            if c == '|' || c == ')' {
+                break;
+            }
+            if self.ignore_ws {
+                if is_ascii_ws(c) {
+                    self.bump();
+                    continue;
+                }
+                if c == '#' {
+                    while let Some(ch) = self.bump() {
+                        if ch == '\n' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
+            self.parse_atom();
+            self.parse_quantifier();
+        }
+    }
+
+    fn parse_quantifier(&mut self) {
+        loop {
+            match self.peek() {
+                Some('*' | '+' | '?') => {
+                    self.bump();
+                    if matches!(self.peek(), Some('?') | Some('+')) {
+                        self.bump();
+                    }
+                }
+                Some('{') => {
+                    if !self.try_parse_repetition() {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+
+    fn try_parse_repetition(&mut self) -> bool {
+        let mut i = self.pos + 1;
+        let digits_start = i;
+        while i < self.chars.len() && self.chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == digits_start {
+            return false;
+        }
+        if i < self.chars.len() && self.chars[i] == ',' {
+            i += 1;
+            while i < self.chars.len() && self.chars[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if i < self.chars.len() && self.chars[i] == '}' {
+            self.pos = i + 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_atom(&mut self) {
+        let Some(c) = self.bump() else { return };
+        match c {
+            '(' => self.parse_group(),
+            '[' => self.parse_class(),
+            '\\' => {
+                if let Some(lit) = self.parse_escape(false) {
+                    self.note(lit);
+                }
+            }
+            '.' | '^' | '$' => {}
+            _ => self.note(c),
+        }
+    }
+
+    fn parse_group(&mut self) {
+        if self.depth >= SMART_SCAN_MAX_DEPTH {
+            // Force sensitive and stop recursing (pattern is
+            // rejected by the nest limit at matcher build anyway).
+            self.any_literal = true;
+            self.any_uppercase = true;
+            return;
+        }
+        let saved_ws = self.ignore_ws;
+        if self.peek() == Some('?') {
+            self.bump();
+            match self.peek() {
+                Some(':') => {
+                    self.bump();
+                }
+                Some('P') if self.peek2() == Some('<') => {
+                    self.bump();
+                    self.skip_until('>');
+                }
+                Some('<') => {
+                    self.bump();
+                    if matches!(self.peek(), Some('=') | Some('!')) {
+                        self.bump();
+                    } else {
+                        self.skip_until('>');
+                    }
+                }
+                Some('\'') => {
+                    self.bump();
+                    self.skip_until('\'');
+                }
+                Some('>') => {
+                    self.bump();
+                }
+                _ => {
+                    let mut neg = false;
+                    let mut enable_x = false;
+                    let mut disable_x = false;
+                    while let Some(ch) = self.peek() {
+                        if ch == '-' {
+                            neg = true;
+                            self.bump();
+                        } else if ch.is_ascii_alphabetic() {
+                            if ch == 'x' {
+                                if neg {
+                                    disable_x = true;
+                                } else {
+                                    enable_x = true;
+                                }
+                            }
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                    match self.peek() {
+                        Some(':') => {
+                            self.bump();
+                            if enable_x {
+                                self.ignore_ws = true;
+                            }
+                            if disable_x {
+                                self.ignore_ws = false;
+                            }
+                        }
+                        Some(')') => {
+                            self.bump();
+                            if enable_x {
+                                self.ignore_ws = true;
+                            }
+                            if disable_x {
+                                self.ignore_ws = false;
+                            }
+                            // Flag directive: applies to the rest
+                            // of the enclosing group (restored by
+                            // that group's parse_group).
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.depth += 1;
+        self.parse_alt();
+        self.depth -= 1;
+        if self.peek() == Some(')') {
+            self.bump();
+        }
+        self.ignore_ws = saved_ws;
+    }
+
+    fn parse_escape(&mut self, in_class: bool) -> Option<char> {
+        let c = self.bump()?;
+        match c {
+            'p' | 'P' => {
+                self.skip_property();
+                None
+            }
+            'd' | 'D' | 's' | 'S' | 'w' | 'W' => None,
+            'b' if in_class => Some('\u{8}'),
+            'b' | 'B' if !in_class => {
+                if self.peek() == Some('{') {
+                    self.skip_until('}');
+                }
+                None
+            }
+            'A' | 'z' | 'G' | 'K' => None,
+            'x' => self.parse_hex_escape(2),
+            'u' => self.parse_hex_escape(4),
+            'U' => self.parse_hex_escape(8),
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
+            'f' => Some('\x0c'),
+            'v' => Some('\x0b'),
+            'a' => Some('\x07'),
+            'e' => Some('\x1b'),
+            '0' => Some('\0'),
+            c if c.is_ascii_alphanumeric() => None,
+            c => Some(c),
+        }
+    }
+
+    fn skip_property(&mut self) {
+        if self.peek() == Some('{') {
+            self.skip_until('}');
+        } else {
+            self.bump();
+        }
+    }
+
+    fn parse_hex_escape(&mut self, default_digits: usize) -> Option<char> {
+        let value: u32 = if self.peek() == Some('{') {
+            self.bump();
+            let mut text = String::new();
+            while let Some(c) = self.peek() {
+                if c == '}' {
+                    self.bump();
+                    break;
+                }
+                text.push(c);
+                self.bump();
+            }
+            u32::from_str_radix(&text, 16).ok()?
+        } else {
+            let mut text = String::new();
+            for _ in 0..default_digits {
+                text.push(self.bump()?);
+            }
+            u32::from_str_radix(&text, 16).ok()?
+        };
+        char::from_u32(value)
+    }
+
+    fn parse_class(&mut self) {
+        // The opening '[' has been consumed by the caller.
+        if self.depth >= SMART_SCAN_MAX_DEPTH {
+            self.any_literal = true;
+            self.any_uppercase = true;
+            return;
+        }
+        self.depth += 1;
+        if self.peek() == Some('^') {
+            self.bump();
+        }
+        let mut first = true;
+        while let Some(c) = self.peek() {
+            if c == ']' && !first {
+                self.bump();
+                break;
+            }
+            if self.ignore_ws && is_ascii_ws(c) && !matches!(self.peek2(), Some(']')) {
+                self.bump();
+                continue;
+            }
+            if c == '&' && self.peek2() == Some('&') {
+                self.bump();
+                self.bump();
+                first = false;
+                continue;
+            }
+            let item = self.parse_class_item();
+            first = false;
+            let Some(start) = item else { continue };
+            if self.ignore_ws {
+                while self.peek().is_some_and(is_ascii_ws) {
+                    self.bump();
+                }
+            }
+            let is_range =
+                self.peek() == Some('-') && self.peek2().is_some() && self.peek2() != Some(']');
+            if is_range {
+                self.bump();
+                self.note(start);
+                if self.ignore_ws {
+                    while self.peek().is_some_and(is_ascii_ws) {
+                        self.bump();
+                    }
+                }
+                if let Some(end) = self.parse_class_item() {
+                    self.note(end);
+                }
+            } else {
+                self.note(start);
+            }
+        }
+        self.depth -= 1;
+    }
+
+    fn parse_class_item(&mut self) -> Option<char> {
+        let c = self.bump()?;
+        match c {
+            '[' => {
+                if self.try_parse_posix_class() {
+                    return None;
+                }
+                self.parse_class();
+                None
+            }
+            '\\' => self.parse_escape(true),
+            _ => Some(c),
+        }
+    }
+
+    fn try_parse_posix_class(&mut self) -> bool {
+        // At entry the inner '[' is consumed; a POSIX class is
+        // `[:alpha:]` / `[:^alpha:]` - an ASCII class, not literals.
+        let saved = self.pos;
+        if self.peek() != Some(':') {
+            return false;
+        }
+        self.bump();
+        if self.peek() == Some('^') {
+            self.bump();
+        }
+        let mut letters = 0usize;
+        while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+            letters += 1;
+            self.bump();
+        }
+        if letters == 0 || self.peek() != Some(':') {
+            self.pos = saved;
+            return false;
+        }
+        self.bump();
+        if self.peek() == Some(']') {
+            self.bump();
+            true
+        } else {
+            self.pos = saved;
+            false
+        }
+    }
+}
 trait CharBoundaryFloor {
     fn char_boundary_floor(&self, max: usize) -> usize;
 }
@@ -548,7 +992,9 @@ impl EmitState<'_> {
 
 /// Searches `root` (a file or directory tree) for `q`, delivering
 /// matches to `sink` in walk order. See the module docs for file
-/// selection, skipping and coordinate semantics. `workers == 0`
+/// selection, skipping and coordinate semantics - including the
+/// index-path directory-symlink limitation when
+/// `follow_symlinks` is set (W11 N4). `workers == 0`
 /// selects available parallelism (capped). A missing `root` is
 /// `E_NOT_FOUND`; an invalid query is `E_PARSE` before any I/O.
 pub fn search_text(
@@ -663,21 +1109,20 @@ pub fn search_text(
         cancel,
         move |producer: pool::Producer| {
             if let Some(paths) = index_list {
-                if let Some(needle) = &prefilter_needle
-                    && let Some(candidates) = prefilter_candidates(
+                if let Some(needle) = &prefilter_needle {
+                    let stop_producer = producer.clone();
+                    let taken = prefilter_dispatch(
                         &paths,
                         needle,
                         &prefilter_cancel,
                         generation,
                         resolved_workers,
-                    )
-                {
-                    for p in candidates {
-                        if !producer.send(p) {
-                            return;
-                        }
+                        &|| stop_producer.is_stopped(),
+                        &mut |p| producer.send(p),
+                    );
+                    if taken {
+                        return;
                     }
-                    return;
                 }
                 for p in paths {
                     if !producer.send(p) {
@@ -842,55 +1287,87 @@ impl<'a> Utf16Mapper<'a> {
     }
 }
 
-/// Candidate prefilter for the index path (W9 M5): parallel exact
-/// byte-containment scan over enumerated paths, returning only
-/// files that can contain a case-sensitive literal match, in the
-/// original order. Returns None (dispatch every path) for small
-/// lists or if any chunk thread fails.
-fn prefilter_candidates(
+/// Candidate prefilter for the index path (W9 M5, W11 N5):
+/// parallel exact byte-containment scan over enumerated paths,
+/// dispatching only files that can contain a case-sensitive
+/// literal match, in the original order. Candidates are sent
+/// chunk-by-chunk as each scan chunk finishes (instead of after
+/// the whole scan), so workers start on early chunks while later
+/// chunks are still scanning; every chunk thread rechecks the
+/// cancel generation and the pool stop flag (`stop`) per file,
+/// so a sink panic/refusal, worker error, or cancel aborts the
+/// remaining scan instead of running to completion while the
+/// dispatcher waits to join (W11 N5). Returns false (dispatch
+/// every path) only for small lists or an empty needle; a failed
+/// chunk thread falls back to dispatching its whole chunk.
+fn prefilter_dispatch<F>(
     paths: &[PathBuf],
     needle: &str,
     cancel: &CancelToken,
     generation: u64,
     workers: usize,
-) -> Option<Vec<PathBuf>> {
+    stop: &(dyn Fn() -> bool + Sync),
+    send: &mut F,
+) -> bool
+where
+    F: FnMut(PathBuf) -> bool,
+{
     if needle.is_empty() || paths.len() < 1024 {
-        return None;
+        return false;
     }
     let finder = memchr::memmem::Finder::new(needle.as_bytes());
     let nthreads = workers.clamp(1, 64).min(paths.len());
     let chunk_size = paths.len().div_ceil(nthreads);
     let chunks: Vec<&[PathBuf]> = paths.chunks(chunk_size).collect();
     std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(chunks.len());
-        for chunk in chunks {
+        let mut handles: Vec<(&[PathBuf], std::thread::ScopedJoinHandle<'_, Vec<PathBuf>>)> =
+            Vec::with_capacity(chunks.len());
+        for chunk in &chunks {
             let finder = finder.clone();
-            handles.push(scope.spawn(move || {
-                chunk
-                    .iter()
-                    .filter(|p| {
-                        cancel.is_current(generation)
-                            && read_capped(p, crate::MAX_TEXT_FILE_BYTES)
-                                .is_some_and(|bytes| finder.find(&bytes).is_some())
-                    })
-                    .cloned()
-                    .collect::<Vec<PathBuf>>()
-            }));
+            handles.push((
+                chunk,
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter(|p| {
+                            cancel.is_current(generation)
+                                && !stop()
+                                && read_capped(p, crate::MAX_TEXT_FILE_BYTES)
+                                    .is_some_and(|bytes| finder.find(&bytes).is_some())
+                        })
+                        .cloned()
+                        .collect::<Vec<PathBuf>>()
+                }),
+            ));
         }
-        let mut out: Vec<PathBuf> = Vec::new();
-        let mut ok = true;
-        for handle in handles {
+        let mut stopped = false;
+        for (chunk, handle) in handles {
+            if stopped {
+                let _ = handle.join();
+                continue;
+            }
             match handle.join() {
-                Ok(mut v) => out.append(&mut v),
+                Ok(candidates) => {
+                    for p in candidates {
+                        if !send(p) {
+                            stopped = true;
+                            break;
+                        }
+                    }
+                }
                 Err(_) => {
-                    ok = false;
+                    for p in chunk.iter().cloned() {
+                        if !send(p) {
+                            stopped = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
-        if ok { Some(out) } else { None }
+        true
     })
 }
-
 /// Searches one file, returning its matches in line order.
 /// Unreadable, vanishing, oversized and binary files yield an
 /// empty vec (skipped, not an error).
