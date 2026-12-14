@@ -6,3 +6,22 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+scode-proto.workspace = true
+scode-doc.workspace = true
+async-lsp.workspace = true
+lsp-types.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+divan.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "lsp_bench"
+harness = false

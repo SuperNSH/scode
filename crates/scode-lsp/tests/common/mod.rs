@@ -1,0 +1,436 @@
+//! Shared mock-LSP harness for integration tests.
+//!
+//! Pattern (per brief): the integration test binary is spawned
+//! as the child process via std::env::current_exe() with env
+//! SCODE_MOCK_LSP=<script> and the single test
+//! mock_server_entry, which runs maybe_run_mock_server(). That
+//! function returns immediately when the env var is absent (the
+//! normal `cargo test` path). The mock speaks stdio LSP with
+//! scripted behaviours and appends argv/env/frame records to
+//! SCODE_MOCK_RECORD so tests can prove "no shell" and
+//! "secrets stripped".
+//!
+//! Note: libtest prints a short banner to the child's stdout
+//! before the mock test body runs. The client's capped reader
+//! counts those lines as malformed frames (< 11) and the count
+//! resets on Ready, so normal scripts are unaffected; the mock
+//! exits via process::exit so no libtest footer is emitted.
+
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Path of the integration test binary containing mock_server_entry.
+#[must_use]
+pub fn mock_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("integration"))
+}
+
+/// Recipe args that run only the mock entry test in the child.
+#[must_use]
+pub fn mock_args() -> Vec<Box<str>> {
+    vec![
+        "mock_server_entry".into(),
+        "--exact".into(),
+        "--nocapture".into(),
+        "--test-threads=1".into(),
+    ]
+}
+
+/// Appends one record line (best effort; sync writes).
+fn record_line(path: &Path, line: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{line}");
+        let _ = f.flush();
+    }
+}
+
+/// Polls the record file until needle appears or timeout.
+pub fn wait_for_record(path: &Path, needle: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(content) = std::fs::read_to_string(path)
+            && content.contains(needle)
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Reads the whole record file (empty when absent).
+#[must_use]
+pub fn read_record(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+fn write_frame_stdout(out: &mut impl Write, payload: &[u8]) {
+    let header = format!("Content-Length: {}\r\n\r\n", payload.len());
+    let _ = out.write_all(header.as_bytes());
+    let _ = out.write_all(payload);
+    let _ = out.flush();
+}
+
+fn send_json(out: &mut impl Write, value: &serde_json::Value) {
+    if let Ok(bytes) = serde_json::to_vec(value) {
+        write_frame_stdout(out, &bytes);
+    }
+}
+
+fn send_diagnostics(out: &mut impl Write, uri: &str, version: i32, message: &str) {
+    send_json(
+        out,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": uri,
+                "version": version,
+                "diagnostics": [{
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                    "severity": 1,
+                    "message": message,
+                    "source": "mock"
+                }]
+            }
+        }),
+    );
+}
+
+fn send_malformed(out: &mut impl Write) {
+    let payload = b"{bad json!!";
+    let header = format!("Content-Length: {}\r\n\r\n", payload.len());
+    let _ = out.write_all(header.as_bytes());
+    let _ = out.write_all(payload);
+    let _ = out.flush();
+}
+
+/// Runs the mock server loop when SCODE_MOCK_LSP is set; returns
+/// immediately otherwise. In mock mode this never returns
+/// normally (process::exit on shutdown/EOF).
+pub fn maybe_run_mock_server() {
+    let Ok(script) = std::env::var("SCODE_MOCK_LSP") else {
+        return;
+    };
+    let record_path = std::env::var("SCODE_MOCK_RECORD").unwrap_or_default();
+    let record = PathBuf::from(&record_path);
+    // Record argv[0] and env keys (values never recorded).
+    let argv0 = std::env::args().next().unwrap_or_default();
+    record_line(&record, &format!("argv0={argv0}"));
+    let mut keys: Vec<String> = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    keys.sort();
+    for k in keys {
+        record_line(&record, &format!("envkey={k}"));
+    }
+    record_line(&record, &format!("script={script}"));
+
+    let stdin = std::io::stdin();
+    let mut input = BufReader::new(stdin.lock());
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut versions: HashMap<String, i32> = HashMap::new();
+
+    'outer: loop {
+        // Read headers.
+        let mut content_len: Option<usize> = None;
+        let mut header_line = String::new();
+        loop {
+            header_line.clear();
+            let n = match input.read_line(&mut header_line) {
+                Ok(n) => n,
+                Err(_) => std::process::exit(1),
+            };
+            if n == 0 {
+                std::process::exit(0);
+            }
+            let line = header_line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("Content-Length")
+            {
+                content_len = value.trim().parse::<usize>().ok();
+            }
+        }
+        let Some(len) = content_len else {
+            continue;
+        };
+        let mut body = vec![0u8; len];
+        if input.read_exact(&mut body).is_err() {
+            std::process::exit(1);
+        }
+        let value: serde_json::Value = match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let method = value
+            .get("method")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .to_string();
+        let id = value.get("id").cloned();
+        let params = value
+            .get("params")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+
+        let mut reply = |result: serde_json::Value| {
+            if let Some(id) = &id {
+                send_json(
+                    &mut out,
+                    &serde_json::json!({"jsonrpc":"2.0","id":id,"result":result}),
+                );
+            }
+        };
+
+        match method.as_str() {
+            "initialize" => {
+                record_line(&record, "frame method=initialize");
+                let sync_value = if script == "full" {
+                    serde_json::json!(1)
+                } else {
+                    serde_json::json!({"openClose": true, "change": 2, "save": {"includeText": true}})
+                };
+                let encoding = if script == "utf16" { "utf-16" } else { "utf-8" };
+                reply(serde_json::json!({
+                    "capabilities": {
+                        "textDocumentSync": sync_value,
+                        "positionEncoding": encoding,
+                        "completionProvider": {},
+                        "hoverProvider": {},
+                        "definitionProvider": {},
+                        "referencesProvider": {},
+                        "renameProvider": {"prepareProvider": true},
+                        "documentFormattingProvider": true,
+                        "codeActionProvider": {}
+                    }
+                }));
+                if script == "slow" {
+                    // Never read stdin again; hold stdout open.
+                    loop {
+                        std::thread::sleep(Duration::from_secs(3600));
+                    }
+                }
+            }
+            "shutdown" => {
+                record_line(&record, "frame method=shutdown");
+                reply(serde_json::Value::Null);
+            }
+            "exit" => {
+                record_line(&record, "frame method=exit");
+                std::process::exit(0);
+            }
+            "textDocument/didOpen" => {
+                let td = params
+                    .get("textDocument")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                let uri = td
+                    .get("uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let version = td.get("version").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+                let text_len = td
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .map_or(0, |t| t.len());
+                versions.insert(uri.clone(), version);
+                record_line(
+                    &record,
+                    &format!("frame method=didOpen version={version} textlen={text_len}"),
+                );
+                match script.as_str() {
+                    "crash" | "crash_always" => {
+                        let marker = std::env::var("SCODE_MOCK_MARKER").unwrap_or_default();
+                        if script == "crash_always" {
+                            std::process::exit(42);
+                        }
+                        if !marker.is_empty() && !Path::new(&marker).exists() {
+                            let _ = std::fs::write(&marker, "crashed");
+                            std::process::exit(42);
+                        }
+                        send_diagnostics(&mut out, &uri, version, "mock diagnostic");
+                    }
+                    "crash_on_change" => {
+                        send_diagnostics(&mut out, &uri, version, "mock diagnostic");
+                    }
+                    "diag_stale" => {
+                        send_diagnostics(&mut out, &uri, version, "fresh diagnostic");
+                        let stale_v = if version > 0 { version - 1 } else { 0 };
+                        send_diagnostics(&mut out, &uri, stale_v, "stale diagnostic");
+                    }
+                    "malformed" => {
+                        send_malformed(&mut out);
+                        send_diagnostics(&mut out, &uri, version, "mock diagnostic");
+                    }
+                    "malformed11" => {
+                        for _ in 0..11 {
+                            send_malformed(&mut out);
+                        }
+                        send_diagnostics(&mut out, &uri, version, "mock diagnostic");
+                    }
+                    "oversized" => {
+                        let _ = out.write_all(b"Content-Length: 73400320\r\n\r\n");
+                        let _ = out.flush();
+                        send_diagnostics(&mut out, &uri, version, "mock diagnostic");
+                    }
+                    _ => {
+                        send_diagnostics(&mut out, &uri, version, "mock diagnostic");
+                    }
+                }
+            }
+            "textDocument/didChange" => {
+                let td = params
+                    .get("textDocument")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                let uri = td
+                    .get("uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let version = td.get("version").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+                versions.insert(uri.clone(), version);
+                let changes = params.get("contentChanges").and_then(|c| c.as_array());
+                let (count, full_flag, range_flag) = match changes {
+                    Some(arr) => {
+                        let first_range = arr.first().and_then(|c| c.get("range"));
+                        (
+                            arr.len(),
+                            if first_range.is_none() { 1 } else { 0 },
+                            if first_range.is_some() { 1 } else { 0 },
+                        )
+                    }
+                    None => (0, 0, 0),
+                };
+                record_line(
+                    &record,
+                    &format!(
+                        "frame method=didChange version={version} changes={count} full={full_flag} range={range_flag}"
+                    ),
+                );
+                if script == "crash_on_change" || script == "crash" {
+                    let marker = std::env::var("SCODE_MOCK_MARKER").unwrap_or_default();
+                    if !marker.is_empty() && !Path::new(&marker).exists() {
+                        let _ = std::fs::write(&marker, "crashed");
+                        std::process::exit(42);
+                    }
+                }
+                send_diagnostics(&mut out, &uri, version, "mock diagnostic");
+            }
+            "textDocument/didClose" => {
+                record_line(&record, "frame method=didClose");
+            }
+            "textDocument/didSave" => {
+                record_line(&record, "frame method=didSave");
+            }
+            "textDocument/willSave" => {
+                record_line(&record, "frame method=willSave");
+            }
+            "$/cancelRequest" => {
+                let cid = params.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                record_line(&record, &format!("frame method=cancel id={cid}"));
+            }
+            "textDocument/completion" => {
+                record_line(&record, "frame method=completion");
+                if script == "delay_completion" {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                reply(
+                    serde_json::json!([{ "label": "mock_item", "kind": 6, "detail": "mock detail" }]),
+                );
+            }
+            "textDocument/hover" => {
+                record_line(&record, "frame method=hover");
+                reply(serde_json::json!({
+                    "contents": {"kind": "markdown", "value": "mock hover"},
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}
+                }));
+            }
+            "textDocument/definition" => {
+                record_line(&record, "frame method=definition");
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let target = if script == "definition_outside" {
+                    // /etc exists on every unix test host and is
+                    // outside any temp workspace root.
+                    "file:///etc/hostname".to_string()
+                } else {
+                    uri
+                };
+                reply(
+                    serde_json::json!([{ "uri": target, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}} }]),
+                );
+            }
+            "textDocument/references" => {
+                record_line(&record, "frame method=references");
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                reply(
+                    serde_json::json!([{ "uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}} }]),
+                );
+            }
+            "textDocument/formatting" => {
+                record_line(&record, "frame method=formatting");
+                reply(
+                    serde_json::json!([{ "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "formatted\n" }]),
+                );
+            }
+            "textDocument/codeAction" => {
+                record_line(&record, "frame method=codeAction");
+                reply(serde_json::json!([{ "title": "quick fix", "kind": "quickfix" }]));
+            }
+            "textDocument/prepareRename" => {
+                record_line(&record, "frame method=prepareRename");
+                reply(serde_json::json!({
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                    "placeholder": "x"
+                }));
+            }
+            "textDocument/rename" => {
+                record_line(&record, "frame method=rename");
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let version = versions.get(&uri).copied().unwrap_or(1);
+                reply(serde_json::json!({
+                    "documentChanges": [{
+                        "textDocument": {"uri": uri, "version": version},
+                        "edits": [{ "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "newText": "renamed" }]
+                    }]
+                }));
+            }
+            _ => {
+                record_line(&record, &format!("frame method=other:{method}"));
+                if id.is_some() {
+                    reply(serde_json::Value::Null);
+                }
+            }
+        }
+        if method == "exit" {
+            break 'outer;
+        }
+    }
+}

@@ -1,0 +1,1031 @@
+#![forbid(unsafe_code)]
+
+//! Typed P0 feature wrappers' data conversions, the TLA Apply
+//! guard (apply_response), and workspace-edit planning
+//! (060 sections 6-7). Server responses arrive as lsp-types and
+//! leave as the small typed structs here; serde_json::Value never
+//! appears in this API. apply_response enforces
+//! responded_at == client_rev && !cancelled, else E_CANCELLED.
+
+use crate::positions::{PositionEncoding, lsp_range_to_line_col_range};
+use parking_lot::Mutex;
+use scode_doc::DocCoords;
+use scode_proto::{ErrorCode, LineColRange, RequestId, Revision, ScodeError, ScodeResult};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Metadata captured when a request was issued and checked when
+/// its response is applied (TLA LspSync Apply/DropLate).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseMeta {
+    /// Client request identifier.
+    pub request_id: RequestId,
+    /// Client revision the request was issued for.
+    pub responded_at: Revision,
+    /// Client revision right now (at apply time).
+    pub client_rev: Revision,
+    /// Whether the request was cancelled.
+    pub cancelled: bool,
+    /// Whether the document was closed meanwhile.
+    pub doc_closed: bool,
+    /// Whether the request is still in flight (TLA Apply
+    /// requires inflight; Close clears it). Real Pending values
+    /// carry true until resolved; cancellation is separate.
+    pub inflight: bool,
+}
+
+/// Applies a response only when it answers the current revision
+/// and was never cancelled. Stale or cancelled responses are
+/// dropped as E_CANCELLED (never partially applied).
+pub fn apply_response(meta: &ResponseMeta) -> ScodeResult<()> {
+    if meta.cancelled {
+        return Err(ScodeError::cancelled()
+            .with_detail(format!("request {} was cancelled", meta.request_id)));
+    }
+    if !meta.inflight {
+        return Err(ScodeError::cancelled().with_detail(format!(
+            "request {} is no longer in flight",
+            meta.request_id
+        )));
+    }
+    if meta.doc_closed {
+        return Err(ScodeError::cancelled().with_detail(format!(
+            "request {} answered for a closed document",
+            meta.request_id
+        )));
+    }
+    if meta.responded_at != meta.client_rev {
+        return Err(ScodeError::cancelled().with_detail(format!(
+            "stale response for {}: answered at {}, current {}",
+            meta.request_id, meta.responded_at, meta.client_rev
+        )));
+    }
+    Ok(())
+}
+
+/// One typed diagnostic (060 diagnostics budget path).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticOut {
+    /// Range in editor (utf-16) coordinates.
+    pub range: LineColRange,
+    /// LSP severity number: 1 error, 2 warning, 3 info, 4 hint.
+    pub severity: u8,
+    /// Diagnostic message (plain text from the server).
+    pub message: Box<str>,
+    /// Originating server/tool name when present.
+    pub source: Option<Box<str>>,
+    /// Diagnostic code rendered as text when present.
+    pub code: Option<Box<str>>,
+}
+
+/// Version filter for publishDiagnostics: a push older than the
+/// version the server last acknowledged for the document is
+/// dropped (060 section 6 diagnostics).
+#[must_use]
+pub fn diagnostics_accepted(params_version: Option<i32>, server_version: i32) -> bool {
+    match params_version {
+        None => true,
+        Some(v) => v >= server_version,
+    }
+}
+
+/// Converts lsp-types diagnostics to typed output. With coords,
+/// ranges convert per negotiated encoding; without a mirrored
+/// document the range is taken as utf-16 (the LSP default).
+pub fn convert_diagnostics(
+    params: &lsp_types::PublishDiagnosticsParams,
+    coords: Option<&DocCoords>,
+    enc: PositionEncoding,
+) -> Vec<DiagnosticOut> {
+    let mut out = Vec::with_capacity(params.diagnostics.len());
+    for d in &params.diagnostics {
+        let range = match coords {
+            Some(c) => match lsp_range_to_line_col_range(&d.range, c, enc) {
+                Ok(v) => v,
+                Err(_) => LineColRange::new_unchecked_ordered(
+                    scode_proto::LineCol::new(d.range.start.line, d.range.start.character),
+                    scode_proto::LineCol::new(d.range.end.line, d.range.end.character),
+                ),
+            },
+            None => LineColRange::new_unchecked_ordered(
+                scode_proto::LineCol::new(d.range.start.line, d.range.start.character),
+                scode_proto::LineCol::new(d.range.end.line, d.range.end.character),
+            ),
+        };
+        let severity = d.severity.map_or(1, |s| match s {
+            lsp_types::DiagnosticSeverity::ERROR => 1,
+            lsp_types::DiagnosticSeverity::WARNING => 2,
+            lsp_types::DiagnosticSeverity::INFORMATION => 3,
+            lsp_types::DiagnosticSeverity::HINT => 4,
+            _ => 1,
+        });
+        let code = d.code.as_ref().map(|c| match c {
+            lsp_types::NumberOrString::Number(n) => n.to_string().into_boxed_str(),
+            lsp_types::NumberOrString::String(s) => s.clone().into_boxed_str(),
+        });
+        out.push(DiagnosticOut {
+            range,
+            severity,
+            message: d.message.clone().into_boxed_str(),
+            source: d.source.clone().map(|s| s.into_boxed_str()),
+            code,
+        });
+    }
+    out
+}
+
+/// Parses one publishDiagnostics frame body. Used by the
+/// diagnostics bench (5k batch budget) and internally by the
+/// reader dispatch. Server bytes are untrusted: parse failures
+/// are E_PARSE, never panics.
+pub fn parse_publish_diagnostics(body: &[u8]) -> ScodeResult<lsp_types::PublishDiagnosticsParams> {
+    serde_json::from_slice(body).map_err(|e| {
+        ScodeError::new(
+            ErrorCode::Parse,
+            format!("publishDiagnostics parse failed: {e}"),
+        )
+    })
+}
+
+/// One completion item, mapped for the editor surface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionItemOut {
+    /// Insert label.
+    pub label: Box<str>,
+    /// LSP completion item kind number, when present.
+    pub kind: Option<u32>,
+    /// Detail text (signature-ish summary).
+    pub detail: Option<Box<str>>,
+    /// Documentation text (markdown rendered by the UI layer).
+    pub documentation: Option<Box<str>>,
+    /// Insert text when distinct from the label.
+    pub insert_text: Option<Box<str>>,
+}
+
+pub(crate) fn convert_completion(resp: &lsp_types::CompletionResponse) -> Vec<CompletionItemOut> {
+    let items: &[lsp_types::CompletionItem] = match resp {
+        lsp_types::CompletionResponse::Array(a) => a,
+        lsp_types::CompletionResponse::List(l) => &l.items,
+    };
+    items
+        .iter()
+        .map(|it| CompletionItemOut {
+            label: it.label.clone().into_boxed_str(),
+            kind: it.kind.map(|k| match serde_json::to_value(k) {
+                Ok(serde_json::Value::Number(n)) => match n.as_u64() {
+                    Some(v) => v as u32,
+                    None => 0,
+                },
+                _ => 0,
+            }),
+            detail: it.detail.clone().map(|s| s.into_boxed_str()),
+            documentation: it.documentation.as_ref().map(|d| match d {
+                lsp_types::Documentation::String(s) => s.clone().into_boxed_str(),
+                lsp_types::Documentation::MarkupContent(m) => m.value.clone().into_boxed_str(),
+            }),
+            insert_text: it.insert_text.clone().map(|s| s.into_boxed_str()),
+        })
+        .collect()
+}
+
+/// Hover result: rendered markdown text plus optional range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoverOut {
+    /// Contents as markdown/plain text.
+    pub text: Box<str>,
+    /// Range the hover applies to, editor coordinates.
+    pub range: Option<LineColRange>,
+}
+
+pub(crate) fn convert_hover(
+    hover: &lsp_types::Hover,
+    coords: Option<&DocCoords>,
+    enc: PositionEncoding,
+) -> HoverOut {
+    let text: Box<str> = match &hover.contents {
+        lsp_types::HoverContents::Scalar(s) => match s {
+            lsp_types::MarkedString::String(t) => t.clone().into_boxed_str(),
+            lsp_types::MarkedString::LanguageString(ls) => ls.value.clone().into_boxed_str(),
+        },
+        lsp_types::HoverContents::Markup(m) => m.value.clone().into_boxed_str(),
+        lsp_types::HoverContents::Array(parts) => {
+            let mut joined = String::new();
+            for (i, p) in parts.iter().enumerate() {
+                if i > 0 {
+                    joined.push_str("\n\n");
+                }
+                match p {
+                    lsp_types::MarkedString::String(t) => joined.push_str(t),
+                    lsp_types::MarkedString::LanguageString(ls) => joined.push_str(&ls.value),
+                }
+            }
+            joined.into_boxed_str()
+        }
+    };
+    let range = hover.range.as_ref().map(|r| match coords {
+        Some(c) => match lsp_range_to_line_col_range(r, c, enc) {
+            Ok(v) => v,
+            Err(_) => LineColRange::new_unchecked_ordered(
+                scode_proto::LineCol::new(r.start.line, r.start.character),
+                scode_proto::LineCol::new(r.end.line, r.end.character),
+            ),
+        },
+        None => LineColRange::new_unchecked_ordered(
+            scode_proto::LineCol::new(r.start.line, r.start.character),
+            scode_proto::LineCol::new(r.end.line, r.end.character),
+        ),
+    });
+    HoverOut { text, range }
+}
+
+/// A definition/reference location. The URI is validated against
+/// the workspace policy by the client before use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocationOut {
+    /// Target URI as sent by the server.
+    pub uri: Box<str>,
+    /// Target range, editor coordinates when convertible.
+    pub range: LineColRange,
+}
+
+/// One code action offered by the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeActionOut {
+    /// Menu title.
+    pub title: Box<str>,
+    /// Action kind (quickfix, source.*, or custom).
+    pub kind: Option<Box<str>>,
+}
+
+/// One text edit inside a workspace edit, editor coordinates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingTextEdit {
+    /// Replaced range.
+    pub range: LineColRange,
+    /// Replacement text.
+    pub new_text: Box<str>,
+}
+
+/// One operation of an incoming workspace edit, already converted
+/// to editor coordinates by the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IncomingEditOp {
+    /// Versioned text edits to one document.
+    Text {
+        /// Document URI.
+        uri: Box<str>,
+        /// Expected server-side version, when the edit carries one.
+        version: Option<i32>,
+        /// Edits in any order (planned descending).
+        edits: Vec<IncomingTextEdit>,
+    },
+    /// Create a new file.
+    Create {
+        /// New file URI.
+        uri: Box<str>,
+    },
+    /// Rename a file.
+    Rename {
+        /// Old URI.
+        old_uri: Box<str>,
+        /// New URI.
+        new_uri: Box<str>,
+    },
+    /// Delete a file.
+    Delete {
+        /// File URI.
+        uri: Box<str>,
+    },
+}
+
+/// File operations needed to execute a plan. The real workspace
+/// layer implements this later; MemoryFileOps serves tests.
+pub trait FileOps: Send + Sync {
+    /// Current version of a document/file, when known. Mirrored
+    /// open docs map client revision to LSP version by the caller
+    /// registering that mapping; MemoryFileOps stores versions.
+    fn version_of(&self, uri: &str) -> ScodeResult<Option<i32>>;
+    /// Reads current text for one URI.
+    fn read_text(&self, uri: &str) -> ScodeResult<String>;
+    /// Writes (replaces) text for one URI.
+    fn write_text(&self, uri: &str, text: &str) -> ScodeResult<()>;
+    /// Creates an empty file; E_CONFLICT when it already exists.
+    fn create_file(&self, uri: &str) -> ScodeResult<()>;
+    /// Renames a file.
+    fn rename_file(&self, old_uri: &str, new_uri: &str) -> ScodeResult<()>;
+    /// Deletes a file.
+    fn delete_file(&self, uri: &str) -> ScodeResult<()>;
+}
+
+/// In-memory FileOps for tests and planning checks.
+pub struct MemoryFileOps {
+    files: Mutex<HashMap<Box<str>, (i32, String)>>,
+}
+
+impl MemoryFileOps {
+    /// Creates an empty store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            files: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Inserts (or replaces) one file with its version.
+    pub fn insert(&self, uri: &str, version: i32, text: &str) {
+        self.files
+            .lock()
+            .insert(uri.into(), (version, text.to_string()));
+    }
+
+    /// Looks up (version, text) for tests.
+    #[must_use]
+    pub fn get(&self, uri: &str) -> Option<(i32, String)> {
+        self.files.lock().get(uri).cloned()
+    }
+}
+
+impl Default for MemoryFileOps {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FileOps for MemoryFileOps {
+    fn version_of(&self, uri: &str) -> ScodeResult<Option<i32>> {
+        Ok(self.files.lock().get(uri).map(|(v, _)| *v))
+    }
+
+    fn read_text(&self, uri: &str) -> ScodeResult<String> {
+        match self.files.lock().get(uri) {
+            Some((_, t)) => Ok(t.clone()),
+            None => Err(ScodeError::new(
+                ErrorCode::NotFound,
+                format!("no such file in memory store: {uri}"),
+            )),
+        }
+    }
+
+    fn write_text(&self, uri: &str, text: &str) -> ScodeResult<()> {
+        let mut guard = self.files.lock();
+        let entry = guard.entry(uri.into()).or_insert((0, String::new()));
+        entry.1 = text.to_string();
+        Ok(())
+    }
+
+    fn create_file(&self, uri: &str) -> ScodeResult<()> {
+        let mut guard = self.files.lock();
+        if guard.contains_key(uri) {
+            return Err(ScodeError::conflict(format!("file already exists: {uri}")));
+        }
+        guard.insert(uri.into(), (0, String::new()));
+        Ok(())
+    }
+
+    fn rename_file(&self, old_uri: &str, new_uri: &str) -> ScodeResult<()> {
+        let mut guard = self.files.lock();
+        match guard.remove(old_uri) {
+            Some(v) => {
+                guard.insert(new_uri.into(), v);
+                Ok(())
+            }
+            None => Err(ScodeError::new(
+                ErrorCode::NotFound,
+                format!("rename source missing: {old_uri}"),
+            )),
+        }
+    }
+
+    fn delete_file(&self, uri: &str) -> ScodeResult<()> {
+        match self.files.lock().remove(uri) {
+            Some(_) => Ok(()),
+            None => Err(ScodeError::new(
+                ErrorCode::NotFound,
+                format!("delete target missing: {uri}"),
+            )),
+        }
+    }
+}
+
+/// Workspace containment policy for server-supplied paths
+/// (110 section 5: canonicalise, workspace or allow-list only).
+#[derive(Clone, Debug)]
+pub struct PathPolicy {
+    /// Canonical workspace roots.
+    pub roots: Vec<PathBuf>,
+    /// Extra canonical roots whose reads are allowed (e.g.
+    /// dependency roots for definitions).
+    pub allowed_roots: Vec<PathBuf>,
+}
+
+impl PathPolicy {
+    /// Builds a policy, canonicalising roots that exist.
+    #[must_use]
+    pub fn new(roots: Vec<PathBuf>, allowed_roots: Vec<PathBuf>) -> Self {
+        let canon = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
+            paths
+                .into_iter()
+                .map(|p| match std::fs::canonicalize(&p) {
+                    Ok(c) => c,
+                    Err(_) => p,
+                })
+                .collect()
+        };
+        Self {
+            roots: canon(roots),
+            allowed_roots: canon(allowed_roots),
+        }
+    }
+
+    /// Canonicalises path (parent-resolved for not-yet-existing
+    /// files) and checks containment in roots (+allowed). Outside
+    /// paths are E_PERMISSION.
+    pub fn canonical_inside(&self, path: &Path) -> ScodeResult<PathBuf> {
+        let resolved = canonicalize_lenient(path)?;
+        for root in self.roots.iter().chain(self.allowed_roots.iter()) {
+            if resolved.starts_with(root) {
+                return Ok(resolved);
+            }
+        }
+        Err(ScodeError::new(
+            ErrorCode::Permission,
+            format!("path {} is outside the workspace", resolved.display()),
+        ))
+    }
+
+    /// URI form of canonical_inside.
+    pub fn canonical_inside_uri(&self, uri: &str) -> ScodeResult<PathBuf> {
+        let path = uri_to_path(uri)?;
+        self.canonical_inside(&path)
+    }
+}
+
+/// Canonicalises an existing path, or parent + file name for a
+/// path that does not exist yet (create-file targets). Untrusted
+/// input: every step is checked, nothing panics.
+pub fn canonicalize_lenient(path: &Path) -> ScodeResult<PathBuf> {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return Ok(c);
+    }
+    let Some(name) = path.file_name() else {
+        return Err(ScodeError::new(
+            ErrorCode::Parse,
+            format!("path has no file name: {}", path.display()),
+        ));
+    };
+    let parent: &Path = match path.parent() {
+        Some(p) => p,
+        None => Path::new("."),
+    };
+    let canon_parent = std::fs::canonicalize(parent).map_err(|e| {
+        ScodeError::new(
+            ErrorCode::NotFound,
+            format!("parent of {}: {e}", path.display()),
+        )
+    })?;
+    let mut out = canon_parent;
+    out.push(name);
+    Ok(out)
+}
+
+/// Converts a file URI from a server to a filesystem path.
+/// Percent-decoding is checked; non-file schemes are E_PARSE.
+pub fn uri_to_path(uri: &str) -> ScodeResult<PathBuf> {
+    let rest = uri
+        .strip_prefix("file://")
+        .ok_or_else(|| ScodeError::new(ErrorCode::Parse, format!("non-file URI: {uri}")))?;
+    // file:///path (empty host) or file://host/path (host ignored
+    // on unix single-user; only empty/localhost accepted).
+    let path_part = if let Some(stripped) = rest.strip_prefix('/') {
+        let mut s = String::from("/");
+        s.push_str(stripped);
+        s
+    } else if let Some(idx) = rest.find('/') {
+        let host = &rest[..idx];
+        if host == "localhost" {
+            rest[idx..].to_string()
+        } else {
+            return Err(ScodeError::new(
+                ErrorCode::Permission,
+                format!("remote file URI host rejected: {host}"),
+            ));
+        }
+    } else {
+        return Err(ScodeError::new(
+            ErrorCode::Parse,
+            format!("file URI without path: {uri}"),
+        ));
+    };
+    let decoded = percent_decode(&path_part)?;
+    Ok(PathBuf::from(decoded))
+}
+
+/// Minimal percent-decoder for file URIs (checked arithmetic).
+fn percent_decode(input: &str) -> ScodeResult<String> {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes.get(i).copied() {
+            Some(b'%') => {
+                let hi = bytes.get(i + 1).copied();
+                let lo = bytes.get(i + 2).copied();
+                match (hi, lo) {
+                    (Some(h), Some(l)) => {
+                        let hv = hex_val(h);
+                        let lv = hex_val(l);
+                        match (hv, lv) {
+                            (Some(hv), Some(lv)) => {
+                                out.push((hv << 4) | lv);
+                                i += 3;
+                            }
+                            _ => {
+                                return Err(ScodeError::new(
+                                    ErrorCode::Parse,
+                                    "invalid percent escape in URI",
+                                ));
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(ScodeError::new(
+                            ErrorCode::Parse,
+                            "truncated percent escape in URI",
+                        ));
+                    }
+                }
+            }
+            Some(b) => {
+                out.push(b);
+                i += 1;
+            }
+            None => break,
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| ScodeError::new(ErrorCode::Encoding, "URI path is not valid UTF-8"))
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Builds a file URI for a path (minimal percent-encoding: space,
+/// #, %, ? and non-ASCII bytes). Used for initialize params and
+/// tests.
+#[must_use]
+pub fn path_to_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut out = String::from("file://");
+    for &b in raw.as_bytes() {
+        match b {
+            b' ' | b'#' | b'%' | b'?' => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+            b if b >= 0x80 => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+            b => out.push(b as char),
+        }
+    }
+    out
+}
+
+/// One validated operation in an ApplyPlan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlannedOp {
+    /// Text edits for one file, sorted descending by start.
+    Edit {
+        /// File URI.
+        uri: Box<str>,
+        /// Expected version that was validated.
+        version: Option<i32>,
+        /// Edits, descending document order.
+        edits_desc: Vec<IncomingTextEdit>,
+    },
+    /// Create an empty file.
+    Create {
+        /// File URI.
+        uri: Box<str>,
+    },
+    /// Rename a file.
+    Rename {
+        /// Old URI.
+        old_uri: Box<str>,
+        /// New URI.
+        new_uri: Box<str>,
+    },
+    /// Delete a file.
+    Delete {
+        /// File URI.
+        uri: Box<str>,
+    },
+}
+
+/// A fully validated workspace-edit application plan. Planning is
+/// all-or-nothing: any version mismatch or outside-root path
+/// fails here with E_CONFLICT/E_PERMISSION and nothing executes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyPlan {
+    /// Operations in the order given (text edits internally
+    /// descending per file).
+    pub ops: Vec<PlannedOp>,
+}
+
+/// Validates every version and path, then builds the plan.
+/// Text edits are sorted descending per file so application
+/// cannot shift later ranges.
+pub fn plan_workspace_edit(
+    ops: &[IncomingEditOp],
+    source: &dyn FileOps,
+    policy: &PathPolicy,
+) -> ScodeResult<ApplyPlan> {
+    let mut planned = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            IncomingEditOp::Text {
+                uri,
+                version,
+                edits,
+            } => {
+                policy.canonical_inside_uri(uri)?;
+                if let Some(expected) = version {
+                    let current = source.version_of(uri)?;
+                    match current {
+                        Some(cur) if cur == *expected => {}
+                        Some(cur) => {
+                            return Err(ScodeError::conflict(format!(
+                                "version mismatch for {uri}: edit expects {expected}, current is {cur}"
+                            )));
+                        }
+                        None => {
+                            return Err(ScodeError::conflict(format!(
+                                "versioned edit for unknown document {uri}"
+                            )));
+                        }
+                    }
+                }
+                let mut desc = edits.clone();
+                for e in &desc {
+                    e.range.validate()?;
+                }
+                desc.sort_by(|a, b| {
+                    b.range
+                        .start
+                        .cmp(&a.range.start)
+                        .then_with(|| b.range.end.cmp(&a.range.end))
+                });
+                planned.push(PlannedOp::Edit {
+                    uri: uri.clone(),
+                    version: *version,
+                    edits_desc: desc,
+                });
+            }
+            IncomingEditOp::Create { uri } => {
+                policy.canonical_inside_uri(uri)?;
+                planned.push(PlannedOp::Create { uri: uri.clone() });
+            }
+            IncomingEditOp::Rename { old_uri, new_uri } => {
+                policy.canonical_inside_uri(old_uri)?;
+                policy.canonical_inside_uri(new_uri)?;
+                planned.push(PlannedOp::Rename {
+                    old_uri: old_uri.clone(),
+                    new_uri: new_uri.clone(),
+                });
+            }
+            IncomingEditOp::Delete { uri } => {
+                policy.canonical_inside_uri(uri)?;
+                planned.push(PlannedOp::Delete { uri: uri.clone() });
+            }
+        }
+    }
+    Ok(ApplyPlan { ops: planned })
+}
+
+/// Executes a validated plan through a FileOps. Text edits are
+/// applied descending using byte ranges computed from the
+/// original text (checked conversions; no panics on bad ranges).
+pub fn execute_plan(plan: &ApplyPlan, ops: &dyn FileOps) -> ScodeResult<()> {
+    for op in &plan.ops {
+        match op {
+            PlannedOp::Edit {
+                uri, edits_desc, ..
+            } => {
+                let text = ops.read_text(uri)?;
+                let coords = DocCoords::new(&text);
+                let mut result = text;
+                for edit in edits_desc {
+                    let start_byte = coords.line_col_to_byte(edit.range.start)?;
+                    let end_byte = coords.line_col_to_byte(edit.range.end)?;
+                    let (s, e) = (start_byte as usize, end_byte as usize);
+                    if s > e
+                        || e > result.len()
+                        || !result.is_char_boundary(s)
+                        || !result.is_char_boundary(e)
+                    {
+                        return Err(ScodeError::invalid_range(format!(
+                            "edit range for {uri} out of bounds or splits a character"
+                        )));
+                    }
+                    // Descending order: earlier (lower) edits have
+                    // not been applied to result yet in a way that
+                    // shifts these absolute offsets of the original.
+                    result.replace_range(s..e, &edit.new_text);
+                }
+                ops.write_text(uri, &result)?;
+            }
+            PlannedOp::Create { uri } => ops.create_file(uri)?,
+            PlannedOp::Rename { old_uri, new_uri } => ops.rename_file(old_uri, new_uri)?,
+            PlannedOp::Delete { uri } => ops.delete_file(uri)?,
+        }
+    }
+    Ok(())
+}
+
+/// Converts an lsp-types WorkspaceEdit to IncomingEditOps.
+/// Ranges convert through the resolver (uri ->
+/// (coords, encoding)); unmirrored files take the utf-16 reading.
+pub fn convert_workspace_edit(
+    edit: &lsp_types::WorkspaceEdit,
+    resolver: &dyn Fn(&str) -> Option<Arc<DocCoords>>,
+    enc: PositionEncoding,
+) -> ScodeResult<Vec<IncomingEditOp>> {
+    let mut out = Vec::new();
+    if let Some(changes) = &edit.changes {
+        for (uri, edits) in changes {
+            let uri_str = uri.as_str().to_string();
+            let coords = resolver(&uri_str);
+            let mut converted = Vec::with_capacity(edits.len());
+            for e in edits {
+                let range = match &coords {
+                    Some(c) => lsp_range_to_line_col_range(&e.range, c, enc)?,
+                    None => LineColRange::new(
+                        scode_proto::LineCol::new(e.range.start.line, e.range.start.character),
+                        scode_proto::LineCol::new(e.range.end.line, e.range.end.character),
+                    )?,
+                };
+                converted.push(IncomingTextEdit {
+                    range,
+                    new_text: e.new_text.clone().into_boxed_str(),
+                });
+            }
+            out.push(IncomingEditOp::Text {
+                uri: uri_str.into_boxed_str(),
+                version: None,
+                edits: converted,
+            });
+        }
+    }
+    if let Some(dcs) = &edit.document_changes {
+        let push_tde = |tde: &lsp_types::TextDocumentEdit,
+                        out: &mut Vec<IncomingEditOp>|
+         -> ScodeResult<()> {
+            let uri_str = tde.text_document.uri.as_str().to_string();
+            let coords = resolver(&uri_str);
+            let mut converted = Vec::with_capacity(tde.edits.len());
+            for e in &tde.edits {
+                let (raw_range, new_text) = match e {
+                    lsp_types::OneOf::Left(te) => (&te.range, te.new_text.clone()),
+                    lsp_types::OneOf::Right(ate) => {
+                        (&ate.text_edit.range, ate.text_edit.new_text.clone())
+                    }
+                };
+                let range = match &coords {
+                    Some(c) => lsp_range_to_line_col_range(raw_range, c, enc)?,
+                    None => LineColRange::new(
+                        scode_proto::LineCol::new(raw_range.start.line, raw_range.start.character),
+                        scode_proto::LineCol::new(raw_range.end.line, raw_range.end.character),
+                    )?,
+                };
+                converted.push(IncomingTextEdit {
+                    range,
+                    new_text: new_text.into_boxed_str(),
+                });
+            }
+            out.push(IncomingEditOp::Text {
+                uri: uri_str.into_boxed_str(),
+                version: tde.text_document.version,
+                edits: converted,
+            });
+            Ok(())
+        };
+        match dcs {
+            lsp_types::DocumentChanges::Edits(edits) => {
+                for tde in edits {
+                    push_tde(tde, &mut out)?;
+                }
+            }
+            lsp_types::DocumentChanges::Operations(ops) => {
+                for op in ops {
+                    match op {
+                        lsp_types::DocumentChangeOperation::Edit(tde) => push_tde(tde, &mut out)?,
+                        lsp_types::DocumentChangeOperation::Op(resource) => match resource {
+                            lsp_types::ResourceOp::Create(cf) => out.push(IncomingEditOp::Create {
+                                uri: cf.uri.as_str().to_string().into_boxed_str(),
+                            }),
+                            lsp_types::ResourceOp::Rename(rf) => out.push(IncomingEditOp::Rename {
+                                old_uri: rf.old_uri.as_str().to_string().into_boxed_str(),
+                                new_uri: rf.new_uri.as_str().to_string().into_boxed_str(),
+                            }),
+                            lsp_types::ResourceOp::Delete(df) => out.push(IncomingEditOp::Delete {
+                                uri: df.uri.as_str().to_string().into_boxed_str(),
+                            }),
+                        },
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use scode_proto::LineCol;
+
+    #[test]
+    fn apply_response_guards() {
+        let base = ResponseMeta {
+            request_id: RequestId::new(1),
+            responded_at: Revision::new(3),
+            client_rev: Revision::new(3),
+            cancelled: false,
+            doc_closed: false,
+            inflight: true,
+        };
+        assert!(apply_response(&base).is_ok());
+        let mut stale = base.clone();
+        stale.client_rev = Revision::new(4);
+        assert_eq!(
+            apply_response(&stale).unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        let mut cancelled = base.clone();
+        cancelled.cancelled = true;
+        assert_eq!(
+            apply_response(&cancelled).unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        let mut closed = base;
+        closed.doc_closed = true;
+        assert_eq!(
+            apply_response(&closed).unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+    }
+
+    #[test]
+    fn plan_version_mismatch_conflicts_and_descending_order() {
+        let store = MemoryFileOps::new();
+        let root = std::env::temp_dir();
+        let policy = PathPolicy::new(vec![root.clone()], vec![]);
+        let uri = path_to_file_uri(&root.join("w5-plan-test.rs"));
+        std::fs::write(root.join("w5-plan-test.rs"), "hello world").unwrap();
+        store.insert(&uri, 2, "hello world");
+        let edit = |start: u32, end: u32, text: &str| IncomingTextEdit {
+            range: LineColRange::new_unchecked_ordered(
+                LineCol::new(0, start),
+                LineCol::new(0, end),
+            ),
+            new_text: text.into(),
+        };
+        let ops = vec![IncomingEditOp::Text {
+            uri: uri.clone().into_boxed_str(),
+            version: Some(2),
+            edits: vec![edit(0, 5, "HELLO"), edit(6, 11, "WORLD")],
+        }];
+        let plan = plan_workspace_edit(&ops, &store, &policy).unwrap();
+        execute_plan(&plan, &store).unwrap();
+        assert_eq!(store.get(&uri).unwrap().1, "HELLO WORLD");
+        // Stale version: conflict, nothing applied.
+        let bad = vec![IncomingEditOp::Text {
+            uri: uri.clone().into_boxed_str(),
+            version: Some(1),
+            edits: vec![edit(0, 5, "xxxxx")],
+        }];
+        assert_eq!(
+            plan_workspace_edit(&bad, &store, &policy).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(store.get(&uri).unwrap().1, "HELLO WORLD");
+    }
+
+    #[test]
+    fn outside_root_rejected() {
+        let root = std::env::temp_dir();
+        let policy = PathPolicy::new(vec![root.clone()], vec![]);
+        let store = MemoryFileOps::new();
+        let ops = vec![IncomingEditOp::Create {
+            uri: "file:///etc/w5-escape.rs".into(),
+        }];
+        assert_eq!(
+            plan_workspace_edit(&ops, &store, &policy).unwrap_err().code,
+            ErrorCode::Permission
+        );
+    }
+
+    #[derive(Debug, Clone)]
+    enum ApplyAction {
+        Request(u32),
+        Cancel(u32),
+        Respond(u32),
+        Apply(u32),
+        BumpRev,
+        Close,
+        Open,
+    }
+
+    proptest! {
+        /// LspSync mirror (stale_apply): AppliedWasAnswered,
+        /// NoApplyAfterCancel, ClosedHasNoInflight.
+        #[test]
+        fn stale_apply(actions in proptest::collection::vec(
+            prop_oneof![
+                (0u32..3u32).prop_map(ApplyAction::Request),
+                (0u32..3u32).prop_map(ApplyAction::Cancel),
+                (0u32..3u32).prop_map(ApplyAction::Respond),
+                (0u32..3u32).prop_map(ApplyAction::Apply),
+                Just(ApplyAction::BumpRev),
+                Just(ApplyAction::Close),
+                Just(ApplyAction::Open),
+            ], 0..28)) {
+            let mut open = true;
+            let mut rev = Revision::new(1);
+            let mut inflight: std::collections::HashSet<u32> = Default::default();
+            let mut cancelled: std::collections::HashSet<u32> = Default::default();
+            let mut responded: HashMap<u32, Revision> = HashMap::new();
+            let mut applied: std::collections::HashSet<u32> = Default::default();
+            for action in actions {
+                match action {
+                    ApplyAction::Open => { open = true; }
+                    ApplyAction::Close => {
+                        open = false;
+                        inflight.clear();
+                        cancelled.clear();
+                    }
+                    ApplyAction::BumpRev => {
+                        rev = Revision::new(rev.as_u64().saturating_add(1));
+                    }
+                    ApplyAction::Request(id) => {
+                        if open && !inflight.contains(&id) && !applied.contains(&id) {
+                            inflight.insert(id);
+                        }
+                    }
+                    ApplyAction::Cancel(id) => {
+                        if inflight.remove(&id) {
+                            cancelled.insert(id);
+                        }
+                    }
+                    ApplyAction::Respond(id) => {
+                        if inflight.contains(&id) && !cancelled.contains(&id) {
+                            responded.insert(id, rev);
+                        }
+                    }
+                    ApplyAction::Apply(id) => {
+                        let meta = ResponseMeta {
+                            request_id: RequestId::new(u64::from(id) + 1),
+                            responded_at: responded.get(&id).copied().unwrap_or(Revision::ZERO),
+                            client_rev: rev,
+                            cancelled: cancelled.contains(&id),
+                            doc_closed: !open,
+                            inflight: inflight.contains(&id),
+                        };
+                        let r = apply_response(&meta);
+                        if r.is_ok() {
+                            prop_assert!(meta.responded_at.as_u64() > 0);
+                            prop_assert!(!cancelled.contains(&id));
+                            prop_assert!(open);
+                            prop_assert!(inflight.contains(&id));
+                            inflight.remove(&id);
+                            applied.insert(id);
+                        } else {
+                            // Err must be justified by the model.
+                            prop_assert!(
+                                cancelled.contains(&id)
+                                    || !open
+                                    || meta.responded_at != rev
+                                    || !inflight.contains(&id)
+                            );
+                        }
+                    }
+                }
+                prop_assert!(applied.is_disjoint(&cancelled));
+                prop_assert!(!open || true);
+                if !open {
+                    prop_assert!(inflight.is_empty());
+                }
+                for a in &applied {
+                    prop_assert!(responded.get(a).is_some_and(|v| v.as_u64() > 0));
+                }
+            }
+        }
+    }
+}
