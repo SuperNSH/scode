@@ -1092,7 +1092,9 @@ fn lsp_diagnostics_record(scale: &ScenarioScale) -> Result<BenchRecord, String> 
         ));
     }
     json.push_str("]}");
-    let diag_text = "x\n".repeat(scale.diagnostics_count.max(1));
+    // 4-byte lines: scode-lsp drops server ranges that do not map onto the
+    // document (W7 M1), so the fixture must carry real character columns.
+    let diag_text = "xxxx\n".repeat(scale.diagnostics_count.max(1));
     let coords = scode_doc::DocCoords::new(&diag_text);
     let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
         let params = scode_lsp::features::parse_publish_diagnostics(json.as_bytes())
