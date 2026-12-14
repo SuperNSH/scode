@@ -12,9 +12,15 @@
 //!   a budget (`NoBudget`) for the same deferred-to-idle reason. A
 //!   failure here therefore means "slower than the v0 gate", not by
 //!   itself a PRD budget violation for the large fixtures.
+//! - W6 core budgets (one audit row per PRD budget for the syntax /
+//!   index / workspace / LSP cores): initial highlight 30 ms
+//!   (050 section 8), 1-char reparse 8 ms, pack registration 5 ms,
+//!   warm index open 2000 ms (090 section 13), quick open 50 ms
+//!   (100 section 2), workspace save 20 ms (090 section 13),
+//!   encoding detect 2 ms, LSP client overhead 5 ms (060 section 9),
+//!   LSP diagnostics 5k 20 ms.
 //! - Every other scenario/metric pair has no PRD p95 budget yet and is
-//!   reported as `NoBudget`. The LSP didChange enqueue budget is out
-//!   of scope for this root-core harness (no app/LSP parts exist yet).
+//!   reported as `NoBudget`.
 
 use crate::stats::BenchRecord;
 use std::fmt::Write as _;
@@ -72,6 +78,15 @@ pub fn budget_p95_for(record: &BenchRecord) -> Option<f64> {
         ("diff_256kb_scattered", "diff_ms") => Some(5.0),
         ("diff_10mb", "diff_ms") => Some(5.0),
         ("observe_typing_10k_lines", "observe_to_delta_ms") => Some(2.0),
+        ("syntax_initial_highlight_1k", "highlight_ms") => Some(30.0),
+        ("syntax_reparse_1char_1k", "reparse_ms") => Some(8.0),
+        ("syntax_register_pack", "register_ms") => Some(5.0),
+        ("index_100k_warm", "index_ms") => Some(2000.0),
+        ("quick_open_100k", "quick_open_ms") => Some(50.0),
+        ("workspace_save_1mb", "save_ms") => Some(20.0),
+        ("workspace_detect_encoding_1mb", "detect_ms") => Some(2.0),
+        ("lsp_client_overhead", "overhead_ms") => Some(5.0),
+        ("lsp_diagnostics_5k", "diagnostics_ms") => Some(20.0),
         _ => None,
     }
 }
@@ -117,12 +132,12 @@ pub fn format_audit_table(rows: &[AuditRow]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{:<28} {:<30} {:<22} {:>10} {:>10} {:>10} {:>10}  Verdict",
+        "{:<32} {:<36} {:<22} {:>10} {:>10} {:>10} {:>10}  Verdict",
         "Scenario", "Fixture", "Metric", "p50", "p95", "p99", "Budget p95"
     );
     let _ = writeln!(
         out,
-        "{:-<28} {:-<30} {:-<22} {:->10} {:->10} {:->10} {:->10}  {:-<9}",
+        "{:-<32} {:-<36} {:-<22} {:->10} {:->10} {:->10} {:->10}  {:-<9}",
         "", "", "", "", "", "", "", ""
     );
     if rows.is_empty() {
@@ -136,7 +151,7 @@ pub fn format_audit_table(rows: &[AuditRow]) -> String {
         };
         let _ = writeln!(
             out,
-            "{:<28} {:<30} {:<22} {:>10.4} {:>10.4} {:>10.4} {:>10}  {}",
+            "{:<32} {:<36} {:<22} {:>10.4} {:>10.4} {:>10.4} {:>10}  {}",
             row.scenario,
             row.fixture,
             row.metric,
@@ -228,6 +243,30 @@ mod tests {
         let large = audit_record(&record("observe_typing_large", "observe_to_delta_ms", 9.0));
         assert_eq!(large.budget_p95, None);
         assert_eq!(large.verdict, Verdict::NoBudget);
+    }
+
+    #[test]
+    fn w6_core_budgets_pass_at_budget_and_fail_above() {
+        for (scenario, metric, budget) in [
+            ("syntax_initial_highlight_1k", "highlight_ms", 30.0),
+            ("syntax_reparse_1char_1k", "reparse_ms", 8.0),
+            ("syntax_register_pack", "register_ms", 5.0),
+            ("index_100k_warm", "index_ms", 2000.0),
+            ("quick_open_100k", "quick_open_ms", 50.0),
+            ("workspace_save_1mb", "save_ms", 20.0),
+            ("workspace_detect_encoding_1mb", "detect_ms", 2.0),
+            ("lsp_client_overhead", "overhead_ms", 5.0),
+            ("lsp_diagnostics_5k", "diagnostics_ms", 20.0),
+        ] {
+            let pass = audit_record(&record(scenario, metric, budget));
+            assert_eq!(pass.budget_p95, Some(budget), "{scenario}");
+            assert_eq!(pass.verdict, Verdict::Pass, "{scenario} at budget");
+            let fail = audit_record(&record(scenario, metric, budget + 0.1));
+            assert_eq!(fail.verdict, Verdict::Fail, "{scenario} above budget");
+            // A wrong metric name must not inherit the budget.
+            let other = audit_record(&record(scenario, "other_ms", budget));
+            assert_eq!(other.budget_p95, None, "{scenario}/other_ms");
+        }
     }
 
     #[test]

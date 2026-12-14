@@ -356,6 +356,23 @@ pub fn generate_sorted_positions(text: &str, count: usize, seed: u64) -> Vec<usi
     out
 }
 
+/// UTF-16LE bytes for `text`, truncated down to an even length of at
+/// most `target_bytes` (never splits a surrogate pair's byte order;
+/// the final odd byte is dropped when `target_bytes` is odd).
+/// Used by the encoding-detection scenario, which needs an exact
+/// byte-size UTF-16LE fixture alongside the UTF-8 one.
+pub fn utf16le_bytes(text: &str, target_bytes: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(target_bytes.min(text.len().saturating_mul(2)));
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+        if out.len() >= target_bytes {
+            break;
+        }
+    }
+    out.truncate(target_bytes - (target_bytes % 2));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,6 +544,16 @@ mod tests {
                 .iter()
                 .all(|&p| p <= 2)
         );
+    }
+
+    #[test]
+    fn utf16le_bytes_exact_even_size() {
+        let text = rust_lines(200);
+        let bytes = utf16le_bytes(&text, 4096);
+        assert_eq!(bytes.len(), 4096);
+        assert_eq!(bytes[1], 0, "ASCII as UTF-16LE has zero high bytes");
+        assert_eq!(utf16le_bytes("ab", 3).len(), 2, "odd target rounds down");
+        assert_eq!(utf16le_bytes("ab", 100).len(), 4);
     }
 
     #[test]
