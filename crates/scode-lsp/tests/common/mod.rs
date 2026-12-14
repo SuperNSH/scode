@@ -437,8 +437,14 @@ pub fn maybe_run_mock_server() {
                 } else {
                     uri
                 };
+                // L2: utf-8 byte range 4..5 (the `x` in `\u{e9}\u{e9}x`).
+                let (c0, c1) = if script == "definition_utf8" {
+                    (4, 5)
+                } else {
+                    (0, 1)
+                };
                 reply(
-                    serde_json::json!([{ "uri": target, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}} }]),
+                    serde_json::json!([{ "uri": target, "range": {"start": {"line": 0, "character": c0}, "end": {"line": 0, "character": c1}} }]),
                 );
             }
             "textDocument/references" => {
@@ -448,8 +454,13 @@ pub fn maybe_run_mock_server() {
                     .and_then(|u| u.as_str())
                     .unwrap_or("")
                     .to_string();
+                let (c0, c1) = if script == "definition_utf8" {
+                    (4, 5)
+                } else {
+                    (0, 1)
+                };
                 reply(
-                    serde_json::json!([{ "uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}} }]),
+                    serde_json::json!([{ "uri": uri, "range": {"start": {"line": 0, "character": c0}, "end": {"line": 0, "character": c1}} }]),
                 );
             }
             "textDocument/formatting" => {

@@ -703,21 +703,36 @@ impl ApplyPlan {
     }
 }
 
+/// Claims `uri` for one plan operation (L1): a second claim
+/// is E_CONFLICT. Rename claims both sides.
+fn claim_plan_uri<'a>(touched: &mut Vec<&'a str>, uri: &'a str) -> ScodeResult<()> {
+    if touched.contains(&uri) {
+        return Err(ScodeError::conflict(format!(
+            "uri {uri} touched by multiple operations in one plan"
+        )));
+    }
+    touched.push(uri);
+    Ok(())
+}
+
 /// Validates every version and path, then builds the plan.
 /// Text edits are sorted descending per file so application
-/// cannot shift later ranges.
+/// cannot shift later ranges. Any uri touched by more than
+/// one operation (rename counts both sides) is E_CONFLICT
+/// (L1): phase-1 snapshots are pre-plan state, so cross-op
+/// reuse would silently diverge from sequential semantics.
 pub fn plan_workspace_edit(
     ops: &[IncomingEditOp],
     source: &dyn FileOps,
     policy: &PathPolicy,
 ) -> ScodeResult<ApplyPlan> {
     let mut planned = Vec::with_capacity(ops.len());
-    // F9: at most one Text op per uri per plan. Two Text ops for
-    // the same uri would each be computed from the same phase-1
-    // snapshot at execute time and the first would be silently
-    // lost; overlapping ranges inside one op are likewise
-    // ambiguous and are rejected here instead.
-    let mut text_uris: Vec<&str> = Vec::new();
+    // F9/L1: at most one op may touch a uri per plan. Two ops
+    // for the same uri would each be computed from the same
+    // phase-1 snapshot at execute time and the first would be
+    // silently lost; overlapping ranges inside one op are
+    // likewise ambiguous and are rejected here instead.
+    let mut touched_uris: Vec<&str> = Vec::new();
     for op in ops {
         match op {
             IncomingEditOp::Text {
@@ -725,12 +740,7 @@ pub fn plan_workspace_edit(
                 version,
                 edits,
             } => {
-                if text_uris.contains(&uri.as_ref()) {
-                    return Err(ScodeError::conflict(format!(
-                        "duplicate text edits for {uri} in one plan"
-                    )));
-                }
-                text_uris.push(uri.as_ref());
+                claim_plan_uri(&mut touched_uris, uri.as_ref())?;
                 let mut ordered: Vec<&IncomingTextEdit> = edits.iter().collect();
                 ordered.sort_by(|a, b| {
                     a.range
@@ -782,10 +792,13 @@ pub fn plan_workspace_edit(
                 });
             }
             IncomingEditOp::Create { uri } => {
+                claim_plan_uri(&mut touched_uris, uri.as_ref())?;
                 policy.canonical_inside_uri(uri)?;
                 planned.push(PlannedOp::Create { uri: uri.clone() });
             }
             IncomingEditOp::Rename { old_uri, new_uri } => {
+                claim_plan_uri(&mut touched_uris, old_uri.as_ref())?;
+                claim_plan_uri(&mut touched_uris, new_uri.as_ref())?;
                 policy.canonical_inside_uri(old_uri)?;
                 policy.canonical_inside_uri(new_uri)?;
                 planned.push(PlannedOp::Rename {
@@ -794,6 +807,7 @@ pub fn plan_workspace_edit(
                 });
             }
             IncomingEditOp::Delete { uri } => {
+                claim_plan_uri(&mut touched_uris, uri.as_ref())?;
                 policy.canonical_inside_uri(uri)?;
                 planned.push(PlannedOp::Delete { uri: uri.clone() });
             }
@@ -1435,6 +1449,91 @@ mod tests {
             "overlapping edits must be rejected at plan time: {r2:?}"
         );
         assert_eq!(store.get(&uri).unwrap().1, "hello world");
+    }
+
+    /// L1 (W11 LOW): a uri touched by more than one op kind in
+    /// one plan must be rejected at plan time. Phase-1 snapshots
+    /// are all pre-plan, so [Rename a->b, Edit a] used to execute
+    /// Ok with both files changed (sequential semantics: Err).
+    #[test]
+    fn l1_cross_op_uri_reuse_rejected_at_plan_time() {
+        let root = std::env::temp_dir();
+        let policy = PathPolicy::new(vec![root.clone()], vec![]);
+        let store = MemoryFileOps::new();
+        let uri_a = path_to_file_uri(&root.join("w12-l1-a.rs"));
+        let uri_b = path_to_file_uri(&root.join("w12-l1-b.rs"));
+        let uri_c = path_to_file_uri(&root.join("w12-l1-c.rs"));
+        store.insert(&uri_a, 1, "hello");
+        let text_a = || IncomingEditOp::Text {
+            uri: uri_a.clone().into_boxed_str(),
+            version: Some(1),
+            edits: vec![IncomingTextEdit {
+                range: LineColRange::new_unchecked_ordered(LineCol::new(0, 0), LineCol::new(0, 5)),
+                new_text: "HELLO".into(),
+            }],
+        };
+        let cases: Vec<(&str, Vec<IncomingEditOp>)> = vec![
+            (
+                "rename old side + text",
+                vec![
+                    IncomingEditOp::Rename {
+                        old_uri: uri_a.clone().into_boxed_str(),
+                        new_uri: uri_b.clone().into_boxed_str(),
+                    },
+                    text_a(),
+                ],
+            ),
+            (
+                "delete + text",
+                vec![
+                    IncomingEditOp::Delete {
+                        uri: uri_a.clone().into_boxed_str(),
+                    },
+                    text_a(),
+                ],
+            ),
+            (
+                "rename new side + create",
+                vec![
+                    IncomingEditOp::Rename {
+                        old_uri: uri_a.clone().into_boxed_str(),
+                        new_uri: uri_b.clone().into_boxed_str(),
+                    },
+                    IncomingEditOp::Create {
+                        uri: uri_b.clone().into_boxed_str(),
+                    },
+                ],
+            ),
+            (
+                "text + rename into same uri",
+                vec![
+                    text_a(),
+                    IncomingEditOp::Rename {
+                        old_uri: uri_c.clone().into_boxed_str(),
+                        new_uri: uri_a.clone().into_boxed_str(),
+                    },
+                ],
+            ),
+            (
+                "create + create same uri",
+                vec![
+                    IncomingEditOp::Create {
+                        uri: uri_b.clone().into_boxed_str(),
+                    },
+                    IncomingEditOp::Create {
+                        uri: uri_b.clone().into_boxed_str(),
+                    },
+                ],
+            ),
+        ];
+        for (name, ops) in cases {
+            let r = plan_workspace_edit(&ops, &store, &policy);
+            assert!(
+                r.is_err() && r.as_ref().unwrap_err().code == ErrorCode::Conflict,
+                "cross-op uri reuse ({name}) must be rejected at plan time: {r:?}"
+            );
+        }
+        assert_eq!(store.get(&uri_a).unwrap().1, "hello");
     }
 
     #[test]
