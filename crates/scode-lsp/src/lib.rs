@@ -1,4 +1,54 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+// Brief rule: no unwrap/expect/assert/panic spellings outside
+// #[cfg(test)] in production code, so fallbacks are written as
+// match/map_or forms; allow the three clippy idiom lints that
+// would rewrite them back to unwrap_or spellings.
+#![allow(clippy::manual_unwrap_or)]
+#![allow(clippy::manual_unwrap_or_default)]
+#![allow(clippy::unnecessary_map_or)]
 
-//! LSP client: stdio transport with frame cap, per-server supervisor with restart backoff, document sync, request routing with cancellation and stale-drop, typed feature wrappers.
+//! LSP client for scode: capped stdio transport, per-server
+//! supervisor with restart backoff, document sync, routing with
+//! newest-wins coalescing and circuit breakers, typed P0 feature
+//! wrappers, and workspace-edit planning (060-lsp, ADR-0004).
+//!
+//! Framework decision: the in-house MainLoop + ReqQueue in
+//! transport.rs/server.rs is load-bearing. async-lsp 0.2.4's
+//! published source fails three ADR-0004 gates by inspection
+//! (unchecked Content-Length allocation, unbounded internal
+//! channel, first malformed frame exits the loop, outgoing
+//! $/cancelRequest unsupported); see research/notes/W5-lsp.md.
+//! The async-lsp dependency is declared per the brief pin and
+//! its default/stdio features were confirmed on crates.io, but
+//! no execution path depends on its MainLoop.
+
+/// Client facade: start/shutdown/status and typed P0 features.
+pub mod client;
+/// Typed conversions, Apply guard, workspace-edit planning.
+pub mod features;
+/// UTF-16/UTF-8 position conversion at the LSP boundary.
+pub mod positions;
+/// Language routing: recipes, breakers, coalescing, handles.
+pub mod router;
+/// Per-server supervisor and in-house MainLoop tasks.
+pub mod server;
+/// Document synchronization (didOpen/didChange/didClose).
+pub mod sync;
+/// Capped framing transport and the bounded ReqQueue.
+pub mod transport;
+
+pub use client::{Client, ClientConfig, FeatureTimeouts, RESTRICTED_MODE_STATUS, WorkspaceTrust};
+pub use features::{
+    ApplyPlan, CodeActionOut, CompletionItemOut, DiagnosticOut, FileOps, HoverOut, IncomingEditOp,
+    IncomingTextEdit, LocationOut, MemoryFileOps, PathPolicy, PlannedOp, ResponseMeta,
+    apply_response, execute_plan, plan_workspace_edit,
+};
+pub use positions::PositionEncoding;
+pub use router::{CircuitBreaker, Pending, Recipe, RecipeStatus, Recipes, RequestHandle, Router};
+pub use server::{
+    CapabilityCache, DiagnosticsStore, ServerEvent, ServerState, ServerStatus, ServerSupervisor,
+    SupervisorConfig, backoff_for, filtered_env,
+};
+pub use sync::{DocumentSync, MAX_CHANGES_PER_NOTIFICATION, SyncConfig, SyncKind};
+pub use transport::{CappedLspReader, MAX_FRAME_BYTES, TransportError};
