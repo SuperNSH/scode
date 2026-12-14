@@ -1,7 +1,8 @@
 //! `scode-bench` — fixture generators, allocation accounting, deterministic
 //! statistics, the PRD 100 `schema: 1` result records, and the scenario
-//! harness (PRD 100 section 4, layer 4) that measures `scode-doc` root-core
-//! scenarios with p50/p95/p99 latencies and allocation accounting. The
+//! harness (PRD 100 section 4, layer 4) that measures `scode-doc` plus
+//! syntax / index / workspace / LSP core scenarios with p50/p95/p99
+//! latencies and allocation accounting. The
 //! app/UI parts of layer 4 do not exist yet and are out of scope here.
 
 mod alloc_tracker;
@@ -58,6 +59,15 @@ Scenarios:
   coords_batch_5k            5,000 offsets to LineCol on 10k lines
   apply_local_echo_reconcile 1,000 apply_local + echo observe pairs
   snapshot_10mb              snapshot() cost/memory at 10 MiB
+  syntax_initial_highlight_1k  open+highlight on rust_lines(1k)
+  syntax_reparse_1char_1k    1-char edit+reparse per edit (320 edits)
+  syntax_register_pack       compile+register the builtin rust pack
+  index_100k_warm            second open of the cached 100k-file tree
+  quick_open_100k            quick-open queries on the warm 100k index
+  workspace_save_1mb         atomic 1 MiB save (fsync file+dir)
+  workspace_detect_encoding_1mb  detect on 1 MiB UTF-8 + UTF-16LE
+  lsp_client_overhead        encode+decode vs in-process mock reply
+  lsp_diagnostics_5k         5k JSON diagnostics to typed records
 
 Options:
   --audit            Print the PRD budget audit table; exit 1 if any
@@ -443,7 +453,7 @@ fn self_test_stats() -> Result<(), String> {
 }
 
 fn self_test_scenarios() -> Result<(), String> {
-    // Every scenario at tiny scale (8 canonical names, 9 records:
+    // Every scenario at tiny scale (17 canonical names, 18 records:
     // observe_typing_large yields the 1 MiB and 10 MiB records).
     let tiny = scenarios::ScenarioScale::tiny();
     let mut records: Vec<BenchRecord> = Vec::new();

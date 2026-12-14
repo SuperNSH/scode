@@ -1,5 +1,6 @@
-//! Scenario runner for the `scode-doc` root core (PRD 100 section 4,
-//! layer 4 minus the app/UI parts, which do not exist yet).
+//! Scenario runner for the `scode-doc` root core plus the W6
+//! syntax / index / workspace / LSP core scenarios (PRD 100
+//! section 4, layer 4 minus the app/UI parts, which do not exist yet).
 //!
 //! Every scenario is a pure function of a [`ScenarioScale`]: the
 //! production scale builds the full-size fixtures from the brief and
@@ -18,14 +19,18 @@
 
 use crate::alloc_tracker::{AllocDelta, AllocGuard};
 use crate::fixtures::{
-    TraceStep, floor_char_boundary, generate_sorted_positions, generate_typing_trace, rust_lines,
-    single_line_json, sized_code,
+    SplitMix64, TraceStep, floor_char_boundary, generate_sorted_positions, generate_typing_trace,
+    rust_lines, single_line_json, sized_code, utf16le_bytes,
 };
 use crate::stats::{BenchRecord, BuildInfo};
 use scode_doc::{DiffScratch, Rope, ShadowDoc, apply_byte_edits_to_string, diff_ropes};
-use scode_proto::{DocId, DocumentConfig, TextEdit};
+use scode_index::{FileIndex, StoragePaths};
+use scode_proto::{ByteRange, DocId, DocumentConfig, TextEdit};
+use scode_syntax::{Document, InputEdit, Pack, Registry, input_edit};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// Canonical scenario names, in `--all` order. `observe_typing_large`
 /// produces two records (1 MiB and 10 MiB fixtures).
@@ -38,6 +43,15 @@ pub const ALL_SCENARIOS: &[&str] = &[
     "coords_batch_5k",
     "apply_local_echo_reconcile",
     "snapshot_10mb",
+    "syntax_initial_highlight_1k",
+    "syntax_reparse_1char_1k",
+    "syntax_register_pack",
+    "index_100k_warm",
+    "quick_open_100k",
+    "workspace_save_1mb",
+    "workspace_detect_encoding_1mb",
+    "lsp_client_overhead",
+    "lsp_diagnostics_5k",
 ];
 
 /// Fixture sizes and repetition counts for the scenarios. The
@@ -76,6 +90,23 @@ pub struct ScenarioScale {
     pub echo_bytes: usize,
     /// `snapshot_10mb` fixture size in bytes (10 MiB).
     pub snapshot_bytes: usize,
+    /// Lines in the syntax fixtures (initial highlight + reparse).
+    pub syntax_lines: usize,
+    /// Single-char edits timed in `syntax_reparse_1char_1k` (one
+    /// sample per edit; production is at least 300).
+    pub reparse_edits: usize,
+    /// Files in the generated index tree (`index_100k_warm` /
+    /// `quick_open_100k`); production is 100,000, cached on disk.
+    pub index_files: usize,
+    /// Timed quick-open queries (production at least 30).
+    pub quick_open_queries: usize,
+    /// `workspace_save_1mb` fixture size in bytes (1 MiB production).
+    pub workspace_save_bytes: usize,
+    /// Bytes per encoding fixture in `workspace_detect_encoding_1mb`
+    /// (1 MiB UTF-8 and 1 MiB UTF-16LE production).
+    pub detect_bytes: usize,
+    /// Diagnostics in the `lsp_diagnostics_5k` fixture (5,000 prod).
+    pub diagnostics_count: usize,
 }
 
 impl Default for ScenarioScale {
@@ -95,6 +126,13 @@ impl Default for ScenarioScale {
             single_line_bytes: 5 * 1024 * 1024,
             echo_bytes: 256 * 1024,
             snapshot_bytes: 10 * 1024 * 1024,
+            syntax_lines: 1_000,
+            reparse_edits: 320,
+            index_files: 100_000,
+            quick_open_queries: 30,
+            workspace_save_bytes: 1024 * 1024,
+            detect_bytes: 1024 * 1024,
+            diagnostics_count: 5_000,
         }
     }
 }
@@ -117,6 +155,13 @@ impl ScenarioScale {
             single_line_bytes: 4096,
             echo_bytes: 4096,
             snapshot_bytes: 8192,
+            syntax_lines: 24,
+            reparse_edits: 12,
+            index_files: 150,
+            quick_open_queries: 5,
+            workspace_save_bytes: 4096,
+            detect_bytes: 4096,
+            diagnostics_count: 24,
         }
     }
 
@@ -135,6 +180,13 @@ impl ScenarioScale {
             || self.single_line_bytes == 0
             || self.echo_bytes == 0
             || self.snapshot_bytes == 0
+            || self.syntax_lines == 0
+            || self.reparse_edits == 0
+            || self.index_files == 0
+            || self.quick_open_queries == 0
+            || self.workspace_save_bytes == 0
+            || self.detect_bytes == 0
+            || self.diagnostics_count == 0
         {
             return Err("scenario scale fields must all be non-zero".to_string());
         }
@@ -236,6 +288,62 @@ fn measure_repeated<F: FnMut()>(warmup: usize, reps: usize, mut op: F) -> Measur
         samples_ns.push(ns);
     }
     Measured { samples_ns, alloc }
+}
+
+/// Warmup (untimed), then `reps` timed repetitions of a fallible
+/// operation, accumulating allocator deltas over timed reps only.
+/// A failed rep aborts the scenario with that error (no sample).
+fn measure_fallible<F: FnMut() -> Result<(), String>>(
+    warmup: usize,
+    reps: usize,
+    mut op: F,
+) -> Result<Measured, String> {
+    for _ in 0..warmup {
+        op()?;
+    }
+    let mut samples_ns = Vec::with_capacity(reps);
+    let mut alloc = AllocDelta::default();
+    for _ in 0..reps {
+        let (result, ns, delta) = timed_segment(&mut op);
+        result?;
+        add_alloc_delta(&mut alloc, delta);
+        samples_ns.push(ns);
+    }
+    Ok(Measured { samples_ns, alloc })
+}
+
+/// Like [`measure_fallible`], but each rep's input is built by
+/// `prep` untimed (fresh document / cloned pack spec) and handed
+/// to `timed` by value inside the timed segment, so setup work
+/// and input construction never enter a sample.
+fn measure_prepared<T, P, F>(
+    warmup: usize,
+    reps: usize,
+    mut prep: P,
+    mut timed: F,
+) -> Result<Measured, String>
+where
+    P: FnMut() -> Result<T, String>,
+    F: FnMut(T) -> Result<(), String>,
+{
+    for _ in 0..warmup {
+        let value = prep()?;
+        timed(value)?;
+    }
+    let mut samples_ns = Vec::with_capacity(reps);
+    let mut alloc = AllocDelta::default();
+    for _ in 0..reps {
+        let value = prep()?;
+        let guard = AllocGuard::start();
+        let start = Instant::now();
+        let result = timed(value);
+        let elapsed_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let delta = guard.finish();
+        result?;
+        add_alloc_delta(&mut alloc, delta);
+        samples_ns.push(elapsed_ns);
+    }
+    Ok(Measured { samples_ns, alloc })
 }
 
 fn warmup_reps(samples: usize) -> usize {
@@ -548,6 +656,474 @@ fn snapshot_record(text: &str, scale: &ScenarioScale) -> Result<BenchRecord, Str
     ))
 }
 
+fn syntax_registry() -> Result<(Registry, scode_syntax::LanguageId), String> {
+    let mut registry = Registry::new();
+    scode_languages::register_all(&mut registry)
+        .map_err(|e| format!("syntax: register_all failed: {e}"))?;
+    let rust = registry
+        .by_name("rust")
+        .ok_or_else(|| "syntax: builtin registry has no rust pack".to_string())?;
+    Ok((registry, rust))
+}
+
+fn syntax_highlight_record(text: &str, scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = "syntax_initial_highlight_1k";
+    let (registry, rust) = syntax_registry()?;
+    let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
+        let doc = Document::open(&registry, rust, text)
+            .map_err(|e| format!("{scenario}: open failed: {e}"))?;
+        let batch = doc.highlight(
+            ByteRange {
+                start: 0,
+                end: doc.len_bytes(),
+            },
+            Duration::from_secs(60),
+        );
+        if batch.tokens.is_empty() {
+            return Err(format!("{scenario}: highlight produced no tokens"));
+        }
+        std::hint::black_box(batch.tokens.len());
+        Ok(())
+    })?;
+    let fixture = format!("rust-lines-{}", text.lines().count());
+    let ops = measured.samples_ns.len();
+    Ok(make_record(
+        scenario,
+        "highlight_ms",
+        &fixture,
+        &measured.samples_ns,
+        &measured.alloc,
+        ops,
+    ))
+}
+
+fn syntax_reparse_record(text: &str, scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = "syntax_reparse_1char_1k";
+    let (registry, rust) = syntax_registry()?;
+    let mut rng = SplitMix64::new(42);
+    let warmup = scale.reparse_edits.min(16);
+    let measured = measure_prepared(
+        warmup,
+        scale.reparse_edits,
+        || {
+            let pos = floor_char_boundary(text, rng.next_usize(text.len().max(1)));
+            let doc = Document::open(&registry, rust, text)
+                .map_err(|e| format!("{scenario}: open failed: {e}"))?;
+            let mut new_text = text.to_string();
+            new_text.insert(pos, 'x');
+            let at = u32::try_from(pos)
+                .map_err(|_| format!("{scenario}: edit position {pos} exceeds u32"))?;
+            let edit: InputEdit = input_edit(text, ByteRange { start: at, end: at }, "x")
+                .map_err(|e| format!("{scenario}: input_edit failed: {e}"))?;
+            Ok((doc, new_text, edit))
+        },
+        |(mut doc, new_text, edit)| {
+            doc.edited(std::slice::from_ref(&edit));
+            let changed = doc
+                .reparse(&new_text)
+                .map_err(|e| format!("{scenario}: reparse failed: {e}"))?;
+            std::hint::black_box(changed.len());
+            Ok(())
+        },
+    )?;
+    let fixture = format!("rust-lines-{}", text.lines().count());
+    let ops = measured.samples_ns.len();
+    Ok(make_record(
+        scenario,
+        "reparse_ms",
+        &fixture,
+        &measured.samples_ns,
+        &measured.alloc,
+        ops,
+    ))
+}
+
+fn syntax_register_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = "syntax_register_pack";
+    let prepared = scode_languages::builtin_packs()
+        .map_err(|e| format!("{scenario}: builtin_packs failed: {e}"))?;
+    let rust_spec = prepared
+        .into_iter()
+        .find(|spec| spec.id == "rust")
+        .ok_or_else(|| format!("{scenario}: no builtin rust pack"))?;
+    let measured = measure_prepared(
+        warmup_reps(scale.samples),
+        scale.samples,
+        || Ok(rust_spec.clone()),
+        |spec| {
+            let (pack, warnings) = Pack::compile(spec)
+                .map_err(|e| format!("{scenario}: Pack::compile failed: {e}"))?;
+            let mut registry = Registry::new();
+            let register_warnings = registry
+                .register(pack)
+                .map_err(|e| format!("{scenario}: register failed: {e}"))?;
+            std::hint::black_box((warnings.len(), register_warnings.len()));
+            Ok(())
+        },
+    )?;
+    let ops = measured.samples_ns.len();
+    Ok(make_record(
+        scenario,
+        "register_ms",
+        "builtin-rust-pack",
+        &measured.samples_ns,
+        &measured.alloc,
+        ops,
+    ))
+}
+
+const INDEX_VOCAB: [&str; 10] = [
+    "main", "lib", "config", "mod", "util", "parser", "index", "search", "buffer", "token",
+];
+const QUICK_OPEN_QUERIES: [&str; 5] = ["main rs", "config", "mod", "lib", "readme"];
+
+fn home_cache_dir() -> PathBuf {
+    match std::env::var_os("HOME") {
+        Some(home) if !home.is_empty() => PathBuf::from(home).join("cache"),
+        _ => std::env::temp_dir(),
+    }
+}
+
+/// Generated index fixture tree with 'file_count' files. The
+/// production 100k tree lives under '$HOME/cache/w6-bench-fixtures' and is
+/// reused when its '.complete-<n>' marker is present (built once per
+/// process on a cold cache); tiny trees live under the temp dir (TMPDIR).
+fn ensure_index_tree(file_count: usize) -> Result<PathBuf, String> {
+    let root = if file_count >= 100_000 {
+        home_cache_dir()
+            .join("w6-bench-fixtures")
+            .join(format!("index-{file_count}-tree"))
+    } else {
+        std::env::temp_dir().join(format!(
+            "scode-bench-index-{file_count}-tree-{}",
+            std::process::id()
+        ))
+    };
+    let marker = root.join(format!(".complete-{file_count}"));
+    if marker.is_file() {
+        return Ok(root);
+    }
+    for i in 0..file_count {
+        let dir = root.join(format!("pkg{}/mod{}", i / 1000, (i / 100) % 10));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("index fixture: create {}: {e}", dir.display()))?;
+        let within = i % 100;
+        let name = if within == 42 {
+            "README.md".to_string()
+        } else {
+            format!("{}_module_{within}.rs", INDEX_VOCAB[i % INDEX_VOCAB.len()])
+        };
+        std::fs::write(dir.join(name), "// fixture\n")
+            .map_err(|e| format!("index fixture: write in {}: {e}", dir.display()))?;
+    }
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("index fixture: create {}: {e}", root.display()))?;
+    std::fs::write(&marker, format!("{file_count}\n"))
+        .map_err(|e| format!("index fixture: write marker: {e}"))?;
+    Ok(root)
+}
+
+fn fresh_index_storage(tree: &Path) -> StoragePaths {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let stem = tree
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "index".to_string());
+    let parent = tree.parent().map(Path::to_path_buf).unwrap_or_default();
+    StoragePaths::new(parent.join(format!("{stem}-storage-{}-{n}", std::process::id())))
+}
+
+fn open_index(
+    tree: &Path,
+    storage: &StoragePaths,
+    scenario: &str,
+) -> Result<Box<dyn FileIndex>, String> {
+    let (index, _engine) = scode_index::open_best(tree, storage)
+        .map_err(|e| format!("{scenario}: open_best failed: {e}"))?;
+    Ok(index)
+}
+
+fn wait_index_ready(
+    index: &dyn FileIndex,
+    scenario: &str,
+) -> Result<scode_index::IndexStats, String> {
+    let stats = index
+        .wait_ready(Duration::from_secs(120))
+        .map_err(|e| format!("{scenario}: wait_ready failed: {e}"))?;
+    if !stats.complete {
+        return Err(format!(
+            "{scenario}: index scan incomplete after wait ({} files)",
+            stats.files
+        ));
+    }
+    if stats.files == 0 {
+        return Err(format!("{scenario}: index reports no files"));
+    }
+    Ok(stats)
+}
+
+fn remove_index_storage(storage: &StoragePaths) {
+    let _ = std::fs::remove_dir_all(storage.root());
+}
+
+fn index_fixture_name(file_count: usize) -> String {
+    format!("generated-{file_count}-file-tree-cached")
+}
+
+fn index_warm_record(tree: &Path, scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = "index_100k_warm";
+    // One untimed warmup open (also warms the OS file cache).
+    {
+        let storage = fresh_index_storage(tree);
+        let index = open_index(tree, &storage, scenario)?;
+        wait_index_ready(&*index, scenario)?;
+        drop(index);
+        remove_index_storage(&storage);
+    }
+    let mut samples_ns = Vec::with_capacity(scale.samples);
+    let mut alloc = AllocDelta::default();
+    for _ in 0..scale.samples {
+        let storage = fresh_index_storage(tree);
+        let (result, ns, delta) = timed_segment(|| {
+            let index = open_index(tree, &storage, scenario)?;
+            let stats = wait_index_ready(&*index, scenario)?;
+            std::hint::black_box(stats.files);
+            drop(index);
+            Ok::<(), String>(())
+        });
+        result?;
+        add_alloc_delta(&mut alloc, delta);
+        samples_ns.push(ns);
+        remove_index_storage(&storage);
+    }
+    let fixture = index_fixture_name(scale.index_files);
+    let ops = samples_ns.len();
+    Ok(make_record(
+        scenario,
+        "index_ms",
+        &fixture,
+        &samples_ns,
+        &alloc,
+        ops,
+    ))
+}
+
+fn quick_open_record(tree: &Path, scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = "quick_open_100k";
+    let storage = fresh_index_storage(tree);
+    let index = open_index(tree, &storage, scenario)?;
+    wait_index_ready(&*index, scenario)?;
+    // Untimed warmup over every query; also proves the fixture
+    // names actually match something before timing.
+    let mut any_hits = false;
+    for query in QUICK_OPEN_QUERIES {
+        let hits = index
+            .search_paths(query, 50)
+            .map_err(|e| format!("{scenario}: warmup search {query:?} failed: {e}"))?;
+        any_hits |= !hits.is_empty();
+        std::hint::black_box(hits.len());
+    }
+    if !any_hits {
+        return Err(format!(
+            "{scenario}: no quick-open query matched the fixture tree"
+        ));
+    }
+    let mut samples_ns = Vec::with_capacity(scale.quick_open_queries);
+    let mut alloc = AllocDelta::default();
+    for i in 0..scale.quick_open_queries {
+        let query = QUICK_OPEN_QUERIES[i % QUICK_OPEN_QUERIES.len()];
+        let (result, ns, delta) = timed_segment(|| {
+            let hits = index
+                .search_paths(query, 50)
+                .map_err(|e| format!("{scenario}: search {query:?} failed: {e}"))?;
+            Ok::<usize, String>(hits.len())
+        });
+        let hits = result?;
+        std::hint::black_box(hits);
+        add_alloc_delta(&mut alloc, delta);
+        samples_ns.push(ns);
+    }
+    drop(index);
+    remove_index_storage(&storage);
+    let fixture = index_fixture_name(scale.index_files);
+    let ops = samples_ns.len();
+    Ok(make_record(
+        scenario,
+        "quick_open_ms",
+        &fixture,
+        &samples_ns,
+        &alloc,
+        ops,
+    ))
+}
+
+fn workspace_save_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    use scode_workspace::FileSystem as _;
+    let scenario = "workspace_save_1mb";
+    let dir = if scale.workspace_save_bytes >= 1024 * 1024 {
+        home_cache_dir().join("w6-bench-fixtures/workspace-save")
+    } else {
+        std::env::temp_dir().join(format!("scode-bench-workspace-save-{}", std::process::id()))
+    };
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("{scenario}: create {}: {e}", dir.display()))?;
+    let path = dir.join("save.bin");
+    let fs = scode_workspace::LocalFs::with_trash_root(dir.join("trash"));
+    let bytes = sized_code(scale.workspace_save_bytes).into_bytes();
+    let expected_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
+        let report = fs
+            .write_atomic(
+                &path,
+                &bytes,
+                scode_workspace::WriteOptions::new(scode_workspace::FsyncPolicy::FileDir),
+            )
+            .map_err(|e| format!("{scenario}: write_atomic failed: {e}"))?;
+        if report.bytes_written != expected_len {
+            return Err(format!(
+                "{scenario}: wrote {} bytes, expected {expected_len}",
+                report.bytes_written
+            ));
+        }
+        std::hint::black_box(report.bytes_written);
+        Ok(())
+    })?;
+    let on_disk = std::fs::metadata(&path)
+        .map_err(|e| format!("{scenario}: stat {}: {e}", path.display()))?
+        .len();
+    if on_disk != expected_len {
+        return Err(format!(
+            "{scenario}: on-disk size {on_disk}, expected {expected_len}"
+        ));
+    }
+    let fixture = format!("filler-{}-bytes", bytes.len());
+    let ops = measured.samples_ns.len();
+    Ok(make_record(
+        scenario,
+        "save_ms",
+        &fixture,
+        &measured.samples_ns,
+        &measured.alloc,
+        ops,
+    ))
+}
+
+fn workspace_detect_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = "workspace_detect_encoding_1mb";
+    let text = sized_code(scale.detect_bytes);
+    let utf8 = text.as_bytes().to_vec();
+    let utf16le = utf16le_bytes(&text, scale.detect_bytes);
+    if scode_workspace::detect(&utf8) != scode_workspace::Encoding::Utf8 {
+        return Err(format!("{scenario}: UTF-8 fixture not detected as UTF-8"));
+    }
+    if scode_workspace::detect(&utf16le) != scode_workspace::Encoding::Utf16Le {
+        return Err(format!(
+            "{scenario}: UTF-16LE fixture not detected as UTF-16LE"
+        ));
+    }
+    let fixtures: [&[u8]; 2] = [&utf8, &utf16le];
+    let mut next = 0usize;
+    let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
+        let bytes = fixtures[next % fixtures.len()];
+        next += 1;
+        std::hint::black_box(scode_workspace::detect(bytes));
+        Ok(())
+    })?;
+    let fixture = format!("{}b-utf8+utf16le", scale.detect_bytes);
+    let ops = measured.samples_ns.len();
+    Ok(make_record(
+        scenario,
+        "detect_ms",
+        &fixture,
+        &measured.samples_ns,
+        &measured.alloc,
+        ops,
+    ))
+}
+
+const LSP_REQUEST_PAYLOAD: &[u8] = br#"{"jsonrpc":"2.0","id":7,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///x.rs"},"position":{"line":0,"character":1}}}"#;
+const LSP_REPLY_PAYLOAD: &[u8] =
+    br#"{"jsonrpc":"2.0","id":7,"result":[{"label":"mock_item","kind":6}]}"#;
+
+/// Client overhead per request against an in-process scripted
+/// peer: encode the request frame, encode the scripted reply
+/// frame, and decode the reply body (JSON parse), mirroring the
+/// scode-lsp Divan bench minus its framed reader. The reader
+/// (CappedLspReader::next_frame) needs a tokio AsyncBufRead
+/// and Client::start needs a tokio runtime handle; this
+/// harness may not add a tokio dependency (brief scope), so
+/// header parsing is the one excluded step (see report).
+fn lsp_overhead_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = "lsp_client_overhead";
+    let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
+        let mut framed = Vec::with_capacity(512);
+        scode_lsp::transport::encode_frame(LSP_REQUEST_PAYLOAD, &mut framed);
+        let mut reply_framed = Vec::with_capacity(512);
+        scode_lsp::transport::encode_frame(LSP_REPLY_PAYLOAD, &mut reply_framed);
+        let value: serde_json::Value = serde_json::from_slice(LSP_REPLY_PAYLOAD)
+            .map_err(|e| format!("{scenario}: mock reply decode failed: {e}"))?;
+        if value.get("id").and_then(serde_json::Value::as_i64) != Some(7) {
+            return Err(format!("{scenario}: mock reply id mismatch"));
+        }
+        std::hint::black_box((framed.len(), reply_framed.len(), value.get("id").cloned()));
+        Ok(())
+    })?;
+    let ops = measured.samples_ns.len();
+    Ok(make_record(
+        scenario,
+        "overhead_ms",
+        "mock-completion-reply-in-process",
+        &measured.samples_ns,
+        &measured.alloc,
+        ops,
+    ))
+}
+
+fn lsp_diagnostics_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = "lsp_diagnostics_5k";
+    let mut json = String::from("{\"uri\":\"file:///fixture.rs\",\"version\":3,\"diagnostics\":[");
+    for i in 0..scale.diagnostics_count {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!(
+            "{{\"range\":{{\"start\":{{\"line\":{i},\"character\":0}},\"end\":{{\"line\":{i},\"character\":4}}}},\"severity\":2,\"message\":\"warning number {i}\",\"source\":\"bench\"}}"
+        ));
+    }
+    json.push_str("]}");
+    let diag_text = "x\n".repeat(scale.diagnostics_count.max(1));
+    let coords = scode_doc::DocCoords::new(&diag_text);
+    let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
+        let params = scode_lsp::features::parse_publish_diagnostics(json.as_bytes())
+            .map_err(|e| format!("{scenario}: parse_publish_diagnostics failed: {e}"))?;
+        let out = scode_lsp::features::convert_diagnostics(
+            &params,
+            Some(&coords),
+            scode_lsp::PositionEncoding::Utf8,
+        );
+        if out.len() != scale.diagnostics_count {
+            return Err(format!(
+                "{scenario}: converted {} diagnostics, expected {}",
+                out.len(),
+                scale.diagnostics_count
+            ));
+        }
+        std::hint::black_box(out.len());
+        Ok(())
+    })?;
+    let fixture = format!("{}-json-diagnostics", scale.diagnostics_count);
+    let ops = measured.samples_ns.len();
+    Ok(make_record(
+        scenario,
+        "diagnostics_ms",
+        &fixture,
+        &measured.samples_ns,
+        &measured.alloc,
+        ops,
+    ))
+}
+
 /// Run one canonical scenario at `scale`, returning its record(s)
 /// (`observe_typing_large` returns the 1 MiB and 10 MiB records).
 pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord>, String> {
@@ -597,6 +1173,27 @@ pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord
             let text = sized_code(scale.snapshot_bytes);
             Ok(vec![snapshot_record(&text, scale)?])
         }
+        "syntax_initial_highlight_1k" => {
+            let text = rust_lines(scale.syntax_lines);
+            Ok(vec![syntax_highlight_record(&text, scale)?])
+        }
+        "syntax_reparse_1char_1k" => {
+            let text = rust_lines(scale.syntax_lines);
+            Ok(vec![syntax_reparse_record(&text, scale)?])
+        }
+        "syntax_register_pack" => Ok(vec![syntax_register_record(scale)?]),
+        "index_100k_warm" => {
+            let tree = ensure_index_tree(scale.index_files)?;
+            Ok(vec![index_warm_record(&tree, scale)?])
+        }
+        "quick_open_100k" => {
+            let tree = ensure_index_tree(scale.index_files)?;
+            Ok(vec![quick_open_record(&tree, scale)?])
+        }
+        "workspace_save_1mb" => Ok(vec![workspace_save_record(scale)?]),
+        "workspace_detect_encoding_1mb" => Ok(vec![workspace_detect_record(scale)?]),
+        "lsp_client_overhead" => Ok(vec![lsp_overhead_record(scale)?]),
+        "lsp_diagnostics_5k" => Ok(vec![lsp_diagnostics_record(scale)?]),
         other => Err(format!(
             "unknown scenario {other:?}; known scenarios: {}",
             ALL_SCENARIOS.join(", ")
@@ -632,13 +1229,20 @@ mod tests {
         assert_eq!(scale.snapshot_bytes, 10 * 1024 * 1024);
         assert_eq!(scale.large_1mb_bytes, 1024 * 1024);
         assert_eq!(scale.large_10mb_bytes, 10 * 1024 * 1024);
+        assert_eq!(scale.syntax_lines, 1_000);
+        assert!(scale.reparse_edits >= 300, "reparse edits");
+        assert_eq!(scale.index_files, 100_000);
+        assert!(scale.quick_open_queries >= 30, "quick-open queries");
+        assert_eq!(scale.workspace_save_bytes, 1024 * 1024);
+        assert_eq!(scale.detect_bytes, 1024 * 1024);
+        assert_eq!(scale.diagnostics_count, 5_000);
     }
 
     #[test]
     fn tiny_scale_runs_every_scenario() {
         let scale = ScenarioScale::tiny();
         let records = run_scenarios(ALL_SCENARIOS, &scale).expect("tiny scenarios run");
-        // 8 canonical scenarios; observe_typing_large yields 2 records.
+        // 17 canonical scenarios; observe_typing_large yields 2 records.
         assert_eq!(records.len(), ALL_SCENARIOS.len() + 1);
         for record in &records {
             assert_eq!(record.schema, 1, "{record:?}");
@@ -658,6 +1262,43 @@ mod tests {
             .collect();
         assert_eq!(typing_large.len(), 2);
         assert_ne!(typing_large[0].fixture, typing_large[1].fixture);
+    }
+
+    #[test]
+    fn w6_scenarios_tiny_shapes() {
+        let scale = ScenarioScale::tiny();
+        let names = [
+            "syntax_initial_highlight_1k",
+            "syntax_reparse_1char_1k",
+            "syntax_register_pack",
+            "index_100k_warm",
+            "quick_open_100k",
+            "workspace_save_1mb",
+            "workspace_detect_encoding_1mb",
+            "lsp_client_overhead",
+            "lsp_diagnostics_5k",
+        ];
+        let records = run_scenarios(&names, &scale).expect("tiny w6 scenarios run");
+        assert_eq!(records.len(), names.len());
+        let expected: [(&str, usize); 9] = [
+            ("highlight_ms", scale.samples),
+            ("reparse_ms", scale.reparse_edits),
+            ("register_ms", scale.samples),
+            ("index_ms", scale.samples),
+            ("quick_open_ms", scale.quick_open_queries),
+            ("save_ms", scale.samples),
+            ("detect_ms", scale.samples),
+            ("overhead_ms", scale.samples),
+            ("diagnostics_ms", scale.samples),
+        ];
+        for (record, (metric, samples)) in records.iter().zip(expected) {
+            assert_eq!(record.metric, metric, "{record:?}");
+            assert_eq!(record.samples.len(), samples, "{record:?}");
+            assert!(record.samples.iter().all(|v| v.is_finite() && *v >= 0.0));
+        }
+        // Index fixtures are marked cached in the fixture name.
+        assert!(records[3].fixture.contains("cached"), "{records:?}");
+        assert!(records[4].fixture.contains("cached"), "{records:?}");
     }
 
     #[test]
