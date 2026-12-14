@@ -675,6 +675,11 @@ pub struct ServerSupervisor {
     coords_hook: CoordsHook,
     stopping: AtomicBool,
     fatal_stop: AtomicBool,
+    /// Serializes start() calls (F3): concurrent starters wait
+    /// here instead of double-spawning, and a failing starter's
+    /// kill_child can only ever reap its own child. Waiters
+    /// recheck Ready after acquiring the lock.
+    start_lock: tokio::sync::Mutex<()>,
     disconnect_notify: tokio::sync::Notify,
     /// Set by signal_disconnect before notifying (M4): the
     /// watchdog checks this flag + state on every wakeup, so a
@@ -721,6 +726,7 @@ impl ServerSupervisor {
             coords_hook,
             stopping: AtomicBool::new(false),
             fatal_stop: AtomicBool::new(false),
+            start_lock: tokio::sync::Mutex::new(()),
             disconnect_notify: tokio::sync::Notify::new(),
             disconnect_pending: AtomicBool::new(false),
             version_hook: Mutex::new(None),
@@ -785,6 +791,12 @@ impl ServerSupervisor {
     /// supervisor Degraded/Failed with detail; the watchdog
     /// (spawn_watchdog) owns retry timing.
     pub async fn start(self: &Arc<Self>) -> ScodeResult<()> {
+        // F3: serialize starters. The first caller spawns and
+        // initializes; concurrent callers wait and then recheck
+        // Ready below (no-op Ok) instead of spawning a second
+        // child whose healthy connection the first caller's
+        // failure path would kill.
+        let _start_guard = self.start_lock.lock().await;
         // M5: start already owns an Arc<Self> and passes clones
         // of it directly to reader/writer/stderr tasks, so no
         // caller-side attach step is needed (or consulted).
@@ -989,9 +1001,13 @@ impl ServerSupervisor {
             guard.detail = "stopped".into();
             guard.pid = None;
         }
-        // Break the supervisor<->owner hook cycle (M7) so both
-        // sides can actually drop after shutdown.
-        self.hooks.clear();
+        // F5: owner hooks are deliberately NOT cleared here.
+        // shutdown() is a restartable stop (Client::restart_server
+        // and lazy ensure_started respawn), and a restarted
+        // supervisor must fire on_ready so the owner reopens its
+        // documents. The supervisor<->owner cycle (M7) is broken
+        // by the Client Drop path, which calls clear_hooks()
+        // explicitly before spawning shutdowns.
         self.disconnect_notify.notify_waiters();
         Ok(())
     }
@@ -1190,9 +1206,7 @@ impl ServerSupervisor {
                     // Anything else, and any typed-parse failure,
                     // falls through to the generic Value path
                     // unchanged (malformed counting preserved).
-                    let is_diag = frame_buf
-                        .windows(b"textDocument/publishDiagnostics".len())
-                        .any(|w| w == b"textDocument/publishDiagnostics");
+                    let is_diag = looks_like_publish_diagnostics(&frame_buf);
                     if is_diag
                         && let Ok(Some(params)) =
                             crate::features::parse_publish_diagnostics_envelope(&frame_buf)
@@ -1368,6 +1382,22 @@ impl ServerSupervisor {
         self.hooks.fire_disconnect(&self.id);
         self.signal_disconnect();
     }
+}
+
+/// Opt #4: cheap publishDiagnostics gate. The typed fast path
+/// is only an optimization, so the substring scan is bounded
+/// to the frame head (JSON-RPC notifications carry "method"
+/// within the first bytes); anything not found there falls
+/// through to the generic parse, which handles
+/// publishDiagnostics identically. This replaces an
+/// O(n x needle) windows scan over up to 64 MiB frames.
+fn looks_like_publish_diagnostics(frame: &[u8]) -> bool {
+    const NEEDLE: &[u8] = b"textDocument/publishDiagnostics";
+    let head = &frame[..frame.len().min(256)];
+    if head.len() < NEEDLE.len() {
+        return false;
+    }
+    head.windows(NEEDLE.len()).any(|w| w == NEEDLE)
 }
 
 fn parse_capabilities(value: &serde_json::Value) -> CapabilityCache {
@@ -1580,5 +1610,19 @@ mod tests {
         assert!(keys.contains(&"SSL_CERT_FILE"), "keys: {keys:?}");
         assert!(keys.contains(&"PATH"));
         assert!(!keys.contains(&"SOME_SECRET"));
+    }
+
+    #[test]
+    fn opt4_publish_diagnostics_gate_scans_frame_head_only() {
+        let early = br#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{}}"#;
+        assert!(looks_like_publish_diagnostics(early));
+        let mut late = vec![b'x'; 300];
+        late.extend_from_slice(b"textDocument/publishDiagnostics");
+        assert!(
+            !looks_like_publish_diagnostics(&late),
+            "needle past the head window must miss the fast gate (generic parse still handles it)"
+        );
+        assert!(!looks_like_publish_diagnostics(b"{}"));
+        assert!(!looks_like_publish_diagnostics(b""));
     }
 }

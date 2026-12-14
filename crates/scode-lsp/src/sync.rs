@@ -139,6 +139,16 @@ pub struct DidSaveOut {
     pub text: Option<Box<str>>,
 }
 
+/// One queued content change, tagged with the LSP version of
+/// the delta that produced it. The tag is what makes prefix
+/// commit possible (F1): committing a peeked flush drops
+/// exactly the entries with version <= the flushed version and
+/// leaves edits that landed after the peek untouched.
+struct PendingChange {
+    version: i32,
+    change: ContentChangeOut,
+}
+
 struct DocState {
     uri: Box<str>,
     language_id: Box<str>,
@@ -146,7 +156,7 @@ struct DocState {
     coords: Arc<DocCoords>,
     client_rev: Revision,
     server_version: i32,
-    pending: Vec<ContentChangeOut>,
+    pending: Vec<PendingChange>,
     pending_version: i32,
     pending_since: Option<Instant>,
     last_full_sent: Option<Instant>,
@@ -162,6 +172,11 @@ struct DocState {
 pub struct DocumentSync {
     config: SyncConfig,
     docs: Mutex<HashMap<DocId, DocState>>,
+    /// Uri -> DocId index for commit lookups (F1 prefix
+    /// commit no longer scans every document per change).
+    /// Lock order: uri_index before docs, never nested the
+    /// other way.
+    uri_index: Mutex<HashMap<Box<str>, DocId>>,
 }
 
 impl Default for DocumentSync {
@@ -177,7 +192,12 @@ impl DocumentSync {
         Self {
             config,
             docs: Mutex::new(HashMap::new()),
+            uri_index: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn doc_for_uri(&self, uri: &str) -> Option<DocId> {
+        self.uri_index.lock().get(uri).copied()
     }
 
     /// Records the negotiated encoding/kind for a document. Called
@@ -237,6 +257,8 @@ impl DocumentSync {
             )));
         }
         guard.insert(doc, state);
+        drop(guard);
+        self.uri_index.lock().insert(uri.into(), doc);
         Ok(DidOpenOut {
             uri: uri.into(),
             language_id: language_id.into(),
@@ -337,15 +359,31 @@ impl DocumentSync {
         st.pending_since = Some(Instant::now());
         match st.kind {
             SyncKind::Incremental => {
-                st.pending.extend(converted);
+                for change in converted {
+                    st.pending.push(PendingChange {
+                        version: lsp_version,
+                        change,
+                    });
+                }
             }
             SyncKind::Full => {
-                // Ranges discarded; flush sends full text.
-                if st.pending.is_empty() {
-                    st.pending.push(ContentChangeOut {
-                        range: None,
-                        text: Box::<str>::from(""),
-                    });
+                // Ranges discarded; flush sends full text. One
+                // placeholder per kind, retagged to the newest
+                // version so a late prefix commit can tell a
+                // newer pending full send from a covered one.
+                match st.pending.first_mut() {
+                    Some(ph) => {
+                        ph.version = lsp_version;
+                    }
+                    None => {
+                        st.pending.push(PendingChange {
+                            version: lsp_version,
+                            change: ContentChangeOut {
+                                range: None,
+                                text: Box::<str>::from(""),
+                            },
+                        });
+                    }
                 }
             }
             SyncKind::None => {}
@@ -410,7 +448,7 @@ impl DocumentSync {
                     text: st.text.clone().into(),
                 }]
             } else {
-                st.pending.clone()
+                st.pending.iter().map(|p| p.change.clone()).collect()
             };
             out.push(DidChangeOut {
                 uri: st.uri.clone(),
@@ -421,26 +459,55 @@ impl DocumentSync {
         Ok(out)
     }
 
-    /// Commits a peeked flush for exactly the notifications the
+    /// Commits a flushed notification (peeked via flush_due)
+    /// for exactly the notifications the
     /// caller successfully enqueued: server_version advances to
-    /// the peeked version and pending changes for that version
-    /// are dropped. Notifications not committed stay pending and
-    /// will be peeked again by the next flush_due.
+    /// the flushed version and only pending entries with
+    /// version <= the flushed version are dropped (F1 prefix
+    /// commit). Edits that landed after the peek/take stay
+    /// pending for the next flush; a second commit of the same
+    /// version is a no-op. Notifications not committed stay
+    /// pending and will be peeked again by the next flush_due.
     pub fn commit_flush(&self, flushed: &[DidChangeOut], now: Instant) {
-        let mut guard = self.docs.lock();
         for change in flushed {
-            for st in guard.values_mut() {
-                if st.uri.as_ref() == change.uri.as_ref()
-                    && st.pending_version == change.version
-                    && st.server_version < change.version
+            let Some(doc) = self.doc_for_uri(change.uri.as_ref()) else {
+                continue;
+            };
+            let mut guard = self.docs.lock();
+            let Some(st) = guard.get_mut(&doc) else {
+                continue;
+            };
+            if change.version <= st.server_version {
+                continue;
+            }
+            if change.version > st.pending_version {
+                continue;
+            }
+            st.server_version = change.version;
+            if st.kind == SyncKind::Full {
+                st.last_full_sent = Some(now);
+            }
+            if st.kind == SyncKind::Full {
+                // Single placeholder retagged to the newest
+                // edit: drop it only when this commit covers it.
+                if st
+                    .pending
+                    .first()
+                    .is_some_and(|p| p.version <= change.version)
                 {
-                    st.server_version = change.version;
-                    if st.kind == SyncKind::Full {
-                        st.last_full_sent = Some(now);
-                    }
                     st.pending.clear();
                     st.pending_since = None;
                 }
+                continue;
+            }
+            let cut = st
+                .pending
+                .iter()
+                .position(|p| p.version > change.version)
+                .unwrap_or(st.pending.len());
+            st.pending.drain(..cut);
+            if st.pending.is_empty() {
+                st.pending_since = None;
             }
         }
     }
@@ -452,14 +519,70 @@ impl DocumentSync {
         self.docs
             .lock()
             .values()
-            .any(|st| st.enabled && !st.pending.is_empty() && st.kind != SyncKind::None)
+            .any(|st| st.enabled && st.kind != SyncKind::None)
+    }
+
+    /// Time until the next notification becomes due under the
+    /// debounce/full-interval rules (None when nothing is
+    /// pending). Used by the client flush timer to sleep until
+    /// the deadline instead of polling a fixed interval
+    /// (W9 opt #5).
+    #[must_use]
+    pub fn next_flush_delay(&self, now: Instant) -> Option<Duration> {
+        let mut best: Option<Duration> = None;
+        for st in self.docs.lock().values() {
+            if !st.enabled || st.kind == SyncKind::None {
+                continue;
+            }
+            if st.pending.is_empty() {
+                continue;
+            }
+            let mut ready = match st.pending_since {
+                Some(since) => since + self.config.debounce,
+                None => now,
+            };
+            if st.kind == SyncKind::Full
+                && let Some(last) = st.last_full_sent
+            {
+                let full_ready = last + self.config.full_interval;
+                if full_ready > ready {
+                    ready = full_ready;
+                }
+            }
+            let delay = ready.saturating_duration_since(now);
+            match best {
+                Some(b) if b <= delay => {}
+                _ => {
+                    best = Some(delay);
+                }
+            }
+        }
+        best
+    }
+
+    /// Negotiated encoding currently recorded for a document.
+    #[must_use]
+    pub fn encoding_of(&self, doc: DocId) -> Option<PositionEncoding> {
+        self.docs.lock().get(&doc).map(|st| st.encoding)
+    }
+
+    /// LSP version of the current mirrored text (client
+    /// revision + 1): a didOpen carrying the current text
+    /// covers every edit up to this version.
+    #[must_use]
+    pub fn text_version_of(&self, doc: DocId) -> Option<i32> {
+        let rev = self.docs.lock().get(&doc).map(|st| st.client_rev)?;
+        lsp_version_of(rev).ok()
     }
 
     /// Closes a document, dropping its pending changes. Returns
     /// the didClose parameters; unknown docs are E_NOT_FOUND.
     pub fn did_close(&self, doc: DocId) -> ScodeResult<DidCloseOut> {
         match self.docs.lock().remove(&doc) {
-            Some(st) => Ok(DidCloseOut { uri: st.uri }),
+            Some(st) => {
+                self.uri_index.lock().remove(st.uri.as_ref());
+                Ok(DidCloseOut { uri: st.uri })
+            }
             None => Err(ScodeError::new(
                 ErrorCode::NotFound,
                 format!("did_close for unopened document {doc}"),
@@ -972,5 +1095,96 @@ mod tests {
             prop_assert_eq!(server.clone(), expected.clone());
             prop_assert_eq!(sync.text_snapshot(doc).unwrap(), expected);
         }
+    }
+
+    /// F1 (W9 HIGH): a late commit of a peeked flush must drop
+    /// only the peeked prefix. An edit landing between peek and
+    /// commit stays pending; the next flush must NOT resend the
+    /// already-enqueued first edit.
+    #[test]
+    fn f1_late_commit_drops_only_peeked_prefix() {
+        use scode_proto::LineCol;
+        let sync = DocumentSync::new(SyncConfig::default());
+        let doc = DocId::new(21);
+        sync.did_open(doc, "file:///f1.rs", "rust", "abcd").unwrap();
+        let e1 = vec![TextEdit::insert(1, "XX")];
+        sync.did_change(&delta(doc, 0, e1.clone(), 6)).unwrap();
+        let peek1 = sync.flush_due(Instant::now(), true).unwrap();
+        assert_eq!(peek1.len(), 1);
+        assert_eq!(peek1[0].version, 2);
+        // Edits land AFTER the peek, BEFORE the commit.
+        let e2 = vec![TextEdit::insert(4, "Y")];
+        sync.did_change(&delta(doc, 1, e2, 7)).unwrap();
+        let e3 = vec![TextEdit::insert(7, "Z")];
+        sync.did_change(&delta(doc, 2, e3, 8)).unwrap();
+        sync.commit_flush(&peek1, Instant::now());
+        assert_eq!(
+            sync.server_version(doc),
+            Some(2),
+            "late commit must advance server_version to the peeked version"
+        );
+        assert_eq!(
+            sync.pending_count(doc),
+            2,
+            "only the peeked prefix may be dropped; newer edits stay pending"
+        );
+        let peek2 = sync.flush_due(Instant::now(), true).unwrap();
+        assert_eq!(peek2.len(), 1);
+        assert_eq!(peek2[0].version, 4);
+        assert_eq!(
+            peek2[0].changes.len(),
+            2,
+            "second flush must carry only the post-peek edits, not resend the first"
+        );
+        // Sequential server oracle over peek1 ++ peek2.
+        let mut server = String::from("abcd");
+        for change in peek1[0].changes.iter().chain(peek2[0].changes.iter()) {
+            let range = change.range.as_ref().unwrap();
+            let coords = DocCoords::new(&server);
+            let s = coords
+                .line_col_to_byte(LineCol::new(range.start.line, range.start.character))
+                .unwrap() as usize;
+            let e = coords
+                .line_col_to_byte(LineCol::new(range.end.line, range.end.character))
+                .unwrap() as usize;
+            server.replace_range(s..e, &change.text);
+        }
+        assert_eq!(server, "aXXbYcdZ");
+        assert_eq!(server, sync.text_snapshot(doc).unwrap());
+        sync.commit_flush(&peek2, Instant::now());
+        assert_eq!(sync.pending_count(doc), 0);
+        assert!(sync.flush_due(Instant::now(), true).unwrap().is_empty());
+    }
+
+    /// F1 Full-kind: a late commit advances to the peeked version
+    /// and keeps the newer full-text placeholder pending.
+    #[test]
+    fn f1_full_kind_late_commit_keeps_newer_pending() {
+        let sync = DocumentSync::new(SyncConfig::default());
+        let doc = DocId::new(22);
+        sync.did_open(doc, "file:///f1f.rs", "rust", "one\n")
+            .unwrap();
+        sync.set_server_params(doc, PositionEncoding::Utf16, SyncKind::Full);
+        sync.did_change(&delta(doc, 0, vec![TextEdit::insert(3, "X")], 5))
+            .unwrap();
+        let peek1 = sync.flush_due(Instant::now(), true).unwrap();
+        assert_eq!(peek1[0].changes[0].text.as_ref(), "oneX\n");
+        sync.did_change(&delta(doc, 1, vec![TextEdit::insert(4, "Y")], 6))
+            .unwrap();
+        sync.commit_flush(&peek1, Instant::now());
+        assert_eq!(
+            sync.server_version(doc),
+            Some(2),
+            "late Full commit must advance to the peeked version"
+        );
+        assert!(
+            sync.any_pending(),
+            "newer Full edit must stay pending after a late prefix commit"
+        );
+        let peek2 = sync.flush_due(Instant::now(), true).unwrap();
+        assert_eq!(peek2[0].version, 3);
+        assert_eq!(peek2[0].changes[0].text.as_ref(), "oneXY\n");
+        sync.commit_flush(&peek2, Instant::now());
+        assert_eq!(sync.pending_count(doc), 0);
     }
 }

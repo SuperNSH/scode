@@ -23,7 +23,7 @@ use scode_doc::DocCoords;
 use scode_proto::{
     DocDelta, DocId, ErrorCode, LineCol, LineColRange, RequestId, Revision, ScodeError, ScodeResult,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -119,6 +119,26 @@ struct ClientInner {
     runtime: tokio::runtime::Handle,
     flush_timer_active: AtomicBool,
     shutting_down: AtomicBool,
+    /// Serializes did_change / flush / didOpen-ensure across
+    /// threads (F1): a flush's peek+enqueue+commit and a
+    /// did_change's mirror update can never interleave.
+    flush_lock: Mutex<()>,
+    /// Per-(doc, server) didOpen tracking (F4/F6): server id ->
+    /// last sync version that server is known to hold (didOpen
+    /// text version or last didChange version enqueued to it).
+    /// Absence means the server must receive didOpen before any
+    /// feature or didChange.
+    opened_on: Mutex<HashMap<DocId, HashMap<Box<str>, i32>>>,
+    /// Servers a didOpen is owed to (enqueue failed, e.g.
+    /// queue-full, or server not Ready yet); retried on flush
+    /// and on_ready (F6). Retained across disconnects.
+    open_wanted: Mutex<HashMap<DocId, HashSet<Box<str>>>>,
+    /// Lazy-spawn CAS guard (F3): server ids with a start()
+    /// already in flight from ensure_started.
+    lazy_starting: Mutex<HashSet<Box<str>>>,
+    /// Weak self-reference for spawn-cleanup paths that only
+    /// hold &ClientInner (set once at construction).
+    self_weak: Mutex<Option<std::sync::Weak<ClientInner>>>,
 }
 
 impl ClientInner {
@@ -126,27 +146,30 @@ impl ClientInner {
         self.supervisors.lock().get(server_id).cloned()
     }
 
-    fn server_for_language(&self, language_id: &str) -> Option<Box<str>> {
-        self.router.servers_for(language_id).into_iter().find(|id| {
-            self.supervisor(id)
-                .map_or(false, |s| s.status().state == ServerState::Ready)
-        })
-    }
-
-    fn any_server_for_language(&self, language_id: &str) -> Option<Box<str>> {
-        self.router.servers_for(language_id).into_iter().next()
-    }
-
     /// M6 lazy spawn: start a supervisor for one server if it
     /// is Stopped (never started, or cleanly shut down). Failed
     /// supervisors stay Failed until manual restart_server.
+    /// F3: a CAS-style in-flight set makes concurrent callers
+    /// (burst-opening files at startup) spawn at most one start
+    /// task; ServerSupervisor::start_lock is the second belt.
     fn ensure_started(&self, server_id: &str) {
         let Some(sup) = self.supervisor(server_id) else {
             return;
         };
         if sup.status().state == ServerState::Stopped {
+            let id_box: Box<str> = server_id.into();
+            {
+                let mut starting = self.lazy_starting.lock();
+                if !starting.insert(id_box.clone()) {
+                    return;
+                }
+            }
+            let weak = self.self_weak.lock().clone();
             self.runtime.spawn(async move {
                 let _ = sup.start().await;
+                if let Some(inner) = weak.as_ref().and_then(|w| w.upgrade()) {
+                    inner.lazy_starting.lock().remove(id_box.as_ref());
+                }
             });
         }
     }
@@ -205,43 +228,61 @@ impl ClientInner {
 
 impl ServerHooks for ClientInner {
     fn on_ready(&self, server_id: &str) {
+        // Serialize with did_change/flush (F1/F4): the didOpen
+        // text snapshot and the opened_on bookkeeping must not
+        // race a concurrent edit or flush.
+        let _guard = self.flush_lock.lock();
+        // F5: a fresh Ready means a fresh process (initial
+        // spawn, watchdog restart, or restart after a clean
+        // shutdown). Any opened_on entry for this server is
+        // stale (a clean shutdown never fired on_disconnect),
+        // so forget it and let ensure_open_locked reopen below.
+        self.forget_server_opened(server_id);
         let Some(sup) = self.supervisor(server_id) else {
             return;
         };
         let caps = sup.capabilities();
-        // M3: only documents whose primary server is this one
-        // get this server's encoding/kind/save registration and
-        // reopen. Other docs keep params of their own primary.
         for doc in self.sync.open_docs() {
             let lang = match self.doc_languages.lock().get(&doc).cloned() {
                 Some(l) => l,
                 None => continue,
             };
             let first = self.router.servers_for(&lang).into_iter().next();
-            if first.as_deref() != Some(server_id) {
-                continue;
+            let is_primary = first.as_deref() == Some(server_id);
+            // M3: only documents whose primary server is this one
+            // get this server's encoding/kind/save registration.
+            // Other docs keep params of their own primary.
+            if is_primary {
+                self.sync
+                    .set_server_params(doc, caps.encoding, caps.sync_kind);
+                self.sync.register_save(
+                    doc,
+                    caps.will_save,
+                    caps.did_save,
+                    caps.did_save_include_text,
+                );
             }
-            self.sync
-                .set_server_params(doc, caps.encoding, caps.sync_kind);
-            self.sync.register_save(
-                doc,
-                caps.will_save,
-                caps.did_save,
-                caps.did_save_include_text,
-            );
-            let Some(opened) = self.sync.reopen_params(doc) else {
-                continue;
-            };
-            if !opened.enabled {
-                continue;
+            // F4/F5: (re)open the doc on this server when it is
+            // the primary or a didOpen was previously wanted
+            // here (e.g. retained across shutdown/restart). A
+            // queue-full failure stays in open_wanted for the
+            // next flush retry (F6).
+            let wanted = self
+                .open_wanted
+                .lock()
+                .get(&doc)
+                .is_some_and(|s| s.contains(server_id));
+            if is_primary || wanted {
+                let _ = self.ensure_open_locked(doc, server_id);
             }
-            let _ = self.send_open_params(server_id, &opened);
         }
     }
 
-    fn on_disconnect(&self, _server_id: &str) {
-        // Diagnostics cleared and versions preserved by the
-        // supervisor/sync layers; watchdog restarts.
+    fn on_disconnect(&self, server_id: &str) {
+        // F4: this server no longer holds any document; forget
+        // its opened state so the next use reopens with a fresh
+        // didOpen. open_wanted is retained for the restart.
+        self.forget_server_opened(server_id);
     }
 }
 
@@ -264,6 +305,157 @@ impl ClientInner {
                 }
             }),
         )
+    }
+
+    /// Sends didOpen for (doc, server) unless already open
+    /// there. Caller must hold flush_lock. Returns Ok(true)
+    /// when the server is open on the doc (freshly or
+    /// previously), Ok(false) when it cannot be opened right
+    /// now (server not Ready / doc closed), and Err only when
+    /// the didOpen enqueue itself failed (queue-full: the
+    /// server stays in open_wanted and flush retries, F6).
+    /// Marked open ONLY after a successful enqueue.
+    fn ensure_open_locked(&self, doc: DocId, server_id: &str) -> ScodeResult<bool> {
+        if self
+            .opened_on
+            .lock()
+            .get(&doc)
+            .is_some_and(|m| m.contains_key(server_id))
+        {
+            return Ok(true);
+        }
+        let Some(opened) = self.sync.reopen_params(doc) else {
+            return Ok(false);
+        };
+        self.open_wanted
+            .lock()
+            .entry(doc)
+            .or_default()
+            .insert(server_id.into());
+        if !opened.enabled {
+            // Large-file gated: didOpen is never sent; record
+            // the doc as satisfied so retries do not spin.
+            let v = self.sync.text_version_of(doc).unwrap_or(opened.version);
+            self.opened_on
+                .lock()
+                .entry(doc)
+                .or_default()
+                .insert(server_id.into(), v);
+            return Ok(true);
+        }
+        let Some(sup) = self.supervisor(server_id) else {
+            return Ok(false);
+        };
+        if sup.status().state != ServerState::Ready {
+            return Ok(false);
+        }
+        match self.send_open_params(server_id, &opened) {
+            Ok(()) => {
+                // The didOpen text covers every edit up to the
+                // current text version, even ones not yet
+                // committed to the primary sync version.
+                let v = self.sync.text_version_of(doc).unwrap_or(opened.version);
+                self.opened_on
+                    .lock()
+                    .entry(doc)
+                    .or_default()
+                    .insert(server_id.into(), v);
+                Ok(true)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn opened_servers(&self, doc: DocId) -> Vec<Box<str>> {
+        let mut ids: Vec<Box<str>> = match self.opened_on.lock().get(&doc) {
+            Some(m) => m.keys().cloned().collect(),
+            None => Vec::new(),
+        };
+        ids.sort();
+        ids
+    }
+
+    fn forget_server_opened(&self, server_id: &str) {
+        for servers in self.opened_on.lock().values_mut() {
+            servers.remove(server_id);
+        }
+    }
+
+    fn forget_opened(&self, doc: DocId, server_id: &str) {
+        if let Some(m) = self.opened_on.lock().get_mut(&doc) {
+            m.remove(server_id);
+        }
+    }
+
+    fn set_opened_version(&self, doc: DocId, server_id: &str, version: i32) {
+        if let Some(m) = self.opened_on.lock().get_mut(&doc)
+            && let Some(slot) = m.get_mut(server_id)
+        {
+            *slot = version;
+        }
+    }
+
+    /// Retries owed didOpens (F6) for every open doc: the
+    /// primary always, plus any server a didOpen was wanted on.
+    /// Caller must hold flush_lock.
+    fn retry_pending_opens_locked(&self) {
+        for doc in self.sync.open_docs() {
+            let Some(lang) = self.doc_languages.lock().get(&doc).cloned() else {
+                continue;
+            };
+            let mut candidates: HashSet<Box<str>> = match self.open_wanted.lock().get(&doc) {
+                Some(s) => s.clone(),
+                None => HashSet::new(),
+            };
+            if let Some(first) = self.router.servers_for(&lang).into_iter().next() {
+                candidates.insert(first);
+            }
+            for sid in candidates {
+                if self
+                    .opened_on
+                    .lock()
+                    .get(&doc)
+                    .is_some_and(|m| m.contains_key(sid.as_ref()))
+                {
+                    continue;
+                }
+                match self.supervisor(&sid) {
+                    Some(sup) if sup.status().state == ServerState::Ready => {
+                        let _ = self.ensure_open_locked(doc, &sid);
+                    }
+                    Some(_) => {
+                        self.open_wanted.lock().entry(doc).or_default().insert(sid);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// Whether any owed didOpen targets a Ready server (the
+    /// flush timer keeps retrying only in that case).
+    fn has_pending_open_ready(&self) -> bool {
+        for (doc, wanted) in self.open_wanted.lock().iter() {
+            if !self.sync.is_open(*doc) {
+                continue;
+            }
+            for sid in wanted.iter() {
+                let opened = self
+                    .opened_on
+                    .lock()
+                    .get(doc)
+                    .is_some_and(|m| m.contains_key(sid.as_ref()));
+                if opened {
+                    continue;
+                }
+                if let Some(sup) = self.supervisor(sid)
+                    && sup.status().state == ServerState::Ready
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Tears down all supervisors exactly once (Drop path, M7):
@@ -293,13 +485,23 @@ impl ClientInner {
         self.live_handles.lock().clear();
     }
 
-    /// H1 peek/commit flush: peek due notifications, enqueue
-    /// each to a Ready server, and commit ONLY the ones that
-    /// were actually enqueued. Unenqueued notifications stay
-    /// pending for the next flush; one doc's queue-full error
-    /// no longer discards or blocks the others.
+    /// Flush entry point: the whole take + enqueue +
+    /// commit/requeue sequence runs under flush_lock, so a
+    /// concurrent did_change can never land between peek and
+    /// commit (F1) and didOpen-ensure can never race a flush
+    /// (F4/F6).
     fn flush_documents_inner(&self, force: bool) -> ScodeResult<usize> {
+        let _guard = self.flush_lock.lock();
+        self.flush_inner_locked(force)
+    }
+
+    fn flush_inner_locked(&self, force: bool) -> ScodeResult<usize> {
         let now = Instant::now();
+        // F6: owed didOpens retry before any didChange moves.
+        self.retry_pending_opens_locked();
+        // Peek (clone) semantics: the drain alternative was
+        // measured slower (see W10 report opt #2) and peek
+        // clones are bounded by the 200-change collapse.
         let pending = self.sync.flush_due(now, force)?;
         let mut committed: Vec<DidChangeOut> = Vec::new();
         let mut first_err: Option<ScodeError> = None;
@@ -307,62 +509,110 @@ impl ClientInner {
             let Some(doc) = self.uri_map.lock().get(change.uri.as_ref()).copied() else {
                 continue;
             };
-            let Some(lang) = self.doc_languages.lock().get(&doc).cloned() else {
-                continue;
-            };
-            let Some(server_id) = self
-                .server_for_language(&lang)
-                .or_else(|| self.any_server_for_language(&lang))
-            else {
-                continue;
-            };
-            let Some(sup) = self.supervisor(&server_id) else {
-                continue;
-            };
-            let Some(conn) = sup.connection() else {
-                continue;
-            };
-            if sup.status().state != ServerState::Ready {
-                continue;
-            }
-            let changes: Vec<serde_json::Value> = change
-                .changes
-                .iter()
-                .map(|c| {
-                    let mut obj = serde_json::json!({ "text": c.text.as_ref() });
-                    if let Some(range) = &c.range
-                        && let Some(map) = obj.as_object_mut()
-                    {
-                        map.insert(
-                            "range".to_string(),
-                            match serde_json::to_value(range) {
-                                Ok(v) => v,
-                                Err(_) => serde_json::Value::Null,
-                            },
-                        );
+            // F4: fan out only to servers this doc is opened
+            // on. A server whose encoding differs from the
+            // sync encoding would misread the ranges, so it is
+            // invalidated instead (next feature use reopens it
+            // with a fresh full-text didOpen).
+            let sync_enc = self.sync.encoding_of(doc);
+            let mut targets: Vec<Box<str>> = Vec::new();
+            for sid in self.opened_servers(doc) {
+                match self.supervisor(&sid) {
+                    Some(sup) if sup.status().state == ServerState::Ready => {
+                        if sync_enc.is_some()
+                            && sup.capabilities().encoding
+                                != sync_enc.unwrap_or(PositionEncoding::Utf16)
+                        {
+                            self.forget_opened(doc, &sid);
+                            continue;
+                        }
+                        targets.push(sid);
                     }
-                    obj
-                })
-                .collect();
-            match conn.send_notification(
-                "textDocument/didChange",
-                serde_json::json!({
-                    "textDocument": { "uri": change.uri.as_ref(), "version": change.version },
-                    "contentChanges": changes
-                }),
-            ) {
-                Ok(()) => committed.push(change),
-                Err(e) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
+                    _ => {
+                        self.forget_opened(doc, &sid);
                     }
                 }
             }
+            if targets.is_empty() {
+                // Not committed: stays pending for the next flush.
+                continue;
+            }
+            let mut all_ok = true;
+            for sid in &targets {
+                // Per-server gate: a server that already holds
+                // this version (earlier partial flush) is
+                // skipped, so retries never double-apply.
+                let already = self
+                    .opened_on
+                    .lock()
+                    .get(&doc)
+                    .and_then(|m| m.get(sid.as_ref()))
+                    .copied()
+                    .unwrap_or(i32::MIN)
+                    >= change.version;
+                if already {
+                    continue;
+                }
+                let Some(sup) = self.supervisor(sid) else {
+                    all_ok = false;
+                    continue;
+                };
+                let Some(conn) = sup.connection() else {
+                    all_ok = false;
+                    continue;
+                };
+                if sup.status().state != ServerState::Ready {
+                    all_ok = false;
+                    continue;
+                }
+                let changes: Vec<serde_json::Value> = change
+                    .changes
+                    .iter()
+                    .map(|c| {
+                        let mut obj = serde_json::json!({ "text": c.text.as_ref() });
+                        if let Some(range) = &c.range
+                            && let Some(map) = obj.as_object_mut()
+                        {
+                            map.insert(
+                                "range".to_string(),
+                                match serde_json::to_value(range) {
+                                    Ok(v) => v,
+                                    Err(_) => serde_json::Value::Null,
+                                },
+                            );
+                        }
+                        obj
+                    })
+                    .collect();
+                match conn.send_notification(
+                    "textDocument/didChange",
+                    serde_json::json!({
+                        "textDocument": { "uri": change.uri.as_ref(), "version": change.version },
+                        "contentChanges": changes
+                    }),
+                ) {
+                    Ok(()) => {
+                        self.set_opened_version(doc, sid, change.version);
+                    }
+                    Err(err) => {
+                        all_ok = false;
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                }
+            }
+            if all_ok {
+                committed.push(change);
+            }
+            // else: leave pending; the per-server version gate
+            // above skips servers that already hold this version
+            // on the next flush, so retries never double-apply.
         }
         let sent = committed.len();
         self.sync.commit_flush(&committed, now);
         match first_err {
-            Some(e) => Err(e),
+            Some(err) => Err(err),
             None => Ok(sent),
         }
     }
@@ -373,16 +623,29 @@ impl ClientInner {
         method: &str,
         params: serde_json::Value,
     ) -> ScodeResult<bool> {
+        let _guard = self.flush_lock.lock();
+        self.send_notification_for_doc_locked(doc, method, params)
+    }
+
+    /// Save notifications go to the doc's primary server and
+    /// only after that server holds the document (F4 ensure).
+    /// Caller must hold flush_lock.
+    fn send_notification_for_doc_locked(
+        &self,
+        doc: DocId,
+        method: &str,
+        params: serde_json::Value,
+    ) -> ScodeResult<bool> {
         let lang = match self.doc_languages.lock().get(&doc).cloned() {
             Some(l) => l,
             None => return Ok(false),
         };
-        let Some(server_id) = self
-            .server_for_language(&lang)
-            .or_else(|| self.any_server_for_language(&lang))
-        else {
+        let Some(server_id) = self.router.servers_for(&lang).into_iter().next() else {
             return Ok(false);
         };
+        if !self.ensure_open_locked(doc, &server_id)? {
+            return Ok(false);
+        }
         let Some(sup) = self.supervisor(&server_id) else {
             return Ok(false);
         };
@@ -534,7 +797,13 @@ impl Client {
             runtime: runtime.clone(),
             flush_timer_active: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            flush_lock: Mutex::new(()),
+            opened_on: Mutex::new(HashMap::new()),
+            open_wanted: Mutex::new(HashMap::new()),
+            lazy_starting: Mutex::new(HashSet::new()),
+            self_weak: Mutex::new(None),
         });
+        *inner.self_weak.lock() = Some(Arc::downgrade(&inner));
         // Version hook for the diagnostics floor (L2): mirrors
         // uri -> last-sent server_version.
         let version_sync = Arc::clone(&inner.sync);
@@ -665,6 +934,9 @@ impl Client {
         language_id: &str,
         text: &str,
     ) -> ScodeResult<DidOpenOut> {
+        // Serialize with flush/did_change (F1/F4): the primary
+        // params + didOpen snapshot must not race an edit.
+        let _guard = self.inner.flush_lock.lock();
         let opened = self.inner.sync.did_open(doc, uri, language_id, text)?;
         self.inner
             .doc_languages
@@ -674,9 +946,25 @@ impl Client {
         // M6 lazy spawn on first open for this language.
         self.inner.ensure_started_for_language(language_id);
         if opened.enabled
-            && let Some(server_id) = self.inner.server_for_language(language_id)
+            && let Some(primary) = self
+                .inner
+                .router
+                .servers_for(language_id)
+                .into_iter()
+                .next()
         {
-            if let Some(sup) = self.inner.supervisor(&server_id) {
+            // F6: the primary didOpen is owed from the start;
+            // ensure_open_locked marks it open only after a
+            // successful enqueue, and flush/on_ready retry it.
+            self.inner
+                .open_wanted
+                .lock()
+                .entry(doc)
+                .or_default()
+                .insert(primary.clone());
+            if let Some(sup) = self.inner.supervisor(&primary)
+                && sup.status().state == ServerState::Ready
+            {
                 let caps = sup.capabilities();
                 self.inner
                     .sync
@@ -687,8 +975,8 @@ impl Client {
                     caps.did_save,
                     caps.did_save_include_text,
                 );
+                let _ = self.inner.ensure_open_locked(doc, &primary);
             }
-            let _ = self.inner.send_open_params(&server_id, &opened);
         }
         Ok(opened)
     }
@@ -696,8 +984,11 @@ impl Client {
     /// Applies a delta to the mirror and sends any due didChange
     /// (debounce window). Call flush_documents(true) on save.
     pub fn did_change(&self, delta: &DocDelta) -> ScodeResult<()> {
+        // F1: mirror update + opportunistic flush are atomic
+        // against other flushers and didOpen-ensure.
+        let _guard = self.inner.flush_lock.lock();
         self.inner.sync.did_change(delta)?;
-        let _ = self.flush_documents(false);
+        let _ = self.inner.flush_inner_locked(false);
         // L8: the debounce must fire even if nobody polls again
         // (typing stops): arm the flush timer.
         Self::schedule_flush_timer(&self.inner);
@@ -716,21 +1007,27 @@ impl Client {
         inner.runtime.spawn(async move {
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
-                tokio::time::sleep(
-                    inner2
+                // Opt #5: sleep until the next flush deadline
+                // (debounce from the last edit / full interval)
+                // instead of a fixed polling interval, which
+                // could add a whole extra window of latency.
+                let delay = match inner2.sync.next_flush_delay(Instant::now()) {
+                    Some(d) => d.max(Duration::from_millis(1)),
+                    None => inner2
                         .config
                         .sync_config
                         .debounce
                         .max(Duration::from_millis(1)),
-                )
-                .await;
+                };
+                tokio::time::sleep(delay).await;
                 let _ = inner2.flush_documents_inner(false);
-                if !inner2.sync.any_pending() || Instant::now() >= deadline {
+                let more = inner2.sync.any_pending() || inner2.has_pending_open_ready();
+                if !more || Instant::now() >= deadline {
                     break;
                 }
             }
             inner2.flush_timer_active.store(false, Ordering::SeqCst);
-            if inner2.sync.any_pending() {
+            if inner2.sync.any_pending() || inner2.has_pending_open_ready() {
                 Client::schedule_flush_timer(&inner2);
             }
         });
@@ -747,24 +1044,26 @@ impl Client {
     /// Closes a document: drops pending sync changes, cancels its
     /// in-flight requests, clears its diagnostics.
     pub fn close_document(&self, doc: DocId) -> ScodeResult<()> {
-        let lang_before = self.inner.doc_languages.lock().get(&doc).cloned();
+        let _guard = self.inner.flush_lock.lock();
+        let opened_servers = self.inner.opened_servers(doc);
         let closed = self.inner.sync.did_close(doc)?;
-        // Send didClose while routing info is still available.
-        if let Some(lang) = &lang_before
-            && let Some(server_id) = self
-                .inner
-                .server_for_language(lang)
-                .or_else(|| self.inner.any_server_for_language(lang))
-            && let Some(sup) = self.inner.supervisor(&server_id)
-            && let Some(conn) = sup.connection()
-        {
-            let _ = conn.send_notification(
-                "textDocument/didClose",
-                serde_json::json!({ "textDocument": { "uri": closed.uri.as_ref() } }),
-            );
+        // F4: didClose goes only to servers that actually hold
+        // the document (didOpen was enqueued there).
+        for server_id in &opened_servers {
+            if let Some(sup) = self.inner.supervisor(server_id)
+                && sup.status().state == ServerState::Ready
+                && let Some(conn) = sup.connection()
+            {
+                let _ = conn.send_notification(
+                    "textDocument/didClose",
+                    serde_json::json!({ "textDocument": { "uri": closed.uri.as_ref() } }),
+                );
+            }
         }
         self.inner.doc_languages.lock().remove(&doc);
         self.inner.uri_map.lock().remove(closed.uri.as_ref());
+        self.inner.opened_on.lock().remove(&doc);
+        self.inner.open_wanted.lock().remove(&doc);
         self.inner.diagnostics.clear_uri(&closed.uri);
         let handles = match self.inner.doc_handles.lock().remove(&doc) {
             Some(v) => v,
@@ -830,16 +1129,18 @@ impl Client {
     pub async fn diagnostics_debounced(&self, uri: &str) -> Vec<DiagnosticOut> {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let snap = self.inner.diagnostics.snapshot(uri);
+            // Opt #1: poll the shared snapshot; materialize the
+            // Vec only for the value actually returned.
+            let snap = self.inner.diagnostics.snapshot_shared(uri);
             match self.inner.diagnostics.last_update(uri) {
                 Some(last) if Instant::now().duration_since(last) >= Duration::from_millis(150) => {
-                    return snap;
+                    return snap.to_vec();
                 }
                 Some(_) => {}
-                None => return snap,
+                None => return snap.to_vec(),
             }
             if Instant::now() >= deadline {
-                return snap;
+                return snap.to_vec();
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -883,6 +1184,7 @@ impl Client {
         params: serde_json::Value,
         coalesce_key: Option<CoalesceKey>,
         timeout: Duration,
+        responded_at: Revision,
         convert: F,
     ) -> ScodeResult<Issued<T>>
     where
@@ -956,6 +1258,37 @@ impl Client {
         let conn = sup.connection().ok_or_else(|| {
             ScodeError::new(ErrorCode::Lsp, "server not connected").with_retryable(true)
         })?;
+        // F4: the chosen server must hold this document before
+        // it sees a feature request. The flush lock is held
+        // across ensure + send so a concurrent didChange
+        // cannot interleave between the didOpen and the
+        // feature frame. responded_at was captured by the
+        // caller BEFORE params were built (owner note), so an
+        // edit landing after that capture stale-drops the
+        // response even when it lands before this send.
+        let _flush_guard = match doc {
+            Some(d) => {
+                let guard = self.inner.flush_lock.lock();
+                if !self.inner.sync.is_open(d) {
+                    return Err(ScodeError::new(
+                        ErrorCode::NotFound,
+                        format!("document {d} is not open"),
+                    ));
+                }
+                match self.inner.ensure_open_locked(d, &server_id) {
+                    Ok(true) => Some(guard),
+                    Ok(false) => {
+                        return Err(ScodeError::new(
+                            ErrorCode::Lsp,
+                            format!("server {server_id} has not opened the document yet"),
+                        )
+                        .with_retryable(true));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            None => None,
+        };
         let (wire_id, rx) = conn.send_request(method, params)?;
         let request_id = self.inner.router.next_request_id();
         let handle = RequestHandle::new(request_id, wire_id, &server_id);
@@ -965,13 +1298,6 @@ impl Client {
                 conn2.cancel_wire(wire_id);
             }));
         }
-        let responded_at = match doc {
-            Some(d) => match self.inner.sync.client_revision(d) {
-                Some(r) => r,
-                None => Revision::ZERO,
-            },
-            None => Revision::ZERO,
-        };
         let sync_ref = Arc::clone(&self.inner.sync);
         let current_rev: Arc<dyn Fn() -> Revision + Send + Sync> = match doc {
             Some(d) => Arc::new(move || match sync_ref.client_revision(d) {
@@ -1072,6 +1398,7 @@ impl Client {
         params: serde_json::Value,
         coalesce_key: Option<CoalesceKey>,
         timeout: Duration,
+        responded_at: Revision,
         convert: F,
     ) -> ScodeResult<T>
     where
@@ -1084,6 +1411,7 @@ impl Client {
             params,
             coalesce_key,
             timeout,
+            responded_at,
             convert,
         )?;
         let server_id = issued.server_id.clone();
@@ -1094,6 +1422,17 @@ impl Client {
             router.record_timeout(&server_id, Instant::now());
         }
         result
+    }
+
+    /// Captures the document revision BEFORE request params
+    /// are built from it (W9 owner note): any edit after this
+    /// point makes the eventual response stale instead of
+    /// being silently adopted by a post-send capture.
+    fn capture_rev(&self, doc: DocId) -> Revision {
+        match self.inner.sync.client_revision(doc) {
+            Some(r) => r,
+            None => Revision::ZERO,
+        }
     }
 
     fn uri_and_lang(&self, doc: DocId) -> ScodeResult<(String, Box<str>)> {
@@ -1167,6 +1506,7 @@ impl Client {
         doc: DocId,
         pos: LineCol,
     ) -> ScodeResult<Pending<Vec<CompletionItemOut>>> {
+        let responded_at = self.capture_rev(doc);
         let (uri, lang) = self.uri_and_lang(doc)?;
         let server_id = self.server_id_for_capability(&lang, Capability::Completion)?;
         let enc = self.encoding_for(&server_id);
@@ -1186,6 +1526,7 @@ impl Client {
                 self.inner.config.feature_timeouts.completion,
                 self.inner.config.request_timeout,
             ),
+            responded_at,
             |v| {
                 if v.is_null() {
                     return Ok(Vec::new());
@@ -1234,6 +1575,7 @@ impl Client {
         doc: DocId,
         pos: LineCol,
     ) -> ScodeResult<Pending<Option<HoverOut>>> {
+        let responded_at = self.capture_rev(doc);
         let (uri, lang) = self.uri_and_lang(doc)?;
         let server_id = self.server_id_for_capability(&lang, Capability::Hover)?;
         let enc = self.encoding_for(&server_id);
@@ -1250,6 +1592,7 @@ impl Client {
                 self.inner.config.feature_timeouts.hover,
                 self.inner.config.request_timeout,
             ),
+            responded_at,
             move |v| {
                 if v.is_null() {
                     return Ok(None);
@@ -1290,6 +1633,7 @@ impl Client {
         doc: DocId,
         pos: LineCol,
     ) -> ScodeResult<Pending<Vec<LocationOut>>> {
+        let responded_at = self.capture_rev(doc);
         let (uri, lang) = self.uri_and_lang(doc)?;
         let server_id = self.server_id_for_capability(&lang, Capability::Definition)?;
         let enc = self.encoding_for(&server_id);
@@ -1305,6 +1649,7 @@ impl Client {
                 self.inner.config.feature_timeouts.definition,
                 self.inner.config.request_timeout,
             ),
+            responded_at,
             move |v| inner_locations(&inner, v, true),
         )?;
         Ok(issued.pending)
@@ -1337,6 +1682,7 @@ impl Client {
         doc: DocId,
         pos: LineCol,
     ) -> ScodeResult<Pending<Vec<LocationOut>>> {
+        let responded_at = self.capture_rev(doc);
         let (uri, lang) = self.uri_and_lang(doc)?;
         let server_id = self.server_id_for_capability(&lang, Capability::References)?;
         let enc = self.encoding_for(&server_id);
@@ -1356,6 +1702,7 @@ impl Client {
                 self.inner.config.feature_timeouts.references,
                 self.inner.config.request_timeout,
             ),
+            responded_at,
             move |v| inner_locations(&inner, v, false),
         )?;
         Ok(issued.pending)
@@ -1385,6 +1732,7 @@ impl Client {
     /// Formatting (pending form). Empty result = already
     /// formatted (060 section 6).
     pub fn formatting_pending(&self, doc: DocId) -> ScodeResult<Pending<Vec<IncomingTextEdit>>> {
+        let responded_at = self.capture_rev(doc);
         let (uri, lang) = self.uri_and_lang(doc)?;
         let server_id = self.server_id_for_capability(&lang, Capability::Formatting)?;
         let enc = self.encoding_for(&server_id);
@@ -1402,6 +1750,7 @@ impl Client {
                 self.inner.config.feature_timeouts.formatting,
                 self.inner.config.request_timeout,
             ),
+            responded_at,
             move |v| {
                 if v.is_null() {
                     return Ok(Vec::new());
@@ -1419,13 +1768,9 @@ impl Client {
                                 Err(_) => continue,
                             }
                         }
-                        None => match LineColRange::new(
-                            LineCol::new(e.range.start.line, e.range.start.character),
-                            LineCol::new(e.range.end.line, e.range.end.character),
-                        ) {
-                            Ok(v) => v,
-                            Err(_) => continue,
-                        },
+                        // F7: no mirror to validate against; drop
+                        // the edit instead of fabricating a range.
+                        None => continue,
                     };
                     out.push(IncomingTextEdit {
                         range,
@@ -1466,12 +1811,14 @@ impl Client {
         range: LineColRange,
         pos: LineCol,
     ) -> ScodeResult<Pending<Vec<CodeActionOut>>> {
+        let responded_at = self.capture_rev(doc);
         let (uri, lang) = self.uri_and_lang(doc)?;
         let server_id = self.server_id_for_capability(&lang, Capability::CodeAction)?;
         let enc = self.encoding_for(&server_id);
         let position = self.inner.position_for(doc, pos, enc)?;
         let lsp_range = self.inner.range_for(doc, range, enc)?;
-        let diags = self.inner.diagnostics.snapshot(&uri);
+        // Opt #1: shared snapshot (one Arc clone, not a deep Vec clone).
+        let diags = self.inner.diagnostics.snapshot_shared(&uri);
         let intersecting: Vec<serde_json::Value> = diags
             .iter()
             .filter(|d| d.range.start <= range.end && range.start <= d.range.end)
@@ -1501,6 +1848,7 @@ impl Client {
                 self.inner.config.feature_timeouts.code_action,
                 self.inner.config.request_timeout,
             ),
+            responded_at,
             |v| {
                 if v.is_null() {
                     return Ok(Vec::new());
@@ -1557,6 +1905,7 @@ impl Client {
     /// ApplyPlan (execution is the workspace layer's job via
     /// features::execute_plan with a FileOps).
     pub async fn rename(&self, doc: DocId, pos: LineCol, new_name: &str) -> ScodeResult<ApplyPlan> {
+        let responded_at = self.capture_rev(doc);
         let (uri, lang) = self.uri_and_lang(doc)?;
         let server_id = self.server_id_for_capability(&lang, Capability::Rename)?;
         let enc = self.encoding_for(&server_id);
@@ -1574,6 +1923,7 @@ impl Client {
                     .config
                     .feature_timeouts
                     .rename, self.inner.config.request_timeout),
+                responded_at,
                 move |v| {
                     if v.is_null() {
                         return Ok(None);
@@ -1586,11 +1936,7 @@ impl Client {
                                 &range, c, enc,
                             )
                             .ok(),
-                            None => LineColRange::new(
-                                LineCol::new(range.start.line, range.start.character),
-                                LineCol::new(range.end.line, range.end.character),
-                            )
-                            .ok(),
+                            None => None,
                         };
                         return Ok(converted);
                     }
@@ -1614,6 +1960,7 @@ impl Client {
                     self.inner.config.feature_timeouts.rename,
                     self.inner.config.request_timeout,
                 ),
+                responded_at,
                 |v| {
                     serde_json::from_value(v).map_err(|e| {
                         ScodeError::new(ErrorCode::Parse, format!("rename response: {e}"))
@@ -1712,10 +2059,41 @@ fn inner_locations(
         raw.truncate(10_000);
     }
     let mut out = Vec::with_capacity(raw.len());
+    // F7: coords for unmirrored target files are resolved from
+    // disk (size-capped) and cached per uri for this response,
+    // so garbage ranges are bounds-checked instead of kept.
+    let mut disk_cache: HashMap<String, Option<Arc<DocCoords>>> = HashMap::new();
+    let mut dropped = 0usize;
     for (uri, range) in raw {
-        inner.policy.canonical_inside_uri(&uri)?;
-        let coords = inner.coords_for_uri(&uri);
-        // M1: unconvertible ranges drop the location.
+        // F8: an outside-root location is skipped (counted
+        // below), mirroring M1's per-location drop; one bad
+        // location must not abort the whole response.
+        let path = match inner.policy.canonical_inside_uri(&uri) {
+            Ok(p) => p,
+            Err(_) => {
+                dropped += 1;
+                continue;
+            }
+        };
+        let coords = match inner.coords_for_uri(&uri) {
+            Some(c) => Some(c),
+            None => disk_cache
+                .entry(uri.clone())
+                .or_insert_with(|| {
+                    let size_ok = std::fs::metadata(&path)
+                        .map(|m| m.len() <= crate::sync::LARGE_FILE_BYTES as u64)
+                        .unwrap_or(false);
+                    if !size_ok {
+                        return None;
+                    }
+                    std::fs::read_to_string(&path)
+                        .ok()
+                        .map(|t| Arc::new(DocCoords::new(&t)))
+                })
+                .clone(),
+        };
+        // M1/F7: unconvertible ranges (or no resolvable mirror)
+        // drop the location.
         let converted = match &coords {
             Some(c) => match crate::positions::lsp_range_to_line_col_range(
                 &range,
@@ -1723,20 +2101,26 @@ fn inner_locations(
                 PositionEncoding::Utf16,
             ) {
                 Ok(v) => v,
-                Err(_) => continue,
+                Err(_) => {
+                    dropped += 1;
+                    continue;
+                }
             },
-            None => match LineColRange::new(
-                LineCol::new(range.start.line, range.start.character),
-                LineCol::new(range.end.line, range.end.character),
-            ) {
-                Ok(v) => v,
-                Err(_) => continue,
-            },
+            None => {
+                dropped += 1;
+                continue;
+            }
         };
         out.push(LocationOut {
             uri: uri.into_boxed_str(),
             range: converted,
         });
+    }
+    if dropped > 0 {
+        tracing::warn!(
+            dropped,
+            "skipped definition/references locations (outside-root or unconvertible)"
+        );
     }
     Ok(out)
 }
@@ -1780,15 +2164,31 @@ impl FileOps for ClientFileOps {
 
     fn create_file(&self, uri: &str) -> ScodeResult<()> {
         let path = self.inner.policy.canonical_inside_uri(uri)?;
-        if path.exists() {
-            return Err(ScodeError::conflict(format!("file already exists: {uri}")));
+        // F2: create_new closes the exists-check/write race.
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_file) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(ScodeError::conflict(format!("file already exists: {uri}")))
+            }
+            Err(e) => Err(ScodeError::from(e)),
         }
-        std::fs::write(&path, "").map_err(ScodeError::from)
     }
 
     fn rename_file(&self, old_uri: &str, new_uri: &str) -> ScodeResult<()> {
         let old = self.inner.policy.canonical_inside_uri(old_uri)?;
         let new = self.inner.policy.canonical_inside_uri(new_uri)?;
+        // F2: fs::rename would silently overwrite an existing
+        // target on unix; refuse first (symlink_metadata sees
+        // dangling links too).
+        if std::fs::symlink_metadata(&new).is_ok() {
+            return Err(ScodeError::conflict(format!(
+                "rename target already exists: {new_uri}"
+            )));
+        }
         std::fs::rename(&old, &new).map_err(ScodeError::from)
     }
 
@@ -1867,6 +2267,11 @@ mod tests {
             runtime: m3_runtime_handle(),
             flush_timer_active: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            flush_lock: Mutex::new(()),
+            opened_on: Mutex::new(HashMap::new()),
+            open_wanted: Mutex::new(HashMap::new()),
+            lazy_starting: Mutex::new(HashSet::new()),
+            self_weak: Mutex::new(None),
         };
         inner.on_ready("other");
         assert_eq!(
