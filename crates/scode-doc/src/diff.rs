@@ -1383,10 +1383,8 @@ impl CdcChunkHasher {
             let mut block = [0u8; CDC_BLOCK_BYTES];
             block[..self.tail_len as usize].copy_from_slice(&self.tail[..self.tail_len as usize]);
             let mut tail_hasher = FastHasher64::new();
-            if tail_hasher.tail_is_empty() {
-                tail_hasher.write_block(&block);
-                h = cdc_hash_mix(h, tail_hasher.finish());
-            }
+            tail_hasher.write_block(&block);
+            h = cdc_hash_mix(h, tail_hasher.finish());
         }
         h ^= self.total_len.wrapping_mul(CDC_HASH_PRIME);
         h ^= h >> 32;

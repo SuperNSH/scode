@@ -90,13 +90,6 @@ impl FastHasher64 {
         self.tail_len = remainder.len() as u8;
     }
 
-    /// Whether no partial block is buffered, i.e. `write_block` may be
-    /// used for the next whole block.
-    #[inline(always)]
-    pub(crate) fn tail_is_empty(&self) -> bool {
-        self.tail_len == 0
-    }
-
     /// Feeds one aligned 32-byte block (fast path for callers
     /// that only ever feed whole blocks, e.g. the CDC scanner).
     /// Equivalent to `write(block)` when no tail is buffered.
