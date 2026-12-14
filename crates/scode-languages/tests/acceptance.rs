@@ -1080,6 +1080,159 @@ fn w10_medium1_brackets_bounded_on_nested_rust_blocks() {
     assert_eq!(pair.1.end as usize, source.len());
 }
 
+/// W12 MEDIUM-1 (W11 review): expanding-window bracket collection
+/// must honour candidate priority at a seam. The byte at the caret
+/// is primary; when its match lies beyond the initial window, the
+/// already-visible pair for the byte before the caret must not be
+/// returned early (fresh or cache-warmed). Seam families: `{` after
+/// `)`, `(` after `)`, `[` after `]`, each with the primary match
+/// >4096 bytes away.
+#[test]
+fn w12_medium1_bracket_seam_priority_rust() {
+    let (registry, rust, _) = builtin_registry();
+    let pad_stmt = " let x = 1;\n".repeat(400);
+    let mut brace = String::from("fn f(){}fn g(){");
+    brace.push_str(&pad_stmt);
+    brace.push('}');
+    let mut paren = String::from("fn f(){}fn g(){ let y = h()(");
+    paren.push_str(&"1,".repeat(2400));
+    paren.push_str("1); }");
+    let mut bracket = String::from("fn f(){}fn g(){ let y = a[0][");
+    bracket.push_str(&"1,".repeat(2400));
+    bracket.push_str("1]; }");
+    let families: Vec<(&str, String, u32, u32)> = vec![
+        (
+            "brace-after-paren",
+            brace.clone(),
+            (brace.find("fn g(){").unwrap() + 6) as u32,
+            brace.rfind('}').unwrap() as u32,
+        ),
+        (
+            "paren-after-paren",
+            paren.clone(),
+            (paren.find("h()(").unwrap() + 3) as u32,
+            paren.rfind(')').unwrap() as u32,
+        ),
+        (
+            "bracket-after-bracket",
+            bracket.clone(),
+            (bracket.find("a[0][").unwrap() + 4) as u32,
+            bracket.rfind(']').unwrap() as u32,
+        ),
+    ];
+    for (name, source, caret, expected_close) in families {
+        assert!(
+            expected_close - caret > 4096,
+            "{name}: fixture match must lie beyond the initial window"
+        );
+        let expected = (
+            ByteRange {
+                start: caret,
+                end: caret + 1,
+            },
+            ByteRange {
+                start: expected_close,
+                end: expected_close + 1,
+            },
+        );
+        // Fresh document: the expanding window must not stop at the
+        // lower-priority pair visible inside the first window.
+        let doc = Document::open(&registry, rust, &source).unwrap();
+        let pair = doc
+            .brackets_at(caret)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name}: expected primary pair {expected:?}, got None"));
+        assert_eq!(
+            pair, expected,
+            "{name}: seam priority violated (fresh); primary byte at {caret} must win over the byte before it"
+        );
+        // Cache-warmed document: warm with the `f()` pair at byte 4,
+        // whose cached window also contains the secondary pair.
+        let warmed = Document::open(&registry, rust, &source).unwrap();
+        let warm = warmed.brackets_at(4).unwrap().expect("f() pair");
+        assert_eq!((warm.0.start, warm.1.start), (4, 5), "{name}: warm pair");
+        let pair_warmed = warmed.brackets_at(caret).unwrap().unwrap_or_else(|| {
+            panic!("{name}: expected primary pair {expected:?}, got None (warmed)")
+        });
+        assert_eq!(
+            pair_warmed, expected,
+            "{name}: seam priority violated (cache-warmed)"
+        );
+        // Repeat call exercises the cache path with the window the
+        // seam call itself retained.
+        assert_eq!(warmed.brackets_at(caret).unwrap(), Some(expected));
+    }
+}
+
+/// W12 LOW-1 (W11 review): tiny-budget slicing over a deep-closed
+/// tree must terminate with a bounded cumulative call count (the
+/// per-segment gate must not be re-paid in full on every ~2-byte
+/// advance), and the concatenation must equal the generous run.
+#[test]
+fn w12_low1_tiny_budget_slicing_deep_closed_progresses() {
+    use std::time::Instant;
+    let (registry, rust, _) = builtin_registry();
+    let source = format!("{}{}", "fn f(){".repeat(2000), "}".repeat(2000));
+    // Reference tokens come from a separate document instance so
+    // the slicing loop below measures a cold per-block cache.
+    let full_doc = Document::open(&registry, rust, &source).unwrap();
+    let full = full_tokens(&full_doc);
+    drop(full_doc);
+    let doc = Document::open(&registry, rust, &source).unwrap();
+    let started = Instant::now();
+    let mut merged: Vec<EditorToken> = Vec::new();
+    let mut from = 0u32;
+    let mut calls = 0usize;
+    let call_limit: usize = if cfg!(debug_assertions) { 5000 } else { 500 };
+    loop {
+        let batch = doc.highlight(
+            ByteRange {
+                start: from,
+                end: doc.len_bytes(),
+            },
+            Duration::from_millis(1),
+        );
+        calls += 1;
+        assert!(
+            calls <= call_limit,
+            "tiny-budget slicing of deep-closed doc exceeded {call_limit} calls (from={from}); cumulative gate cost regressed (W11 LOW-1)"
+        );
+        if !batch.complete {
+            assert!(
+                batch.next_from > from,
+                "incomplete batch made no progress: from={from} next={}",
+                batch.next_from
+            );
+        }
+        for token in batch.tokens {
+            match merged.last_mut() {
+                Some(last) if last.kind == token.kind && last.range.end == token.range.start => {
+                    last.range.end = token.range.end;
+                }
+                _ => merged.push(token),
+            }
+        }
+        from = batch.next_from;
+        if batch.complete {
+            break;
+        }
+    }
+    let elapsed = started.elapsed();
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(2)
+    };
+    assert!(
+        elapsed <= limit,
+        "tiny-budget slicing of deep-closed doc took {elapsed:?} over {calls} calls (limit {limit:?})"
+    );
+    assert_eq!(
+        merged, full,
+        "sliced concatenation must equal the generous run"
+    );
+}
+
 /// Guard for the segmented folds implementation: a fold node
 /// larger than one query segment must still be returned whole
 /// by folds() (its start lies in exactly one segment).

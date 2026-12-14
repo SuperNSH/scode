@@ -5,6 +5,7 @@ use crate::pack::{LanguageId, Pack, Registry};
 use crate::token::{EditorToken, TokenBatch};
 use scode_proto::{ByteRange, ErrorCode, Revision, ScodeError, ScodeResult};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator};
@@ -253,27 +254,27 @@ fn overlapping_node_count_capped(root: Node<'_>, start: usize, end: usize, cap: 
             return count;
         }
         // Collect overlapping children from the first child that
-        // contains/starts after start, in reverse order for the
-        // stack. Children are in document order, so iteration
-        // stops at the first child starting at/after end.
+        // contains/starts after start. Children are in document
+        // order, so iteration stops at the first child starting
+        // at/after end. W12 LOW-1: push children straight onto the
+        // stack (no per-node temporary vec); visit order does not
+        // affect the count or the over-cap decision.
         let mut cursor = node.walk();
         if cursor.goto_first_child_for_byte(start).is_none() {
             continue;
         }
-        let mut children: Vec<Node<'_>> = Vec::new();
         loop {
             let child = cursor.node();
             if child.start_byte() >= end {
                 break;
             }
             if node_overlaps(child, start, end) {
-                children.push(child);
+                stack.push(child);
             }
             if !cursor.goto_next_sibling() {
                 break;
             }
         }
-        stack.extend(children.into_iter().rev());
     }
     count
 }
@@ -340,6 +341,48 @@ fn segment_query_bounded(root: Node<'_>, start: usize, end: usize) -> bool {
         }
     }
     true
+}
+
+/// Byte range of canonical block `block` (aligned to the
+/// document start, `QUERY_SEGMENT_BYTES` wide, clipped to
+/// `doc_len`).
+#[inline]
+fn canonical_block_range(block: usize, doc_len: usize) -> (usize, usize) {
+    let start = block.saturating_mul(QUERY_SEGMENT_BYTES);
+    let end = start.saturating_add(QUERY_SEGMENT_BYTES).min(doc_len);
+    (start, end)
+}
+
+/// Appends the cached block tokens overlapping
+/// `[segment_start, segment_end)` to `raw`, in cached
+/// (query-cursor) order, stopping at the first token starting
+/// after `range_start` once `deadline` has passed (the
+/// highlight stop rule). Returns the stop position, if any.
+fn collect_block_tokens(
+    tokens: &[EditorToken],
+    segment_start: usize,
+    segment_end: usize,
+    range_start: usize,
+    deadline: Option<Instant>,
+    raw: &mut Vec<EditorToken>,
+) -> Option<usize> {
+    for token in tokens {
+        let token_start = token.range.start as usize;
+        let token_end = token.range.end as usize;
+        let overlaps = if token_start == token_end {
+            token_start >= segment_start && token_start < segment_end
+        } else {
+            token_start < segment_end && token_end > segment_start
+        };
+        if !overlaps {
+            continue;
+        }
+        if token_start > range_start && deadline.is_some_and(|d| Instant::now() >= d) {
+            return Some(token_start);
+        }
+        raw.push(*token);
+    }
+    None
 }
 
 /// Node kinds treated as string/comment context for bracket
@@ -409,12 +452,57 @@ struct CachedBrackets {
 }
 
 impl CachedBrackets {
-    /// Approximate retained bytes of the cached token vec.
+    /// Retained bytes of the cached token vec allocation
+    /// (W12 LOW-2/opt #4: capacity, not length, so the byte cap
+    /// bounds the actual retained allocation exactly).
     #[inline]
     fn retained_bytes(&self) -> usize {
         self.tokens
-            .len()
+            .capacity()
             .saturating_mul(std::mem::size_of::<BracketToken>())
+    }
+}
+
+/// Memoised highlight gate decisions for one revision (W12
+/// LOW-1). `blocks` holds the bounded decision for each
+/// canonical `QUERY_SEGMENT_BYTES` block (aligned to the
+/// document start) already computed via `segment_query_bounded`
+/// over the whole block. Highlight scans canonical blocks
+/// clipped to the requested range, so a block's decision is
+/// computed once per revision and reused by every slice that
+/// touches the block, independent of slice start or budget.
+/// `block_tokens` likewise caches each bounded block's mapped
+/// tokens once, so the query-cursor restart (and its
+/// re-enumeration of enclosing captures) is paid once per
+/// block per revision, not once per slice.
+struct GateCache {
+    /// Revision the decisions were computed at.
+    revision: Revision,
+    /// Canonical block index -> query-bounded decision.
+    blocks: HashMap<usize, bool>,
+    /// Canonical block index -> mapped highlight tokens for the
+    /// whole block, in query-cursor order (W12 LOW-1: computed
+    /// once per revision so sliced calls filter cached tokens
+    /// instead of restarting the query cursor and re-enumerating
+    /// enclosing captures on every small advance).
+    block_tokens: HashMap<usize, Vec<EditorToken>>,
+    /// Retained allocation bytes of `block_tokens` (vec
+    /// capacities), bounded by MAX_BLOCK_TOKENS_CACHE_BYTES.
+    block_tokens_bytes: usize,
+}
+
+/// Retained-byte cap for the per-revision block-token cache,
+/// mirroring MAX_BRACKETS_CACHE_BYTES.
+const MAX_BLOCK_TOKENS_CACHE_BYTES: usize = 1024 * 1024;
+
+impl GateCache {
+    fn new(revision: Revision) -> Self {
+        Self {
+            revision,
+            blocks: HashMap::new(),
+            block_tokens: HashMap::new(),
+            block_tokens_bytes: 0,
+        }
     }
 }
 
@@ -486,44 +574,69 @@ fn find_bracket_pair(
     None
 }
 
+/// Prioritised bracket result over `tokens` collected in
+/// `[window_start, window_end)` (W12 MEDIUM-1). Candidates are
+/// in priority order (byte at the caret, else byte before it):
+/// a candidate's pair found inside the window is conclusive for
+/// that candidate (all tokens between the pair are in the
+/// window), and a miss is conclusive per candidate when its
+/// token is present and the window reaches the bound its depth
+/// search runs to, or when the candidate lies inside the window
+/// but has no token. A lower-priority pair may only be returned
+/// once every higher-priority candidate is conclusive-none; an
+/// undecided higher-priority candidate makes the whole result
+/// inconclusive. Returns `Some(Some(pair))` for a conclusive
+/// pair, `Some(None)` when every candidate is conclusive-none,
+/// and `None` when inconclusive.
+fn prioritized_bracket_result(
+    tokens: &[BracketToken],
+    window_start: usize,
+    window_end: usize,
+    candidates: &[usize],
+    doc_len: usize,
+) -> Option<Option<(ByteRange, ByteRange)>> {
+    for &pos in candidates {
+        let index = tokens.partition_point(|t| (t.range.start as usize) < pos);
+        let present = tokens
+            .get(index)
+            .is_some_and(|t| t.range.start as usize == pos);
+        if !present {
+            if pos < window_start || pos >= window_end {
+                return None;
+            }
+            continue;
+        }
+        if let Some(pair) = match_bracket_pair(tokens, index) {
+            return Some(Some(pair));
+        }
+        let token = &tokens[index];
+        let conclusive = if token.open {
+            window_end >= doc_len
+        } else {
+            window_start == 0
+        };
+        if !conclusive {
+            return None;
+        }
+    }
+    Some(None)
+}
+
 /// Conclusive cached bracket result, if the cached window
-/// decides every candidate: a pair found inside the window is
-/// conclusive (all tokens between the pair are in the window);
-/// a miss is conclusive per candidate when its token is present
-/// and the window reaches the bound its depth search runs to,
-/// or when the candidate lies inside the window but has no token.
-/// Returns Some(pair) for conclusive, None for inconclusive.
+/// decides the candidates in priority order (see
+/// `prioritized_bracket_result`).
 fn cached_brackets_result(
     cache: &CachedBrackets,
     candidates: &[usize],
     doc_len: usize,
 ) -> Option<Option<(ByteRange, ByteRange)>> {
-    if let Some(pair) = find_bracket_pair(&cache.tokens, candidates) {
-        return Some(Some(pair));
-    }
-    for &pos in candidates {
-        let index = cache
-            .tokens
-            .partition_point(|t| (t.range.start as usize) < pos);
-        let present = cache
-            .tokens
-            .get(index)
-            .is_some_and(|t| t.range.start as usize == pos);
-        if present {
-            let token = &cache.tokens[index];
-            let conclusive = if token.open {
-                cache.window_end >= doc_len
-            } else {
-                cache.window_start == 0
-            };
-            if !conclusive {
-                return None;
-            }
-        } else if pos < cache.window_start || pos >= cache.window_end {
-            return None;
-        }
-    }
-    Some(None)
+    prioritized_bracket_result(
+        &cache.tokens,
+        cache.window_start,
+        cache.window_end,
+        candidates,
+        doc_len,
+    )
 }
 /// Scans bracket tokens in `source`, skipping double-quoted
 /// strings (with backslash escapes), line comments and block
@@ -719,6 +832,9 @@ pub struct Document {
     /// cleared by `edited` and `reparse`; retained bytes bounded
     /// by MAX_BRACKETS_CACHE_BYTES, W10 opt #2).
     brackets_cache: RefCell<Option<CachedBrackets>>,
+    /// Memoised highlight gate decisions for the current
+    /// revision (W12 LOW-1; cleared by `edited` and `reparse`).
+    gate_cache: RefCell<Option<GateCache>>,
     /// Revision of the current tree (bumped by each reparse).
     revision: Revision,
     /// Successful parses performed (diagnostic counter).
@@ -750,6 +866,7 @@ impl Document {
             pending_edits: Vec::new(),
             pending_len: text.len(),
             brackets_cache: RefCell::new(None),
+            gate_cache: RefCell::new(None),
             revision: Revision::ZERO,
             parse_count: 1,
         })
@@ -781,6 +898,7 @@ impl Document {
         }
         self.pending_len = len;
         *self.brackets_cache.borrow_mut() = None;
+        *self.gate_cache.borrow_mut() = None;
     }
 
     /// Reparses `text` incrementally against the edited tree and
@@ -848,10 +966,68 @@ impl Document {
         self.len_bytes = len_bytes;
         self.pending_len = text.len();
         *self.brackets_cache.borrow_mut() = None;
+        *self.gate_cache.borrow_mut() = None;
         self.pending_edits.clear();
         self.revision = self.revision.next();
         self.parse_count = self.parse_count.wrapping_add(1);
         Ok(changed)
+    }
+
+    /// Memoised canonical-block highlight gate (W12 LOW-1):
+    /// whether the canonical `QUERY_SEGMENT_BYTES` block
+    /// `block` (aligned to the document start, clipped to the
+    /// document end) may be query-scanned, computed once per
+    /// revision via `segment_query_bounded` over the whole
+    /// block and reused by every slice touching the block.
+    /// The decision depends only on (revision, block), never on
+    /// budget or slice start, so tiny-budget slicing does not
+    /// repay the sampled descents and full count on every small
+    /// advance; a capped block drops its tokens on every path.
+    fn block_query_bounded_cached(&self, root: Node<'_>, block: usize) -> bool {
+        let doc_len = self.len_bytes as usize;
+        let (block_start, block_end) = canonical_block_range(block, doc_len);
+        if block_start >= block_end {
+            return true;
+        }
+        let mut slot = self.gate_cache.borrow_mut();
+        let cache = slot.get_or_insert_with(|| GateCache::new(self.revision));
+        if cache.revision != self.revision {
+            *cache = GateCache::new(self.revision);
+        }
+        if let Some(&bounded) = cache.blocks.get(&block) {
+            return bounded;
+        }
+        let bounded = segment_query_bounded(root, block_start, block_end);
+        cache.blocks.insert(block, bounded);
+        bounded
+    }
+
+    /// Computes the mapped highlight tokens for the whole
+    /// canonical block `[block_start, block_end)` in one query
+    /// pass over the block (W12 LOW-1). Unmappable captures are
+    /// dropped; token order is query-cursor order.
+    fn compute_block_tokens(
+        &self,
+        root: Node<'_>,
+        block_start: usize,
+        block_end: usize,
+        source: &[u8],
+    ) -> Vec<EditorToken> {
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(block_start..block_end);
+        let mut captures = cursor.captures(&self.pack.highlights, root, source);
+        let mut tokens = Vec::new();
+        while let Some((query_match, _)) = captures.next() {
+            for capture in query_match.captures() {
+                if let Some(kind) = self.pack.capture_kind(capture.index) {
+                    tokens.push(EditorToken {
+                        range: byte_range_of(capture.node.start_byte(), capture.node.end_byte()),
+                        kind,
+                    });
+                }
+            }
+        }
+        tokens
     }
 
     /// Highlights `range` within `budget`, returning a
@@ -861,7 +1037,7 @@ impl Document {
     /// Budget contract: captures are collected until the
     /// collecting deadline (90% of the budget, reserving the
     /// remainder for normalisation) passes, checked on every
-    /// capture and between 4 KiB scan segments regardless of
+    /// collected token and between 4 KiB scan segments regardless of
     /// position -- there is no first-line
     /// guarantee (W8 H2), so a huge or pathological first line
     /// stops mid-line. It then stops with complete false and
@@ -872,13 +1048,21 @@ impl Document {
     /// [range.start, next_from).
     ///
     /// Node cap (W10 HIGH-1): before a segment is query-scanned,
-    /// its overlapping-node count is capped (see
+    /// its canonical block's overlapping-node count is capped (see
     /// MAX_OVERLAPPING_NODES_PER_SEGMENT). A capped segment is not
     /// scanned at all -- its tokens are dropped on this and every
     /// sliced path (deterministic, independent of budget) -- and
     /// the batch stops incomplete at that segment's end (complete
     /// when the capped segment is the last one), so the caller
-    /// slice loop still progresses and terminates.
+    /// slice loop still progresses and terminates. W12 LOW-1:
+    /// segments are canonical blocks clipped to the range; the
+    /// gate decision and the block's mapped tokens are memoised
+    /// per (revision, canonical block) under a 1 MiB retained
+    /// cap, so tiny-budget slicing over a deep tree does not
+    /// repay the sampled descents, full count, or query-cursor
+    /// restart on every small advance; a capped block drops its
+    /// tokens on every path. First touch of a block computes its
+    /// tokens in one gate-bounded pass.
     ///
     /// Calling this while edits are recorded but not yet
     /// reparsed returns an incomplete empty batch at
@@ -939,39 +1123,86 @@ impl Document {
         // budget processes the first segment captures at the slice
         // start and next_from always advances.
         let mut segment_start = start_usize;
-        'segments: while segment_start < end_usize {
+        while segment_start < end_usize {
             if segment_start > start_usize && deadline.is_some_and(|d| Instant::now() >= d) {
                 stopped_at = Some(segment_start);
                 break;
             }
-            let segment_end = (segment_start + QUERY_SEGMENT_BYTES).min(end_usize);
+            // W12 LOW-1: segments are canonical
+            // QUERY_SEGMENT_BYTES blocks clipped to the range (the
+            // first segment may be a partial block starting at
+            // range.start), so the per-block gate decision is
+            // reusable across slices regardless of slice start.
+            let block = segment_start / QUERY_SEGMENT_BYTES;
+            let segment_end = block
+                .saturating_add(1)
+                .saturating_mul(QUERY_SEGMENT_BYTES)
+                .min(end_usize);
             // W10 HIGH-1: do not query-scan a segment inside a deep
             // ERROR subtree -- one captures.next() there costs with
             // whole-tree depth and cannot be interrupted. Stopping
             // at segment_end is deterministic, so sliced
             // concatenation still equals a clipped full run.
-            if !segment_query_bounded(root, segment_start, segment_end) {
+            if !self.block_query_bounded_cached(root, block) {
                 stopped_at = Some(segment_end);
                 break;
             }
-            let mut cursor = QueryCursor::new();
-            cursor.set_byte_range(segment_start..segment_end);
-            let mut captures = cursor.captures(&self.pack.highlights, root, source);
-            while let Some((query_match, _)) = captures.next() {
-                for capture in query_match.captures() {
-                    let capture_start = capture.node.start_byte();
-                    if capture_start > start_usize && deadline.is_some_and(|d| Instant::now() >= d)
+            // W12 LOW-1: serve the segment from the block's
+            // cached tokens when present (filtering is cheap and
+            // deadline-checked per token); on first touch compute
+            // the whole block's tokens once and cache them under
+            // the retained-byte cap.
+            let cached_stop = {
+                let slot = self.gate_cache.borrow();
+                slot.as_ref()
+                    .filter(|cache| cache.revision == self.revision)
+                    .and_then(|cache| cache.block_tokens.get(&block))
+                    .map(|tokens| {
+                        collect_block_tokens(
+                            tokens,
+                            segment_start,
+                            segment_end,
+                            start_usize,
+                            deadline,
+                            &mut raw,
+                        )
+                    })
+            };
+            let stop = match cached_stop {
+                Some(stop) => stop,
+                None => {
+                    let (block_start, block_end) =
+                        canonical_block_range(block, self.len_bytes as usize);
+                    let tokens = self.compute_block_tokens(root, block_start, block_end, source);
+                    let stop = collect_block_tokens(
+                        &tokens,
+                        segment_start,
+                        segment_end,
+                        start_usize,
+                        deadline,
+                        &mut raw,
+                    );
+                    let cost = tokens
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<EditorToken>());
+                    let mut slot = self.gate_cache.borrow_mut();
+                    let cache = slot.get_or_insert_with(|| GateCache::new(self.revision));
+                    if cache.revision != self.revision {
+                        *cache = GateCache::new(self.revision);
+                    }
+                    if !cache.block_tokens.contains_key(&block)
+                        && cache.block_tokens_bytes.saturating_add(cost)
+                            <= MAX_BLOCK_TOKENS_CACHE_BYTES
                     {
-                        stopped_at = Some(capture_start);
-                        break 'segments;
+                        cache.block_tokens_bytes = cache.block_tokens_bytes.saturating_add(cost);
+                        cache.block_tokens.insert(block, tokens);
                     }
-                    if let Some(kind) = self.pack.capture_kind(capture.index) {
-                        raw.push(EditorToken {
-                            range: byte_range_of(capture_start, capture.node.end_byte()),
-                            kind,
-                        });
-                    }
+                    stop
                 }
+            };
+            if let Some(stop) = stop {
+                stopped_at = Some(stop);
+                break;
             }
             segment_start = segment_end;
         }
@@ -1095,6 +1326,10 @@ impl Document {
     /// back to the linear byte scanner over the whole document.
     /// Collected tokens are cached per revision with their window
     /// and retained only under MAX_BRACKETS_CACHE_BYTES.
+    /// W12 MEDIUM-1: expansion and the cache only decide the call
+    /// once candidates are decided in priority order, so a
+    /// visible lower-priority pair never pre-empts a primary
+    /// candidate whose match lies beyond the window.
     pub fn brackets_at(&self, offset: u32) -> ScodeResult<Option<(ByteRange, ByteRange)>> {
         if offset > self.len_bytes {
             return Err(ScodeError::out_of_bounds(format!(
@@ -1190,7 +1425,21 @@ impl Document {
             }
             let tokens = self.bracket_tokens_from_query(query, root, window_start, window_end);
             let covers_doc = window_start == 0 && window_end >= doc_len;
-            if covers_doc || find_bracket_pair(&tokens, candidates).is_some() {
+            // W12 MEDIUM-1: stop early only when the window decides
+            // the candidates in priority order; a lower-priority
+            // pair visible in the window must not pre-empt an
+            // undecided primary candidate whose match may lie
+            // beyond the window.
+            if covers_doc
+                || prioritized_bracket_result(
+                    &tokens,
+                    window_start,
+                    window_end,
+                    candidates,
+                    doc_len,
+                )
+                .is_some()
+            {
                 return (tokens, window_start, window_end);
             }
             radius = radius.saturating_mul(2);
@@ -1462,6 +1711,86 @@ mod tests {
         registry.register(pack).unwrap();
         let json = registry.by_name("json-test").unwrap();
         Document::open(&registry, json, text).unwrap()
+    }
+
+    fn rust_doc(text: &str) -> Document {
+        let foreign = scode_languages::builtin_packs().unwrap();
+        let foreign = foreign.iter().find(|p| p.id == "rust").unwrap();
+        let spec = crate::pack::PackSpec {
+            id: "rust-test".to_string(),
+            extensions: Vec::new(),
+            filenames: Vec::new(),
+            line_comment: foreign.line_comment.clone(),
+            block_comment: foreign.block_comment.clone(),
+            grammar: foreign.grammar.clone(),
+            highlights_query: foreign.highlights_query.clone(),
+            folds_query: foreign.folds_query.clone(),
+            brackets_query: foreign.brackets_query.clone(),
+            lsp_recipe: None,
+        };
+        let (pack, warnings) = crate::pack::Pack::compile(spec).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut registry = Registry::new();
+        registry.register(pack).unwrap();
+        let rust = registry.by_name("rust-test").unwrap();
+        Document::open(&registry, rust, text).unwrap()
+    }
+
+    #[test]
+    fn w12_low2_brackets_cache_retained_bytes_counts_capacity() {
+        // W12 LOW-2 / W11 opt #4: retained bytes must measure the
+        // vec allocation (capacity), not just its length, so the
+        // 1 MiB cache bound bounds the retained allocation exactly.
+        let mut tokens: Vec<BracketToken> = Vec::with_capacity(100_000);
+        for i in 0..1000u32 {
+            tokens.push(BracketToken {
+                range: byte_range_of(i as usize, i as usize + 1),
+                byte: b'(',
+                open: true,
+            });
+        }
+        let cache = CachedBrackets {
+            revision: Revision::ZERO,
+            tokens,
+            window_start: 0,
+            window_end: 1000,
+        };
+        assert_eq!(
+            cache.retained_bytes(),
+            cache.tokens.capacity() * std::mem::size_of::<BracketToken>(),
+            "retained_bytes must count capacity, not len"
+        );
+        assert!(
+            cache.retained_bytes() > 1024 * 1024,
+            "70k-token capacity must measure over the 1MiB bound"
+        );
+    }
+
+    #[test]
+    fn w12_low2_bracket_cache_cap_unmatched_parens_not_retained() {
+        // W12 LOW-2: a shape forcing whole-document collection
+        // (70,000 unmatched `(` in Rust -> over-cap window ->
+        // scanner fallback) must not retain an over-cap
+        // allocation; the cache stays within the 1 MiB bound.
+        let doc = rust_doc(&"(".repeat(70_000));
+        assert_eq!(doc.brackets_at(0).unwrap(), None);
+        let cache = doc.brackets_cache.borrow();
+        let retained = cache.as_ref().map_or(0, CachedBrackets::retained_bytes);
+        assert!(
+            retained <= 1024 * 1024,
+            "brackets cache retained {retained} bytes exceeds 1MiB bound after 70k unmatched '('"
+        );
+        // The retained allocation itself (vec capacity) must also
+        // stay within the bound: 70,000 tokens measure 840_000 B by
+        // length but >1 MiB by capacity, so a len-only bound retains
+        // an over-cap allocation here.
+        let retained_alloc = cache.as_ref().map_or(0, |c| {
+            c.tokens.capacity() * std::mem::size_of::<BracketToken>()
+        });
+        assert!(
+            retained_alloc <= 1024 * 1024,
+            "brackets cache retained allocation {retained_alloc} bytes exceeds 1MiB bound after 70k unmatched '('"
+        );
     }
 
     #[test]
