@@ -228,7 +228,19 @@ pub fn maybe_run_mock_server() {
                     );
                     obj.insert("codeActionProvider".to_string(), serde_json::json!({}));
                 }
+                if script == "slow_init" {
+                    // Delay BEFORE the initialize reply (F3/F4 probes).
+                    std::thread::sleep(Duration::from_millis(1200));
+                }
                 reply(serde_json::json!({ "capabilities": caps }));
+                if script == "pause_init" {
+                    // Reply, then pause reading stdin (F6 queue-full probe).
+                    let pause_ms: u64 = std::env::var("SCODE_MOCK_PAUSE_MS")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(6000);
+                    std::thread::sleep(Duration::from_millis(pause_ms));
+                }
                 if script == "slow" {
                     // Never read stdin again; hold stdout open.
                     loop {
@@ -262,7 +274,7 @@ pub fn maybe_run_mock_server() {
                 versions.insert(uri.clone(), version);
                 record_line(
                     &record,
-                    &format!("frame method=didOpen version={version} textlen={text_len}"),
+                    &format!("frame method=didOpen version={version} textlen={text_len} uri={uri}"),
                 );
                 match script.as_str() {
                     "crash" | "crash_always" => {
@@ -331,7 +343,7 @@ pub fn maybe_run_mock_server() {
                 record_line(
                     &record,
                     &format!(
-                        "frame method=didChange version={version} changes={count} full={full_flag} range={range_flag}"
+                        "frame method=didChange version={version} changes={count} full={full_flag} range={range_flag} uri={uri}"
                     ),
                 );
                 if script == "crash_on_change" || script == "crash" {
@@ -372,6 +384,9 @@ pub fn maybe_run_mock_server() {
                 if script == "delay_completion" {
                     std::thread::sleep(Duration::from_millis(500));
                 }
+                if script == "delay_completion_50" {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 reply(
                     serde_json::json!([{ "label": "mock_item", "kind": 6, "detail": "mock detail" }]),
                 );
@@ -390,6 +405,31 @@ pub fn maybe_run_mock_server() {
                     .and_then(|u| u.as_str())
                     .unwrap_or("")
                     .to_string();
+                if script == "definition_mixed" {
+                    // F7/F8 probe: outside-root first, then a valid
+                    // self location, a valid other-file location and
+                    // an other-file garbage-range location.
+                    let cwd = std::env::current_dir()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let other = format!("file://{cwd}/other.rs");
+                    let loc = |u: &str, line: u32, c0: u32, c1: u32| {
+                        serde_json::json!({
+                            "uri": u,
+                            "range": {
+                                "start": {"line": line, "character": c0},
+                                "end": {"line": line, "character": c1}
+                            }
+                        })
+                    };
+                    reply(serde_json::json!([
+                        loc("file:///etc/hostname", 0, 0, 1),
+                        loc(&uri, 0, 0, 1),
+                        loc(&other, 0, 0, 1),
+                        loc(&other, 999999, 0, 1),
+                    ]));
+                    continue;
+                }
                 let target = if script == "definition_outside" {
                     // /etc exists on every unix test host and is
                     // outside any temp workspace root.

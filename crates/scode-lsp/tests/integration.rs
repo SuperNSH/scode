@@ -6,7 +6,9 @@
 mod common;
 
 use common::{mock_args, mock_exe, read_record, wait_for_record};
-use scode_lsp::features::{FileOps, path_to_file_uri};
+use scode_lsp::features::{
+    FileOps, IncomingEditOp, PathPolicy, execute_plan, path_to_file_uri, plan_workspace_edit,
+};
 use scode_lsp::router::{Recipe, Recipes};
 use scode_lsp::server::{
     DiagnosticsStore, HookSlot, ServerState, ServerSupervisor, SupervisorConfig,
@@ -485,14 +487,20 @@ fn untrusted_workspace_zero_spawns() {
 }
 
 #[test]
-fn definition_outside_workspace_rejected() {
+fn definition_outside_workspace_location_skipped() {
+    // F8 (W9 LOW, contract change): an outside-root location is
+    // skipped (mirroring M1 drop-per-location) instead of failing
+    // the whole definition response with E_PERMISSION.
     let h = make_client("definition_outside", &[], &[], &|_| {});
     h.wait_ready();
     let doc = h.open("fn main() {}\n");
-    let err =
+    let defs =
         h.rt.block_on(h.client.definition(doc, LineCol::new(0, 3)))
-            .unwrap_err();
-    assert_eq!(err.code, ErrorCode::Permission, "err: {err:?}");
+            .unwrap();
+    assert!(
+        defs.is_empty(),
+        "sole outside-root location must be skipped, got {defs:?}"
+    );
     h.finish();
 }
 
@@ -846,9 +854,484 @@ fn m2_capability_routing_skips_server_without_completion() {
         rec_b.contains("frame method=completion"),
         "capable server must receive completion: {rec_b}"
     );
+    // F4: the routed-to server must have received didOpen before
+    // the completion request (no per-(doc,server) open tracking
+    // used to allow feature-before-didOpen routing).
+    let open_pos = rec_b.find("frame method=didOpen");
+    let completion_pos = rec_b.find("frame method=completion");
+    assert!(
+        open_pos.is_some() && completion_pos.is_some() && open_pos < completion_pos,
+        "capable server must get didOpen before completion: open={open_pos:?} completion={completion_pos:?} rec_b={rec_b}"
+    );
     assert!(
         !rec_a.contains("frame method=completion"),
         "capability-less primary must not receive completion: {rec_a}"
+    );
+    h.finish();
+}
+
+#[test]
+fn f2_execute_plan_preserves_existing_binary_target() {
+    let h = make_client("normal", &[], &[], &|_| {});
+    let root = h.dir.path().to_path_buf();
+    let src = root.join("src.txt");
+    std::fs::write(&src, "hello").unwrap();
+    let bin = root.join("target.bin");
+    let bin_bytes: Vec<u8> = vec![0xff, 0xfe, 0x00, 0x41];
+    std::fs::write(&bin, &bin_bytes).unwrap();
+    let policy = PathPolicy::new(vec![root.clone()], vec![]);
+    let ops = h.client.file_ops();
+    let src_uri = path_to_file_uri(&src);
+    let bin_uri = path_to_file_uri(&bin);
+    // Rename onto an existing invalid-UTF-8 target must fail and
+    // leave both files untouched (pre-fix it overwrote the binary).
+    let plan = plan_workspace_edit(
+        &[IncomingEditOp::Rename {
+            old_uri: src_uri.clone().into_boxed_str(),
+            new_uri: bin_uri.clone().into_boxed_str(),
+        }],
+        &ops,
+        &policy,
+    )
+    .unwrap();
+    let r = execute_plan(&plan, &ops);
+    assert!(
+        r.is_err(),
+        "rename onto existing binary target must fail: {r:?}"
+    );
+    assert_eq!(
+        std::fs::read(&bin).unwrap(),
+        bin_bytes,
+        "binary rename target must be byte-identical after a failed plan"
+    );
+    assert_eq!(std::fs::read_to_string(&src).unwrap(), "hello");
+    // Create on the existing binary must fail without the
+    // rollback deleting it (pre-fix rollback restored the
+    // "missing" snapshot by deleting the file).
+    let plan2 = plan_workspace_edit(
+        &[IncomingEditOp::Create {
+            uri: bin_uri.clone().into_boxed_str(),
+        }],
+        &ops,
+        &policy,
+    )
+    .unwrap();
+    let r2 = execute_plan(&plan2, &ops);
+    assert!(r2.is_err(), "create on existing binary must fail: {r2:?}");
+    assert_eq!(
+        std::fs::read(&bin).unwrap(),
+        bin_bytes,
+        "rollback must not delete a pre-existing binary create target"
+    );
+    h.finish();
+}
+
+#[test]
+fn f3_concurrent_starts_spawn_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("mock-record.txt");
+    let marker = dir.path().join("mock-marker.txt");
+    let mut recipe = Recipe::new("mock", &mock_exe().to_string_lossy(), &["rust"]);
+    recipe.args = mock_args();
+    recipe
+        .env
+        .insert("SCODE_MOCK_LSP".into(), "slow_init".into());
+    recipe.env.insert(
+        "SCODE_MOCK_RECORD".into(),
+        record.to_string_lossy().into_owned().into_boxed_str(),
+    );
+    recipe.env.insert(
+        "SCODE_MOCK_MARKER".into(),
+        marker.to_string_lossy().into_owned().into_boxed_str(),
+    );
+    let sup_config = SupervisorConfig {
+        init_timeout: Duration::from_secs(10),
+        shutdown_timeout: Duration::from_millis(600),
+        ..SupervisorConfig::default()
+    };
+    let sup = Arc::new(ServerSupervisor::new(
+        "mock",
+        recipe,
+        dir.path().to_path_buf(),
+        sup_config,
+        Arc::new(DiagnosticsStore::new()),
+        Arc::new(HookSlot::new()),
+        Arc::new(|_| None),
+    ));
+    let rt = runtime();
+    let sup_a = Arc::clone(&sup);
+    let t1 = rt.handle().spawn(async move { sup_a.start().await });
+    let sup_b = Arc::clone(&sup);
+    let t2 = rt.handle().spawn(async move { sup_b.start().await });
+    let r1 = rt.block_on(t1).unwrap();
+    let r2 = rt.block_on(t2).unwrap();
+    assert!(
+        r1.is_ok() && r2.is_ok() && sup.status().state == ServerState::Ready,
+        "concurrent starts must both succeed with one spawn: r1={r1:?} r2={r2:?} status={:?}",
+        sup.status()
+    );
+    let rec = read_record(&record);
+    assert_eq!(
+        rec.matches("frame method=initialize").count(),
+        1,
+        "concurrent start() must spawn exactly one child: {rec}"
+    );
+    let _ = rt.block_on(sup.shutdown());
+    rt.shutdown_timeout(Duration::from_secs(3));
+}
+
+#[test]
+fn f4_slow_primary_no_didchange_to_unopened_secondary() {
+    let h = make_client("normal", &[], &[], &|config| {
+        let root = config.workspace_root.clone();
+        let mk = |id: &str, script: &str, rec: &str| {
+            let mut r = Recipe::new(id, &mock_exe().to_string_lossy(), &["rust"]);
+            r.args = mock_args();
+            r.env.insert("SCODE_MOCK_LSP".into(), script.into());
+            r.env.insert(
+                "SCODE_MOCK_RECORD".into(),
+                root.join(rec)
+                    .to_string_lossy()
+                    .into_owned()
+                    .into_boxed_str(),
+            );
+            r.env.insert(
+                "SCODE_MOCK_MARKER".into(),
+                root.join("marker.txt")
+                    .to_string_lossy()
+                    .into_owned()
+                    .into_boxed_str(),
+            );
+            r
+        };
+        let mut recipes = Recipes::empty();
+        recipes.upsert(mk("mocka", "slow_init", "record-a.txt"));
+        recipes.upsert(mk("mockb", "normal", "record-b.txt"));
+        config.recipes = recipes;
+        config.supervisor_config.init_timeout = Duration::from_secs(10);
+    });
+    let doc = h.open("fn main() {}\n");
+    // Wait only for the secondary to be Ready (primary still in
+    // its 1.2 s slow initialize).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let st = h.client.status();
+        if st
+            .iter()
+            .any(|s| s.server_id.as_ref() == "mockb" && s.state == ServerState::Ready)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "mockb never Ready: {st:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let delta = h.insert_delta(doc, 0, 0, "x", 14);
+    h.client.did_change(&delta).unwrap();
+    let _ = h.client.flush_documents(true);
+    std::thread::sleep(Duration::from_millis(400));
+    let rec_b_early = read_record(&h.dir.path().join("record-b.txt"));
+    assert!(
+        !rec_b_early.contains("method=didChange"),
+        "didChange must not flush to a secondary that never got didOpen: {rec_b_early}"
+    );
+    // Wait for the primary, then flush: didOpen must precede
+    // didChange on the primary, and the secondary stays clean.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let st = h.client.status();
+        if st
+            .iter()
+            .any(|s| s.server_id.as_ref() == "mocka" && s.state == ServerState::Ready)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "mocka never Ready: {st:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.client.flush_documents(true).unwrap();
+    // The held edit is absorbed by the primary's fresh didOpen
+    // (full current text, incl. the "x"), so verify flow with a
+    // NEW edit after Ready: it must arrive as didChange on the
+    // primary, after that didOpen.
+    let delta2 = h.insert_delta(doc, 1, 0, "y", 15);
+    h.client.did_change(&delta2).unwrap();
+    h.client.flush_documents(true).unwrap();
+    let rec_a = h.dir.path().join("record-a.txt");
+    assert!(
+        wait_for_record(&rec_a, "method=didChange", Duration::from_secs(5)),
+        "primary must receive post-open didChange after didOpen: {}",
+        read_record(&rec_a)
+    );
+    let rec_a_text = read_record(&rec_a);
+    let open_pos = rec_a_text.find("frame method=didOpen");
+    let change_pos = rec_a_text.find("frame method=didChange");
+    assert!(
+        open_pos.is_some() && change_pos.is_some() && open_pos < change_pos,
+        "primary didOpen must precede didChange: open={open_pos:?} change={change_pos:?} rec_a={rec_a_text}"
+    );
+    let rec_b = read_record(&h.dir.path().join("record-b.txt"));
+    assert!(
+        !rec_b.contains("method=didChange"),
+        "secondary must never receive didChange without didOpen: {rec_b}"
+    );
+    h.finish();
+}
+
+#[test]
+fn f5_shutdown_then_restart_reopens_documents() {
+    let h = make_client("normal", &[], &[], &|_| {});
+    h.wait_ready();
+    let doc = h.open("fn main() {}\n");
+    assert!(
+        wait_for_record(&h.record, "frame method=didOpen", Duration::from_secs(5)),
+        "initial didOpen expected: {}",
+        read_record(&h.record)
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let before = read_record(&h.record)
+        .matches("frame method=didOpen")
+        .count();
+    assert_eq!(
+        before, 1,
+        "precondition: exactly one didOpen before shutdown"
+    );
+    h.rt.block_on(h.client.shutdown()).unwrap();
+    h.rt.block_on(h.client.restart_server("mock")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let n = read_record(&h.record)
+            .matches("frame method=didOpen")
+            .count();
+        if n == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "restart must reopen the document (didOpen count stuck at {n}): {}",
+            read_record(&h.record)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let items =
+        h.rt.block_on(h.client.completion(doc, LineCol::new(0, 3)))
+            .unwrap();
+    assert_eq!(items.len(), 1);
+    h.finish();
+}
+
+#[test]
+fn f6_didopen_survives_queue_full_and_precedes_didchange() {
+    let h = make_client("pause_init", &[], &[], &|config| {
+        let root = config.workspace_root.clone();
+        let mut r = Recipe::new("mock", &mock_exe().to_string_lossy(), &["rust"]);
+        r.args = mock_args();
+        r.env.insert("SCODE_MOCK_LSP".into(), "pause_init".into());
+        r.env.insert(
+            "SCODE_MOCK_RECORD".into(),
+            root.join("mock-record.txt")
+                .to_string_lossy()
+                .into_owned()
+                .into_boxed_str(),
+        );
+        r.env.insert(
+            "SCODE_MOCK_MARKER".into(),
+            root.join("mock-marker.txt")
+                .to_string_lossy()
+                .into_owned()
+                .into_boxed_str(),
+        );
+        r.env.insert("SCODE_MOCK_PAUSE_MS".into(), "6000".into());
+        let mut recipes = Recipes::empty();
+        recipes.upsert(r);
+        config.recipes = recipes;
+    });
+    let doc1 = h.open("fn main() {}\n");
+    h.wait_ready();
+    // Hammer doc1 until the bounded outgoing queue reports full
+    // (mock is paused after initialize, writer blocked on pipe).
+    let mut saw_full = false;
+    for rev in 0..4000u64 {
+        let len = 13 + rev as u32;
+        let delta = h.insert_delta(doc1, rev, len, "x", len + 1);
+        h.client.did_change(&delta).unwrap();
+        if let Err(e) = h.client.flush_documents(true)
+            && e.message.contains("queue full")
+        {
+            saw_full = true;
+            break;
+        }
+    }
+    assert!(saw_full, "test precondition: outgoing queue must fill");
+    // Open doc2 while the queue is full: its didOpen cannot be
+    // enqueued yet and must be retried, never silently dropped.
+    let doc2 = DocId::new(2);
+    let path2 = h.dir.path().join("second.rs");
+    std::fs::write(&path2, "second\n").unwrap();
+    let uri2 = path_to_file_uri(&path2);
+    h.client
+        .open_document(doc2, &uri2, "rust", "second\n")
+        .unwrap();
+    let delta2 = h.insert_delta(doc2, 0, 6, "y", 8);
+    h.client.did_change(&delta2).unwrap();
+    let _ = h.client.flush_documents(true);
+    // Mock resumes after its pause; keep flushing until doc2's
+    // didOpen lands in the record.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let _ = h.client.flush_documents(true);
+        let rec = read_record(&h.record);
+        if rec
+            .lines()
+            .any(|l| l.contains("method=didOpen") && l.contains(&format!("uri={uri2}")))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "doc2 didOpen never retried after queue drained: {rec}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The held doc2 edit is absorbed into the retried didOpen
+    // (full current text); a NEW edit must now flow as
+    // didChange after that didOpen.
+    let delta3 = h.insert_delta(doc2, 1, 8, "z", 9);
+    h.client.did_change(&delta3).unwrap();
+    let _ = h.client.flush_documents(true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rec = read_record(&h.record);
+        if rec
+            .lines()
+            .any(|l| l.contains("method=didChange") && l.contains(&format!("uri={uri2}")))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "post-open doc2 didChange never arrived: {rec}"
+        );
+        let _ = h.client.flush_documents(true);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let rec = read_record(&h.record);
+    let lines: Vec<&str> = rec.lines().collect();
+    let open_idx = lines
+        .iter()
+        .position(|l| l.contains("method=didOpen") && l.contains(&format!("uri={uri2}")));
+    let change_idx = lines
+        .iter()
+        .position(|l| l.contains("method=didChange") && l.contains(&format!("uri={uri2}")));
+    assert!(
+        open_idx.is_some(),
+        "doc2 didOpen must eventually be sent: {rec}"
+    );
+    assert!(
+        change_idx.is_some(),
+        "doc2 didChange must eventually be sent: {rec}"
+    );
+    assert!(
+        open_idx < change_idx,
+        "first doc2 frame must be didOpen, not didChange: open={open_idx:?} change={change_idx:?} rec={rec}"
+    );
+    h.finish();
+}
+
+#[test]
+fn f7_f8_definition_skips_outside_and_garbage_keeps_valid() {
+    let h = make_client("definition_mixed", &[], &[], &|_| {});
+    let other_path = h.dir.path().join("other.rs");
+    std::fs::write(&other_path, "fn other() {}\n").unwrap();
+    let other_uri = path_to_file_uri(&std::fs::canonicalize(&other_path).unwrap());
+    h.wait_ready();
+    let doc = h.open("fn main() {}\n");
+    let defs =
+        h.rt.block_on(h.client.definition(doc, LineCol::new(0, 3)))
+            .unwrap();
+    assert_eq!(
+        defs.len(),
+        2,
+        "outside-root and garbage-range locations must be skipped, valid ones kept: {defs:?}"
+    );
+    assert!(
+        defs.iter().any(|d| d.uri.as_ref() == other_uri.as_str()),
+        "valid other-file location must be kept: {defs:?}"
+    );
+    assert!(
+        defs.iter().any(|d| d.uri.as_ref() == h.uri.as_str()),
+        "valid self location must be kept: {defs:?}"
+    );
+    h.finish();
+}
+
+#[test]
+fn capture_rev_before_params_stale_after_midflight_edit() {
+    // Owner-note probe (W9 inspection-only): the responded_at
+    // revision must be captured BEFORE request params are built
+    // and sent. An edit landing while completion_pending is
+    // executing must make the response stale (E_CANCELLED),
+    // never Ok against pre-edit params.
+    let h = make_client("delay_completion_50", &[], &[], &|_| {});
+    h.wait_ready();
+    let doc = h.open("fn main() {}\n");
+    let go = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut ok_count = 0usize;
+    let mut err_count = 0usize;
+    const ROUNDS: u64 = 80;
+    std::thread::scope(|scope| {
+        let go_editor = Arc::clone(&go);
+        let client_ref = &h.client;
+        scope.spawn(move || {
+            let mut seen: u64 = 0;
+            let mut rev: u64 = 0;
+            let mut len: u32 = 13;
+            loop {
+                let g = go_editor.load(Ordering::SeqCst);
+                if g == u64::MAX {
+                    break;
+                }
+                if g != seen {
+                    seen = g;
+                    let mut edits = EditList::new();
+                    edits.push(TextEdit::insert(0, "x"));
+                    let delta = DocDelta::new(
+                        doc,
+                        Revision::new(rev),
+                        Revision::new(rev + 1),
+                        scode_proto::ChangeOrigin::UserTyping,
+                        edits,
+                        len + 1,
+                    );
+                    let _ = client_ref.did_change(&delta);
+                    rev += 1;
+                    len += 1;
+                }
+            }
+        });
+        for round in 1..=ROUNDS {
+            go.store(round, Ordering::SeqCst);
+            let pending = h
+                .client
+                .completion_pending(doc, LineCol::new(0, 3))
+                .unwrap();
+            match h.rt.block_on(pending.finish()) {
+                Ok(items) => {
+                    assert_eq!(items.len(), 1);
+                    ok_count += 1;
+                }
+                Err(e) => {
+                    assert_eq!(e.code, ErrorCode::Cancelled, "err: {e:?}");
+                    err_count += 1;
+                }
+            }
+        }
+        go.store(u64::MAX, Ordering::SeqCst);
+    });
+    eprintln!("capture_rev_probe ok={ok_count} err={err_count} rounds={ROUNDS}");
+    assert!(
+        ok_count <= err_count,
+        "mid-flight edits must stale-drop responses (ok={ok_count} err={err_count});          capture-after-send applies pre-edit responses as current"
     );
     h.finish();
 }

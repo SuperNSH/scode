@@ -92,7 +92,8 @@ pub fn diagnostics_accepted(params_version: Option<i32>, server_version: i32) ->
 
 /// Converts lsp-types diagnostics to typed output. With coords,
 /// ranges convert per negotiated encoding; without a mirrored
-/// document the range is taken as utf-16 (the LSP default).
+/// document diagnostics are dropped (F7: no bound exists to
+/// validate a server range against).
 pub fn convert_diagnostics(
     params: &lsp_types::PublishDiagnosticsParams,
     coords: Option<&DocCoords>,
@@ -100,23 +101,19 @@ pub fn convert_diagnostics(
 ) -> Vec<DiagnosticOut> {
     let mut out = Vec::with_capacity(params.diagnostics.len());
     for d in &params.diagnostics {
-        // M1: for mirrored docs an unconvertible (out-of-bounds
-        // or inverted) server range drops the diagnostic instead
-        // of fabricating an unchecked range. Without a mirror
-        // the utf-16 reading is kept only when it is a valid
-        // ordered range.
+        // M1/F7: an unconvertible (out-of-bounds or inverted)
+        // server range drops the diagnostic instead of
+        // fabricating an unchecked range. Without a mirrored
+        // document there is no bound to validate against, so
+        // unmirrored diagnostics are dropped too (the server
+        // reader counts them via total - kept, drop-with-count);
+        // ordered u32::MAX garbage is never kept.
         let range = match coords {
             Some(c) => match lsp_range_to_line_col_range(&d.range, c, enc) {
                 Ok(v) => v,
                 Err(_) => continue,
             },
-            None => match LineColRange::new(
-                scode_proto::LineCol::new(d.range.start.line, d.range.start.character),
-                scode_proto::LineCol::new(d.range.end.line, d.range.end.character),
-            ) {
-                Ok(v) => v,
-                Err(_) => continue,
-            },
+            None => continue,
         };
         let severity = d.severity.map_or(1, |s| match s {
             lsp_types::DiagnosticSeverity::ERROR => 1,
@@ -256,14 +253,12 @@ pub(crate) fn convert_hover(
             joined.into_boxed_str()
         }
     };
-    // M1: unconvertible ranges drop the range, not fabricated.
+    // M1/F7: unconvertible ranges drop the range, not
+    // fabricated; without a mirror there is no bound to
+    // validate against, so the range is dropped (text kept).
     let range = hover.range.as_ref().and_then(|r| match coords {
         Some(c) => lsp_range_to_line_col_range(r, c, enc).ok(),
-        None => LineColRange::new(
-            scode_proto::LineCol::new(r.start.line, r.start.character),
-            scode_proto::LineCol::new(r.end.line, r.end.character),
-        )
-        .ok(),
+        None => None,
     });
     HoverOut { text, range }
 }
@@ -414,6 +409,13 @@ impl FileOps for MemoryFileOps {
 
     fn rename_file(&self, old_uri: &str, new_uri: &str) -> ScodeResult<()> {
         let mut guard = self.files.lock();
+        // F2: refuse an existing target instead of silently
+        // overwriting it (mirrors the real rename policy).
+        if guard.contains_key(new_uri) {
+            return Err(ScodeError::conflict(format!(
+                "rename target already exists: {new_uri}"
+            )));
+        }
         match guard.remove(old_uri) {
             Some(v) => {
                 guard.insert(new_uri.into(), v);
@@ -710,6 +712,12 @@ pub fn plan_workspace_edit(
     policy: &PathPolicy,
 ) -> ScodeResult<ApplyPlan> {
     let mut planned = Vec::with_capacity(ops.len());
+    // F9: at most one Text op per uri per plan. Two Text ops for
+    // the same uri would each be computed from the same phase-1
+    // snapshot at execute time and the first would be silently
+    // lost; overlapping ranges inside one op are likewise
+    // ambiguous and are rejected here instead.
+    let mut text_uris: Vec<&str> = Vec::new();
     for op in ops {
         match op {
             IncomingEditOp::Text {
@@ -717,6 +725,29 @@ pub fn plan_workspace_edit(
                 version,
                 edits,
             } => {
+                if text_uris.contains(&uri.as_ref()) {
+                    return Err(ScodeError::conflict(format!(
+                        "duplicate text edits for {uri} in one plan"
+                    )));
+                }
+                text_uris.push(uri.as_ref());
+                let mut ordered: Vec<&IncomingTextEdit> = edits.iter().collect();
+                ordered.sort_by(|a, b| {
+                    a.range
+                        .start
+                        .cmp(&b.range.start)
+                        .then_with(|| a.range.end.cmp(&b.range.end))
+                });
+                for pair in ordered.windows(2) {
+                    if let [prev, next] = pair
+                        && next.range.start < prev.range.end
+                    {
+                        return Err(ScodeError::invalid_range(format!(
+                            "overlapping text edits for {uri}: {:?} and {:?}",
+                            prev.range, next.range
+                        )));
+                    }
+                }
                 policy.canonical_inside_uri(uri)?;
                 if let Some(expected) = version {
                     let current = source.version_of(uri)?;
@@ -806,16 +837,32 @@ fn rollback_plan(
     snapshots: &[(Box<str>, Option<String>)],
     applied: &[PreparedOp],
 ) {
-    // Undo renames first (in reverse application order), then
-    // restore every snapshotted uri to its pre-plan content
-    // (deleting files the plan created). Best-effort: rollback
-    // errors are swallowed so the original error surfaces.
+    // F2: undo renames first (in reverse application order),
+    // then restore ONLY the uris touched by ops that were
+    // actually applied. Restoring every snapshotted uri could
+    // delete or overwrite files the plan never reached (e.g.
+    // the pre-existing binary a failed Create targeted).
+    // Best-effort: rollback errors are swallowed so the
+    // original error surfaces.
     for prep in applied.iter().rev() {
         if let PreparedOp::Rename { old_uri, new_uri } = prep {
             let _ = ops.rename_file(new_uri, old_uri);
         }
     }
+    let touches = |uri: &str| -> bool {
+        applied.iter().any(|prep| match prep {
+            PreparedOp::Edit { uri: u, .. } => u.as_ref() == uri,
+            PreparedOp::Create { uri: u } => u.as_ref() == uri,
+            PreparedOp::Rename { old_uri, new_uri } => {
+                old_uri.as_ref() == uri || new_uri.as_ref() == uri
+            }
+            PreparedOp::Delete { uri: u } => u.as_ref() == uri,
+        })
+    };
     for (uri, original) in snapshots.iter().rev() {
+        if !touches(uri.as_ref()) {
+            continue;
+        }
         match original {
             Some(text) => {
                 let _ = ops.write_text(uri, text);
@@ -903,7 +950,14 @@ fn execute_plan_inner(
                     Ok(_) => {
                         return Err(ScodeError::conflict(format!("file already exists: {uri}")));
                     }
-                    Err(_) => snapshot_put(&mut snapshots, uri, None),
+                    // F2: only a genuine NotFound means "missing".
+                    // Any other read error (invalid UTF-8 binary,
+                    // permission, ...) propagates instead of being
+                    // misread as an absent file.
+                    Err(e) if e.code == ErrorCode::NotFound => {
+                        snapshot_put(&mut snapshots, uri, None);
+                    }
+                    Err(e) => return Err(e),
                 }
                 prepared.push(PreparedOp::Create { uri: uri.clone() });
             }
@@ -920,7 +974,14 @@ fn execute_plan_inner(
                             "rename target already exists: {new_uri}"
                         )));
                     }
-                    Err(_) => snapshot_put(&mut snapshots, new_uri, None),
+                    // F2: only NotFound means the target is
+                    // absent; other read errors (e.g. an existing
+                    // binary target) propagate and the plan fails
+                    // before anything is overwritten.
+                    Err(e) if e.code == ErrorCode::NotFound => {
+                        snapshot_put(&mut snapshots, new_uri, None);
+                    }
+                    Err(e) => return Err(e),
                 }
                 prepared.push(PreparedOp::Rename {
                     old_uri: old_uri.clone(),
@@ -1327,5 +1388,192 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn f9_duplicate_text_uri_and_overlap_rejected_at_plan_time() {
+        let root = std::env::temp_dir();
+        let policy = PathPolicy::new(vec![root.clone()], vec![]);
+        let store = MemoryFileOps::new();
+        let uri = path_to_file_uri(&root.join("w10-f9.rs"));
+        store.insert(&uri, 1, "hello world");
+        let edit = |start: u32, end: u32, text: &str| IncomingTextEdit {
+            range: LineColRange::new_unchecked_ordered(
+                LineCol::new(0, start),
+                LineCol::new(0, end),
+            ),
+            new_text: text.into(),
+        };
+        // Two Text ops for the same uri: pre-fix the second
+        // silently overwrote the first at execute time.
+        let dup = vec![
+            IncomingEditOp::Text {
+                uri: uri.clone().into_boxed_str(),
+                version: Some(1),
+                edits: vec![edit(0, 5, "HELLO")],
+            },
+            IncomingEditOp::Text {
+                uri: uri.clone().into_boxed_str(),
+                version: Some(1),
+                edits: vec![edit(6, 11, "WORLD")],
+            },
+        ];
+        let r = plan_workspace_edit(&dup, &store, &policy);
+        assert!(
+            r.is_err() && r.as_ref().unwrap_err().code == ErrorCode::Conflict,
+            "duplicate Text uris must be rejected at plan time: {r:?}"
+        );
+        // Overlapping ranges inside one Text op.
+        let overlap = vec![IncomingEditOp::Text {
+            uri: uri.clone().into_boxed_str(),
+            version: Some(1),
+            edits: vec![edit(0, 5, "X"), edit(3, 8, "Y")],
+        }];
+        let r2 = plan_workspace_edit(&overlap, &store, &policy);
+        assert!(
+            r2.is_err(),
+            "overlapping edits must be rejected at plan time: {r2:?}"
+        );
+        assert_eq!(store.get(&uri).unwrap().1, "hello world");
+    }
+
+    #[test]
+    fn f2_memory_rename_refuses_existing_target() {
+        let store = MemoryFileOps::new();
+        store.insert("file:///a.rs", 1, "aaa");
+        store.insert("file:///b.rs", 1, "bbb");
+        let r = store.rename_file("file:///a.rs", "file:///b.rs");
+        assert!(
+            r.is_err(),
+            "rename onto an existing target must fail, got {r:?}"
+        );
+        assert_eq!(store.get("file:///a.rs").unwrap().1, "aaa");
+        assert_eq!(store.get("file:///b.rs").unwrap().1, "bbb");
+    }
+
+    /// FileOps stub whose read_text reports NotFound for an
+    /// existing binary target (any read error used to be treated
+    /// as "missing" -> snapshot None -> rollback deleted it).
+    struct StubOps {
+        files: Mutex<HashMap<Box<str>, String>>,
+        unreadable: Vec<Box<str>>,
+    }
+
+    impl FileOps for StubOps {
+        fn version_of(&self, uri: &str) -> ScodeResult<Option<i32>> {
+            Ok(self.files.lock().get(uri).map(|_| 1))
+        }
+        fn read_text(&self, uri: &str) -> ScodeResult<String> {
+            if self.unreadable.iter().any(|u| u.as_ref() == uri) {
+                return Err(ScodeError::new(
+                    ErrorCode::NotFound,
+                    "unreadable (binary) target",
+                ));
+            }
+            match self.files.lock().get(uri) {
+                Some(t) => Ok(t.clone()),
+                None => Err(ScodeError::new(ErrorCode::NotFound, "missing")),
+            }
+        }
+        fn write_text(&self, uri: &str, text: &str) -> ScodeResult<()> {
+            self.files.lock().insert(uri.into(), text.to_string());
+            Ok(())
+        }
+        fn create_file(&self, uri: &str) -> ScodeResult<()> {
+            let mut guard = self.files.lock();
+            if guard.contains_key(uri) {
+                return Err(ScodeError::conflict("file already exists"));
+            }
+            guard.insert(uri.into(), String::new());
+            Ok(())
+        }
+        fn rename_file(&self, old_uri: &str, new_uri: &str) -> ScodeResult<()> {
+            let mut guard = self.files.lock();
+            if guard.contains_key(new_uri) {
+                return Err(ScodeError::conflict("rename target exists"));
+            }
+            match guard.remove(old_uri) {
+                Some(v) => {
+                    guard.insert(new_uri.into(), v);
+                    Ok(())
+                }
+                None => Err(ScodeError::new(
+                    ErrorCode::NotFound,
+                    "rename source missing",
+                )),
+            }
+        }
+        fn delete_file(&self, uri: &str) -> ScodeResult<()> {
+            match self.files.lock().remove(uri) {
+                Some(_) => Ok(()),
+                None => Err(ScodeError::new(
+                    ErrorCode::NotFound,
+                    "delete target missing",
+                )),
+            }
+        }
+    }
+
+    #[test]
+    fn f2_rollback_never_deletes_unapplied_create_target() {
+        let root = std::env::temp_dir();
+        let policy = PathPolicy::new(vec![root.clone()], vec![]);
+        let bin_uri = path_to_file_uri(&root.join("w10-f2-target.bin"));
+        let mut files: HashMap<Box<str>, String> = HashMap::new();
+        files.insert(bin_uri.clone().into_boxed_str(), "raw-bytes".to_string());
+        let stub = StubOps {
+            files: Mutex::new(files),
+            unreadable: vec![bin_uri.clone().into_boxed_str()],
+        };
+        let ops = vec![IncomingEditOp::Create {
+            uri: bin_uri.clone().into_boxed_str(),
+        }];
+        let plan = plan_workspace_edit(&ops, &stub, &policy).unwrap();
+        let r = execute_plan(&plan, &stub);
+        assert!(r.is_err(), "create on existing target must fail: {r:?}");
+        assert_eq!(
+            stub.files.lock().get(bin_uri.as_str()).map(|s| s.as_str()),
+            Some("raw-bytes"),
+            "rollback must restore only applied ops; the pre-existing target must survive"
+        );
+    }
+
+    #[test]
+    fn f7_unmirrored_diagnostics_and_hover_ranges_dropped() {
+        let m = u32::MAX;
+        let params: lsp_types::PublishDiagnosticsParams = serde_json::from_value(serde_json::json!({
+            "uri": "file:///x.rs",
+            "diagnostics": [
+                {"range": {"start": {"line": m, "character": m}, "end": {"line": m, "character": m}}, "severity": 1, "message": "garbage"}
+            ]
+        })).unwrap();
+        let out = convert_diagnostics(&params, None, PositionEncoding::Utf16);
+        assert!(
+            out.is_empty(),
+            "unmirrored u32::MAX diagnostics must be dropped, kept {out:?}"
+        );
+        let hover = lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                kind: lsp_types::MarkupKind::Markdown,
+                value: "hi".to_string(),
+            }),
+            range: Some(lsp_types::Range {
+                start: lsp_types::Position {
+                    line: u32::MAX,
+                    character: u32::MAX,
+                },
+                end: lsp_types::Position {
+                    line: u32::MAX,
+                    character: u32::MAX,
+                },
+            }),
+        };
+        let out_hover = convert_hover(&hover, None, PositionEncoding::Utf16);
+        assert_eq!(out_hover.text.as_ref(), "hi");
+        assert!(
+            out_hover.range.is_none(),
+            "unmirrored garbage hover range must be dropped, kept {:?}",
+            out_hover.range
+        );
     }
 }

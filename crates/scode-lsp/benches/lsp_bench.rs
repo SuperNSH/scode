@@ -12,8 +12,11 @@ use scode_lsp::features::{
 };
 use scode_lsp::positions::{PositionEncoding, batch_byte_to_lsp_positions};
 use scode_lsp::server::DiagnosticsStore;
+use scode_lsp::sync::DocumentSync;
 use scode_lsp::transport::{CappedLspReader, encode_frame};
+use scode_proto::{ChangeOrigin, DocDelta, DocId, EditList, Revision, TextEdit};
 use std::sync::OnceLock;
+use std::time::Instant;
 use tokio::io::BufReader;
 
 fn main() {
@@ -146,6 +149,71 @@ fn diagnostics_snapshot_shared_5k(bencher: divan::Bencher) {
         convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8),
     );
     bencher.bench_local(|| store.snapshot_shared("file:///fixture.rs").len());
+}
+
+fn flush_fixture() -> DocumentSync {
+    // 100 docs x 200 pending changes each (one multi-edit delta).
+    let sync = DocumentSync::new(Default::default());
+    for i in 1..=100u32 {
+        let doc = DocId::new(i);
+        sync.did_open(doc, &format!("file:///flush-{i}.rs"), "rust", "")
+            .unwrap();
+        // 200 single-insert deltas (offsets validate against
+        // the evolving mirrored text, as in the >200 collapse test).
+        for rev in 0..200u64 {
+            let mut edits = EditList::new();
+            edits.push(TextEdit::insert(rev as u32, "x"));
+            let delta = DocDelta::new(
+                doc,
+                Revision::new(rev),
+                Revision::new(rev + 1),
+                ChangeOrigin::UserTyping,
+                edits,
+                (rev + 1) as u32,
+            );
+            sync.did_change(&delta).unwrap();
+        }
+    }
+    sync
+}
+
+/// F1/opt2 before: peek semantics clone every pending change
+/// (Box<str> per change) on every flush_due call.
+#[divan::bench]
+fn flush_peek_clone_100docs_x200(bencher: divan::Bencher) {
+    let sync = flush_fixture();
+    bencher.bench_local(|| {
+        let out = sync.flush_due(Instant::now(), true).unwrap();
+        out.iter().map(|c| c.changes.len()).sum::<usize>()
+    });
+}
+
+/// did_change cost on a 1 MB document (DocCoords rebuild per
+/// edit; W9 opt #3 deferred-measurement fixture).
+#[divan::bench]
+fn did_change_1mb_insert(bencher: divan::Bencher) {
+    let text = "x".repeat(1024 * 1024);
+    let sync = DocumentSync::new(Default::default());
+    let doc = DocId::new(7);
+    sync.did_open(doc, "file:///big.rs", "rust", &text).unwrap();
+    let mut rev: u64 = 0;
+    let mut len: u32 = text.len() as u32;
+    bencher.bench_local(|| {
+        let mut edits = EditList::new();
+        edits.push(TextEdit::insert(0, "y"));
+        let delta = DocDelta::new(
+            doc,
+            Revision::new(rev),
+            Revision::new(rev + 1),
+            ChangeOrigin::UserTyping,
+            edits,
+            len + 1,
+        );
+        sync.did_change(&delta).unwrap();
+        rev += 1;
+        len += 1;
+        rev
+    });
 }
 
 #[divan::bench]
