@@ -237,6 +237,8 @@ Roadmap detail, demos and staffing: [130-roadmap.md](prd/130-roadmap.md).
 
 | Doc | Purpose | Status |
 |---|---|---|
+| [START-HERE.md](START-HERE.md) | Agent onboarding, approval gate, read order, environment | Ready |
+| [../tasks/M1.md](../tasks/M1.md) | M1 tasks with scope, acceptance, dependencies | Draft |
 | [010-product-scope.md](prd/010-product-scope.md) | Personas, P0/P1/P2 features, acceptance criteria, exclusions | Draft |
 | [020-ux-spec.md](prd/020-ux-spec.md) | Layout, flows, keymap, palette, focus, errors, performance-feel rules | Draft |
 | [030-architecture.md](prd/030-architecture.md) | Processes, threads, crates, data flow, invariants, error model | Draft |
