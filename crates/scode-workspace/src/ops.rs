@@ -1,0 +1,336 @@
+//! File operations (090 §8): new file/folder with optimistic rows
+//! and rollback, rename validation (no path separators, no OS
+//! reserved names, canonicalised target inside the workspace
+//! root), and delete-to-trash.
+//!
+//! "Optimistic" at this layer means: the filesystem change happens
+//! immediately and the returned [`OptimisticOp`] token lets the
+//! caller roll it back (deleting exactly what was created) if a
+//! later step fails — the UI row can be shown optimistically and
+//! withdrawn via [`rollback`] on error, mirroring 090 §8.
+
+use crate::fs::FileSystem;
+use crate::trust::canonical_ish;
+use scode_proto::{ErrorCode, ScodeError, ScodeResult};
+use std::path::{Path, PathBuf};
+
+/// Windows reserved device names (checked against the base name
+/// before any `.` extension, case-insensitively).
+const RESERVED_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Characters Windows forbids in file names (applied cross-platform
+/// so names stay portable).
+const INVALID_NAME_CHARS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+
+/// Validates a single file/folder NAME (not a path): non-empty, not
+/// `.`/`..`, no path separators or Windows-invalid characters, no
+/// control characters, no trailing dot/space, and not an OS
+/// reserved device name (base name, case-insensitive).
+pub fn validate_name(name: &str) -> ScodeResult<()> {
+    let err =
+        |why: &str| ScodeError::new(ErrorCode::Parse, format!("invalid name {name:?}: {why}"));
+    if name.is_empty() {
+        return Err(err("name is empty"));
+    }
+    if name == "." || name == ".." {
+        return Err(err("name is a dot component"));
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err(err("name ends with a dot or space (not portable)"));
+    }
+    for ch in name.chars() {
+        if ch.is_control() {
+            return Err(err("name contains a control character"));
+        }
+        if INVALID_NAME_CHARS.contains(&ch) {
+            return Err(err("name contains a path separator or invalid character"));
+        }
+    }
+    let base = name.split('.').next().unwrap_or(name);
+    if RESERVED_NAMES
+        .iter()
+        .any(|reserved| base.eq_ignore_ascii_case(reserved))
+    {
+        return Err(err("name is an OS reserved device name"));
+    }
+    Ok(())
+}
+
+/// Token for an optimistic create, used by [`rollback`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OptimisticOp {
+    /// Path that was created.
+    pub path: PathBuf,
+    /// Whether this is a directory create (vs a file create).
+    pub is_dir: bool,
+    /// Whether the path already existed before the op (rollback is
+    /// then a no-op — we never delete what we did not create).
+    pub existed_before: bool,
+    /// Set once [`rollback`] has run.
+    pub rolled_back: bool,
+}
+
+/// Creates an empty file at `path` (fails `E_CONFLICT` if it exists).
+///
+/// This is the committed form of [`create_file_optimistic`].
+pub fn create_file(fs: &dyn FileSystem, path: &Path) -> ScodeResult<()> {
+    if fs.metadata(path).is_ok() {
+        return Err(ScodeError::conflict(format!(
+            "create file {}: already exists",
+            path.display()
+        )));
+    }
+    fs.write_atomic(path, b"", crate::fs::WriteOptions::default())?;
+    Ok(())
+}
+
+/// Creates a folder at `path` with parents (idempotent when the
+/// folder already exists, matching `create_dir_all` semantics).
+pub fn create_folder(fs: &dyn FileSystem, path: &Path) -> ScodeResult<()> {
+    fs.create_dir_all(path)
+}
+
+/// Optimistic file create: creates now, returns a rollback token.
+pub fn create_file_optimistic(fs: &dyn FileSystem, path: &Path) -> ScodeResult<OptimisticOp> {
+    let existed = fs.metadata(path).is_ok();
+    create_file(fs, path)?;
+    Ok(OptimisticOp {
+        path: path.to_path_buf(),
+        is_dir: false,
+        existed_before: existed,
+        rolled_back: false,
+    })
+}
+
+/// Optimistic folder create: creates now, returns a rollback token.
+pub fn create_folder_optimistic(fs: &dyn FileSystem, path: &Path) -> ScodeResult<OptimisticOp> {
+    let existed = fs.metadata(path).is_ok();
+    create_folder(fs, path)?;
+    Ok(OptimisticOp {
+        path: path.to_path_buf(),
+        is_dir: true,
+        existed_before: existed,
+        rolled_back: false,
+    })
+}
+
+/// Rolls back an optimistic create: deletes the created file, or the
+/// created directory only when it is still empty (never recursive —
+/// a folder the user populated meanwhile is kept and reported).
+/// No-op for pre-existing paths and repeat rollbacks.
+pub fn rollback(fs: &dyn FileSystem, op: &mut OptimisticOp) -> ScodeResult<()> {
+    if op.rolled_back || op.existed_before {
+        op.rolled_back = true;
+        return Ok(());
+    }
+    if op.is_dir {
+        match fs.read_dir(&op.path) {
+            Ok(entries) if entries.is_empty() => {
+                fs.remove(&op.path, false)?;
+            }
+            Ok(_) => {
+                op.rolled_back = true;
+                return Err(ScodeError::conflict(format!(
+                    "rollback {}: folder is no longer empty; keeping it",
+                    op.path.display()
+                )));
+            }
+            Err(e) if e.code == ErrorCode::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    } else if fs.metadata(&op.path).is_ok() {
+        fs.remove(&op.path, false)?;
+    }
+    op.rolled_back = true;
+    Ok(())
+}
+
+/// Validates a rename target: `to` must have a valid single file
+/// name ([`validate_name`]), its parent must exist and canonicalise
+/// (symlinks resolved) to inside `root`, and `from` must also live
+/// inside `root`. Returns the canonical target path.
+pub fn validate_rename_target(root: &Path, from: &Path, to: &Path) -> ScodeResult<PathBuf> {
+    let canonical_root = canonical_ish(root);
+    let from_canonical = canonical_ish(from);
+    if !from_canonical.starts_with(&canonical_root) {
+        return Err(ScodeError::new(
+            ErrorCode::Permission,
+            format!(
+                "rename source {} is outside workspace root {}",
+                from.display(),
+                root.display()
+            ),
+        ));
+    }
+    let Some(file_name) = to.file_name() else {
+        return Err(ScodeError::new(
+            ErrorCode::Parse,
+            format!("rename target {} has no file name", to.display()),
+        ));
+    };
+    validate_name(&file_name.to_string_lossy())?;
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty());
+    let parent_path: &Path = match parent {
+        Some(p) => p,
+        None => Path::new("."),
+    };
+    let canonical_parent = canonical_ish(parent_path);
+    if !canonical_parent.exists() {
+        return Err(ScodeError::new(
+            ErrorCode::NotFound,
+            format!(
+                "rename target {}: parent {} does not exist",
+                to.display(),
+                parent_path.display()
+            ),
+        ));
+    }
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err(ScodeError::new(
+            ErrorCode::Permission,
+            format!(
+                "rename target {} escapes workspace root {}",
+                to.display(),
+                root.display()
+            ),
+        ));
+    }
+    Ok(canonical_parent.join(file_name))
+}
+
+/// Validates then renames `from` to `to` inside `root`; returns the
+/// canonical target path actually used.
+pub fn rename_checked(
+    fs: &dyn FileSystem,
+    root: &Path,
+    from: &Path,
+    to: &Path,
+) -> ScodeResult<PathBuf> {
+    let target = validate_rename_target(root, from, to)?;
+    fs.rename(from, &target)?;
+    Ok(target)
+}
+
+/// Deletes `path` to the headless trash (090 §8 default).
+pub fn delete_file(fs: &dyn FileSystem, path: &Path) -> ScodeResult<()> {
+    fs.remove(path, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::{FileSystem, LocalFs, WriteOptions};
+    use crate::test_support::TestDir;
+
+    fn setup(label: &str) -> (TestDir, LocalFs, PathBuf) {
+        let dir = TestDir::new(label);
+        let fs = LocalFs::with_trash_root(dir.path().join("trash"));
+        let root = dir.path().join("ws");
+        std::fs::create_dir_all(&root).unwrap();
+        (dir, fs, root)
+    }
+
+    #[test]
+    fn validate_name_accepts_and_rejects() {
+        for ok in ["main.rs", "hello world.txt", "a-b_c", ".gitignore", "123"] {
+            assert!(validate_name(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "", ".", "..", "a/b", "a\\b", "CON", "con", "CON.txt", "lpt1.md", "name.", "name ",
+            "a:b", "a*b", "a?b", "a|b", "a\"b", "a<b",
+        ] {
+            let err = validate_name(bad).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Parse, "{bad}");
+        }
+        // Control character.
+        assert!(validate_name("a\u{0007}b").is_err());
+        // Reserved check is on the base name only.
+        assert!(validate_name("console.log").is_ok());
+        assert!(validate_name("auxiliary.rs").is_ok());
+    }
+
+    #[test]
+    fn create_file_conflict_and_optimistic_rollback() {
+        let (dir, fs, root) = setup("ops-create");
+        let path = root.join("new.txt");
+        let mut op = create_file_optimistic(&fs, &path).unwrap();
+        assert!(path.exists());
+        rollback(&fs, &mut op).unwrap();
+        assert!(!path.exists());
+        // Second rollback is a harmless no-op.
+        rollback(&fs, &mut op).unwrap();
+        // create_file refuses to overwrite.
+        fs.write_atomic(&path, b"x", WriteOptions::default())
+            .unwrap();
+        let err = create_file(&fs, &path).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert_eq!(fs.read(&path, 10).unwrap().as_slice(), b"x");
+        let _ = dir;
+    }
+
+    #[test]
+    fn folder_rollback_keeps_nonempty() {
+        let (_dir, fs, root) = setup("ops-folder");
+        let folder = root.join("sub");
+        let mut op = create_folder_optimistic(&fs, &folder).unwrap();
+        assert!(folder.is_dir());
+        // Populate, then rollback must refuse and keep it.
+        std::fs::write(folder.join("keep.txt"), b"data").unwrap();
+        let err = rollback(&fs, &mut op).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert!(folder.join("keep.txt").exists());
+        // Empty folder rolls back cleanly.
+        let empty = root.join("empty");
+        let mut op2 = create_folder_optimistic(&fs, &empty).unwrap();
+        rollback(&fs, &mut op2).unwrap();
+        assert!(!empty.exists());
+    }
+
+    #[test]
+    fn rename_checked_inside_root_and_escape_rejected() {
+        let (_dir, fs, root) = setup("ops-rename");
+        let from = root.join("old.txt");
+        fs.write_atomic(&from, b"data", WriteOptions::default())
+            .unwrap();
+        let to = rename_checked(&fs, &root, &from, &root.join("new.txt")).unwrap();
+        assert!(to.ends_with("new.txt"));
+        assert!(!from.exists());
+        assert_eq!(fs.read(&to, 10).unwrap().as_slice(), b"data");
+
+        // Escape via .. in the target's parent.
+        let outside = _dir.path().join("outside.txt");
+        let err = rename_checked(&fs, &root, &to, &outside).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Permission);
+        assert!(to.exists());
+        // Reserved target name rejected.
+        let err = rename_checked(&fs, &root, &to, &root.join("CON")).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Parse);
+        // Source outside root rejected.
+        let outsider = _dir.path().join("outsider.txt");
+        fs.write_atomic(&outsider, b"o", WriteOptions::default())
+            .unwrap();
+        let err = rename_checked(&fs, &root, &outsider, &root.join("moved.txt")).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Permission);
+        // Renaming into an existing subdirectory inside the root works.
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let deep = rename_checked(&fs, &root, &to, &sub.join("deep.txt")).unwrap();
+        assert!(deep.ends_with("sub/deep.txt"), "{deep:?}");
+        assert!(deep.exists());
+    }
+
+    #[test]
+    fn delete_goes_to_trash() {
+        let (_dir, fs, root) = setup("ops-delete");
+        let path = root.join("gone.txt");
+        fs.write_atomic(&path, b"bye", WriteOptions::default())
+            .unwrap();
+        delete_file(&fs, &path).unwrap();
+        assert!(!path.exists());
+        let trashed = fs.read_dir(&_dir.path().join("trash")).unwrap();
+        assert_eq!(trashed.len(), 1);
+    }
+}
