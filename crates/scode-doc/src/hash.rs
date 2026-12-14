@@ -13,18 +13,24 @@ use crate::coords;
 const PRIME: u64 = 0x517c_c1b7_2722_0a95;
 const AVALANCHE: u64 = 0xd6e8_feb8_6659_fd93;
 
-/// Streaming 64-bit hasher with an FxHash-style multiply-rotate core.
+/// Streaming 64-bit hasher with four independent FxHash-style
+/// multiply-rotate lanes (4-lane SIMD-friendly core, pure safe Rust).
 ///
-/// `write` calls may split the input at any byte offset (including in
-/// the middle of an 8-byte word): a partial trailing word is buffered
-/// internally, so the result depends only on the concatenated byte
-/// stream, never on how the caller chunked the writes. This is what
-/// makes `hash_rope` (fed rope-chunk by rope-chunk) agree with
+/// The stream is processed in 32-byte blocks: the four `u64` words
+/// of each block feed lanes 0..3 respectively (lane = absolute word
+/// index mod 4), so the four multiply chains are independent and
+/// the CPU can pipeline them. `write` calls may split the input at
+/// any byte offset: bytes that do not yet complete a 32-byte block
+/// are held in a 32-byte tail buffer, so blocks are always formed
+/// from the start of the stream and the result depends only on the
+/// concatenated byte stream, never on how the caller chunked the
+/// writes. This is what makes `hash_rope` (fed rope-chunk by
+/// rope-chunk, at arbitrary chunk boundaries) agree with
 /// `hash_bytes` on the same bytes.
 #[derive(Clone, Debug, Default)]
 pub struct FastHasher64 {
-    state: u64,
-    tail: u64,
+    lanes: [u64; 4],
+    tail: [u8; 32],
     tail_len: u8,
     total_len: u64,
 }
@@ -34,8 +40,8 @@ impl FastHasher64 {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: 0,
-            tail: 0,
+            lanes: [0; 4],
+            tail: [0; 32],
             tail_len: 0,
             total_len: 0,
         }
@@ -46,37 +52,52 @@ impl FastHasher64 {
         (state.rotate_left(5) ^ word).wrapping_mul(PRIME)
     }
 
+    #[inline(always)]
+    fn process_block(&mut self, block: &[u8; 32]) {
+        let (words, _) = block.as_chunks::<8>();
+        self.lanes[0] = Self::mix(self.lanes[0], u64::from_le_bytes(words[0]));
+        self.lanes[1] = Self::mix(self.lanes[1], u64::from_le_bytes(words[1]));
+        self.lanes[2] = Self::mix(self.lanes[2], u64::from_le_bytes(words[2]));
+        self.lanes[3] = Self::mix(self.lanes[3], u64::from_le_bytes(words[3]));
+    }
+
     /// Feeds `bytes` into the stream.
     pub fn write(&mut self, bytes: &[u8]) {
         self.total_len = self.total_len.saturating_add(bytes.len() as u64);
         let mut rest = bytes;
 
         if self.tail_len > 0 {
-            let need = (8 - self.tail_len as usize).min(rest.len());
-            for &b in &rest[..need] {
-                self.tail |= u64::from(b) << ((self.tail_len as usize) * 8);
-                self.tail_len += 1;
-            }
+            let start = self.tail_len as usize;
+            let need = (32 - start).min(rest.len());
+            self.tail[start..start + need].copy_from_slice(&rest[..need]);
+            self.tail_len += need as u8;
             rest = &rest[need..];
-            if self.tail_len == 8 {
-                self.state = Self::mix(self.state, self.tail);
-                self.tail = 0;
+            if self.tail_len == 32 {
+                let block = self.tail;
                 self.tail_len = 0;
+                self.process_block(&block);
             }
             if rest.is_empty() {
                 return;
             }
         }
 
-        let (words, remainder) = rest.as_chunks::<8>();
-        for word in words {
-            let word = u64::from_le_bytes(*word);
-            self.state = Self::mix(self.state, word);
+        let (blocks, remainder) = rest.as_chunks::<32>();
+        for block in blocks {
+            self.process_block(block);
         }
-        for &b in remainder {
-            self.tail |= u64::from(b) << ((self.tail_len as usize) * 8);
-            self.tail_len += 1;
-        }
+        self.tail[..remainder.len()].copy_from_slice(remainder);
+        self.tail_len = remainder.len() as u8;
+    }
+
+    /// Feeds one aligned 32-byte block (fast path for callers
+    /// that only ever feed whole blocks, e.g. the CDC scanner).
+    /// Equivalent to `write(block)` when no tail is buffered.
+    #[inline(always)]
+    pub(crate) fn write_block(&mut self, block: &[u8; 32]) {
+        debug_assert_eq!(self.tail_len, 0);
+        self.total_len = self.total_len.saturating_add(32);
+        self.process_block(block);
     }
 
     /// Feeds one `u64` into the stream (identical to writing its
@@ -85,14 +106,26 @@ impl FastHasher64 {
         self.write(&value.to_le_bytes());
     }
 
-    /// Finishes the hash. Mixing the buffered tail and the total
-    /// length makes trailing zero bytes significant.
+    /// Finishes the hash. The buffered tail (fewer than 32 bytes
+    /// that never completed a block) is mixed into its lanes here,
+    /// zero-padded; mixing the total length makes trailing zero
+    /// bytes significant.
     #[must_use]
     pub fn finish(&self) -> u64 {
-        let mut h = self.state;
+        let mut lanes = self.lanes;
         if self.tail_len > 0 {
-            h = Self::mix(h, self.tail);
+            let tail_len = self.tail_len as usize;
+            let mut block = [0u8; 32];
+            block[..tail_len].copy_from_slice(&self.tail[..tail_len]);
+            let (words, _) = block.as_chunks::<8>();
+            for (index, lane) in lanes.iter_mut().enumerate().take(tail_len.div_ceil(8)) {
+                *lane = Self::mix(*lane, u64::from_le_bytes(words[index]));
+            }
         }
+        let mut h = lanes[0];
+        h = Self::mix(h, lanes[1]);
+        h = Self::mix(h, lanes[2]);
+        h = Self::mix(h, lanes[3]);
         h ^= self.total_len.wrapping_mul(PRIME);
         h ^= h >> 32;
         h = h.wrapping_mul(AVALANCHE);
@@ -519,6 +552,42 @@ mod tests {
             whole.finish(),
             hash_bytes(b"hello world, this is a longer stream!")
         );
+    }
+
+    #[test]
+    fn hash_streaming_splits_at_every_offset() {
+        // Segmentation independence across arbitrary write splits,
+        // including splits inside a 32-byte block and mid-word.
+        let text = "a\u{4e2d}\u{1f980}bcdefghijklmnopqrstuvwxyz0123456789\n".repeat(3);
+        let bytes = text.as_bytes();
+        for split in 0..=bytes.len() {
+            let mut hasher = FastHasher64::new();
+            hasher.write(&bytes[..split]);
+            hasher.write(&bytes[split..]);
+            assert_eq!(hasher.finish(), hash_bytes(bytes), "split {split}");
+        }
+        let mut bytewise = FastHasher64::new();
+        for &b in bytes {
+            bytewise.write(&[b]);
+        }
+        assert_eq!(bytewise.finish(), hash_bytes(bytes));
+        // write_u64 is identical to writing its little-endian bytes.
+        let mut via_u64 = FastHasher64::new();
+        via_u64.write_u64(0x0123_4567_89ab_cdef);
+        assert_eq!(
+            via_u64.finish(),
+            hash_bytes(&0x0123_4567_89ab_cdefu64.to_le_bytes())
+        );
+    }
+
+    #[test]
+    fn hash_rope_large_agrees_with_hash_bytes() {
+        // Large enough to span many rope chunks: chunk boundaries
+        // land at arbitrary offsets inside 32-byte hash blocks.
+        let text = "line with some content \u{4e2d}\u{1f980} here\n".repeat(20_000);
+        let rope = Rope::from_str(&text);
+        assert!(rope.chunks().count() > 1);
+        assert_eq!(hash_rope(&rope), hash_bytes(text.as_bytes()));
     }
 
     #[test]
