@@ -8,6 +8,7 @@ members = [
     "crates/scode-workspace",
     "crates/scode-index",
     "crates/scode-lsp",
+    "crates/scode-search",
     "crates/scode-bench",
 ]
 
