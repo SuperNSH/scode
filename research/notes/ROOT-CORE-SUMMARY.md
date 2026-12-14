@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | W4 complete; all budgeted scenarios PASS with margin (`diff_10mb` p95 3.2 ms vs 5.0). Remaining items are at data-structure floors or need the upstream Editor delta event (see §5) |
+| Status | W5 complete (syntax/languages, workspace, index, lsp merged; 332 workspace tests green); W6 in flight (search + harness); W7 review loop running. Owner decisions needed: see §6 |
 | Owner | pi orchestrator (t5g); opencode muse-ember workers |
 | Last updated | 2026-12-14 |
 | Depends on | `W1-*`, `W2-*`, `W3-*` notes; `benchmarks/results/local/{baseline-v0,wave2,wave3}.json` (gitignored) |
@@ -53,3 +53,25 @@ Ranked by remaining headroom, with my honest read:
 4. Everything else is ≤ 0.05 ms with 0–4 allocs/op: at the floor of what the data structure permits.
 
 So: **no further algorithmic headroom found.** Every remaining microsecond is either a memory-bandwidth floor, a Divan harness floor, or the upstream Editor delta event (ADR-0002) the PRD already asks for. Final fuzz on the W4 scanner: 36,568 cases / 29,150 Tier-3, 0 failures.
+
+## 6. Wave 5 (the rest of the core) and the decisions it forces
+
+| Crate | Tests | Key numbers (this VM) | Notes |
+|---|---:|---|---|
+| `scode-syntax` + `scode-languages` | 25 | initial highlight 1k lines 3.2 ms (<=30); incremental reparse p95 1.56 ms (<=8); folds 0.77 ms (<=1); **register_pack 26 ms (MISS, <=5)** | 8 NSH token kinds (`data.rs:380`); incremental == full proptest over 100 edits; Rust + JSON packs |
+| `scode-workspace` | 60 | save 1 MiB 4.7-7.6 ms (<=20); encoding detect 41 us; session restore 95 us; watcher coalesce 104 us | SaveWatch proptests; fault-at-every-step + real child abort; gitignore deliberately not parsed here (index/search own it) |
+| `scode-index` | 18 (+5 with fff) | index 100k warm 235 ms (<=2 s); quick-open p95 8.6 ms fff / 6.1 ms ignore (<=50); RSS 200k 30 MiB (<=80) | fff is default after the notify pin below; hooks-unchanged self-test |
+| `scode-lsp` | 47 + real server | client overhead 0.85 us (<=5 ms); diagnostics 5k 4.7 ms (<=20); 10k-request leak: queue 512, 400 KB; **rust-analyzer first diagnostics 1.5 s (<=3 s)** | in-house MainLoop (see decisions) |
+
+TLC actually run for the first time (tla2tools from the v1.7.4 release, Java 21): all four specs green with the README's exact state counts.
+
+### Decisions made during W5 (reversible, recorded here for the owner)
+1. **notify release-candidate pin, workspace-wide** (`notify =9.0.0-rc.8`, `notify-debouncer-full =0.8.0-rc.3`). fff-search 0.12.0 (published 2026-12-14) and its fork `fff-notify-debouncer-full 0.9.4` are written against the rc API; their pre-release caret requirements are satisfied by notify 9.0.0 stable, which cargo then unifies to, so fff-search 0.12.0 does not build on any fresh resolve today. One rc.8 copy is the only way to have fff in the graph. ADR-0010 anticipated "a release-candidate notify pin"; revisit when fff publishes a stable-notify release.
+2. **async-lsp removed**; scode-lsp ships the ADR-0004 in-house `MainLoop` + `ReqQueue` fallback. Justification by source inspection of the published 0.2.4: G1 unchecked `vec![0u8; content_len]`, G2 `mpsc::unbounded()`, G3 first malformed frame exits the loop, G4 no outgoing `$/cancelRequest`. **Proposed ADR-0004 amendment**: strike "Framework: async-lsp" and the "fallback" wording; state the in-house transport as the decision with the four gates as the reason; keep `lsp-types =0.95.1`.
+3. `scode-search` YAML rules parse into our own `RuleSpec` (`serde-saphyr 3.1`, panic-free) and build `ast_grep_core::Rule` programmatically (ast-grep-core 0.51.4 has no serde feature). `serde_yaml` is deprecated and is not used.
+4. `register_pack` misses its 5 ms budget on the shipped 94-pattern Rust query; fallback per 050 §3 is compile-on-first-use. The W7 reviewer is measuring whether the figure is dominated by a cold grammar-table page-in.
+
+### Still open for the owner
+- `docs/START-HERE.md` says `Approved: no`; implementation proceeded on the user's explicit instruction.
+- `DocSync.tla` growth-only `MirrorNotAhead` vs the Rust's shrink/equal-length acceptance (documented, tested).
+- `SearchCancel.tla` is being written now (PRD 120 §3 required it before the code).
