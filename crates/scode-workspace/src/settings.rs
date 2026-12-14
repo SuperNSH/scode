@@ -274,13 +274,25 @@ impl SettingsStore {
     /// environment. Missing files are skipped; other I/O errors
     /// propagate as `E_IO`-family errors.
     pub fn load(fs: &dyn FileSystem, user_path: &Path, workspace_root: &Path) -> ScodeResult<Self> {
-        let read_layer = |path: &Path| -> ScodeResult<Option<String>> {
+        let mut lossy_warnings: Vec<String> = Vec::new();
+        let mut read_layer = |path: &Path, layer: &str| -> ScodeResult<Option<String>> {
             match fs.read(path, 4 * 1024 * 1024) {
-                Ok(bytes) => Ok(Some(String::from_utf8_lossy(bytes.as_slice()).into_owned())),
+                Ok(bytes) => {
+                    // L8: never decode lossily in silence.
+                    if std::str::from_utf8(bytes.as_slice()).is_err() {
+                        lossy_warnings.push(format!(
+                            "{layer}: settings are not valid UTF-8; invalid sequences replaced (lossy)"
+                        ));
+                    }
+                    Ok(Some(String::from_utf8_lossy(bytes.as_slice()).into_owned()))
+                }
                 Err(e) if e.code == ErrorCode::NotFound => Ok(None),
                 Err(e) => Err(e),
             }
         };
+        let user_text = read_layer(user_path, "user")?;
+        let vscode_text = read_layer(&workspace_root.join(".vscode/settings.json"), ".vscode")?;
+        let scode_text = read_layer(&workspace_root.join(".scode/settings.json"), ".scode")?;
         let env: Vec<(String, String)> = std::env::vars_os()
             .filter_map(|(key, value)| {
                 let key = key.to_string_lossy().into_owned();
@@ -291,12 +303,16 @@ impl SettingsStore {
                 }
             })
             .collect();
-        Ok(Self::load_from_sources(&SettingsSources {
-            user: read_layer(user_path)?,
-            vscode: read_layer(&workspace_root.join(".vscode/settings.json"))?,
-            scode: read_layer(&workspace_root.join(".scode/settings.json"))?,
+        let mut store = Self::load_from_sources(&SettingsSources {
+            user: user_text,
+            vscode: vscode_text,
+            scode: scode_text,
             env,
-        }))
+        });
+        for (i, warning) in lossy_warnings.into_iter().enumerate() {
+            store.warnings.insert(i, warning);
+        }
+        Ok(store)
     }
 
     /// Replaces everything from `sources` (settings reload path).
@@ -378,6 +394,11 @@ impl SettingsStore {
 
     fn apply_object_layer(&mut self, layer: &str, map: &Map<String, Value>) {
         let mut candidate = self.config;
+        // M5: unknown inserts (and their warnings) are staged and
+        // committed only when the typed candidate validates, so a
+        // wholesale layer revert cannot leak unknown keys.
+        let mut staged_unknown: BTreeMap<String, Value> = BTreeMap::new();
+        let mut staged_warnings: Vec<String> = Vec::new();
         for (key, value) in map {
             match key.as_str() {
                 "document" | "editor" => {
@@ -395,10 +416,11 @@ impl SettingsStore {
                                     }
                                 } else {
                                     let dotted = format!("{section}.{field}");
-                                    let is_new = !self.unknown.contains_key(&dotted);
-                                    self.unknown.insert(dotted.clone(), field_value.clone());
+                                    let is_new = !self.unknown.contains_key(&dotted)
+                                        && !staged_unknown.contains_key(&dotted);
+                                    staged_unknown.insert(dotted.clone(), field_value.clone());
                                     if is_new {
-                                        self.warn(format!(
+                                        staged_warnings.push(format!(
                                             "{layer}: unknown key {dotted} preserved"
                                         ));
                                     }
@@ -420,15 +442,21 @@ impl SettingsStore {
                     }
                 }
                 other => {
-                    let is_new = !self.unknown.contains_key(other);
-                    self.unknown.insert(other.to_string(), value.clone());
+                    let is_new =
+                        !self.unknown.contains_key(other) && !staged_unknown.contains_key(other);
+                    staged_unknown.insert(other.to_string(), value.clone());
                     if is_new {
-                        self.warn(format!("{layer}: unknown key {other} preserved"));
+                        staged_warnings.push(format!("{layer}: unknown key {other} preserved"));
                     }
                 }
             }
         }
-        self.finish_layer(layer, candidate);
+        if self.finish_layer(layer, candidate) {
+            for (key, value) in staged_unknown {
+                self.unknown.insert(key, value);
+            }
+            self.warnings.extend(staged_warnings);
+        }
     }
 
     fn apply_env_layer(&mut self, env: &[(String, String)]) {
@@ -481,13 +509,19 @@ impl SettingsStore {
         self.finish_layer("env", candidate);
     }
 
-    fn finish_layer(&mut self, layer: &str, candidate: WorkspaceConfig) {
+    /// Validates the typed candidate; commits it and returns true,
+    /// or warns and returns false (layer reverted wholesale).
+    fn finish_layer(&mut self, layer: &str, candidate: WorkspaceConfig) -> bool {
         match candidate.validate() {
-            Ok(()) => self.config = candidate,
+            Ok(()) => {
+                self.config = candidate;
+                true
+            }
             Err(error) => {
                 self.warn(format!(
                     "{layer}: invalid settings ({error}); layer reverted to previous values"
                 ));
+                false
             }
         }
     }
@@ -749,5 +783,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(missing.config().editor.tab_size, 4);
+    }
+
+    #[test]
+    fn invalid_layer_revert_also_reverts_unknown_keys() {
+        // M5: an invalid layer is reverted wholesale, unknowns included.
+        let store = SettingsStore::load_from_sources(&sources(
+            Some(
+                "{\"editor\":{\"tab_size\":8},\"document\":{\"diff_byte_cap\":999999999},\"custom2\":42}",
+            ),
+            None,
+            vec![],
+        ));
+        assert_eq!(store.config().editor.tab_size, 4, "{:?}", store.warnings());
+        assert!(
+            !store.unknown_keys().contains(&"custom2".to_string()),
+            "custom2 leaked through revert: {:?}",
+            store.unknown_keys()
+        );
+    }
+
+    #[test]
+    fn load_warns_on_non_utf8_layer_bytes() {
+        // L8: lossy decoding of a settings layer must warn.
+        let dir = TestDir::new("settings-lossy");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let user = dir.path().join("user.json");
+        std::fs::write(&user, b"{\"editor\":{\"tab_size\":2},\"note\":\"bad\xff\"}").unwrap();
+        let fs = LocalFs::with_trash_root(dir.path().join("trash"));
+        let store = SettingsStore::load(&fs, &user, &ws).unwrap();
+        assert!(
+            store.warnings().iter().any(|w| w.contains("UTF-8")),
+            "no lossy warning: {:?}",
+            store.warnings()
+        );
     }
 }

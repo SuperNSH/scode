@@ -232,142 +232,200 @@ impl IgnoreSet {
     }
 }
 
-fn rebuild_index(events: &[FsEvent]) -> HashMap<PathBuf, usize> {
-    let mut index = HashMap::with_capacity(events.len());
-    for (i, event) in events.iter().enumerate() {
-        index.insert(event.path.clone(), i);
-        if let Some(old) = &event.old_path {
-            index.insert(old.clone(), i);
+/// Tombstone-slot coalescer state (W7 H3): slots are never
+/// removed or rebuilt during a batch — a dropped event becomes
+/// a `None` tombstone and the path index is patched in place,
+/// so adversarial bursts (create+delete-all) stay linear
+/// instead of the previous quadratic index-rebuild per event.
+struct Coalescer {
+    slots: Vec<Option<FsEvent>>,
+    index: HashMap<PathBuf, usize>,
+}
+
+impl Coalescer {
+    fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            index: HashMap::new(),
         }
     }
-    index
+
+    fn get(&self, path: &Path) -> Option<usize> {
+        self.index.get(path).copied()
+    }
+
+    fn slot_kind(&self, idx: usize) -> Option<FsEventKind> {
+        self.slots.get(idx).and_then(|s| s.as_ref()).map(|e| e.kind)
+    }
+
+    fn push_event(&mut self, event: FsEvent) -> usize {
+        let idx = self.slots.len();
+        self.index.insert(event.path.clone(), idx);
+        if let Some(old) = &event.old_path {
+            self.index.insert(old.clone(), idx);
+        }
+        self.slots.push(Some(event));
+        idx
+    }
+
+    fn clear_keys(&mut self, idx: usize, event: &FsEvent) {
+        if self.index.get(&event.path) == Some(&idx) {
+            self.index.remove(&event.path);
+        }
+        if let Some(old) = &event.old_path
+            && self.index.get(old) == Some(&idx)
+        {
+            self.index.remove(old);
+        }
+    }
+
+    fn replace(&mut self, idx: usize, event: FsEvent) {
+        if let Some(old) = self.slots[idx].clone() {
+            self.clear_keys(idx, &old);
+        }
+        self.index.insert(event.path.clone(), idx);
+        if let Some(old) = &event.old_path {
+            self.index.insert(old.clone(), idx);
+        }
+        self.slots[idx] = Some(event);
+    }
+
+    fn tombstone(&mut self, idx: usize) {
+        if let Some(old) = self.slots[idx].take() {
+            self.clear_keys(idx, &old);
+        }
+    }
+
+    fn repath(&mut self, idx: usize, new_path: PathBuf) {
+        if let Some(slot) = self.slots[idx].as_mut() {
+            if self.index.get(&slot.path) == Some(&idx) {
+                self.index.remove(&slot.path);
+            }
+            slot.path = new_path.clone();
+            self.index.insert(new_path, idx);
+        }
+    }
 }
 
 /// Coalesces `raw` into at most `max_batch` events, reporting
 /// whether truncation happened (090 §3 batching rule).
+///
+/// Rules (unchanged from the pre-W8 implementation, now over
+/// tombstone slots): create+delete drops both; delete+create
+/// becomes Modified; create/modify/rename followed by more of
+/// the same stays put; modify+delete becomes Removed; rename
+/// pairs collapse, chains collapse to the first source, and
+/// create-then-rename becomes Created at the destination.
 #[must_use]
 pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome {
-    let mut out: Vec<FsEvent> = Vec::new();
-    let mut index: HashMap<PathBuf, usize> = HashMap::new();
+    let mut state = Coalescer::new();
     for event in raw {
         match event.kind {
-            FsEventKind::Created => {
-                match index.get(&event.path).copied() {
-                    Some(idx) => match out[idx].kind {
-                        FsEventKind::Removed => {
-                            // delete+create -> modified
-                            out[idx].kind = FsEventKind::Modified;
-                            index = rebuild_index(&out);
-                        }
-                        FsEventKind::Created | FsEventKind::Modified | FsEventKind::Renamed => {}
-                    },
-                    None => {
-                        index.insert(event.path.clone(), out.len());
-                        out.push(event.clone());
+            FsEventKind::Created => match state.get(&event.path) {
+                Some(idx) => {
+                    if state.slot_kind(idx) == Some(FsEventKind::Removed)
+                        && let Some(slot) = state.slots[idx].as_mut()
+                    {
+                        // delete+create -> modified
+                        slot.kind = FsEventKind::Modified;
                     }
                 }
-            }
-            FsEventKind::Modified => {
-                match index.get(&event.path).copied() {
-                    Some(idx) => {
-                        let existing = &out[idx];
-                        let recreated_at_old = existing.kind == FsEventKind::Renamed
-                            && existing.old_path.as_deref() == Some(event.path.as_path());
-                        if recreated_at_old {
-                            // A new file appeared at the rename source.
-                            index.insert(event.path.clone(), out.len());
-                            out.push(FsEvent::created(event.path.clone()));
-                        }
-                        // Created/Modified/Renamed already cover it;
-                        // Removed then Modified stays Removed (drop).
-                    }
-                    None => {
-                        index.insert(event.path.clone(), out.len());
-                        out.push(event.clone());
-                    }
+                None => {
+                    state.push_event(event.clone());
                 }
-            }
-            FsEventKind::Removed => {
-                match index.get(&event.path).copied() {
-                    Some(idx) => match out[idx].kind {
-                        FsEventKind::Created => {
-                            // create+delete -> drop both
-                            out.remove(idx);
-                            index = rebuild_index(&out);
-                        }
-                        FsEventKind::Modified => {
-                            out[idx].kind = FsEventKind::Removed;
-                            out[idx].old_path = None;
-                            index = rebuild_index(&out);
-                        }
-                        FsEventKind::Removed => {}
-                        FsEventKind::Renamed => {
-                            if out[idx].path == event.path {
-                                // Renamed then destination deleted:
-                                // net effect is the source is gone.
-                                let old = out[idx]
-                                    .old_path
-                                    .clone()
-                                    .unwrap_or_else(|| event.path.clone());
-                                out[idx] = FsEvent::removed(old);
-                                index = rebuild_index(&out);
-                            }
-                            // Removal of the rename source is already
-                            // represented by the rename itself.
-                        }
-                    },
-                    None => {
-                        index.insert(event.path.clone(), out.len());
-                        out.push(event.clone());
+            },
+            FsEventKind::Modified => match state.get(&event.path) {
+                Some(idx) => {
+                    let recreated_at_old = state.slot_kind(idx) == Some(FsEventKind::Renamed)
+                        && state.slots[idx]
+                            .as_ref()
+                            .is_some_and(|s| s.old_path.as_deref() == Some(event.path.as_path()));
+                    if recreated_at_old {
+                        // A new file appeared at the rename source.
+                        state.push_event(FsEvent::created(event.path.clone()));
                     }
+                    // Created/Modified/Renamed already cover it;
+                    // Removed then Modified stays Removed (drop).
                 }
-            }
+                None => {
+                    state.push_event(event.clone());
+                }
+            },
+            FsEventKind::Removed => match state.get(&event.path) {
+                Some(idx) => match state.slot_kind(idx) {
+                    Some(FsEventKind::Created) => {
+                        // create+delete -> drop both (tombstone)
+                        state.tombstone(idx);
+                    }
+                    Some(FsEventKind::Modified) => {
+                        if let Some(slot) = state.slots[idx].as_mut() {
+                            slot.kind = FsEventKind::Removed;
+                            slot.old_path = None;
+                        }
+                    }
+                    Some(FsEventKind::Renamed) => {
+                        let dest_removed = state.slots[idx]
+                            .as_ref()
+                            .is_some_and(|s| s.path == event.path);
+                        if dest_removed {
+                            // Renamed then destination deleted:
+                            // net effect is the source is gone.
+                            let old = state.slots[idx]
+                                .as_ref()
+                                .and_then(|s| s.old_path.clone())
+                                .unwrap_or_else(|| event.path.clone());
+                            state.replace(idx, FsEvent::removed(old));
+                        }
+                        // Removal of the rename source is already
+                        // represented by the rename itself.
+                    }
+                    _ => {}
+                },
+                None => {
+                    state.push_event(event.clone());
+                }
+            },
             FsEventKind::Renamed => {
                 let old = event.old_path.clone().unwrap_or_else(|| event.path.clone());
-                let at_new = index.get(&event.path).copied();
-                let at_old = index.get(&old).copied();
-                if let Some(idx) =
-                    at_new.filter(|&i| !(out[i].kind == FsEventKind::Renamed && at_old == Some(i)))
-                {
+                let at_new = state.get(&event.path);
+                let at_old = state.get(&old);
+                let dest_other = at_new.filter(|&i| {
+                    !(state.slot_kind(i) == Some(FsEventKind::Renamed) && at_old == Some(i))
+                });
+                if let Some(idx) = dest_other {
                     // Destination had a pending event: the rename
                     // replaces it (destination now holds old's file).
-                    out[idx] = event.clone();
-                    index = rebuild_index(&out);
+                    state.replace(idx, event.clone());
                 } else if let Some(idx) = at_old {
-                    match out[idx].kind {
-                        FsEventKind::Created => {
+                    match state.slot_kind(idx) {
+                        Some(FsEventKind::Created) => {
                             // create+rename -> Created at destination
-                            out[idx] = FsEvent::created(event.path.clone());
-                            index = rebuild_index(&out);
+                            state.replace(idx, FsEvent::created(event.path.clone()));
                         }
-                        FsEventKind::Renamed => {
+                        Some(FsEventKind::Renamed) => {
                             // rename chain a->b->c collapses to a->c
-                            out[idx].path = event.path.clone();
-                            index = rebuild_index(&out);
+                            state.repath(idx, event.path.clone());
                         }
                         _ => {
-                            out[idx] = event.clone();
-                            index = rebuild_index(&out);
+                            state.replace(idx, event.clone());
                         }
                     }
                 } else {
-                    index.insert(event.path.clone(), out.len());
-                    index.insert(old, out.len());
-                    out.push(event.clone());
+                    state.push_event(event.clone());
                 }
             }
         }
     }
-    let rescan_needed = out.len() > max_batch;
+    let mut events: Vec<FsEvent> = state.slots.into_iter().flatten().collect();
+    let rescan_needed = events.len() > max_batch;
     if rescan_needed {
-        out.truncate(max_batch);
+        events.truncate(max_batch);
     }
     CoalesceOutcome {
-        events: out,
+        events,
         rescan_needed,
     }
 }
-
 /// Coalesces `raw` with the standard 1000-event batch limit.
 #[must_use]
 pub fn coalesce(raw: &[FsEvent]) -> Vec<FsEvent> {
@@ -722,5 +780,28 @@ mod tests {
         wait_for(&mut watcher, &mut seen, "delete b", |e| {
             e.path == b && e.kind == FsEventKind::Removed
         });
+    }
+
+    #[test]
+    fn coalesce_create_delete_burst_is_not_quadratic() {
+        // H3: 10k create+delete pairs must coalesce in well under
+        // the 16 ms watcher budget scale (pre-fix tombstone-less
+        // rebuild measured ~0.9 s at 5k pairs).
+        let n = 10_000usize;
+        let mut raw: Vec<FsEvent> = Vec::with_capacity(2 * n);
+        for i in 0..n {
+            raw.push(FsEvent::created(p(&format!("f{i}"))));
+        }
+        for i in 0..n {
+            raw.push(FsEvent::removed(p(&format!("f{i}"))));
+        }
+        let start = Instant::now();
+        let out = coalesce(&raw);
+        let elapsed = start.elapsed();
+        assert!(out.is_empty(), "create+delete pairs must drop out");
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "coalesce burst took {elapsed:?} (>250ms, quadratic rebuild)"
+        );
     }
 }

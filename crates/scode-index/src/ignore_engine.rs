@@ -1,23 +1,29 @@
 //! `IgnoreIndex`: fallback engine on the `ignore` parallel walker with
 //! an in-crate subsequence scorer (see `scorer`), a small in-memory
-//! frecency map, and a polling watcher (no OS watcher dependency is
-//! allowed for this crate; polling is the documented fallback cost).
+//! frecency map, and a notify OS watcher (W8 H4: the same root-pinned
+//! `notify`/`notify-debouncer-full` pair `scode-workspace` uses; the
+//! previous polling snapshot cost 904 ms per subscribe and ~114 % of a
+//! core idling on 100k files).
 
 use crate::{
     EngineId, FileIndex, IndexEvent, IndexEventKind, IndexStats, MatchSource, PathMatch,
     WatchHandle, current_rss_bytes, scorer, sort_matches, watch_channel,
 };
 use ignore::{DirEntry, WalkBuilder, WalkState};
+use notify::event::{ModifyKind, RenameMode};
+use notify::{EventKind, RecursiveMode};
+use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 use parking_lot::{Mutex, RwLock};
-use scode_proto::ScodeResult;
+use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use std::cmp::Ordering as CmpOrdering;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc,
 };
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 /// One indexed entry. The relative path is a single boxed allocation
 /// (no per-entry `String` copies beyond the path itself).
@@ -88,14 +94,18 @@ pub struct IgnoreIndex {
     build_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
-const SKIP_DIR_NAMES: [&str; 6] = [".git", ".hg", ".svn", "node_modules", "target", ".nsh"];
+pub(crate) const SKIP_DIR_NAMES: [&str; 6] =
+    [".git", ".hg", ".svn", "node_modules", "target", ".nsh"];
 
-fn walker_builder(root: &Path) -> WalkBuilder {
+pub(crate) fn walker_builder(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
+    // M2: dotfiles/dot-dirs are indexed (they are ordinary workspace
+    // files: .github/, .cargo/, .gitignore, ...); only the explicit
+    // SKIP_DIR_NAMES are pruned, so `.git` contents never leak in.
     builder
         .follow_links(false)
         .threads(0)
-        .hidden(true)
+        .hidden(false)
         .git_ignore(true)
         .require_git(false)
         .git_global(true)
@@ -105,22 +115,12 @@ fn walker_builder(root: &Path) -> WalkBuilder {
     builder
 }
 
-fn is_skipped_dir(rel: &Path) -> bool {
+pub(crate) fn is_skipped_dir(rel: &Path) -> bool {
     rel.components().any(|c| {
         c.as_os_str()
             .to_str()
             .is_some_and(|s| SKIP_DIR_NAMES.contains(&s))
     })
-}
-
-fn modified_secs(entry: &DirEntry) -> u64 {
-    entry
-        .metadata()
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 struct Collector {
@@ -325,29 +325,63 @@ impl FileIndex for IgnoreIndex {
     }
 
     fn watch(&self) -> ScodeResult<WatchHandle> {
-        let (raw_tx, handle, alive) = watch_channel();
+        let (raw_tx, mut handle, alive) = watch_channel();
         let root = self.root.clone();
-        // Baseline snapshot synchronously at subscribe time so a write
-        // racing thread spawn cannot be absorbed into the baseline.
-        let mut prev = snapshot_map(&root);
+        let (event_tx, event_rx) = mpsc::channel::<DebounceEventResult>();
+        let mut debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache> =
+            new_debouncer(Duration::from_millis(75), None, event_tx).map_err(|e| {
+                ScodeError::new(
+                    ErrorCode::Io,
+                    format!("watch create debouncer for {}: {e}", root.display()),
+                )
+            })?;
+        debouncer
+            .watch(&root, RecursiveMode::Recursive)
+            .map_err(|e| {
+                ScodeError::new(ErrorCode::Io, format!("watch root {}: {e}", root.display()))
+                    .with_source(root.display().to_string())
+            })?;
+        // H4: the OS watcher runs on notify's own thread; our thread only
+        // bridges debounced events, so idle cost is one blocking recv (no
+        // snapshot loop). Dropping the handle signals `stop_tx`, which
+        // drops the debouncer and its inotify watches immediately.
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        handle.set_on_drop(move || {
+            let _ = stop_tx.send(());
+        });
         std::thread::spawn(move || {
-            while alive.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(50));
+            let _debouncer = debouncer;
+            loop {
                 if !alive.load(Ordering::Acquire) {
-                    break;
+                    return;
                 }
-                let next = snapshot_map(&root);
-                let events = diff_snapshots(&root, &prev, &next);
-                prev = next;
-                let mut disconnected = false;
-                for ev in events {
-                    if raw_tx.send(ev).is_err() {
-                        disconnected = true;
-                        break;
+                match event_rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(Ok(debounced)) => {
+                        let events = translate(&debounced);
+                        for ev in events {
+                            if !is_skipped_event(&root, &ev) && raw_tx.send(ev).is_err() {
+                                return;
+                            }
+                        }
                     }
+                    Ok(Err(_errors)) => {
+                        let rescan = IndexEvent {
+                            kind: IndexEventKind::Rescan,
+                            path: root.clone(),
+                            old_path: None,
+                        };
+                        if raw_tx.send(rescan).is_err() {
+                            return;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
-                if disconnected {
-                    break;
+                if matches!(
+                    stop_rx.try_recv(),
+                    Ok(()) | Err(mpsc::TryRecvError::Disconnected)
+                ) {
+                    return;
                 }
             }
         });
@@ -368,7 +402,12 @@ impl FileIndex for IgnoreIndex {
         let inner = self.shared.inner.read();
         let files = inner.entries.iter().filter(|e| !e.is_dir).count();
         let dirs = inner.entries.iter().filter(|e| e.is_dir).count();
-        let bytes: u64 = inner.entries.iter().map(|e| e.bytes).sum();
+        // L4: saturating fold — a debug build would panic on
+        // overflow (e.g. uncapped huge sparse files).
+        let bytes = inner
+            .entries
+            .iter()
+            .fold(0u64, |acc, e| acc.saturating_add(e.bytes));
         IndexStats {
             files,
             dirs,
@@ -399,6 +438,99 @@ impl FileIndex for IgnoreIndex {
     }
 }
 
+impl Drop for IgnoreIndex {
+    /// M3: dropping the index equals closing it — the background
+    /// walk observes `cancelled` at its next entry and quits (no
+    /// join, so Drop never blocks on a large tree).
+    fn drop(&mut self) {
+        self.shared.cancelled.store(true, Ordering::Release);
+    }
+}
+
+/// Translates debounced notify events into index events (same mapping
+/// as the workspace watcher, so both crates agree on rename stitching).
+fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<IndexEvent> {
+    let mut out = Vec::new();
+    for debounced in events {
+        let event = &debounced.event;
+        match &event.kind {
+            EventKind::Create(_) => {
+                for path in &event.paths {
+                    out.push(IndexEvent {
+                        kind: IndexEventKind::Created,
+                        path: path.clone(),
+                        old_path: None,
+                    });
+                }
+            }
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
+                if event.paths.len() >= 2 {
+                    out.push(IndexEvent {
+                        kind: IndexEventKind::Renamed,
+                        path: event.paths[1].clone(),
+                        old_path: Some(event.paths[0].clone()),
+                    });
+                } else if let Some(path) = event.paths.first() {
+                    out.push(IndexEvent {
+                        kind: IndexEventKind::Modified,
+                        path: path.clone(),
+                        old_path: None,
+                    });
+                }
+            }
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+                for path in &event.paths {
+                    out.push(IndexEvent {
+                        kind: IndexEventKind::Removed,
+                        path: path.clone(),
+                        old_path: None,
+                    });
+                }
+            }
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
+                for path in &event.paths {
+                    out.push(IndexEvent {
+                        kind: IndexEventKind::Created,
+                        path: path.clone(),
+                        old_path: None,
+                    });
+                }
+            }
+            EventKind::Modify(_) | EventKind::Any => {
+                for path in &event.paths {
+                    out.push(IndexEvent {
+                        kind: IndexEventKind::Modified,
+                        path: path.clone(),
+                        old_path: None,
+                    });
+                }
+            }
+            EventKind::Remove(_) => {
+                for path in &event.paths {
+                    out.push(IndexEvent {
+                        kind: IndexEventKind::Removed,
+                        path: path.clone(),
+                        old_path: None,
+                    });
+                }
+            }
+            EventKind::Access(_) | EventKind::Other => {}
+        }
+    }
+    out
+}
+
+/// True when the event (or its rename source) sits under a skipped dir.
+fn is_skipped_event(root: &Path, event: &IndexEvent) -> bool {
+    let skipped = |path: &Path| {
+        path.strip_prefix(root)
+            .ok()
+            .is_some_and(|rel| !rel.as_os_str().is_empty() && is_skipped_dir(rel))
+    };
+    skipped(&event.path) || event.old_path.as_deref().is_some_and(skipped)
+}
+
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Meta {
     bytes: u64,
@@ -406,50 +538,11 @@ struct Meta {
     is_dir: bool,
 }
 
-fn snapshot_map(root: &Path) -> BTreeMap<PathBuf, Meta> {
-    let mut out = BTreeMap::new();
-    let walker = walker_builder(root).build();
-    for entry in walker {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let Ok(rel) = entry.path().strip_prefix(root) else {
-            continue;
-        };
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        if is_dir && is_skipped_dir(rel) {
-            continue;
-        }
-        // Files under skipped dirs from a previous snapshot are dropped
-        // by virtue of the directory entry being skipped here; nested
-        // entries are still visited by the sequential walker, so also
-        // skip any rel under a skipped component.
-        if is_skipped_dir(rel) {
-            continue;
-        }
-        out.insert(
-            rel.to_path_buf(),
-            Meta {
-                bytes: if is_dir {
-                    0
-                } else {
-                    entry.metadata().map(|m| m.len()).unwrap_or(0)
-                },
-                modified: if is_dir { 0 } else { modified_secs(&entry) },
-                is_dir,
-            },
-        );
-    }
-    out
-}
-
+#[cfg(test)]
 fn diff_snapshots(
     root: &Path,
-    prev: &BTreeMap<PathBuf, Meta>,
-    next: &BTreeMap<PathBuf, Meta>,
+    prev: &std::collections::BTreeMap<PathBuf, Meta>,
+    next: &std::collections::BTreeMap<PathBuf, Meta>,
 ) -> Vec<IndexEvent> {
     let mut events = Vec::new();
     let mut removed_files: Vec<(&PathBuf, &Meta)> = Vec::new();
@@ -541,7 +634,7 @@ mod tests {
     #[test]
     fn diff_created_modified_removed_and_renamed() {
         let root = Path::new("/r");
-        let mut prev = BTreeMap::new();
+        let mut prev = std::collections::BTreeMap::new();
         prev.insert(
             PathBuf::from("keep.rs"),
             Meta {
@@ -566,7 +659,7 @@ mod tests {
                 is_dir: false,
             },
         );
-        let mut next = BTreeMap::new();
+        let mut next = std::collections::BTreeMap::new();
         next.insert(
             PathBuf::from("keep.rs"),
             Meta {
@@ -613,5 +706,57 @@ mod tests {
         assert!(is_skipped_dir(Path::new("target/debug")));
         assert!(is_skipped_dir(Path::new(".git")));
         assert!(!is_skipped_dir(Path::new("src/targets")));
+    }
+
+    fn tmp_root(label: &str) -> PathBuf {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let root = base.join("cache/w8-ws-index-tests").join(format!(
+            "{label}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "x").unwrap();
+        root
+    }
+
+    #[test]
+    fn drop_cancels_background_build() {
+        // M3: dropping the index cancels the build thread (no close()).
+        let root = tmp_root("ignore-drop");
+        let index = IgnoreIndex::open(&root).unwrap();
+        let shared = Arc::clone(&index.shared);
+        drop(index);
+        assert!(
+            shared.cancelled.load(Ordering::Acquire),
+            "drop did not cancel build"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stats_bytes_saturate_instead_of_overflow() {
+        // L4: stats byte totals saturate at u64::MAX.
+        let root = tmp_root("ignore-stats");
+        let index = IgnoreIndex::open(&root).unwrap();
+        {
+            let mut inner = index.shared.inner.write();
+            inner.entries.push(Entry {
+                rel: PathBuf::from("big.rs").into_boxed_path(),
+                is_dir: false,
+                bytes: u64::MAX,
+            });
+            inner.entries.push(Entry {
+                rel: PathBuf::from("b.rs").into_boxed_path(),
+                is_dir: false,
+                bytes: 1,
+            });
+        }
+        assert_eq!(index.stats().bytes, u64::MAX);
+        index.close().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

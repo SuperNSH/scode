@@ -6,25 +6,208 @@
 
 use crate::{
     EngineId, FileIndex, IndexEvent, IndexEventKind, IndexStats, MatchSource, PathMatch,
-    StoragePaths, WatchHandle, current_rss_bytes, err, sort_matches, watch_channel,
+    StoragePaths, WatchHandle, current_rss_bytes, err, ignore_engine, scorer, sort_matches,
+    watch_channel,
 };
 use fff_search::{
     ContentCacheBudget, FFFMode, FilePicker, FilePickerOptions, FrecencyTracker,
     FuzzySearchOptions, PaginationArgs, QueryParser, QueryTracker, SharedFilePicker,
     SharedFrecency, SharedQueryTracker, WatchOptions,
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use scode_proto::{ErrorCode, ScodeResult};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(target_os = "linux")]
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FRECENCY_ERASE_BYTES: u64 = 12 * 1024 * 1024;
 const QUERY_ERASE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Extra entries omitted by fff's hidden-file filter (W8 M2): dotfiles and
+/// dot-directories are ordinary workspace files (`.github/`, `.cargo/`,
+/// `.gitignore`, ...). Built by a wrapper-side hidden-only `ignore` walk
+/// running beside fff's scan; skipped dirs (`.git`, `target`, ...) stay out.
+#[derive(Default)]
+struct Supplement {
+    entries: RwLock<Vec<SupplementEntry>>,
+    complete: AtomicBool,
+}
+
+type WatchRegistry = Arc<Mutex<Vec<(u64, mpsc::Sender<IndexEvent>)>>>;
+
+struct SupplementEntry {
+    rel: Box<Path>,
+    is_dir: bool,
+    bytes: u64,
+}
+
+fn supplement_entry(rel: &Path, is_dir: bool, bytes: u64) -> SupplementEntry {
+    SupplementEntry {
+        rel: rel.to_path_buf().into_boxed_path(),
+        is_dir,
+        bytes,
+    }
+}
+
+/// True when a relative path has a dot-prefixed component (the entries
+/// fff's ripgrep walker skips unless hidden is disabled).
+fn is_hidden_path(rel: &Path) -> bool {
+    rel.components().any(|c| {
+        c.as_os_str()
+            .as_encoded_bytes()
+            .first()
+            .is_some_and(|&b| b == b'.')
+    })
+}
+
+struct SupplementCollector {
+    root: PathBuf,
+    shutdown: Arc<AtomicBool>,
+    supplement: Arc<Supplement>,
+    local: Vec<SupplementEntry>,
+}
+
+impl SupplementCollector {
+    fn flush(&mut self) {
+        if self.local.is_empty() {
+            return;
+        }
+        let taken = std::mem::take(&mut self.local);
+        self.supplement.entries.write().extend(taken);
+    }
+}
+
+impl Drop for SupplementCollector {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+impl ignore::ParallelVisitor for SupplementCollector {
+    fn visit(&mut self, entry: Result<ignore::DirEntry, ignore::Error>) -> ignore::WalkState {
+        if self.shutdown.load(Ordering::Acquire) {
+            return ignore::WalkState::Quit;
+        }
+        let Ok(entry) = entry else {
+            return ignore::WalkState::Continue;
+        };
+        let Ok(rel) = entry.path().strip_prefix(&self.root) else {
+            return ignore::WalkState::Continue;
+        };
+        if rel.as_os_str().is_empty() {
+            return ignore::WalkState::Continue;
+        }
+        if ignore_engine::is_skipped_dir(rel) {
+            return if entry.file_type().is_some_and(|t| t.is_dir()) {
+                ignore::WalkState::Skip
+            } else {
+                ignore::WalkState::Continue
+            };
+        }
+        if !is_hidden_path(rel) {
+            return ignore::WalkState::Continue;
+        }
+        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        let bytes = if is_dir {
+            0
+        } else {
+            entry.metadata().map(|m| m.len()).unwrap_or(0)
+        };
+        self.local.push(supplement_entry(rel, is_dir, bytes));
+        if self.local.len() >= 512 {
+            self.flush();
+        }
+        ignore::WalkState::Continue
+    }
+}
+
+struct SupplementBuilder {
+    root: PathBuf,
+    shutdown: Arc<AtomicBool>,
+    supplement: Arc<Supplement>,
+}
+
+impl<'s> ignore::ParallelVisitorBuilder<'s> for SupplementBuilder {
+    fn build(&mut self) -> Box<dyn ignore::ParallelVisitor + 's> {
+        Box::new(SupplementCollector {
+            root: self.root.clone(),
+            shutdown: Arc::clone(&self.shutdown),
+            supplement: Arc::clone(&self.supplement),
+            local: Vec::with_capacity(128),
+        })
+    }
+}
+
+impl ignore::ParallelVisitor for PreCountVisitor {
+    fn visit(&mut self, entry: Result<ignore::DirEntry, ignore::Error>) -> ignore::WalkState {
+        if self.count.load(Ordering::Relaxed) > self.cap {
+            return ignore::WalkState::Quit;
+        }
+        let Ok(entry) = entry else {
+            return ignore::WalkState::Continue;
+        };
+        let Ok(rel) = entry.path().strip_prefix(&self.root) else {
+            return ignore::WalkState::Continue;
+        };
+        if rel.as_os_str().is_empty() {
+            return ignore::WalkState::Continue;
+        }
+        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        if is_dir && ignore_engine::is_skipped_dir(rel) {
+            return ignore::WalkState::Skip;
+        }
+        if !is_dir {
+            let n = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+            if n > self.cap {
+                return ignore::WalkState::Quit;
+            }
+        }
+        ignore::WalkState::Continue
+    }
+}
+
+struct PreCountBuilder<'a> {
+    root: &'a Path,
+    cap: usize,
+    count: Arc<AtomicUsize>,
+}
+
+impl<'s> ignore::ParallelVisitorBuilder<'s> for PreCountBuilder<'_> {
+    fn build(&mut self) -> Box<dyn ignore::ParallelVisitor + 's> {
+        Box::new(PreCountVisitor {
+            root: self.root.to_path_buf(),
+            cap: self.cap,
+            count: Arc::clone(&self.count),
+        })
+    }
+}
+
+struct PreCountVisitor {
+    root: PathBuf,
+    cap: usize,
+    count: Arc<AtomicUsize>,
+}
+
+/// M4 pre-count: true when the tree holds more than `cap` files. Stops
+/// walking as soon as the cap is exceeded, so an over-cap tree is never
+/// handed to fff at all (bounded memory from the start).
+fn pre_count_exceeds(root: &Path, cap: usize) -> bool {
+    let count = Arc::new(AtomicUsize::new(0));
+    {
+        let walker = ignore_engine::walker_builder(root).build_parallel();
+        let mut builder = PreCountBuilder {
+            root,
+            cap,
+            count: Arc::clone(&count),
+        };
+        walker.visit(&mut builder);
+    }
+    count.load(Ordering::Relaxed) > cap
+}
 
 /// File index backed by `fff-search`. The fff scan/watcher run on fff's
 /// own background threads; this wrapper owns the shared handles and the
@@ -39,7 +222,15 @@ pub struct FffIndex {
     cap: usize,
     throttled: AtomicBool,
     watch_started: AtomicBool,
-    watch_registry: Arc<Mutex<Vec<mpsc::Sender<IndexEvent>>>>,
+    watch_registry: WatchRegistry,
+    next_watch_token: AtomicU64,
+    shutdown: Arc<AtomicBool>,
+    shutdown_done: AtomicBool,
+    supplement: Arc<Supplement>,
+    /// M4: when the pre-count sees more than `cap` files the wrapper
+    /// never opens fff and delegates to the capped `IgnoreIndex` instead
+    /// (ADR-0010 owner note option 1: bounded memory, notice in warnings).
+    fallback: Option<crate::IgnoreIndex>,
     frecency_counts: Mutex<HashMap<PathBuf, u32>>,
     warnings: Mutex<Vec<String>>,
 }
@@ -110,6 +301,31 @@ impl FffIndex {
                 format!("root is not valid UTF-8: {}", canonical.display()),
             )
         })?;
+        let cap = cap.max(1);
+        if pre_count_exceeds(&canonical, cap) {
+            let notice = format!(
+                "fff entry cap {cap} exceeded (pre-count); using IgnoreIndex(capped) instead"
+            );
+            let fallback = crate::IgnoreIndex::open_with_cap(&canonical, cap, vec![notice])?;
+            return Ok(Self {
+                root: canonical,
+                storage: storage.clone(),
+                picker: SharedFilePicker::default(),
+                frecency: SharedFrecency::default(),
+                queries: SharedQueryTracker::default(),
+                cap,
+                throttled: AtomicBool::new(true),
+                watch_started: AtomicBool::new(true),
+                watch_registry: Arc::new(Mutex::new(Vec::new())),
+                next_watch_token: AtomicU64::new(0),
+                shutdown: Arc::new(AtomicBool::new(true)),
+                shutdown_done: AtomicBool::new(false),
+                supplement: Arc::new(Supplement::default()),
+                fallback: Some(fallback),
+                frecency_counts: Mutex::new(HashMap::new()),
+                warnings: Mutex::new(Vec::new()),
+            });
+        }
         storage.ensure()?;
         let warnings = Mutex::new(Vec::new());
         let frecency_path = storage.frecency_dir();
@@ -176,19 +392,123 @@ impl FffIndex {
         };
         FilePicker::new_with_shared_state(picker.clone(), frecency.clone(), options)
             .map_err(map_fff_error)?;
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let supplement = Arc::new(Supplement::default());
+        // M4: over-cap trees never reach fff (pre_count_exceeds above).
+        // This monitor is a safety net for a scan that still exceeds the
+        // cap (e.g. a later rescan): it cancels fff at the cap, accepting
+        // a frozen partial index with capped=true (ADR-0010 owner note).
+        {
+            let monitor_picker = picker.clone();
+            let stop = Arc::clone(&shutdown);
+            std::thread::spawn(move || {
+                loop {
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let (scanning, count) = match monitor_picker.read() {
+                        Ok(guard) => match guard.as_ref() {
+                            Some(p) => {
+                                let progress = p.get_scan_progress();
+                                (progress.is_scanning, progress.scanned_files_count)
+                            }
+                            None => return,
+                        },
+                        Err(_) => return,
+                    };
+                    if !scanning {
+                        return;
+                    }
+                    if count > cap {
+                        monitor_picker.cancel();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+        }
+        // M2: hidden-file supplement walk runs in parallel with fff's scan.
+        {
+            let sup_root = canonical.clone();
+            let stop = Arc::clone(&shutdown);
+            let sup = Arc::clone(&supplement);
+            std::thread::spawn(move || {
+                let walker = ignore_engine::walker_builder(&sup_root).build_parallel();
+                let mut builder = SupplementBuilder {
+                    root: sup_root,
+                    shutdown: stop,
+                    supplement: Arc::clone(&sup),
+                };
+                walker.visit(&mut builder);
+                sup.complete.store(true, Ordering::Release);
+            });
+        }
         Ok(Self {
             root: canonical,
             storage: storage.clone(),
             picker,
             frecency,
             queries,
-            cap: cap.max(1),
+            cap,
             throttled: AtomicBool::new(false),
             watch_started: AtomicBool::new(false),
             watch_registry: Arc::new(Mutex::new(Vec::new())),
+            next_watch_token: AtomicU64::new(0),
+            shutdown,
+            shutdown_done: AtomicBool::new(false),
+            supplement,
+            fallback: None,
             frecency_counts: Mutex::new(HashMap::new()),
             warnings,
         })
+    }
+
+    fn shutdown(&self) {
+        if self.shutdown_done.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.shutdown.store(true, Ordering::Release);
+        self.watch_registry.lock().clear();
+        self.picker.shutdown_watches();
+        self.picker.cancel();
+        if let Ok(mut guard) = self.picker.write()
+            && let Some(picker) = guard.as_mut()
+        {
+            picker.stop_background_monitor();
+        }
+    }
+
+    fn search_supplement(&self, query: &str, limit: usize) -> Vec<PathMatch> {
+        let entries = self.supplement.entries.read();
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let counts = self.frecency_counts.lock();
+        let mut out = Vec::new();
+        for entry in entries.iter() {
+            if entry.is_dir {
+                continue;
+            }
+            let rel_bytes = entry.rel.as_os_str().as_encoded_bytes();
+            let Some(mut score) = scorer::score_query(rel_bytes, query) else {
+                continue;
+            };
+            let frecency = counts.get(entry.rel.as_ref()).copied().unwrap_or(0);
+            score += (frecency.min(100) as f32) * 0.25;
+            if score <= 0.0 {
+                continue;
+            }
+            out.push(PathMatch {
+                path: self.root.join(entry.rel.as_ref()),
+                score,
+                frecency,
+                source: MatchSource::Fff,
+            });
+        }
+        drop(counts);
+        sort_matches(&mut out);
+        out.truncate(limit);
+        out
     }
 
     /// Root being indexed.
@@ -290,7 +610,7 @@ impl FffIndex {
                 })
                 .collect();
             let mut guard = registry.lock();
-            guard.retain(|tx| {
+            guard.retain(|(_, tx)| {
                 for ev in &mapped {
                     if tx.send(ev.clone()).is_err() {
                         return false;
@@ -367,7 +687,18 @@ fn self_test_base() -> ScodeResult<PathBuf> {
 
 impl FileIndex for FffIndex {
     fn wait_ready(&self, timeout: Duration) -> ScodeResult<IndexStats> {
+        if let Some(fallback) = &self.fallback {
+            return fallback.wait_ready(timeout);
+        }
+        let start = Instant::now();
         let _ = self.picker.wait_for_scan(timeout);
+        // M2: hidden entries come from the wrapper supplement; wait for it
+        // within the caller's remaining budget so stats/search agree.
+        let remaining = timeout.saturating_sub(start.elapsed());
+        let sup_start = Instant::now();
+        while !self.supplement.complete.load(Ordering::Acquire) && sup_start.elapsed() < remaining {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let stats = self.stats();
         if stats.files > self.cap && !self.throttled.swap(true, Ordering::AcqRel) {
             // Raise the scan throttle above the cap: keep background
@@ -382,56 +713,80 @@ impl FileIndex for FffIndex {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let guard = self.picker.read().map_err(map_fff_error)?;
-        let picker = guard
-            .as_ref()
-            .ok_or_else(|| err(ErrorCode::Internal, "fff FilePicker not initialized"))?;
-        let qt_guard = self.queries.read().map_err(map_fff_error)?;
-        let parser = QueryParser::default();
-        let parsed = parser.parse(query);
-        let result = picker.fuzzy_search(
-            &parsed,
-            qt_guard.as_ref(),
-            FuzzySearchOptions {
-                max_threads: 0,
-                current_file: None,
-                project_path: Some(&self.root),
-                pagination: PaginationArgs { offset: 0, limit },
-                ..Default::default()
-            },
-        );
-        let counts = self.frecency_counts.lock();
-        let mut out: Vec<PathMatch> = Vec::with_capacity(result.items.len());
-        for (i, item) in result.items.iter().enumerate() {
-            let path = item.absolute_path(picker, &self.root);
-            let score = result.scores.get(i).map(|s| s.total as f32).unwrap_or(0.0);
-            let rel = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
-            let recorded = counts
-                .get(&rel)
-                .copied()
-                .unwrap_or(0)
-                .max(counts.get(&path).copied().unwrap_or(0));
-            let frecency = (item.total_frecency_score().max(0) as u32).max(recorded);
-            out.push(PathMatch {
-                path,
-                score,
-                frecency,
-                source: MatchSource::Fff,
-            });
+        if let Some(fallback) = &self.fallback {
+            return fallback.search_paths(query, limit);
         }
-        drop(counts);
+        let mut out = {
+            let guard = self.picker.read().map_err(map_fff_error)?;
+            let picker = guard
+                .as_ref()
+                .ok_or_else(|| err(ErrorCode::Internal, "fff FilePicker not initialized"))?;
+            let qt_guard = self.queries.read().map_err(map_fff_error)?;
+            let parser = QueryParser::default();
+            let parsed = parser.parse(query);
+            let result = picker.fuzzy_search(
+                &parsed,
+                qt_guard.as_ref(),
+                FuzzySearchOptions {
+                    max_threads: 0,
+                    current_file: None,
+                    project_path: Some(&self.root),
+                    pagination: PaginationArgs { offset: 0, limit },
+                    ..Default::default()
+                },
+            );
+            let counts = self.frecency_counts.lock();
+            let mut out: Vec<PathMatch> = Vec::with_capacity(result.items.len());
+            for (i, item) in result.items.iter().enumerate() {
+                let path = item.absolute_path(picker, &self.root);
+                let score = result.scores.get(i).map(|s| s.total as f32).unwrap_or(0.0);
+                let rel = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
+                let recorded = counts
+                    .get(&rel)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(counts.get(&path).copied().unwrap_or(0));
+                let frecency = (item.total_frecency_score().max(0) as u32).max(recorded);
+                out.push(PathMatch {
+                    path,
+                    score,
+                    frecency,
+                    source: MatchSource::Fff,
+                });
+            }
+            out
+        };
+        // M2: merge hidden dotfile/dot-dir hits (fff's walker omits them)
+        // and dedupe in case fff also reported a path under a dot-dir.
+        out.extend(self.search_supplement(query, limit));
         sort_matches(&mut out);
+        let mut seen = HashSet::with_capacity(out.len());
+        out.retain(|m| seen.insert(m.path.clone()));
+        out.truncate(limit);
         Ok(out)
     }
-
     fn watch(&self) -> ScodeResult<WatchHandle> {
-        let (raw_tx, handle, _alive) = watch_channel();
-        self.watch_registry.lock().push(raw_tx);
+        if let Some(fallback) = &self.fallback {
+            return fallback.watch();
+        }
+        let (raw_tx, mut handle, _alive) = watch_channel();
+        // L5: token-keyed senders; dropping the handle removes its entry
+        // instead of leaking until a later event send fails.
+        let token = self.next_watch_token.fetch_add(1, Ordering::Relaxed);
+        self.watch_registry.lock().push((token, raw_tx));
+        let registry = Arc::clone(&self.watch_registry);
+        handle.set_on_drop(move || {
+            registry.lock().retain(|(t, _)| *t != token);
+        });
         self.ensure_watch_subscription()?;
         Ok(handle)
     }
 
     fn record_open(&self, path: &Path) {
+        if let Some(fallback) = &self.fallback {
+            fallback.record_open(path);
+            return;
+        }
         let rel = path
             .strip_prefix(&self.root)
             .map(Path::to_path_buf)
@@ -457,6 +812,9 @@ impl FileIndex for FffIndex {
     }
 
     fn stats(&self) -> IndexStats {
+        if let Some(fallback) = &self.fallback {
+            return fallback.stats();
+        }
         let mut stats = IndexStats {
             files: 0,
             dirs: 0,
@@ -472,19 +830,35 @@ impl FileIndex for FffIndex {
             let progress = picker.get_scan_progress();
             stats.files = picker.live_file_count();
             stats.dirs = picker.get_dirs().iter().filter(|d| !d.is_deleted()).count();
+            // L4: saturating fold (a debug build must not panic on
+            // theoretical overflow from huge sparse files).
             stats.bytes = picker
                 .get_files()
                 .iter()
                 .filter(|f| !f.is_deleted())
-                .map(|f| f.size)
-                .sum();
+                .fold(0u64, |acc, f| acc.saturating_add(f.size));
             stats.complete = !progress.is_scanning;
-            stats.capped = stats.files > self.cap;
         }
+        {
+            let entries = self.supplement.entries.read();
+            for entry in entries.iter() {
+                if entry.is_dir {
+                    stats.dirs = stats.dirs.saturating_add(1);
+                } else {
+                    stats.files = stats.files.saturating_add(1);
+                }
+                stats.bytes = stats.bytes.saturating_add(entry.bytes);
+            }
+        }
+        stats.complete = stats.complete && self.supplement.complete.load(Ordering::Acquire);
+        stats.capped = stats.files > self.cap;
         stats
     }
 
     fn reset_persistent(&self) -> ScodeResult<()> {
+        if let Some(fallback) = &self.fallback {
+            return fallback.reset_persistent();
+        }
         self.frecency.destroy().map_err(map_fff_error)?;
         self.queries.destroy().map_err(map_fff_error)?;
         for dir in [self.storage.frecency_dir(), self.storage.queries_dir()] {
@@ -520,18 +894,85 @@ impl FileIndex for FffIndex {
         Ok(())
     }
 
-    fn close(self) -> ScodeResult<()> {
-        self.picker.shutdown_watches();
-        self.picker.cancel();
-        if let Ok(mut guard) = self.picker.write()
-            && let Some(picker) = guard.as_mut()
-        {
-            picker.stop_background_monitor();
+    fn close(mut self) -> ScodeResult<()> {
+        if let Some(fallback) = self.fallback.take() {
+            self.shutdown();
+            return fallback.close();
         }
+        self.shutdown();
         Ok(())
     }
 
     fn warnings(&self) -> Vec<String> {
+        if let Some(fallback) = &self.fallback {
+            return fallback.warnings();
+        }
         self.warnings.lock().clone()
+    }
+}
+
+impl Drop for FffIndex {
+    /// M3: dropping the index equals closing it — cancel the scan, stop
+    /// the watcher and drop registry senders (no join, so Drop never
+    /// blocks behind fff's background threads).
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_handle_drop_unregisters_sender() {
+        // L5: dropping a WatchHandle removes its sender immediately.
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("cache/w8-ws-index-tests/fff-watch-reg");
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "x").unwrap();
+        let storage = StoragePaths::new(base.join("storage"));
+        let index = FffIndex::open(&root, &storage).unwrap();
+        index.wait_ready(Duration::from_secs(30)).unwrap();
+        let handle = index.watch().unwrap();
+        assert_eq!(index.watch_registry.lock().len(), 1);
+        drop(handle);
+        assert_eq!(
+            index.watch_registry.lock().len(),
+            0,
+            "sender leaked after WatchHandle drop"
+        );
+        index.close().unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn drop_closes_index_like_close() {
+        // M3: `Drop` must run close's teardown (registry senders released).
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("cache/w8-ws-index-tests/fff-drop");
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "x").unwrap();
+        let storage = StoragePaths::new(base.join("storage"));
+        let index = FffIndex::open(&root, &storage).unwrap();
+        index.wait_ready(Duration::from_secs(30)).unwrap();
+        let registry = Arc::clone(&index.watch_registry);
+        let _handle = index.watch().unwrap();
+        assert_eq!(registry.lock().len(), 1);
+        drop(index);
+        assert_eq!(
+            registry.lock().len(),
+            0,
+            "drop leaked watch sender (Drop != close)"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

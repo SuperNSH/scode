@@ -193,12 +193,47 @@ pub trait FileSystem: Send + Sync {
         bytes: &[u8],
         opts: WriteOptions,
     ) -> ScodeResult<WriteReport>;
+    /// Atomically creates `path` with `bytes`, failing with
+    /// `E_CONFLICT` when anything already exists there — a racing
+    /// creator's file is never overwritten (W7 M6). The default
+    /// impl is check-then-write (best effort for foreign impls);
+    /// [`LocalFs`] overrides it with an exclusive-create path.
+    fn create_new(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        opts: WriteOptions,
+    ) -> ScodeResult<WriteReport> {
+        if self.metadata(path).is_ok() {
+            return Err(ScodeError::conflict(format!(
+                "create_new {}: already exists",
+                path.display()
+            )));
+        }
+        self.write_atomic(path, bytes, opts)
+    }
     /// Metadata for `path` (follows symlinks).
     fn metadata(&self, path: &Path) -> ScodeResult<Metadata>;
     /// Directory listing sorted by path; does not follow links.
     fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>>;
     /// Creates `path` and parents.
     fn create_dir_all(&self, path: &Path) -> ScodeResult<()>;
+    /// Removes `path` only when it is an empty directory — never
+    /// recursively (W7 M6: a check-then-`remove_dir_all` rollback
+    /// could delete files added in between). The default impl is
+    /// check-then-remove (best effort); [`LocalFs`] overrides it
+    /// with the platform `rmdir`, which fails atomically when the
+    /// directory is non-empty.
+    fn remove_dir(&self, path: &Path) -> ScodeResult<()> {
+        match self.read_dir(path) {
+            Ok(entries) if entries.is_empty() => self.remove(path, false),
+            Ok(_) => Err(ScodeError::conflict(format!(
+                "remove_dir {}: directory not empty",
+                path.display()
+            ))),
+            Err(e) => Err(e),
+        }
+    }
     /// Renames `from` to `to` (same-filesystem rename).
     fn rename(&self, from: &Path, to: &Path) -> ScodeResult<()>;
     /// Removes `path`; with `trash = true` moves it into the per-user
@@ -250,6 +285,32 @@ impl Default for LocalFs {
     }
 }
 
+/// Best-effort removal of a reserved trash placeholder.
+fn cleanup_trash_placeholder(candidate: &Path, is_dir: bool) {
+    if is_dir {
+        let _ = fs::remove_dir_all(candidate);
+    } else {
+        let _ = fs::remove_file(candidate);
+    }
+}
+
+/// Reserves a trash candidate name exclusively (W7 M6): creates
+/// an empty placeholder file/dir with create-new semantics, so a
+/// pre-existing or racing trash entry is never overwritten by
+/// the rename that follows. `EEXIST` maps to `E_CONFLICT`.
+fn reserve_trash_candidate(candidate: &Path, is_dir: bool) -> ScodeResult<()> {
+    let result = if is_dir {
+        fs::create_dir(candidate)
+    } else {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(candidate)
+            .map(|_| ())
+    };
+    result.map_err(|e| io_error(candidate, "remove (trash)", &e))
+}
+
 impl LocalFs {
     /// Local fs with trash at the default storage root
     /// (`$XDG_DATA_HOME/scode/trash` or `$HOME/.local/share/scode/trash`).
@@ -285,7 +346,9 @@ impl LocalFs {
     fn move_to_trash(&self, path: &Path) -> ScodeResult<()> {
         // Existence check first so a missing source is E_NOT_FOUND
         // with this path, not a trash-dir error.
-        fs::symlink_metadata(path).map_err(|e| io_error(path, "remove (trash)", &e))?;
+        let src_md =
+            fs::symlink_metadata(path).map_err(|e| io_error(path, "remove (trash)", &e))?;
+        let src_is_dir = src_md.is_dir();
         fs::create_dir_all(&self.trash_root)
             .map_err(|e| io_error(&self.trash_root, "create trash dir", &e))?;
         let base = path
@@ -300,16 +363,29 @@ impl LocalFs {
         for _ in 0..64 {
             let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
             let candidate = self.trash_root.join(format!("{stamp}-{counter}-{base}"));
-            if candidate.symlink_metadata().is_ok() {
-                continue;
+            // M6: reserve the name exclusively before renaming, so
+            // an existing/racing candidate can never be overwritten.
+            match reserve_trash_candidate(&candidate, src_is_dir) {
+                Ok(()) => {}
+                Err(e) if e.code == ErrorCode::Conflict => continue,
+                Err(e) => return Err(e),
             }
             match fs::rename(path, &candidate) {
                 Ok(()) => return Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(_) => {
-                    // Cross-device (trash on another fs): copy, then remove.
-                    fallback_move(path, &candidate)?;
-                    return Ok(());
+                Err(e) if e.raw_os_error() == Some(18) => {
+                    // Cross-device (EXDEV): copy into the reserved
+                    // placeholder, then remove the source.
+                    match fallback_move(path, &candidate) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            cleanup_trash_placeholder(&candidate, src_is_dir);
+                            return Err(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    cleanup_trash_placeholder(&candidate, src_is_dir);
+                    return Err(io_error(path, "remove (trash)", &e));
                 }
             }
         }
@@ -397,14 +473,95 @@ fn set_mode(_path: &Path, _mode: u32) -> ScodeResult<()> {
     Ok(())
 }
 
+/// Creates a fresh temp file in `parent` (exclusive create).
+fn create_temp_file(
+    parent: &Path,
+    display_name: &str,
+    path: &Path,
+) -> ScodeResult<(PathBuf, File)> {
+    for _ in 0..64 {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".scode-tmp-{}-{counter}-{display_name}",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(opened) => return Ok((candidate, opened)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_error(path, "create_new (temp)", &e)),
+        }
+    }
+    Err(ScodeError::new(
+        ErrorCode::Io,
+        format!(
+            "create_new {}: could not allocate a temp file in {}",
+            path.display(),
+            parent.display()
+        ),
+    ))
+}
+
+/// Canonical parent + file name for an exclusive create (the
+/// final component must not exist; races are caught by the
+/// hard-link step in `create_new`).
+fn resolve_create_target(path: &Path) -> ScodeResult<PathBuf> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let parent_path: &Path = match parent {
+        Some(p) => p,
+        None => Path::new("."),
+    };
+    let canonical_parent =
+        fs::canonicalize(parent_path).map_err(|e| io_error(path, "create_new", &e))?;
+    let name = path.file_name().ok_or_else(|| {
+        ScodeError::new(
+            ErrorCode::Unsupported,
+            format!("create_new {}: path has no file name", path.display()),
+        )
+    })?;
+    Ok(canonical_parent.join(name))
+}
+
 /// Resolves the file an atomic write should replace: the canonical
 /// target when it exists (so writing through a symlink updates its
 /// target and the link survives), else canonical parent + file name.
+/// A dangling symlink resolves through its link text (W7 L2):
+/// writing creates the target file and the link survives.
 fn resolve_write_target(path: &Path) -> ScodeResult<PathBuf> {
+    resolve_write_target_at(path, 0)
+}
+
+fn resolve_write_target_at(path: &Path, depth: usize) -> ScodeResult<PathBuf> {
+    if depth > 40 {
+        return Err(ScodeError::new(
+            ErrorCode::Io,
+            format!("write_atomic {}: too many symlink levels", path.display()),
+        ));
+    }
     match fs::symlink_metadata(path) {
         Ok(md) => {
             if md.file_type().is_symlink() {
-                fs::canonicalize(path).map_err(|e| io_error(path, "write_atomic", &e))
+                match fs::canonicalize(path) {
+                    Ok(canonical) => Ok(canonical),
+                    Err(_) => {
+                        let link =
+                            fs::read_link(path).map_err(|e| io_error(path, "write_atomic", &e))?;
+                        let resolved = if link.is_absolute() {
+                            link
+                        } else {
+                            let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+                            let parent_path: &Path = match parent {
+                                Some(p) => p,
+                                None => Path::new("."),
+                            };
+                            parent_path.join(link)
+                        };
+                        resolve_write_target_at(&resolved, depth + 1)
+                    }
+                }
             } else {
                 fs::canonicalize(path).map_err(|e| io_error(path, "write_atomic", &e))
             }
@@ -559,26 +716,48 @@ fn metadata_of(md: &fs::Metadata) -> Metadata {
 impl FileSystem for LocalFs {
     fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes> {
         let mut handle = File::open(path).map_err(|e| io_error(path, "read", &e))?;
-        let mut out: Vec<u8> = Vec::new();
-        let mut chunk = vec![0u8; READ_CHUNK_BYTES];
+        // #6 size-aware buffering: reserve for the file length (bounded
+        // by max + one chunk) and read straight into the vector's spare
+        // capacity in 1 MiB chunks. The old path allocated a zeroed
+        // 1 MiB chunk and memcpy'd every byte a second time.
+        let file_len = handle.metadata().map(|m| m.len()).ok();
+        let chunk_size = match file_len {
+            Some(len) if len < READ_CHUNK_BYTES as u64 => usize::try_from(len).unwrap_or(0).max(1),
+            _ => READ_CHUNK_BYTES,
+        };
+        let reserve = match file_len {
+            Some(len) => usize::try_from(len)
+                .unwrap_or(usize::MAX)
+                .saturating_add(chunk_size)
+                .min(max.saturating_add(chunk_size)),
+            None => 0,
+        };
+        let mut out: Vec<u8> = Vec::with_capacity(reserve);
         loop {
-            match handle.read(&mut chunk) {
-                Ok(0) => break,
+            let start = out.len();
+            out.resize(start.saturating_add(chunk_size), 0);
+            match handle.read(&mut out[start..]) {
+                Ok(0) => {
+                    out.truncate(start);
+                    break;
+                }
                 Ok(n) => {
-                    let new_len = out.len().saturating_add(n);
-                    if new_len > max {
+                    out.truncate(start.saturating_add(n));
+                    if out.len() > max {
                         return Err(ScodeError::new(
                             ErrorCode::Unsupported,
                             format!(
-                                "read {}: file too large: exceeds max {max} bytes (at least {new_len} bytes)",
-                                path.display()
+                                "read {}: file too large: exceeds max {max} bytes (at least {} bytes)",
+                                path.display(),
+                                out.len()
                             ),
                         )
                         .with_source(path.display().to_string()));
                     }
-                    out.extend_from_slice(&chunk[..n]);
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    out.truncate(start);
+                }
                 Err(e) => return Err(io_error(path, "read", &e)),
             }
         }
@@ -594,9 +773,90 @@ impl FileSystem for LocalFs {
         write_atomic_impl(path, bytes, opts, &|_| Ok(()))
     }
 
+    fn create_new(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        opts: WriteOptions,
+    ) -> ScodeResult<WriteReport> {
+        // Any existing entry (including a dangling symlink) counts.
+        if fs::symlink_metadata(path).is_ok() {
+            return Err(ScodeError::conflict(format!(
+                "create_new {}: already exists",
+                path.display()
+            )));
+        }
+        let target = resolve_create_target(path)?;
+        let parent = target.parent().ok_or_else(|| {
+            ScodeError::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "create_new {}: path has no parent directory",
+                    path.display()
+                ),
+            )
+        })?;
+        let display_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "file".to_string());
+        let (temp_path, opened) = create_temp_file(parent, &display_name, path)?;
+        let mut file: Option<File> = Some(opened);
+        let result: ScodeResult<()> = (|| {
+            let mut handle = match file.take() {
+                Some(f) => f,
+                None => return Err(ScodeError::internal("create_new: temp handle missing")),
+            };
+            handle
+                .write_all(bytes)
+                .map_err(|e| io_error(path, "create_new (temp write)", &e))?;
+            if opts.fsync != FsyncPolicy::None {
+                handle
+                    .flush()
+                    .map_err(|e| io_error(path, "create_new (flush)", &e))?;
+                handle
+                    .sync_all()
+                    .map_err(|e| io_error(path, "create_new (fsync file)", &e))?;
+            }
+            drop(handle);
+            // Hard-link into place: fails atomically with EEXIST if
+            // a racer created the target after the check above.
+            match fs::hard_link(&temp_path, &target) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(ScodeError::conflict(
+                    format!("create_new {}: already exists", path.display()),
+                )),
+                Err(e) => Err(io_error(path, "create_new (link)", &e)),
+            }
+        })();
+        cleanup_temp(&temp_path);
+        result?;
+        if opts.fsync == FsyncPolicy::FileDir {
+            let dir =
+                File::open(parent).map_err(|e| io_error(parent, "create_new (open dir)", &e))?;
+            dir.sync_all()
+                .map_err(|e| io_error(parent, "create_new (fsync dir)", &e))?;
+        }
+        let modified = fs::metadata(&target).ok().and_then(|md| md.modified().ok());
+        Ok(WriteReport {
+            path: target,
+            bytes_written: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            hash: hash_bytes(bytes),
+            modified,
+        })
+    }
+
     fn metadata(&self, path: &Path) -> ScodeResult<Metadata> {
         let md = fs::metadata(path).map_err(|e| io_error(path, "metadata", &e))?;
-        Ok(metadata_of(&md))
+        // L1: the flag describes the link itself (symlink_metadata),
+        // while len/is_dir/is_file follow the link (fs::metadata).
+        let is_symlink = fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let mut out = metadata_of(&md);
+        out.is_symlink = is_symlink;
+        Ok(out)
     }
 
     fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>> {
@@ -621,6 +881,11 @@ impl FileSystem for LocalFs {
 
     fn create_dir_all(&self, path: &Path) -> ScodeResult<()> {
         fs::create_dir_all(path).map_err(|e| io_error(path, "create_dir_all", &e))
+    }
+
+    fn remove_dir(&self, path: &Path) -> ScodeResult<()> {
+        // Platform rmdir: fails atomically when non-empty (M6).
+        fs::remove_dir(path).map_err(|e| io_error(path, "remove_dir", &e))
     }
 
     fn rename(&self, from: &Path, to: &Path) -> ScodeResult<()> {
@@ -733,6 +998,19 @@ impl FileSystem for FaultInjectingFs {
 
     fn create_dir_all(&self, path: &Path) -> ScodeResult<()> {
         self.inner.create_dir_all(path)
+    }
+
+    fn create_new(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        opts: WriteOptions,
+    ) -> ScodeResult<WriteReport> {
+        self.inner.create_new(path, bytes, opts)
+    }
+
+    fn remove_dir(&self, path: &Path) -> ScodeResult<()> {
+        self.inner.remove_dir(path)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> ScodeResult<()> {
@@ -977,5 +1255,70 @@ mod tests {
             .filter(|n| n.starts_with(".scode-tmp-"))
             .collect();
         assert_eq!(strays.len(), 1, "expected one documented stray temp");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn metadata_reports_symlink_flag() {
+        // L1: Metadata.is_symlink describes the link itself.
+        let dir = TestDir::new("fs-meta-symlink");
+        let fs = local(&dir);
+        let target = dir.path().join("real.txt");
+        fs.write_atomic(&target, b"x", WriteOptions::default())
+            .unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let md = fs.metadata(&link).unwrap();
+        assert!(md.is_symlink, "{md:?}");
+        assert!(md.is_file, "{md:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_through_dangling_symlink_creates_target() {
+        // L2: writing through a dangling symlink creates its target.
+        let dir = TestDir::new("fs-dangling");
+        let fs = local(&dir);
+        let target = dir.path().join("created.txt");
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        fs.write_atomic(&link, b"data", WriteOptions::default())
+            .unwrap();
+        assert_eq!(fs.read(&target, 100).unwrap().as_slice(), b"data");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn trash_name_reservation_never_overwrites_existing() {
+        // M6: reserving an existing trash name fails and leaves the
+        // pre-existing entry untouched; a free name reserves empty.
+        let dir = TestDir::new("fs-trash-reserve");
+        let candidate = dir.path().join("item");
+        std::fs::write(&candidate, b"precious").unwrap();
+        let err = reserve_trash_candidate(&candidate, false).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert_eq!(std::fs::read(&candidate).unwrap(), b"precious");
+        std::fs::remove_file(&candidate).unwrap();
+        reserve_trash_candidate(&candidate, false).unwrap();
+        assert_eq!(std::fs::read(&candidate).unwrap(), b"");
+    }
+
+    #[test]
+    fn remove_trash_moves_directory() {
+        let dir = TestDir::new("fs-trash-dir");
+        let fs = local(&dir);
+        let folder = dir.path().join("folder");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("sub/f.txt"), b"data").unwrap();
+        fs.remove(&folder, true).unwrap();
+        assert!(!folder.exists());
+        let trashed = fs.read_dir(&dir.path().join("trash")).unwrap();
+        assert_eq!(trashed.len(), 1);
+        assert!(trashed[0].path.join("sub/f.txt").exists());
     }
 }

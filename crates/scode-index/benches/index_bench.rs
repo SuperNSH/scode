@@ -14,7 +14,8 @@ use scode_index::{FileIndex, IgnoreIndex};
 use std::path::PathBuf;
 #[cfg(feature = "fff")]
 use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "fff")]
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -104,22 +105,60 @@ fn percentile(mut samples: Vec<Duration>, q: f64) -> Duration {
     samples[idx.min(samples.len() - 1)]
 }
 
-static SAMPLES: Mutex<Vec<Duration>> = Mutex::new(Vec::new());
+/// L7: per-bench sample buffer. The old shared `SAMPLES`/`QUERY_COUNTER`
+/// statics mixed engines into one n=120 group labelled by whichever bench
+/// happened to reach 120 first (a `quick_open_ignore_100k` label printed
+/// while the fff bench ran).
+struct Samples {
+    label: &'static str,
+    durations: Vec<Duration>,
+    queries: usize,
+}
 
-fn record_sample(label: &str, dur: Duration) {
-    let mut guard = SAMPLES.lock().expect("samples lock");
-    guard.push(dur);
-    if guard.len() >= 120 {
-        let taken = std::mem::take(&mut *guard);
-        drop(guard);
-        eprintln!(
-            "BENCH_PCT {label} n={} p50={:.3}ms p95={:.3}ms max={:.3}ms",
-            taken.len(),
-            percentile(taken.clone(), 0.50).as_secs_f64() * 1e3,
-            percentile(taken.clone(), 0.95).as_secs_f64() * 1e3,
-            taken.iter().max().unwrap().as_secs_f64() * 1e3,
-        );
+impl Samples {
+    fn new(label: &'static str) -> Self {
+        Self {
+            label,
+            durations: Vec::with_capacity(120),
+            queries: 0,
+        }
     }
+
+    fn next_query(&mut self) -> usize {
+        let i = self.queries;
+        self.queries += 1;
+        i
+    }
+
+    fn record(&mut self, dur: Duration) {
+        self.durations.push(dur);
+        if self.durations.len() >= 120 {
+            let taken = std::mem::take(&mut self.durations);
+            print_pct(self.label, &taken);
+        }
+    }
+
+    fn report(self) {
+        if !self.durations.is_empty() {
+            print_pct(self.label, &self.durations);
+        }
+    }
+}
+
+fn print_pct(label: &str, taken: &[Duration]) {
+    let sorted = taken.to_vec();
+    let max_ms = sorted
+        .iter()
+        .max()
+        .map(|d| d.as_secs_f64() * 1e3)
+        .unwrap_or(0.0);
+    eprintln!(
+        "BENCH_PCT {label} n={} p50={:.3}ms p95={:.3}ms max={:.3}ms",
+        sorted.len(),
+        percentile(sorted.clone(), 0.50).as_secs_f64() * 1e3,
+        percentile(sorted, 0.95).as_secs_f64() * 1e3,
+        max_ms,
+    );
 }
 
 #[cfg(feature = "fff")]
@@ -127,7 +166,6 @@ static FFF_QUICK: OnceLock<FffIndex> = OnceLock::new();
 static IGNORE_QUICK: OnceLock<IgnoreIndex> = OnceLock::new();
 #[cfg(feature = "fff")]
 static RSS_INDEX: OnceLock<FffIndex> = OnceLock::new();
-static QUERY_COUNTER: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "fff")]
 static STORAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -179,28 +217,49 @@ fn index_100k_warm(bencher: divan::Bencher) {
 #[divan::bench]
 fn quick_open_100k_warm(bencher: divan::Bencher) {
     let index = fff_quick();
+    let samples = Mutex::new(Samples::new("quick_open_100k_warm"));
     bencher.bench_local(|| {
-        let i = QUERY_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let query = QUERIES[i % QUERIES.len()];
+        let query = {
+            let mut s = samples.lock().expect("samples lock");
+            let i = s.next_query();
+            QUERIES[i % QUERIES.len()]
+        };
         let start = Instant::now();
         let hits = index.search_paths(query, 50).expect("search");
         let dur = start.elapsed();
-        record_sample("quick_open_100k_warm", dur);
+        samples.lock().expect("samples lock").record(dur);
         divan::black_box(hits.len());
     });
+    samples.into_inner().expect("samples lock").report();
 }
 
 #[divan::bench]
 fn quick_open_ignore_100k(bencher: divan::Bencher) {
     let index = ignore_quick();
+    let samples = Mutex::new(Samples::new("quick_open_ignore_100k"));
     bencher.bench_local(|| {
-        let i = QUERY_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let query = QUERIES[i % QUERIES.len()];
+        let query = {
+            let mut s = samples.lock().expect("samples lock");
+            let i = s.next_query();
+            QUERIES[i % QUERIES.len()]
+        };
         let start = Instant::now();
         let hits = index.search_paths(query, 50).expect("search");
         let dur = start.elapsed();
-        record_sample("quick_open_ignore_100k", dur);
+        samples.lock().expect("samples lock").record(dur);
         divan::black_box(hits.len());
+    });
+    samples.into_inner().expect("samples lock").report();
+}
+
+#[divan::bench]
+fn watch_subscribe_ignore_100k(bencher: divan::Bencher) {
+    // H4: subscribe cost on a 100k tree. The pre-fix polling watcher took a
+    // full synchronous snapshot here (904 ms measured by the W7 review).
+    let index = ignore_quick();
+    bencher.bench_local(|| {
+        let handle = index.watch().expect("watch");
+        divan::black_box(handle.try_recv());
     });
 }
 

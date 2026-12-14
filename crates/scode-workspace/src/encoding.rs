@@ -109,13 +109,11 @@ fn eol_counts(text: &str) -> (usize, usize, usize) {
     (lf, crlf, cr)
 }
 
-/// Detects the EOL style of `text`: `Lf` when there is no line
-/// ending, the single style when only one occurs, else `Mixed`.
-#[must_use]
-pub fn detect_eol(text: &str) -> Eol {
-    let (lf, crlf, cr) = eol_counts(text);
+/// Both EOL views from one pass over the counts (W8 #4: decode
+/// previously scanned the text twice, once per view).
+fn eol_from_counts(lf: usize, crlf: usize, cr: usize) -> (Eol, Eol) {
     let kinds = usize::from(lf > 0) + usize::from(crlf > 0) + usize::from(cr > 0);
-    if kinds > 1 {
+    let detected = if kinds > 1 {
         Eol::Mixed
     } else if crlf > 0 {
         Eol::Crlf
@@ -123,7 +121,23 @@ pub fn detect_eol(text: &str) -> Eol {
         Eol::Cr
     } else {
         Eol::Lf
-    }
+    };
+    let dominant = if crlf > lf && crlf >= cr {
+        Eol::Crlf
+    } else if cr > lf && cr > crlf {
+        Eol::Cr
+    } else {
+        Eol::Lf
+    };
+    (detected, dominant)
+}
+
+/// Detects the EOL style of `text`: `Lf` when there is no line
+/// ending, the single style when only one occurs, else `Mixed`.
+#[must_use]
+pub fn detect_eol(text: &str) -> Eol {
+    let (lf, crlf, cr) = eol_counts(text);
+    eol_from_counts(lf, crlf, cr).0
 }
 
 /// The dominant (most frequent) concrete EOL style of `text`;
@@ -131,13 +145,7 @@ pub fn detect_eol(text: &str) -> Eol {
 #[must_use]
 pub fn dominant_eol(text: &str) -> Eol {
     let (lf, crlf, cr) = eol_counts(text);
-    if crlf > lf && crlf >= cr {
-        Eol::Crlf
-    } else if cr > lf && cr > crlf {
-        Eol::Cr
-    } else {
-        Eol::Lf
-    }
+    eol_from_counts(lf, crlf, cr).1
 }
 
 /// `text` with CRLF and lone CR normalised to LF (Editor semantics).
@@ -168,9 +176,14 @@ fn apply_eol(normalized: &str, eol: Eol) -> String {
     }
 }
 
-/// Strong UTF-16-no-BOM pattern on a leading sample: at least 70%
-/// of sampled pairs have their zero byte on the same side and at
-/// least 4 such pairs, with none on the other side.
+/// UTF-16-no-BOM pattern on a leading sample: at least 4 pairs
+/// have their zero byte on the same side (and none on the other)
+/// covering at least 10% of sampled pairs. The W7 threshold was
+/// 70%, which missed CJK/emoji texts whose multi-byte units
+/// rarely contain a zero byte (W7 H2); real UTF-8/single-byte
+/// text essentially never contains NUL bytes at all, so a clean
+/// one-sided zero pattern is strong evidence at any density.
+/// Texts below this density fall to scored candidates below.
 fn sniff_utf16_no_bom(bytes: &[u8]) -> Option<Encoding> {
     if bytes.len() < 8 || !bytes.len().is_multiple_of(2) {
         return None;
@@ -186,9 +199,13 @@ fn sniff_utf16_no_bom(bytes: &[u8]) -> Option<Encoding> {
             be += 1;
         }
     }
-    if le >= 4 && be == 0 && le * 10 >= pairs * 7 {
+    // Real text can contain a few code units with a zero byte on the
+    // "wrong" side (e.g. U+0100/U+010D BE end in 00, LE ASCII units
+    // start with 00), so tolerate a minority (<= 1/4 of the dominant
+    // side) instead of requiring a perfectly clean split.
+    if le >= 4 && le * 10 >= pairs && be * 4 <= le {
         Some(Encoding::Utf16Le)
-    } else if be >= 4 && le == 0 && be * 10 >= pairs * 7 {
+    } else if be >= 4 && be * 10 >= pairs && le * 4 <= be {
         Some(Encoding::Utf16Be)
     } else {
         None
@@ -202,6 +219,96 @@ fn is_valid_utf8_sample(bytes: &[u8]) -> bool {
     match std::str::from_utf8(bytes) {
         Ok(_) => true,
         Err(e) => e.error_len().is_none() && e.valid_up_to() > 0,
+    }
+}
+
+/// Per-char plausibility weight for decoded-candidate scoring
+/// (W7 H2 fix): common scripts and ASCII score high, controls
+/// and replacement chars score negatively.
+fn char_weight(c: char) -> f32 {
+    if matches!(c, '\t' | '\n' | '\r') {
+        4.0
+    } else if c.is_control() || c == '\u{FFFD}' {
+        -5.0
+    } else if ('\u{E000}'..='\u{F8FF}').contains(&c) {
+        -3.0
+    } else if c.is_ascii() {
+        // ASCII outweighs script ranges: byte-swapped text decodes
+        // to plausible-looking CJK (weight 3) but contains no real
+        // ASCII words/spaces/newlines, which only the correct
+        // endianness produces.
+        4.0
+    } else if is_common_script(c) {
+        3.0
+    } else {
+        1.0
+    }
+}
+
+fn is_common_script(c: char) -> bool {
+    let u = c as u32;
+    matches!(u,
+        0x0100..=0x024F | 0x0370..=0x03FF | 0x0400..=0x04FF | 0x0590..=0x05FF
+        | 0x0600..=0x06FF | 0x0750..=0x077F | 0x0900..=0x097F | 0x0980..=0x09FF
+        | 0x0A00..=0x0A7F | 0x0B00..=0x0B7F | 0x0C00..=0x0C7F | 0x0D00..=0x0D7F
+        | 0x0E00..=0x0E7F | 0x1100..=0x11FF | 0x1E00..=0x1EFF | 0x2000..=0x206F
+        | 0x20A0..=0x20BF | 0x2100..=0x214F | 0x2190..=0x21FF | 0x2200..=0x22FF
+        | 0x3000..=0x303F | 0x3040..=0x309F | 0x30A0..=0x30FF | 0x3100..=0x312F
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xA000..=0xAFFF | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF | 0xFF00..=0xFF60 | 0x1F000..=0x1FAFF | 0x20000..=0x2A6DF)
+}
+
+fn text_score(text: &str) -> f32 {
+    if text.is_empty() {
+        return -5.0;
+    }
+    let total: f32 = text.chars().map(char_weight).sum();
+    total / text.chars().count() as f32
+}
+
+/// Scored UTF-16-no-BOM candidates (W7 H2): decode a leading
+/// sample both ways; a candidate must decode without errors,
+/// with at most 1% control chars, and beat both the other
+/// endianness and the best single-byte interpretation by a
+/// margin. Returns the winning endianness, if any.
+fn scored_utf16_candidate(bytes: &[u8], single_byte_score: f32) -> Option<Encoding> {
+    let sample_len = bytes.len().min(8192) & !1;
+    if sample_len < 4 {
+        return None;
+    }
+    let sample = &bytes[..sample_len];
+    let mut scored: Vec<(Encoding, f32)> = Vec::new();
+    for (kind, enc) in [
+        (Encoding::Utf16Le, encoding_rs::UTF_16LE),
+        (Encoding::Utf16Be, encoding_rs::UTF_16BE),
+    ] {
+        let (cow, _, had_errors) = enc.decode(sample);
+        if had_errors {
+            continue;
+        }
+        let total = cow.chars().count();
+        if total == 0 {
+            continue;
+        }
+        let controls = cow
+            .chars()
+            .filter(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+            .count();
+        if controls * 100 > total {
+            continue;
+        }
+        scored.push((kind, text_score(&cow)));
+    }
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let (best_kind, best_score) = *scored.first()?;
+    let other_score = scored.get(1).map(|s| s.1).unwrap_or(-5.0);
+    if best_score >= 1.0
+        && best_score >= other_score + 0.15
+        && best_score >= single_byte_score + 0.35
+    {
+        Some(best_kind)
+    } else {
+        None
     }
 }
 
@@ -222,16 +329,67 @@ fn detect_inner(bytes: &[u8]) -> (Encoding, Option<String>, bool) {
     let sample_len = bytes.len().min(1024 * 1024);
     // Sample validity: an incomplete multi-byte char exactly at the
     // sample cap still counts as UTF-8 evidence (decode() confirms
-    // lossiness over the full input).
-    if is_valid_utf8_sample(&bytes[..sample_len]) {
+    // lossiness over the full input) — but only when the sample was
+    // actually truncated by the cap. An incomplete char at EOF of a
+    // short input is invalid UTF-8 (e.g. short Latin-1 "caf\u{e9}"),
+    // which must fall through to the scored/Latin-1 paths (W7 H2).
+    let sample = &bytes[..sample_len];
+    let sample_ok = std::str::from_utf8(sample).is_ok()
+        || (bytes.len() > sample_len && is_valid_utf8_sample(sample));
+    if sample_ok {
+        // ASCII-heavy UTF-16 without a BOM is *valid* UTF-8 (its NUL
+        // halves are U+0000), so the UTF-8 shortcut is not enough when
+        // NUL bytes split cleanly across one side of the pairs: score
+        // the UTF-16 candidates against Latin-1 first (H2).
+        let probe = &sample[..sample.len().min(8192)];
+        if bytes.len() >= 8 && bytes.len().is_multiple_of(2) && probe.contains(&0) {
+            let latin1_score = {
+                let total: f32 = probe.iter().map(|b| char_weight(char::from(*b))).sum();
+                total / probe.len() as f32
+            };
+            if let Some(kind) = scored_utf16_candidate(bytes, latin1_score) {
+                return (kind, None, false);
+            }
+        }
         return (Encoding::Utf8, None, false);
     }
     let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
     let guessed = detector.guess(None, chardetng::Utf8Detection::Allow);
     let name = guessed.name();
+    // W7 H2: scored UTF-16 candidates (CJK/emoji no-BOM texts the
+    // zero-byte sniff misses) must beat the best single-byte
+    // interpretation (Latin-1 or the chardetng guess) by a margin.
+    {
+        let prefix = &bytes[..bytes.len().min(8192)];
+        let latin1_score = if prefix.is_empty() {
+            -5.0
+        } else {
+            let total: f32 = prefix.iter().map(|b| char_weight(char::from(*b))).sum();
+            total / prefix.len() as f32
+        };
+        let guessed_score = encoding_rs::Encoding::for_label(name.as_bytes())
+            .map(|enc| {
+                let (cow, _, _) = enc.decode(prefix);
+                text_score(&cow)
+            })
+            .unwrap_or(f32::NEG_INFINITY);
+        let single = latin1_score.max(guessed_score);
+        if let Some(kind) = scored_utf16_candidate(bytes, single) {
+            return (kind, None, false);
+        }
+    }
     match name {
-        "UTF-8" => (Encoding::Utf8, None, false),
+        // A UTF-8 guess on bytes that are not valid UTF-8 over the
+        // full input is a misdetect (short Latin-1 like "cafe" with
+        // a high byte): fall through to lossless Latin-1.
+        "UTF-8" => {
+            if std::str::from_utf8(bytes).is_ok() {
+                (Encoding::Utf8, None, false)
+            } else {
+                (Encoding::Latin1, None, false)
+            }
+        }
         "UTF-16LE" => (Encoding::Utf16Le, None, false),
         "UTF-16BE" => (Encoding::Utf16Be, None, false),
         "windows-1252" => {
@@ -277,8 +435,8 @@ impl Decoded {
     #[must_use]
     pub fn new(text: impl Into<String>) -> Self {
         let text = text.into();
-        let eol = detect_eol(&text);
-        let dominant = dominant_eol(&text);
+        let (lf, crlf, cr) = eol_counts(&text);
+        let (eol, dominant) = eol_from_counts(lf, crlf, cr);
         Self {
             text: normalize_eol(&text),
             encoding: Encoding::Utf8,
@@ -323,8 +481,8 @@ pub fn decode(bytes: &[u8]) -> Decoded {
             (text, had_errors)
         }
     };
-    let eol = detect_eol(&raw);
-    let dominant = dominant_eol(&raw);
+    let (lf, crlf, cr) = eol_counts(&raw);
+    let (eol, dominant) = eol_from_counts(lf, crlf, cr);
     Decoded {
         text: normalize_eol(&raw),
         encoding,
@@ -359,6 +517,10 @@ fn decode_utf16(bytes: &[u8], little_endian: bool, bom: bool) -> (String, bool) 
 /// the decoded dominant style), restoring the BOM when present.
 /// For `Latin1`, characters above U+00FF encode as `?` — decode of
 /// real Latin-1 input never produces those, edited text might.
+///
+/// This infallible helper does NOT enforce the lossy-save gate:
+/// saving code must call [`encode_checked`] with explicit
+/// `allow_lossy` consent instead (W7 L8).
 #[must_use]
 pub fn encode(decoded: &Decoded, eol: Eol) -> Vec<u8> {
     let chosen = match eol {
@@ -587,5 +749,84 @@ mod tests {
         assert_eq!(Eol::Crlf.to_proto(), EolKind::CrLf);
         assert_eq!(Eol::from_proto(EolKind::Mixed), Eol::Mixed);
         assert_eq!(Eol::Cr.as_str(), "\r");
+    }
+
+    #[test]
+    fn utf16_no_bom_cjk_emoji_roundtrip() {
+        // H2: no-BOM UTF-16 with CJK/emoji must not fall through to a
+        // single-byte guess (mojibake + wrong EOL on re-encode).
+        for (text, little) in [
+            (
+                "中文測試日本語テスト emoji \u{1F600}\nsecond line 中文\n",
+                true,
+            ),
+            (
+                "中文測試日本語テスト emoji \u{1F600}\nsecond line 中文\n",
+                false,
+            ),
+            ("中文測試這是中文文本內容\n中文測試\n", true),
+            ("中文測試這是中文文本內容\n中文測試\n", false),
+            (
+                "\u{1F600}\u{1F603}\u{1F604} emoji only line\nmore emoji \u{1F601}\n",
+                true,
+            ),
+            (
+                "\u{1F600}\u{1F603}\u{1F604} emoji only line\nmore emoji \u{1F601}\n",
+                false,
+            ),
+        ] {
+            let bytes = utf16_bytes(text, little, false);
+            let decoded = decode(&bytes);
+            let expected = if little {
+                Encoding::Utf16Le
+            } else {
+                Encoding::Utf16Be
+            };
+            assert_eq!(decoded.encoding, expected, "{text:?} le={little}");
+            assert!(!decoded.lossy, "{text:?} le={little}");
+            assert_eq!(decoded.text, text, "{text:?} le={little}");
+            assert_eq!(encode(&decoded, decoded.eol), bytes, "{text:?} le={little}");
+        }
+    }
+
+    #[test]
+    fn utf16_no_bom_ascii_heavy_with_wide_latin_roundtrip() {
+        // H2 extension: a few U+0100/U+010D code units put a zero on the
+        // "wrong" side of the pair split; a minority must not defeat
+        // detection. The ASCII words also make the blob valid UTF-8
+        // (NUL halves), so the UTF-8 shortcut must score first.
+        let text = "plain ascii words mixed \u{4f60}\u{597d} with U+0100 \u{0100} and \u{010d}";
+        for little in [true, false] {
+            let bytes = utf16_bytes(text, little, false);
+            let decoded = decode(&bytes);
+            assert_eq!(
+                decoded.encoding,
+                if little {
+                    Encoding::Utf16Le
+                } else {
+                    Encoding::Utf16Be
+                },
+                "little={little}"
+            );
+            assert_eq!(decoded.text, text, "little={little}");
+            assert!(!decoded.lossy);
+            assert_eq!(encode(&decoded, decoded.dominant_eol), bytes);
+        }
+    }
+
+    #[test]
+    fn short_latin1_high_byte_is_not_lossy_utf8() {
+        // H2: short Latin-1 ending in a high byte must not be taken
+        // as UTF-8 (lossy) on a charset-detector guess.
+        for (bytes, text) in [
+            (&b"caf\xe9"[..], "caf\u{e9}"),
+            (&b"r\xe9sum\xe9"[..], "r\u{e9}sum\u{e9}"),
+        ] {
+            let decoded = decode(bytes);
+            assert_eq!(decoded.encoding, Encoding::Latin1, "{bytes:?}");
+            assert!(!decoded.lossy, "{bytes:?}");
+            assert_eq!(decoded.text, text, "{bytes:?}");
+            assert_eq!(encode(&decoded, Eol::Lf), bytes, "{bytes:?}");
+        }
     }
 }

@@ -142,6 +142,45 @@ fn watcher_coalesce_batch(bencher: divan::Bencher) {
     bencher.bench_local(|| divan::black_box(coalesce(divan::black_box(&events))));
 }
 
+/// Adversarial coalesce burst (W7 H3): 5k create+delete pairs.
+#[divan::bench]
+fn watcher_coalesce_create_delete_all(bencher: divan::Bencher) {
+    let mut events: Vec<FsEvent> = Vec::with_capacity(10_000);
+    for i in 0..5000 {
+        events.push(FsEvent::created(format!("/ws/file{i:04}.txt")));
+    }
+    for i in 0..5000 {
+        events.push(FsEvent::removed(format!("/ws/file{i:04}.txt")));
+    }
+    bencher.bench_local(|| divan::black_box(coalesce(divan::black_box(&events))));
+}
+
+/// Small-read control for size-aware LocalFs::read (#6).
+#[divan::bench]
+fn read_100b(bencher: divan::Bencher) {
+    let fs = LocalFs::with_trash_root(bench_root().join("trash"));
+    let path = bench_root().join("read-100b.txt");
+    let _ = std::fs::write(&path, vec![b'x'; 100]);
+    bencher.bench_local(|| {
+        let got = fs.read(divan::black_box(&path), 1024 * 1024);
+        let _ = divan::black_box(got.map(|b| b.len()));
+    });
+}
+
+/// Large-read control for size-aware LocalFs::read (#6).
+#[divan::bench]
+fn read_100mib(bencher: divan::Bencher) {
+    let fs = LocalFs::with_trash_root(bench_root().join("trash"));
+    let path = bench_root().join("read-100mib.bin");
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) != 100 * 1024 * 1024 {
+        let _ = std::fs::write(&path, vec![b'y'; 100 * 1024 * 1024]);
+    }
+    bencher.bench_local(|| {
+        let got = fs.read(divan::black_box(&path), 200 * 1024 * 1024);
+        let _ = divan::black_box(got.map(|b| b.len()));
+    });
+}
+
 /// Decode-path sanity control for the encoding benches (not a
 /// budgeted name; keeps `decode` honest next to `detect`).
 #[divan::bench]

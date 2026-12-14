@@ -371,3 +371,123 @@ fn parity_ignore_results_are_subset_of_fff_over_200_queries() {
     ignore.close().unwrap();
     fff.close().unwrap();
 }
+
+fn build_many(root: &Path, dirs: usize, per_dir: usize) {
+    for d in 0..dirs {
+        let dir = root.join(format!("pkg{d}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in 0..per_dir {
+            std::fs::write(dir.join(format!("module_{f}.rs")), "x").unwrap();
+        }
+    }
+}
+
+#[test]
+fn ignore_search_finds_dotfiles_and_skips_dotgit() {
+    // M2: dotfiles are searchable; skip-dir contents (.git) are not.
+    let dir = TestDir::new("ignore-dotfiles");
+    let root = dir.sub("root");
+    write(&root.join("normal.rs"), "x");
+    write(&root.join(".hidden.rs"), "x");
+    write(&root.join(".hdir/inner.rs"), "x");
+    write(&root.join(".git/secret.rs"), "x");
+    let index = IgnoreIndex::open(&root).unwrap();
+    let stats = index.wait_ready(Duration::from_secs(10)).unwrap();
+    assert_eq!(stats.files, 3, "{stats:?}");
+    let hidden = index.search_paths("hidden", 10).unwrap();
+    assert!(
+        hidden.iter().any(|m| m.path.ends_with(".hidden.rs")),
+        "{hidden:?}"
+    );
+    let inner = index.search_paths("inner", 10).unwrap();
+    assert!(
+        inner.iter().any(|m| m.path.ends_with(".hdir/inner.rs")),
+        "{inner:?}"
+    );
+    let secret = index.search_paths("secret", 10).unwrap();
+    assert!(
+        secret.iter().all(|m| !m.path.ends_with("secret.rs")),
+        "{secret:?}"
+    );
+    index.close().unwrap();
+}
+
+#[cfg(feature = "fff")]
+#[test]
+fn fff_search_finds_dotfiles_and_skips_dotgit() {
+    // M2: engine parity for dotfiles via the wrapper supplement.
+    let dir = TestDir::new("fff-dotfiles");
+    let root = dir.sub("root");
+    write(&root.join("normal.rs"), "x");
+    write(&root.join(".hidden.rs"), "x");
+    write(&root.join(".hdir/inner.rs"), "x");
+    write(&root.join(".git/secret.rs"), "x");
+    let storage = StoragePaths::new(dir.sub("storage"));
+    let index = FffIndex::open(&root, &storage).unwrap();
+    let stats = index.wait_ready(Duration::from_secs(30)).unwrap();
+    assert_eq!(stats.files, 3, "{stats:?}");
+    let hidden = index.search_paths("hidden", 10).unwrap();
+    assert!(
+        hidden.iter().any(|m| m.path.ends_with(".hidden.rs")),
+        "{hidden:?}"
+    );
+    let inner = index.search_paths("inner", 10).unwrap();
+    assert!(
+        inner.iter().any(|m| m.path.ends_with(".hdir/inner.rs")),
+        "{inner:?}"
+    );
+    let secret = index.search_paths("secret", 10).unwrap();
+    assert!(
+        secret.iter().all(|m| !m.path.ends_with("secret.rs")),
+        "{secret:?}"
+    );
+    index.close().unwrap();
+}
+
+#[test]
+fn ignore_watch_subscribe_does_not_snapshot_tree() {
+    // H4: watch() must return promptly on a large tree (no synchronous
+    // full snapshot), and still deliver create events.
+    let dir = TestDir::new("ignore-watch-fast");
+    let root = dir.sub("root");
+    build_many(&root, 30, 1000);
+    let index = IgnoreIndex::open(&root).unwrap();
+    index.wait_ready(Duration::from_secs(60)).unwrap();
+    let start = Instant::now();
+    let handle = index.watch().unwrap();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(150),
+        "watch() blocked {elapsed:?} snapshotting"
+    );
+    write(&root.join("watched_new.rs"), "new");
+    let events = collect_until(&handle, Duration::from_secs(10), "create", |b| {
+        has_event(b, IndexEventKind::Created, "watched_new.rs")
+    });
+    assert!(
+        has_event(&events, IndexEventKind::Created, "watched_new.rs"),
+        "{events:?}"
+    );
+    drop(handle);
+    index.close().unwrap();
+}
+
+#[cfg(feature = "fff")]
+#[test]
+fn fff_cap_monitor_bounds_scan() {
+    // M4: the wrapper cap must bound the fff scan, not just flag it.
+    let dir = TestDir::new("fff-cap-monitor");
+    let root = dir.sub("root");
+    build_many(&root, 100, 200);
+    let storage = StoragePaths::new(dir.sub("storage"));
+    let index = FffIndex::open_with_cap(&root, &storage, 50).unwrap();
+    let stats = index.wait_ready(Duration::from_secs(60)).unwrap();
+    assert!(stats.capped, "{stats:?}");
+    assert!(
+        stats.files < 10_000,
+        "cap not enforced, files={}",
+        stats.files
+    );
+    let _hits = index.search_paths("module_1", 10).unwrap();
+    index.close().unwrap();
+}
