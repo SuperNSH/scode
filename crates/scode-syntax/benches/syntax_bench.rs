@@ -178,3 +178,42 @@ fn edited_record_only_100(bencher: Bencher) {
             black_box(doc.pending_edit_count())
         });
 }
+
+/// brackets_at on a 1k-line document (first '{'). Pre-cache this
+/// collected bracket tokens from the whole document per call.
+#[divan::bench]
+fn brackets_at_1k(bencher: Bencher) {
+    let registry = builtin_registry();
+    let rust = registry.by_name("rust").unwrap();
+    let text = rust_source(1_000);
+    let doc = Document::open(&registry, rust, &text).unwrap();
+    let offset = text.find('{').unwrap() as u32;
+    bencher.bench_local(|| black_box(doc.brackets_at(offset).unwrap().map(|p| p.1.start)));
+}
+
+/// input_edit for an insertion at the very end of a 1k-line file:
+/// point computation must scan to the end (single pass post-fix).
+#[divan::bench]
+fn input_edit_at_end_1k(bencher: Bencher) {
+    let text = rust_source(1_000);
+    let end = text.len() as u32;
+    bencher.bench_local(|| {
+        let edit = input_edit(&text, ByteRange { start: end, end }, "x").unwrap();
+        black_box(edit.new_end_byte)
+    });
+}
+
+/// folds_in over a 4 KB viewport window of a 1k-line file
+/// (W8 opt #4; whole-document folds() is fold_query_1k above).
+#[divan::bench]
+fn fold_query_1k_viewport(bencher: Bencher) {
+    let registry = builtin_registry();
+    let rust = registry.by_name("rust").unwrap();
+    let text = rust_source(1_000);
+    let doc = Document::open(&registry, rust, &text).unwrap();
+    let window = ByteRange {
+        start: 0,
+        end: 4_000,
+    };
+    bencher.bench_local(|| black_box(doc.folds_in(window).unwrap().len()));
+}

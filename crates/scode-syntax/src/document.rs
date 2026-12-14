@@ -4,6 +4,7 @@
 use crate::pack::{LanguageId, Pack, Registry};
 use crate::token::{EditorToken, TokenBatch};
 use scode_proto::{ByteRange, ErrorCode, Revision, ScodeError, ScodeResult};
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator};
@@ -61,6 +62,18 @@ fn boundary_err(range: ByteRange) -> ScodeError {
     ))
 }
 
+/// `E_PARSE` when reparse text length disagrees with the pending
+/// edits (W8 M2, cold). Pending edits are kept by the caller path.
+#[cold]
+fn desync_err(pending_len: usize, text_len: usize) -> ScodeError {
+    ScodeError::new(
+        ErrorCode::Parse,
+        format!(
+            "reparse text of {text_len} bytes does not match pending edits              (expected {pending_len} bytes); recorded edits kept"
+        ),
+    )
+}
+
 /// Converts a byte offset pair from tree-sitter (usize) to a
 /// [`ByteRange`], saturating at u32::MAX defensively. Document
 /// lengths are validated to fit u32 at open/reparse, so nodes of a
@@ -73,16 +86,20 @@ fn byte_range_of(start: usize, end: usize) -> ByteRange {
     )
 }
 
-/// Row/byte-column point of `byte` in `text`. Counts characters
-/// starting before `byte`, so it stays total (never panics) even
-/// for a mid-character offset; validated callers pass boundaries.
-#[inline]
-fn point_at(text: &str, byte: usize) -> Point {
+/// Row/byte-column points of `start` and `end` in `text`, in a
+/// single scan (W8 opt #5; `input_edit` previously scanned twice).
+/// Validated callers pass char boundaries with start <= end, but
+/// the scan stays total (never panics) for other offsets.
+fn points_at(text: &str, start: usize, end: usize) -> (Point, Point) {
     let mut row = 0usize;
     let mut column = 0usize;
+    let mut start_point: Option<Point> = None;
     for (index, ch) in text.char_indices() {
-        if index >= byte {
+        if index >= end {
             break;
+        }
+        if index == start {
+            start_point = Some(Point { row, column });
         }
         if ch == '\n' {
             row += 1;
@@ -91,7 +108,8 @@ fn point_at(text: &str, byte: usize) -> Point {
             column += ch.len_utf8();
         }
     }
-    Point { row, column }
+    let end_point = Point { row, column };
+    (start_point.unwrap_or(end_point), end_point)
 }
 
 /// The point reached by inserting `inserted` at `start`.
@@ -123,8 +141,7 @@ pub fn input_edit(old_text: &str, range: ByteRange, new_text: &str) -> ScodeResu
     if !old_text.is_char_boundary(start) || !old_text.is_char_boundary(end) {
         return Err(boundary_err(range));
     }
-    let start_position = point_at(old_text, start);
-    let old_end_position = point_at(old_text, end);
+    let (start_position, old_end_position) = points_at(old_text, start, end);
     let new_end_position = advance_point(start_position, new_text);
     let new_end_byte = start
         .checked_add(new_text.len())
@@ -138,6 +155,16 @@ pub fn input_edit(old_text: &str, range: ByteRange, new_text: &str) -> ScodeResu
         new_end_position,
     })
 }
+
+/// Highlight scans the range in segments of this many bytes
+/// (W8 H2: 4 KiB, chosen so per-segment cursor restarts cost ~1%
+/// on full-document highlight while bounding a no-match scan):
+/// a QueryCursor capture iterator cannot be interrupted
+/// while it scans a long stretch with no matches, so bounding
+/// each scan to one segment bounds that overshoot. Captures are
+/// reported for every segment they overlap; duplicates are
+/// removed by normalize_tokens.
+const HIGHLIGHT_SEGMENT_BYTES: usize = 4096;
 
 /// Node kinds treated as string/comment context for bracket
 /// matching: a caret bracket inside one of these is ignored.
@@ -232,6 +259,25 @@ fn match_bracket_pair(tokens: &[BracketToken], at: usize) -> Option<(ByteRange, 
             } else {
                 depth += 1;
             }
+        }
+    }
+    None
+}
+
+/// First bracket pair for any candidate position. Tokens are
+/// sorted by start, so the candidate lookup is a binary search.
+fn find_bracket_pair(
+    tokens: &[BracketToken],
+    candidates: &[usize],
+) -> Option<(ByteRange, ByteRange)> {
+    for &pos in candidates {
+        let index = tokens.partition_point(|t| (t.range.start as usize) < pos);
+        if tokens
+            .get(index)
+            .is_some_and(|t| t.range.start as usize == pos)
+            && let Some(pair) = match_bracket_pair(tokens, index)
+        {
+            return Some(pair);
         }
     }
     None
@@ -423,6 +469,13 @@ pub struct Document {
     len_bytes: u32,
     /// Edits recorded by `edited` and not yet reparsed.
     pending_edits: Vec<InputEdit>,
+    /// Document length after all pending edits (W8 H1/M2: tracked
+    /// across `edited` calls since the last reparse; never derived
+    /// from the stale `source` snapshot once edits are pending).
+    pending_len: usize,
+    /// Bracket tokens cached for the current revision (W8 opt #3;
+    /// cleared by `edited` and `reparse`).
+    brackets_cache: RefCell<Option<(Revision, Vec<BracketToken>)>>,
     /// Revision of the current tree (bumped by each reparse).
     revision: Revision,
     /// Successful parses performed (diagnostic counter).
@@ -452,6 +505,8 @@ impl Document {
             source: Arc::from(text),
             len_bytes,
             pending_edits: Vec::new(),
+            pending_len: text.len(),
+            brackets_cache: RefCell::new(None),
             revision: Revision::ZERO,
             parse_count: 1,
         })
@@ -468,7 +523,9 @@ impl Document {
     /// fit the evolving document length is dropped defensively
     /// instead of being applied; NSH supplies valid edits.
     pub fn edited(&mut self, edits: &[InputEdit]) {
-        let mut len = self.source.len();
+        // W8 H1: the evolving length carries across calls since
+        // the last reparse; it is never re-derived from source.
+        let mut len = self.pending_len;
         for edit in edits {
             let Some(new_len) = sequential_len(len, edit) else {
                 continue;
@@ -479,6 +536,8 @@ impl Document {
             self.pending_edits.push(*edit);
             len = new_len;
         }
+        self.pending_len = len;
+        *self.brackets_cache.borrow_mut() = None;
     }
 
     /// Reparses `text` incrementally against the edited tree and
@@ -488,13 +547,33 @@ impl Document {
     /// recorded edits the parse is fresh, so a tree can never be
     /// reused against text it was not edited to match. Bumps the
     /// document revision on success.
+    ///
+    /// W8 M2: with pending edits, text must be exactly the text
+    /// those edits describe. A length mismatch is E_PARSE and
+    /// the pending edits (and old tree) are kept, so the caller can
+    /// retry with the correct text. A same-length unrelated text
+    /// cannot be detected here -- that precondition is the caller
+    /// contract, stated loudly rather than checked silently.
     pub fn reparse(&mut self, text: &str) -> ScodeResult<ChangedRanges> {
         let len_bytes = u32::try_from(text.len()).map_err(|_| too_large_err(text.len()))?;
+        if !self.pending_edits.is_empty() && text.len() != self.pending_len {
+            return Err(desync_err(self.pending_len, text.len()));
+        }
         let use_old_tree = !self.pending_edits.is_empty();
         let old_tree = self.tree.take();
+        // W8 (fuzz-found): tree-sitter can reuse ERROR/MISSING
+        // subtrees from an error-recovery tree and thereby produce
+        // a different tree than a fresh parse of the same text --
+        // proven by a minimal replay in which even a fresh previous
+        // tree plus one correct edit diverged from fresh. Seeding
+        // from an error tree is therefore skipped: an error tree
+        // reparse is a fresh parse (single parse), while clean
+        // text keeps the single incremental parse.
+        let seed_old_tree =
+            use_old_tree && old_tree.as_ref().is_none_or(|t| !t.root_node().has_error());
         let parsed = self.parser.parse(
             text,
-            if use_old_tree {
+            if seed_old_tree {
                 old_tree.as_ref()
             } else {
                 None
@@ -524,6 +603,8 @@ impl Document {
         self.tree = Some(new_tree);
         self.source = Arc::from(text);
         self.len_bytes = len_bytes;
+        self.pending_len = text.len();
+        *self.brackets_cache.borrow_mut() = None;
         self.pending_edits.clear();
         self.revision = self.revision.next();
         self.parse_count = self.parse_count.wrapping_add(1);
@@ -536,12 +617,16 @@ impl Document {
     ///
     /// Budget contract: captures are collected until the
     /// collecting deadline (90% of the budget, reserving the
-    /// remainder for normalisation) passes after at least the
-    /// first line's tokens --
-    /// so a call always makes progress (at least one token when
-    /// the range contains any) -- then stops with `complete:
-    /// false` and `next_from` at the first unhighlighted byte.
-    /// Tokens are clipped to `[range.start, next_from)`.
+    /// remainder for normalisation) passes, checked on every
+    /// capture and between 4 KiB scan segments regardless of
+    /// position -- there is no first-line
+    /// guarantee (W8 H2), so a huge or pathological first line
+    /// stops mid-line. It then stops with complete false and
+    /// next_from at the first capture starting after range.start,
+    /// so an incomplete batch always advances the caller slice
+    /// (its token list may be empty when every capture in the
+    /// window is unmappable). Tokens are clipped to
+    /// [range.start, next_from).
     ///
     /// Calling this while edits are recorded but not yet
     /// reparsed returns an incomplete empty batch at
@@ -576,47 +661,58 @@ impl Document {
         let source = self.source.as_bytes();
         let start_usize = start as usize;
         let end_usize = end as usize;
-        let floor = source[start_usize..]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(source.len(), |p| start_usize + p);
         let started = Instant::now();
         // Collecting stops at 90% of the budget (when the budget
         // is large enough for the reserve to matter), reserving
         // the remainder for normalisation and return so the call
-        // as a whole lands within the supplied budget. The
-        // first-line guarantee above overrides this either way.
+        // as a whole lands within the supplied budget. There is
+        // no first-line override (W8 H2). Overflow (for example
+        // Duration::MAX, W8 L1) yields no deadline: collection
+        // then simply never stops for time.
         let collect_budget = if budget > Duration::from_micros(100) {
             budget.mul_f64(0.9)
         } else {
             budget
         };
-        let deadline = started.checked_add(collect_budget).unwrap_or(started);
+        let deadline = started.checked_add(collect_budget);
         let root = tree.root_node();
-        let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(start_usize..end_usize);
-        let mut captures = cursor.captures(&self.pack.highlights, root, source);
         let mut raw: Vec<EditorToken> = Vec::new();
-        let mut emitted_any = false;
         let mut stopped_at: Option<usize> = None;
-        while let Some((query_match, _)) = captures.next() {
-            for capture in query_match.captures() {
-                let capture_start = capture.node.start_byte();
-                if emitted_any && capture_start >= floor && Instant::now() >= deadline {
-                    stopped_at = Some(capture_start);
-                    break;
-                }
-                if let Some(kind) = self.pack.capture_kind(capture.index) {
-                    raw.push(EditorToken {
-                        range: byte_range_of(capture_start, capture.node.end_byte()),
-                        kind,
-                    });
-                    emitted_any = true;
-                }
-            }
-            if stopped_at.is_some() {
+        // W8 H2: scan in segments. The deadline is checked on
+        // every capture (mid-line included) AND between segments:
+        // a single captures.next() scanning a long no-match stretch
+        // (e.g. a 100 KB line of bare identifiers) cannot be
+        // interrupted, so each such scan is bounded to one segment.
+        // Stop only strictly past range.start, so even a zero
+        // budget processes the first segment captures at the slice
+        // start and next_from always advances.
+        let mut segment_start = start_usize;
+        'segments: while segment_start < end_usize {
+            if segment_start > start_usize && deadline.is_some_and(|d| Instant::now() >= d) {
+                stopped_at = Some(segment_start);
                 break;
             }
+            let segment_end = (segment_start + HIGHLIGHT_SEGMENT_BYTES).min(end_usize);
+            let mut cursor = QueryCursor::new();
+            cursor.set_byte_range(segment_start..segment_end);
+            let mut captures = cursor.captures(&self.pack.highlights, root, source);
+            while let Some((query_match, _)) = captures.next() {
+                for capture in query_match.captures() {
+                    let capture_start = capture.node.start_byte();
+                    if capture_start > start_usize && deadline.is_some_and(|d| Instant::now() >= d)
+                    {
+                        stopped_at = Some(capture_start);
+                        break 'segments;
+                    }
+                    if let Some(kind) = self.pack.capture_kind(capture.index) {
+                        raw.push(EditorToken {
+                            range: byte_range_of(capture_start, capture.node.end_byte()),
+                            kind,
+                        });
+                    }
+                }
+            }
+            segment_start = segment_end;
         }
         let (complete, next_from) = match stopped_at {
             Some(pos) => {
@@ -639,13 +735,32 @@ impl Document {
     /// (or a broken one, disabled at compile time) yields an
     /// empty vec, not an error.
     pub fn folds(&self) -> ScodeResult<Vec<ByteRange>> {
+        self.folds_in(ByteRange {
+            start: 0,
+            end: self.len_bytes,
+        })
+    }
+
+    /// Fold ranges intersecting `range` (W8 opt #4: viewport
+    /// variant of [Document::folds], which is kept whole-document).
+    /// The query cursor is restricted to the clamped range; ranges
+    /// are then normalised exactly as in folds() (whole lines, at
+    /// least two lines, duplicates and crossings removed), so a
+    /// fold whose start lies in the window is returned whole.
+    pub fn folds_in(&self, range: ByteRange) -> ScodeResult<Vec<ByteRange>> {
         let Some(query) = self.pack.folds.as_ref() else {
             return Ok(Vec::new());
         };
         let Some(tree) = self.tree.as_ref() else {
             return Ok(Vec::new());
         };
+        let start = range.start.min(self.len_bytes);
+        let end = range.end.min(self.len_bytes).max(start);
+        if start >= end {
+            return Ok(Vec::new());
+        }
         let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(start as usize..end as usize);
         let mut matches = cursor.matches(query, tree.root_node(), self.source.as_bytes());
         let mut ranges = Vec::new();
         while let Some(query_match) = matches.next() {
@@ -700,21 +815,34 @@ impl Document {
             return Ok(None);
         }
         let root = tree.root_node();
+        for pos in &candidates {
+            if inside_string_or_comment(root, *pos) {
+                return Ok(None);
+            }
+        }
+        // W8 opt #3: bracket tokens are cached per revision and
+        // reused across brackets_at calls (the cache is cleared
+        // by edited() and reparse()); a caret not on a bracket
+        // already returned above without touching the cache.
+        let cached = {
+            let cache = self.brackets_cache.borrow();
+            match cache.as_ref() {
+                Some((cached_revision, tokens)) if *cached_revision == self.revision => {
+                    Some(find_bracket_pair(tokens, &candidates))
+                }
+                _ => None,
+            }
+        };
+        if let Some(pair) = cached {
+            return Ok(pair);
+        }
         let tokens: Vec<BracketToken> = match self.pack.brackets.as_ref() {
             Some(query) => self.bracket_tokens_from_query(query, root),
             None => scan_bracket_tokens(source),
         };
-        for pos in candidates {
-            if inside_string_or_comment(root, pos) {
-                return Ok(None);
-            }
-            if let Some(index) = tokens.iter().position(|t| t.range.start as usize == pos)
-                && let Some(pair) = match_bracket_pair(&tokens, index)
-            {
-                return Ok(Some(pair));
-            }
-        }
-        Ok(None)
+        let pair = find_bracket_pair(&tokens, &candidates);
+        *self.brackets_cache.borrow_mut() = Some((self.revision, tokens));
+        Ok(pair)
     }
 
     /// Collects @open/@close capture tokens from the brackets
@@ -733,11 +861,27 @@ impl Document {
                     _ => continue,
                 };
                 let start = capture.node.start_byte();
+                let end = capture.node.end_byte();
+                // W8 M1: skip tree-sitter MISSING insertions on
+                // incomplete code (zero-width, often at a non-bracket
+                // byte such as a space or semicolon) and any capture
+                // that is not exactly one bracket byte of the right
+                // direction -- pairing those fabricated tokens with
+                // 'em produced bogus empty ranges.
+                if capture.node.is_missing() || end != start + 1 {
+                    continue;
+                }
                 let Some(&byte) = source.get(start) else {
                     continue;
                 };
+                if open && !matches!(byte, b'(' | b'[' | b'{') {
+                    continue;
+                }
+                if !open && !matches!(byte, b')' | b']' | b'}') {
+                    continue;
+                }
                 tokens.push(BracketToken {
-                    range: byte_range_of(start, capture.node.end_byte()),
+                    range: byte_range_of(start, end),
                     byte,
                     open,
                 });

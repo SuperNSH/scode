@@ -623,6 +623,281 @@ fn engine_replace_drops_cache_on_language_change() {
     assert!(engine.is_empty());
 }
 
+/// W8 H1: several edited() calls since the last reparse, each
+/// appending at the evolving end, must all be recorded. Pre-fix
+/// `edited` recomputed the length from the stale source snapshot
+/// on every call, so calls 2.. were dropped by `sequential_len`.
+#[test]
+fn h1_multi_call_edited_at_evolving_eof_all_recorded() {
+    let (registry, rust, _) = builtin_registry();
+    let mut model = "fn f() {}\n".to_string();
+    let mut doc = Document::open(&registry, rust, &model).unwrap();
+    for insert in ["x", "y", "z"] {
+        let len = model.len() as u32;
+        let edit = input_edit(
+            &model,
+            ByteRange {
+                start: len,
+                end: len,
+            },
+            insert,
+        )
+        .unwrap();
+        doc.edited(&[edit]);
+        model.push_str(insert);
+    }
+    assert_eq!(doc.pending_edit_count(), 3);
+    doc.reparse(&model).unwrap();
+    assert_matches_fresh(&registry, rust, &doc, &model);
+}
+
+/// W8 H2: a 1 ms highlight budget must be respected (within a
+/// generous factor) even when the first line is huge and
+/// pathological, stopping mid-line with progress in next_from.
+/// Pre-fix the deadline check required passing the first line, so
+/// this took ~239 ms (20k '(') / ~28-64 ms (100-220 KB one-liners).
+#[test]
+fn h2_highlight_budget_bounded_on_huge_first_line() {
+    use std::time::Instant;
+    let (registry, rust, _) = builtin_registry();
+    let source = format!("{}fn f() {{}}", "(".repeat(20_000));
+    let doc = Document::open(&registry, rust, &source).unwrap();
+    let range = ByteRange {
+        start: 0,
+        end: doc.len_bytes(),
+    };
+    let started = Instant::now();
+    let batch = doc.highlight(range, Duration::from_millis(1));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_millis(25),
+        "1ms budget took {elapsed:?} on a huge first line"
+    );
+    assert!(!batch.complete, "huge first line cannot complete in 1ms");
+    assert!(batch.next_from > 0, "incomplete batch must progress");
+    assert!(batch.next_from < doc.len_bytes());
+    // A long line with no matches at all likewise stops: the
+    // segment scan is bounded even though captures.next() itself
+    // cannot be interrupted mid-scan.
+    let x_source = "x ".repeat(25_000);
+    let x_doc = Document::open(&registry, rust, &x_source).unwrap();
+    let started = Instant::now();
+    let x_batch = x_doc.highlight(
+        ByteRange {
+            start: 0,
+            end: x_doc.len_bytes(),
+        },
+        Duration::from_millis(1),
+    );
+    assert!(
+        started.elapsed() <= Duration::from_millis(25),
+        "1ms budget took {:?} on a no-match line",
+        started.elapsed()
+    );
+    assert!(!x_batch.complete);
+    assert!(x_batch.next_from > 0 && x_batch.next_from < x_doc.len_bytes());
+    // Slicing from next_from also progresses rather than looping.
+    let next = doc.highlight(
+        ByteRange {
+            start: batch.next_from,
+            end: doc.len_bytes(),
+        },
+        Duration::from_millis(1),
+    );
+    assert!(
+        next.next_from > batch.next_from,
+        "second slice made no progress"
+    );
+}
+
+/// W8 H3: the engine must not cache an incomplete batch and
+/// serve it to a later generous-budget call for the same range.
+#[test]
+fn h3_engine_does_not_cache_incomplete_batches() {
+    use scode_syntax::DocId;
+    let (registry, rust, _) = builtin_registry();
+    let mut source = String::new();
+    for i in 0..200 {
+        source.push_str(&format!("fn f{i}() {{ let v = {i}; }}\n"));
+    }
+    let full = full_tokens(&Document::open(&registry, rust, &source).unwrap());
+    let mut engine = HighlightEngine::new();
+    let id = DocId::new(11);
+    engine.insert(id, Document::open(&registry, rust, &source).unwrap());
+    let range = ByteRange {
+        start: 0,
+        end: source.len() as u32,
+    };
+    let first = engine.highlight(id, range, Duration::ZERO).unwrap();
+    assert!(!first.complete, "zero budget cannot complete 200 fns");
+    let second = engine
+        .highlight(id, range, Duration::from_secs(60))
+        .unwrap();
+    assert!(
+        second.complete,
+        "generous call must not get the cached incomplete batch"
+    );
+    assert_eq!(second.tokens, full);
+    // A complete cached batch may be served for any later budget.
+    let third = engine.highlight(id, range, Duration::ZERO).unwrap();
+    assert!(third.complete);
+    assert_eq!(third.tokens, full);
+}
+
+/// W8 M1: tree-sitter MISSING (zero-width) nodes on incomplete
+/// code must not be paired as brackets. Pre-fix brackets_at('{')
+/// returned the '{' paired with an empty range at the ';'.
+#[test]
+fn m1_brackets_at_unclosed_code_skips_missing_nodes() {
+    let (registry, rust, _) = builtin_registry();
+    let source = "fn f() { let x = (1; }\n";
+    let doc = Document::open(&registry, rust, source).unwrap();
+    let open = source.find('{').unwrap() as u32;
+    let pair = doc.brackets_at(open).unwrap().expect("real brace pair");
+    assert_eq!(pair.0.start, open);
+    let real_close = source.find('}').unwrap() as u32;
+    assert_eq!(pair.1.start, real_close);
+    assert_eq!(pair.1.end, real_close + 1);
+    assert_eq!(&source[pair.1.start as usize..pair.1.end as usize], "}");
+    // The unclosed '(' has no real close, so no pair.
+    let paren = source.find("(1").unwrap() as u32;
+    assert_eq!(doc.brackets_at(paren).unwrap(), None);
+}
+
+/// W8 M2: reparse with pending edits must reject text whose
+/// length does not match the pending edits, keeping the old
+/// tree and pending edits intact.
+#[test]
+fn m2_reparse_rejects_length_desync_with_pending_edits() {
+    let (registry, rust, _) = builtin_registry();
+    let base = "fn f() { 1 }\n";
+    let mut doc = Document::open(&registry, rust, base).unwrap();
+    let edit = input_edit(base, ByteRange { start: 9, end: 9 }, "x").unwrap();
+    doc.edited(&[edit]);
+    assert_eq!(doc.pending_edit_count(), 1);
+    let err = doc.reparse("fn g() {}\n").unwrap_err();
+    assert_eq!(err.code.as_str(), "E_PARSE");
+    assert_eq!(
+        doc.pending_edit_count(),
+        1,
+        "rejection must keep pending edits"
+    );
+    let model = "fn f() { x1 }\n";
+    doc.reparse(model).unwrap();
+    assert_matches_fresh(&registry, rust, &doc, model);
+}
+
+/// W8 L1: Duration::MAX budget must not collapse to an immediate
+/// deadline (pre-fix it stopped after the first line).
+#[test]
+fn l1_duration_max_budget_completes() {
+    let (registry, rust, _) = builtin_registry();
+    let source = "fn a() { 1 }\nfn b() { 2 }\nfn c() { 3 }\n";
+    let doc = Document::open(&registry, rust, source).unwrap();
+    let batch = doc.highlight(
+        ByteRange {
+            start: 0,
+            end: doc.len_bytes(),
+        },
+        Duration::MAX,
+    );
+    assert!(
+        batch.complete,
+        "Duration::MAX must complete, not stop at line 1"
+    );
+    assert_eq!(batch.tokens, full_tokens(&doc));
+}
+
+/// W8 opt #4: folds_in viewport variant is a subset of the
+/// whole-document folds for a leading window, equals folds()
+/// over the whole document, and is empty for an empty range.
+#[test]
+fn folds_in_viewport_subset_and_whole_equals_folds() {
+    let (registry, rust, _) = builtin_registry();
+    let source = "fn outer() {\n    fn inner() {\n        let x = 1;\n    }\n    let y = 2;\n}\nstruct S {\n    a: i32,\n}\n";
+    let doc = Document::open(&registry, rust, source).unwrap();
+    let full = doc.folds().unwrap();
+    assert!(!full.is_empty());
+    let win_end = source.find("struct").unwrap() as u32;
+    let view = doc
+        .folds_in(ByteRange {
+            start: 0,
+            end: win_end,
+        })
+        .unwrap();
+    assert!(!view.is_empty(), "viewport over first fn must find folds");
+    for range in &view {
+        assert!(
+            full.contains(range),
+            "viewport fold {range:?} not in full {full:?}"
+        );
+        assert!(
+            range.start < win_end,
+            "fold {range:?} starts outside window"
+        );
+    }
+    assert_eq!(
+        doc.folds_in(ByteRange {
+            start: 0,
+            end: doc.len_bytes()
+        })
+        .unwrap(),
+        full
+    );
+    assert!(
+        doc.folds_in(ByteRange { start: 10, end: 10 })
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// W8 opt #3 guard: the per-revision bracket-token cache must not
+/// serve stale pairs after an edit + reparse.
+#[test]
+fn brackets_cache_invalidated_on_reparse() {
+    let (registry, rust, _) = builtin_registry();
+    let source = "fn f() { let x = (1 + 2); }\n";
+    let mut doc = Document::open(&registry, rust, source).unwrap();
+    let open = source.find("(1").unwrap() as u32;
+    let pair = doc.brackets_at(open).unwrap().unwrap();
+    assert_eq!(pair.1.start, open + 6);
+    // Repeat call hits the cache and agrees.
+    assert_eq!(doc.brackets_at(open).unwrap(), Some(pair));
+    let model = "fn f() { let x = (1); }\n";
+    let edit = input_edit(
+        source,
+        ByteRange {
+            start: open + 1,
+            end: open + 6,
+        },
+        "1",
+    )
+    .unwrap();
+    doc.edited(&[edit]);
+    doc.reparse(model).unwrap();
+    let pair2 = doc.brackets_at(open).unwrap().unwrap();
+    assert_eq!(pair2.0.start, open);
+    assert_eq!(pair2.1.start, open + 2);
+    assert_eq!(&model[pair2.1.start as usize..pair2.1.end as usize], ")");
+}
+
+/// W8 fuzz-found (beyond the W7 list): incremental reparse seeded
+/// from an ERROR tree can diverge from a fresh parse (tree-sitter
+/// error-recovery reuse). This single-edit case diverged even when
+/// the previous tree was fresh; reparse must fall back to a fresh
+/// parse for error text so incremental always equals full.
+#[test]
+fn reparse_error_tree_falls_back_to_fresh_parse() {
+    let (registry, rust, _) = builtin_registry();
+    let before = "f fn n f() { let s =xotacket)\";}//\u{00e9} )//c\ncomment (\n let[ = (1 + (2 * 3));let  }\n";
+    let mut doc = Document::open(&registry, rust, before).unwrap();
+    let edit = input_edit(before, ByteRange { start: 71, end: 72 }, "\"str\"").unwrap();
+    doc.edited(&[edit]);
+    let mut model = before.to_string();
+    model.replace_range(71..72, "\"str\"");
+    doc.reparse(&model).unwrap();
+    assert_matches_fresh(&registry, rust, &doc, &model);
+}
 // p95 measurement probe for the 050 section 8 incremental budget
 // (<= 8 ms p95 over 100 edit positions on a 1k-line file). Divan
 // reports fastest/slowest/median/mean but no percentile, so this
