@@ -102,7 +102,7 @@ fn unknown_doc_err(id: DocId) -> ScodeError {
 /// so stale-revision entries simply miss and are purged on the
 /// next miss for that document. Only complete batches are cached
 /// (W8 H3). Idle documents past MAX_IDLE are pruned
-/// opportunistically by insert and highlight (every call) as well
+/// opportunistically by insert, highlight and document_mut (every call) as well
 /// as by explicit prune_idle (W8 L3).
 #[derive(Default)]
 pub struct HighlightEngine {
@@ -185,12 +185,17 @@ impl HighlightEngine {
     }
 
     /// Mutable access to a pooled document (for `edited` /
-    /// `reparse` calls). Touches the idle timestamp. A language
+    /// `reparse` calls). Touches the idle timestamp and sweeps
+    /// other idle-aged documents (W10, sparing the requested id). A language
     /// change is not possible through this accessor (a document's
     /// language is fixed at open); replacing the document via
     /// [`HighlightEngine::insert`] drops its cache, and
     /// [`HighlightEngine::invalidate_cache`] clears it in place.
     pub fn document_mut(&mut self, id: DocId) -> Option<&mut Document> {
+        // W10 (W9 owner note): like insert/highlight, sweep other
+        // idle-aged documents (sparing the requested one) so an
+        // edit-only adapter drive still prunes the pool.
+        self.prune_idle_at(Instant::now(), MAX_IDLE, Some(id));
         let entry = self.entries.get_mut(&id)?;
         entry.last_used = Instant::now();
         Some(&mut entry.doc)
@@ -501,6 +506,26 @@ mod tests {
             100 * std::mem::size_of::<EditorToken>() + std::mem::size_of::<TokenBatch>()
         );
     }
+    #[test]
+    fn w10_document_mut_prunes_idle_docs_opportunistically() {
+        // Owner note from W9 review: document_mut touches the
+        // requested document, so like insert/highlight it must
+        // sweep other idle-aged documents (sparing the requested).
+        let mut engine = HighlightEngine::new();
+        let aged = DocId::new(41);
+        let live = DocId::new(42);
+        engine.insert(aged, real_doc("fn a() { 1 }\n"));
+        engine.insert(live, real_doc("fn b() { 2 }\n"));
+        engine.entries.get_mut(&aged).unwrap().last_used = Instant::now() - Duration::from_secs(61);
+        let touched = engine.document_mut(live).unwrap();
+        assert_eq!(touched.len_bytes(), 13);
+        assert!(
+            !engine.contains(aged),
+            "document_mut must prune idle-aged docs"
+        );
+        assert!(engine.contains(live));
+    }
+
     #[test]
     fn empty_engine_paths() {
         let (mut engine, id) = engine_with_doc();

@@ -209,8 +209,10 @@ impl EditorToken {
 /// When `complete` is false the caller must call again with a range
 /// starting at `next_from`; tokens in this batch are clipped to
 /// `[requested.start, next_from)` so concatenated batches, merged
-/// where touching neighbours share a kind, equal the full-document
-/// token list (see the crate-level documentation).
+/// where touching neighbours share a kind, equal the token list
+/// produced by slicing to completion. Segments over the
+/// overlapping-node cap (deep ERROR trees, W10 HIGH-1) drop their
+/// tokens deterministically on every path that meets them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TokenBatch {
     /// Tokens found in this slice, sorted by start, disjoint.
