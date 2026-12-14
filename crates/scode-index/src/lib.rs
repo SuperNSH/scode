@@ -351,8 +351,23 @@ fn open_best_inner(
     root: &Path,
     storage: &StoragePaths,
 ) -> ScodeResult<(Box<dyn FileIndex>, EngineId)> {
-    match FffIndex::open(root, storage) {
-        Ok(index) => Ok((Box::new(index), EngineId::Fff)),
+    open_best_with_cap(root, storage, MAX_ENTRIES)
+}
+
+#[cfg(feature = "fff")]
+fn open_best_with_cap(
+    root: &Path,
+    storage: &StoragePaths,
+    cap: usize,
+) -> ScodeResult<(Box<dyn FileIndex>, EngineId)> {
+    // W9 LOW-4: derive the reported engine from the index
+    // itself — an over-cap FffIndex delegates to IgnoreIndex
+    // internally and must not report `Fff`.
+    match FffIndex::open_with_cap(root, storage, cap) {
+        Ok(index) => {
+            let engine = index.engine_id();
+            Ok((Box::new(index), engine))
+        }
         Err(error) => {
             let warning = format!("fff init failed, falling back to IgnoreIndex: {error}");
             let index = IgnoreIndex::open_with_warning(root, warning)?;
@@ -414,6 +429,32 @@ mod tests {
         assert_eq!(s.frecency_dir(), Path::new("/state/ws/lmdb-v1/frecency"));
         assert_eq!(s.queries_dir(), Path::new("/state/ws/lmdb-v1/queries"));
         assert_ne!(s.frecency_dir(), s.queries_dir());
+    }
+
+    #[cfg(feature = "fff")]
+    #[test]
+    fn open_best_over_cap_reports_ignore_engine_w9l4() {
+        // W9 LOW-4: over-cap delegation must report EngineId::Ignore
+        // from open_best, matching the index's own stats engine.
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("cache/w10-ws-index-tests/open-best-cap");
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.rs", "b.rs", "c.rs"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        let storage = StoragePaths::new(base.join("storage"));
+        let (index, engine) = open_best_with_cap(&root, &storage, 2).unwrap();
+        assert_eq!(
+            engine,
+            EngineId::Ignore,
+            "over-cap open_best reported wrong engine"
+        );
+        assert_eq!(index.stats().engine, engine);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

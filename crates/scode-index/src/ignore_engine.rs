@@ -20,7 +20,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc,
 };
 use std::time::Duration;
@@ -77,6 +77,11 @@ struct Inner {
 
 struct Shared {
     inner: RwLock<Inner>,
+    /// O(1) stats counters maintained at flush time (W9 LOW-7:
+    /// `stats()` previously recount+resummed every entry per call).
+    stat_files: AtomicUsize,
+    stat_dirs: AtomicUsize,
+    stat_bytes: AtomicU64,
     files_added: AtomicUsize,
     complete: AtomicBool,
     cancelled: AtomicBool,
@@ -134,6 +139,27 @@ impl Collector {
             return;
         }
         let taken = std::mem::take(&mut self.local);
+        // Maintain the O(1) stats counters for this batch
+        // (saturating byte total, mirroring the old stats fold).
+        let mut files = 0usize;
+        let mut dirs = 0usize;
+        let mut bytes = 0u64;
+        for entry in &taken {
+            bytes = bytes.saturating_add(entry.bytes);
+            if entry.is_dir {
+                dirs += 1;
+            } else {
+                files += 1;
+            }
+        }
+        self.shared.stat_files.fetch_add(files, Ordering::Relaxed);
+        self.shared.stat_dirs.fetch_add(dirs, Ordering::Relaxed);
+        let _ = self
+            .shared
+            .stat_bytes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_add(bytes))
+            });
         self.shared.inner.write().entries.extend(taken);
     }
 }
@@ -228,6 +254,9 @@ impl IgnoreIndex {
                 frecency: HashMap::new(),
                 warnings,
             }),
+            stat_files: AtomicUsize::new(0),
+            stat_dirs: AtomicUsize::new(0),
+            stat_bytes: AtomicU64::new(0),
             files_added: AtomicUsize::new(0),
             complete: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
@@ -399,15 +428,11 @@ impl FileIndex for IgnoreIndex {
     }
 
     fn stats(&self) -> IndexStats {
-        let inner = self.shared.inner.read();
-        let files = inner.entries.iter().filter(|e| !e.is_dir).count();
-        let dirs = inner.entries.iter().filter(|e| e.is_dir).count();
-        // L4: saturating fold — a debug build would panic on
-        // overflow (e.g. uncapped huge sparse files).
-        let bytes = inner
-            .entries
-            .iter()
-            .fold(0u64, |acc, e| acc.saturating_add(e.bytes));
+        // W9 LOW-7: O(1) counters maintained at flush time;
+        // the byte total saturates (L4) in Collector::flush.
+        let files = self.shared.stat_files.load(Ordering::Relaxed);
+        let dirs = self.shared.stat_dirs.load(Ordering::Relaxed);
+        let bytes = self.shared.stat_bytes.load(Ordering::Relaxed);
         IndexStats {
             files,
             dirs,
@@ -743,17 +768,24 @@ mod tests {
         let root = tmp_root("ignore-stats");
         let index = IgnoreIndex::open(&root).unwrap();
         {
-            let mut inner = index.shared.inner.write();
-            inner.entries.push(Entry {
-                rel: PathBuf::from("big.rs").into_boxed_path(),
-                is_dir: false,
-                bytes: u64::MAX,
-            });
-            inner.entries.push(Entry {
-                rel: PathBuf::from("b.rs").into_boxed_path(),
-                is_dir: false,
-                bytes: 1,
-            });
+            // W9 LOW-7: stats counters are maintained at flush
+            // time, so drive the saturating flush path directly.
+            let mut collector = Collector {
+                shared: Arc::clone(&index.shared),
+                local: vec![
+                    Entry {
+                        rel: PathBuf::from("big.rs").into_boxed_path(),
+                        is_dir: false,
+                        bytes: u64::MAX,
+                    },
+                    Entry {
+                        rel: PathBuf::from("b.rs").into_boxed_path(),
+                        is_dir: false,
+                        bytes: 1,
+                    },
+                ],
+            };
+            collector.flush();
         }
         assert_eq!(index.stats().bytes, u64::MAX);
         index.close().unwrap();

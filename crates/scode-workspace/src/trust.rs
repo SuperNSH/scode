@@ -149,7 +149,9 @@ impl TrustStore {
         })?;
         let mut decisions = BTreeMap::new();
         for entry in file.decisions {
-            decisions.insert(PathBuf::from(entry.path), entry.trusted);
+            // W9 LOW-6: re-canonicalise loaded keys so symlink
+            // spellings / moved workspaces match query-time keys.
+            decisions.insert(canonical_ish(Path::new(&entry.path)), entry.trusted);
         }
         Ok(Self {
             decisions: Mutex::new(decisions),
@@ -177,7 +179,10 @@ impl TrustStore {
     /// Grants trust at `path` (canonicalised). Subfolders inherit
     /// it unless a longer-prefix decision overrides them.
     pub fn trust(&self, path: &Path) {
-        self.decisions.lock().insert(canonical_ish(path), true);
+        let key = canonical_ish(path);
+        let mut decisions = self.decisions.lock();
+        decisions.retain(|k, _| canonical_ish(k) != key);
+        decisions.insert(key, true);
     }
 
     /// "Trust parent": grants trust at the parent directory of
@@ -193,13 +198,17 @@ impl TrustStore {
     /// untrusted decision (beats any trusted parent prefix for this
     /// subtree until re-granted).
     pub fn revoke(&self, path: &Path) {
-        self.decisions.lock().insert(canonical_ish(path), false);
+        let key = canonical_ish(path);
+        let mut decisions = self.decisions.lock();
+        decisions.retain(|k, _| canonical_ish(k) != key);
+        decisions.insert(key, false);
     }
 
     /// Removes any decision at exactly `path` (falls back to the
     /// nearest parent decision, else untrusted).
     pub fn remove_decision(&self, path: &Path) {
-        self.decisions.lock().remove(&canonical_ish(path));
+        let key = canonical_ish(path);
+        self.decisions.lock().retain(|k, _| canonical_ish(k) != key);
     }
 
     /// Whether `path` is trusted: the longest canonical prefix
@@ -209,17 +218,26 @@ impl TrustStore {
     pub fn is_trusted(&self, path: &Path) -> bool {
         let target = canonical_ish(path);
         let decisions = self.decisions.lock();
-        let mut best: Option<(&PathBuf, bool)> = None;
+        // W9 MEDIUM-3: re-canonicalise stored keys at query time.
+        // A decision recorded through a symlink spelling before
+        // that link existed (stored lexically) must still apply
+        // once the link is created; decisions are few, so the
+        // per-query cost is trivial. Residual race: a link
+        // retargeted between grant and query redirects the
+        // decision to the new target (documented, fail-closed
+        // for grants via the old target's spelling).
+        let mut best: Option<(PathBuf, bool)> = None;
         for (candidate, trusted) in decisions.iter() {
-            if target.starts_with(candidate) {
-                let longer = match best {
+            let recanonicalised = canonical_ish(candidate);
+            if target.starts_with(&recanonicalised) {
+                let longer = match &best {
                     None => true,
                     Some((current, _)) => {
-                        candidate.components().count() > current.components().count()
+                        recanonicalised.components().count() > current.components().count()
                     }
                 };
                 if longer {
-                    best = Some((candidate, *trusted));
+                    best = Some((recanonicalised, *trusted));
                 }
             }
         }
@@ -350,5 +368,73 @@ mod tests {
             "revoke via real path lost"
         );
         assert!(store.is_trusted(&link.join("other")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grant_through_future_symlink_applies_after_creation_w9m3() {
+        // W9 MEDIUM-3: grant via a link that does not exist yet must
+        // apply once the link is created.
+        let dir = TestDir::new("trust-future-link-grant");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("inner")).unwrap();
+        let future = dir.path().join("futurelink");
+        let store = TrustStore::new();
+        store.trust(&future.join("inner"));
+        std::os::unix::fs::symlink(&real, &future).unwrap();
+        assert!(
+            store.is_trusted(&future.join("inner")),
+            "grant via future symlink lost"
+        );
+        assert!(
+            store.is_trusted(&real.join("inner")),
+            "grant via future symlink lost (real spelling)"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revoke_through_future_symlink_sticks_after_creation_w9m3() {
+        // W9 MEDIUM-3 (fail-open): revoke via a not-yet-created link
+        // must beat a trusted parent once the link exists.
+        let dir = TestDir::new("trust-future-link-revoke");
+        let real = dir.path().join("real4");
+        std::fs::create_dir_all(real.join("inner")).unwrap();
+        let store = TrustStore::new();
+        store.trust(dir.path());
+        let future = dir.path().join("futurelink2");
+        store.revoke(&future.join("inner"));
+        std::os::unix::fs::symlink(&real, &future).unwrap();
+        assert!(
+            !store.is_trusted(&real.join("inner")),
+            "revoke via future symlink lost (fail-open)"
+        );
+        assert!(!store.is_trusted(&future.join("inner")));
+        assert!(store.is_trusted(&real.join("other")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_recanonicalises_stored_keys_w9l6() {
+        // W9 LOW-6: stored path strings are re-canonicalised on load
+        // so a symlink spelling matches the real path at query time.
+        let dir = TestDir::new("trust-load-recanon");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let fs = LocalFs::with_trash_root(dir.path().join("trash"));
+        let path = dir.path().join("trust.json");
+        let json = format!(
+            "{{\"decisions\":[{{\"path\":{:?},\"trusted\":true}}]}}",
+            link.to_string_lossy()
+        );
+        std::fs::write(&path, json).unwrap();
+        let loaded = TrustStore::load(&fs, &path).unwrap();
+        assert!(
+            loaded.is_trusted(&real),
+            "loaded symlink key not canonicalised"
+        );
+        assert!(loaded.is_trusted(&link));
     }
 }

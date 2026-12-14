@@ -848,7 +848,17 @@ impl FileSystem for LocalFs {
     }
 
     fn metadata(&self, path: &Path) -> ScodeResult<Metadata> {
-        let md = fs::metadata(path).map_err(|e| io_error(path, "metadata", &e))?;
+        // W9 LOW-5: a dangling symlink fails `fs::metadata` with
+        // NotFound; fall back to `symlink_metadata` so the link
+        // itself is reported (is_symlink below) instead of erroring.
+        let md = match fs::metadata(path) {
+            Ok(md) => md,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(path) {
+                Ok(md) if md.file_type().is_symlink() => md,
+                _ => return Err(io_error(path, "metadata", &e)),
+            },
+            Err(e) => return Err(io_error(path, "metadata", &e)),
+        };
         // L1: the flag describes the link itself (symlink_metadata),
         // while len/is_dir/is_file follow the link (fs::metadata).
         let is_symlink = fs::symlink_metadata(path)
@@ -1271,6 +1281,20 @@ mod tests {
         let md = fs.metadata(&link).unwrap();
         assert!(md.is_symlink, "{md:?}");
         assert!(md.is_file, "{md:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn metadata_dangling_symlink_reports_is_symlink_w9l5() {
+        // W9 LOW-5: metadata on a dangling symlink reports the
+        // link itself instead of failing NotFound.
+        let dir = TestDir::new("fs-meta-dangling");
+        let fs = local(&dir);
+        let link = dir.path().join("dangling.txt");
+        std::os::unix::fs::symlink(dir.path().join("missing.txt"), &link).unwrap();
+        let md = fs.metadata(&link).unwrap();
+        assert!(md.is_symlink, "{md:?}");
+        assert!(!md.is_file, "{md:?}");
     }
 
     #[cfg(unix)]
