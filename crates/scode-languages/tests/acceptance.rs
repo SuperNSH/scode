@@ -669,8 +669,12 @@ fn h2_highlight_budget_bounded_on_huge_first_line() {
     let started = Instant::now();
     let batch = doc.highlight(range, Duration::from_millis(1));
     let elapsed = started.elapsed();
+    // Wall-clock bound scales with the build profile and test parallelism: the
+    // structural assertions below are the regression guard (pre-fix this call
+    // took seconds in release); 25 ms holds in release, debug needs more.
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
     assert!(
-        elapsed <= Duration::from_millis(25),
+        elapsed <= Duration::from_millis(limit_ms),
         "1ms budget took {elapsed:?} on a huge first line"
     );
     assert!(!batch.complete, "huge first line cannot complete in 1ms");
