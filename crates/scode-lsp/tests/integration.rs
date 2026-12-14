@@ -1266,6 +1266,39 @@ fn f7_f8_definition_skips_outside_and_garbage_keeps_valid() {
 }
 
 #[test]
+fn l2_definition_references_use_negotiated_utf8_encoding() {
+    // L2 (W11 LOW): the mock negotiates utf-8 (default script
+    // encoding) and replies with utf-8 byte range 4..5 for the
+    // `x` in `\u{e9}\u{e9}x\n`. Decoded as utf-16 that range is
+    // out of bounds (utf-16 length 3 before the newline) and the
+    // location used to be dropped, yielding Ok([]).
+    let h = make_client("definition_utf8", &[], &[], &|_| {});
+    h.wait_ready();
+    let doc = h.open("\u{e9}\u{e9}x\n");
+    let defs =
+        h.rt.block_on(h.client.definition(doc, LineCol::new(0, 2)))
+            .unwrap();
+    assert_eq!(
+        defs.len(),
+        1,
+        "utf-8 location bytes 4..5 must convert, got {defs:?}"
+    );
+    assert_eq!(defs[0].range.start, LineCol::new(0, 2));
+    assert_eq!(defs[0].range.end, LineCol::new(0, 3));
+    let refs =
+        h.rt.block_on(h.client.references(doc, LineCol::new(0, 2)))
+            .unwrap();
+    assert_eq!(
+        refs.len(),
+        1,
+        "utf-8 references location bytes 4..5 must convert, got {refs:?}"
+    );
+    assert_eq!(refs[0].range.start, LineCol::new(0, 2));
+    assert_eq!(refs[0].range.end, LineCol::new(0, 3));
+    h.finish();
+}
+
+#[test]
 fn capture_rev_before_params_stale_after_midflight_edit() {
     // Owner-note probe (W9 inspection-only): the responded_at
     // revision must be captured BEFORE request params are built

@@ -14,7 +14,10 @@ use crate::positions::{PositionEncoding, line_col_to_lsp};
 use lsp_types::Range as LspRange;
 use parking_lot::Mutex;
 use scode_doc::{DocCoords, apply_edits_to_string};
-use scode_proto::{DocDelta, DocId, ErrorCode, Revision, ScodeError, ScodeResult};
+use scode_proto::{
+    DocDelta, DocId, EditList, ErrorCode, Revision, ScodeError, ScodeResult, TextEdit,
+    coalesce_edits,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -329,9 +332,30 @@ impl DocumentSync {
         // order: each delta is descending w.r.t. the text the
         // server holds when that delta starts applying.)
         let old_coords = Arc::clone(&st.coords);
-        let mut converted: Vec<ContentChangeOut> = Vec::with_capacity(delta.edits.len());
+        // M2: coalesce adjacent edits before descending
+        // conversion. Adjacent spans at a line-break boundary
+        // can change line indices when applied descending
+        // (an inserted `\n` merging with a preceding `\r` into
+        // `\r\n` swallows the break when the earlier replace
+        // lands), silently diverging the server mirror. The
+        // clone+coalesce runs only on the adjacent fast-path
+        // miss; disjoint edits keep the zero-copy slice.
+        let mut coalesced_edits = EditList::new();
+        let source_edits: &[TextEdit] = if st.kind == SyncKind::Incremental
+            && delta
+                .edits_slice()
+                .windows(2)
+                .any(|pair| pair[0].end_utf16 == pair[1].start_utf16)
+        {
+            coalesced_edits.extend(delta.edits_slice().iter().cloned());
+            coalesce_edits(&mut coalesced_edits);
+            &coalesced_edits[..]
+        } else {
+            delta.edits_slice()
+        };
+        let mut converted: Vec<ContentChangeOut> = Vec::with_capacity(source_edits.len());
         if st.kind == SyncKind::Incremental {
-            for edit in delta.edits_slice().iter().rev() {
+            for edit in source_edits.iter().rev() {
                 let start_lc = old_coords.utf16_to_line_col(edit.start_utf16)?;
                 let end_lc = old_coords.utf16_to_line_col(edit.end_utf16)?;
                 let range = LspRange {
@@ -344,7 +368,9 @@ impl DocumentSync {
                 });
             }
         }
-        let new_text = apply_edits_to_string(&st.text, delta.edits_slice())?;
+        // M2: mirror and server convert from the same (possibly
+        // coalesced) edit list, so they cannot diverge here.
+        let new_text = apply_edits_to_string(&st.text, source_edits)?;
         let new_coords = Arc::new(DocCoords::new(&new_text));
         if new_coords.len_utf16() != delta.full_len_utf16 {
             return Err(ScodeError::conflict(format!(
@@ -519,7 +545,7 @@ impl DocumentSync {
         self.docs
             .lock()
             .values()
-            .any(|st| st.enabled && st.kind != SyncKind::None)
+            .any(|st| st.enabled && st.kind != SyncKind::None && !st.pending.is_empty())
     }
 
     /// Time until the next notification becomes due under the
@@ -1186,5 +1212,107 @@ mod tests {
         assert_eq!(peek2[0].changes[0].text.as_ref(), "oneXY\n");
         sync.commit_flush(&peek2, Instant::now());
         assert_eq!(sync.pending_count(doc), 0);
+    }
+
+    /// M1 (W11 MED): any_pending must reflect queued changes,
+    /// not merely open enabled documents. With zero pending the
+    /// flush timer must be able to terminate.
+    #[test]
+    fn m1_any_pending_false_when_no_pending_changes() {
+        let sync = DocumentSync::new(SyncConfig::default());
+        let doc = DocId::new(31);
+        sync.did_open(doc, "file:///m1.rs", "rust", "abc\n")
+            .unwrap();
+        assert_eq!(sync.pending_count(doc), 0);
+        assert!(
+            !sync.any_pending(),
+            "any_pending must be false with zero pending changes"
+        );
+        assert_eq!(sync.next_flush_delay(Instant::now()), None);
+        sync.did_change(&delta(doc, 0, vec![TextEdit::insert(3, "d")], 5))
+            .unwrap();
+        assert!(sync.any_pending(), "queued edit must count as pending");
+        let out = sync.flush_due(Instant::now(), true).unwrap();
+        sync.commit_flush(&out, Instant::now());
+        assert_eq!(sync.pending_count(doc), 0);
+        assert!(
+            !sync.any_pending(),
+            "any_pending must be false again after commit drains pending"
+        );
+        // Full-kind placeholders live in pending, so the restored
+        // pending check must still cover them.
+        let doc2 = DocId::new(32);
+        sync.did_open(doc2, "file:///m1f.rs", "rust", "one\n")
+            .unwrap();
+        sync.set_server_params(doc2, PositionEncoding::Utf16, SyncKind::Full);
+        assert!(
+            !sync.any_pending(),
+            "Full doc with no pending must be false"
+        );
+        sync.did_change(&delta(doc2, 0, vec![TextEdit::insert(3, "X")], 5))
+            .unwrap();
+        assert!(sync.any_pending(), "Full placeholder must count as pending");
+        let out = sync.flush_due(Instant::now(), true).unwrap();
+        sync.commit_flush(&out, Instant::now());
+        assert!(!sync.any_pending(), "Full pending must clear after commit");
+    }
+
+    /// M2 (W11 MED): adjacent edits at a CR boundary must not
+    /// diverge the server mirror. Pre-edit `Z\u{e9}\rX` with
+    /// edits [1-3 -> "Y"], [3-3 -> "\nQ"] mirrors to
+    /// `ZY\nQX`; descending conversion without coalescing
+    /// inserts the `\n` first (merging `\r\n`) and the earlier
+    /// replace then swallows it, yielding `ZYQX` on the server.
+    #[test]
+    fn m2_adjacent_edits_at_cr_boundary_match_sequential_server() {
+        use scode_proto::{LineCol, LineColByte};
+        for enc in [PositionEncoding::Utf8, PositionEncoding::Utf16] {
+            let initial = "Z\u{e9}\rX";
+            let sync = DocumentSync::new(SyncConfig::default());
+            let doc = DocId::new(33);
+            sync.did_open(doc, "file:///m2.rs", "rust", initial)
+                .unwrap();
+            sync.set_server_params(doc, enc, SyncKind::Incremental);
+            sync.did_change(&delta(
+                doc,
+                0,
+                vec![
+                    TextEdit::replace(1, 3, "Y").unwrap(),
+                    TextEdit::insert(3, "\nQ"),
+                ],
+                5,
+            ))
+            .unwrap();
+            assert_eq!(sync.text_snapshot(doc).unwrap(), "ZY\nQX");
+            let out = sync.flush_due(Instant::now(), true).unwrap();
+            assert_eq!(out.len(), 1);
+            let mut server = initial.to_string();
+            for change in &out[0].changes {
+                let range = change.range.as_ref().unwrap();
+                let coords = DocCoords::new(&server);
+                let to_byte = |line: u32, ch: u32| -> ScodeResult<u32> {
+                    match enc {
+                        PositionEncoding::Utf16 => coords.line_col_to_byte(LineCol::new(line, ch)),
+                        PositionEncoding::Utf8 => coords.line_col_byte_to_byte(LineColByte {
+                            line,
+                            column_byte: ch,
+                        }),
+                    }
+                };
+                let s = to_byte(range.start.line, range.start.character).unwrap() as usize;
+                let e = to_byte(range.end.line, range.end.character).unwrap() as usize;
+                server.replace_range(s..e, &change.text);
+            }
+            assert_eq!(
+                server,
+                sync.text_snapshot(doc).unwrap(),
+                "sequential server must match mirror for adjacent CR-boundary edits ({enc:?})"
+            );
+            assert_eq!(
+                out[0].changes.len(),
+                1,
+                "adjacent edits must coalesce into one content change ({enc:?})"
+            );
+        }
     }
 }

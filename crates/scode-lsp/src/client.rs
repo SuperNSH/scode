@@ -1650,7 +1650,7 @@ impl Client {
                 self.inner.config.request_timeout,
             ),
             responded_at,
-            move |v| inner_locations(&inner, v, true),
+            move |v| inner_locations(&inner, v, true, enc),
         )?;
         Ok(issued.pending)
     }
@@ -1703,7 +1703,7 @@ impl Client {
                 self.inner.config.request_timeout,
             ),
             responded_at,
-            move |v| inner_locations(&inner, v, false),
+            move |v| inner_locations(&inner, v, false, enc),
         )?;
         Ok(issued.pending)
     }
@@ -2009,6 +2009,7 @@ fn inner_locations(
     inner: &ClientInner,
     v: serde_json::Value,
     is_definition: bool,
+    enc: PositionEncoding,
 ) -> ScodeResult<Vec<LocationOut>> {
     // Reuse the conversion logic via a throwaway path: duplicate
     // of Client::locations_convert body operating on inner.
@@ -2095,11 +2096,9 @@ fn inner_locations(
         // M1/F7: unconvertible ranges (or no resolvable mirror)
         // drop the location.
         let converted = match &coords {
-            Some(c) => match crate::positions::lsp_range_to_line_col_range(
-                &range,
-                c,
-                PositionEncoding::Utf16,
-            ) {
+            // L2: decode in the negotiated encoding of the
+            // server that answered, not always utf-16.
+            Some(c) => match crate::positions::lsp_range_to_line_col_range(&range, c, enc) {
                 Ok(v) => v,
                 Err(_) => {
                     dropped += 1;
