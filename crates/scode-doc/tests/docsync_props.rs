@@ -12,7 +12,7 @@ use scode_doc::{
     DiffScratch, DocCoords, Rope, ShadowDoc, apply_byte_edits_to_string, apply_edits_to_string,
     count_exotic_breaks_str, detect_eol_str, diff_ropes, hash_rope, rope_is_ascii, utf16_len_str,
 };
-use scode_proto::{ChangeOrigin, DocId, DocumentConfig, LineCol, Revision, TextEdit};
+use scode_proto::{ChangeOrigin, DocId, DocumentConfig, ErrorCode, LineCol, Revision, TextEdit};
 
 // ---------- naive reference helpers ----------
 
@@ -498,7 +498,7 @@ fn randomized_100_edit_reference_model() {
         assert_eq!(doc.mirror_len_utf16() as usize, naive_utf16_len(&reference));
         assert_eq!(doc.editor_len_utf16, doc.mirror_len_utf16());
         assert!(!doc.pending);
-        assert_eq!(doc.content_hash, hash_rope(&doc.rope));
+        assert_eq!(doc.content_hash(), hash_rope(&doc.rope));
         assert_eq!(doc.is_ascii, rope_is_ascii(&doc.rope));
         assert_eq!(doc.len_lines(), naive_line_starts(&reference).len());
         doc.assert_invariants();
@@ -507,6 +507,186 @@ fn randomized_100_edit_reference_model() {
     assert_eq!(doc.metrics.apply_local_calls, apply_local_calls);
     assert!(doc.metrics.echo_hits > 0, "expected echo reconciliations");
     assert!(doc.metrics.observe_calls > 0);
+}
+
+// ---------- W2 DocSync guards (Findings 2, 4, 6) ----------
+
+#[test]
+fn apply_local_while_pending_is_e_conflict_finding2() {
+    let mut doc = ShadowDoc::new(DocId(20), "abc");
+    doc.observe_pending(5);
+    assert!(doc.pending);
+    assert_eq!(doc.prepare_send(), None);
+    let err = doc.apply_local(&[TextEdit::insert(3, "Z")]).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert_eq!(err.code.as_str(), "E_CONFLICT");
+    // The stale mirror and pending state are untouched.
+    assert_eq!(doc.text(), "abc");
+    assert_eq!(doc.rev, Revision::ZERO);
+    assert!(doc.pending);
+    assert_eq!(doc.editor_len_utf16, 5);
+    // After draining, apply_local works again.
+    let delta = doc.drain("abcde").unwrap().expect("drain delta");
+    assert_eq!(delta.to, Revision(1));
+    assert_eq!(doc.text(), "abcde");
+    assert!(!doc.pending);
+    let delta = doc.apply_local(&[TextEdit::insert(5, "Z")]).unwrap();
+    assert_eq!(doc.text(), "abcdeZ");
+    assert_eq!(delta.to, Revision(2));
+    doc.assert_invariants();
+}
+
+#[test]
+fn mark_sent_duplicate_while_pending_is_conflict_finding4() {
+    let mut doc = ShadowDoc::new(DocId(21), "abc");
+    doc.observe("abcde").unwrap();
+    let prepared = doc.prepare_send().expect("sendable");
+    doc.mark_sent(prepared).unwrap();
+    assert_eq!(doc.server_rev, prepared);
+    // Duplicate mark_sent must not return Ok while pending.
+    doc.observe_pending(6);
+    let err = doc.mark_sent(prepared).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert_eq!(doc.server_rev, prepared);
+    assert!(doc.mark_sent(Revision(99)).is_err());
+    // Once synced again a duplicate is a harmless no-op and the new
+    // revision can be sent.
+    doc.drain("abcdef").unwrap().expect("drain delta");
+    assert!(!doc.pending);
+    doc.mark_sent(prepared).unwrap();
+    let prepared2 = doc.prepare_send().expect("sendable after drain");
+    assert_eq!(prepared2, Revision(2));
+    doc.mark_sent(prepared2).unwrap();
+    assert_eq!(doc.server_rev, prepared2);
+    // Length divergence (even without pending) also gates duplicates.
+    doc.editor_len_utf16 = 999;
+    assert!(doc.mark_sent(prepared2).is_err());
+    doc.editor_len_utf16 = doc.mirror_len_utf16();
+    doc.assert_invariants();
+}
+
+#[test]
+fn drain_and_observe_pending_edge_cases_finding4() {
+    // Shrinking Editor: recorded length behind the mirror is a
+    // legitimate pending state (spec MirrorNotAhead is growth-only).
+    let mut doc = ShadowDoc::new(DocId(22), "abcde");
+    doc.observe_pending(2);
+    assert!(doc.pending);
+    assert_eq!(doc.editor_len_utf16, 2);
+    assert_eq!(doc.mirror_len_utf16(), 5);
+    assert_eq!(doc.prepare_send(), None);
+    assert!(doc.apply_local(&[TextEdit::insert(5, "x")]).is_err());
+    let delta = doc.drain("ab").unwrap().expect("shrink drain");
+    assert_eq!(doc.text(), "ab");
+    assert!(!doc.pending);
+    assert_eq!(doc.editor_len_utf16, 2);
+    assert_eq!(delta.to, Revision(1));
+    doc.assert_invariants();
+
+    // Equal-length pending still gates sending until drained, and
+    // draining the equal value does not bump the revision.
+    let mut doc2 = ShadowDoc::new(DocId(23), "abc");
+    doc2.observe("abcd").unwrap();
+    doc2.observe_pending(4);
+    assert!(doc2.pending);
+    assert_eq!(doc2.prepare_send(), None);
+    assert!(doc2.drain("abcd").unwrap().is_none());
+    assert_eq!(doc2.rev, Revision(1));
+    assert!(!doc2.pending);
+    let prepared = doc2.prepare_send().expect("sendable after drain");
+    doc2.mark_sent(prepared).unwrap();
+    doc2.assert_invariants();
+
+    // Drain without pending (documented Rust catch-up): equal value
+    // is a no-op, a different value acts like observe.
+    let mut doc3 = ShadowDoc::new(DocId(24), "abc");
+    assert!(doc3.drain("abc").unwrap().is_none());
+    assert_eq!(doc3.rev, Revision::ZERO);
+    let delta = doc3.drain("abcdef").unwrap().expect("catch-up drain");
+    assert_eq!(doc3.text(), "abcdef");
+    assert_eq!(delta.to, Revision(1));
+    assert!(!doc3.pending);
+    doc3.assert_invariants();
+}
+
+#[test]
+fn apply_local_prunes_stale_echoes_finding6() {
+    let mut doc = ShadowDoc::new(DocId(25), "abc");
+    doc.apply_local(&[TextEdit::insert(3, "A")]).unwrap();
+    assert_eq!(doc.pending_local.len(), 1);
+    assert_eq!(doc.pending_local[0].rev, Revision(1));
+    let text_a = doc.text();
+    doc.apply_local(&[TextEdit::insert(4, "B")]).unwrap();
+    // Only the latest post-edit echo survives.
+    assert_eq!(doc.pending_local.len(), 1);
+    assert_eq!(doc.pending_local[0].rev, Revision(2));
+    assert_eq!(doc.text(), "abcAB");
+    // The stale first echo value diffs back instead of hitting.
+    let hits = doc.metrics.echo_hits;
+    doc.observe(&text_a).unwrap().expect("stale value diff");
+    assert_eq!(doc.text(), text_a);
+    assert_eq!(doc.metrics.echo_hits, hits);
+    assert!(doc.pending_local.is_empty());
+    doc.assert_invariants();
+
+    // A fresh echo reconciles exactly once.
+    let mut doc2 = ShadowDoc::new(DocId(26), "abc");
+    doc2.apply_local(&[TextEdit::insert(3, "A")]).unwrap();
+    let expected = doc2.text();
+    assert!(doc2.observe(&expected).unwrap().is_none());
+    assert_eq!(doc2.metrics.echo_hits, 1);
+    assert!(doc2.observe(&expected).unwrap().is_none());
+    assert_eq!(doc2.metrics.echo_hits, 1);
+    doc2.assert_invariants();
+}
+
+#[test]
+fn snapshot_lazy_coords_and_exotic_incremental_metadata() {
+    for text in ["one\r\ntwo\rthree\nfour", "a \u{1f980} line\nsecond", ""] {
+        let doc = ShadowDoc::new(DocId(27), text);
+        // No line_starts() call on the doc first: snapshot is lazy.
+        let snap = doc.snapshot();
+        assert_eq!(snap.len_lines, doc.len_lines());
+        assert_eq!(snap.len_lines, naive_line_starts(text).len());
+        assert_eq!(snap.content_hash(), hash_rope(&snap.rope));
+        for byte in char_boundary_bytes(text) {
+            assert_eq!(
+                snap.byte_to_line_col(byte).unwrap(),
+                doc.byte_to_line_col(byte).unwrap()
+            );
+            assert_eq!(
+                snap.byte_to_line_col_byte(byte).unwrap(),
+                doc.byte_to_line_col_byte(byte).unwrap()
+            );
+        }
+        for line in 0..snap.len_lines as u32 {
+            assert_eq!(snap.line_text(line).unwrap(), doc.line_text(line).unwrap());
+        }
+        assert_eq!(snap.line_starts(), naive_line_starts(text).as_slice());
+        assert_eq!(snap.text(), text);
+    }
+
+    // Exotic count is maintained incrementally across apply_local
+    // and observe, snapshot stays independent.
+    let text = "a\u{2028}b\r\nc\u{b}d\re\u{85}f";
+    let mut doc = ShadowDoc::new(DocId(28), text);
+    assert_eq!(doc.exotic_breaks, count_exotic_breaks_str(text));
+    let snap = doc.snapshot();
+    let at = doc.len_utf16();
+    doc.apply_local(&[TextEdit::insert(at, "\u{85}\u{b}")])
+        .unwrap();
+    assert_eq!(doc.exotic_breaks, count_exotic_breaks_str(&doc.text()));
+    assert_eq!(doc.line_starts(), naive_line_starts(&doc.text()).as_slice());
+    let mut expected = doc.text();
+    expected.push('\u{2029}');
+    doc.observe(&expected).unwrap().expect("typing delta");
+    assert_eq!(doc.text(), expected);
+    assert_eq!(doc.exotic_breaks, count_exotic_breaks_str(&expected));
+    assert_eq!(doc.content_hash(), hash_rope(&doc.rope));
+    assert_eq!(doc.len_lines(), naive_line_starts(&expected).len());
+    assert_eq!(snap.text(), text);
+    assert_eq!(snap.exotic_breaks, count_exotic_breaks_str(text));
+    doc.assert_invariants();
 }
 
 // ---------- large files ----------
@@ -588,7 +768,7 @@ fn large_file_10mb_diff_correctness() {
     assert_eq!(doc.metrics.block_diffs, 1);
     assert_eq!(apply_edits_to_string(&old, &delta.edits).unwrap(), new);
     assert_eq!(doc.text(), new);
-    assert_eq!(doc.content_hash, hash_rope(&doc.rope));
+    assert_eq!(doc.content_hash(), hash_rope(&doc.rope));
     assert_eq!(doc.len_utf16() as usize, utf16_len_str(&new));
 }
 
