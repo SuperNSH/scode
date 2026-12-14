@@ -1,0 +1,9 @@
+references/
+.nsh/
+target/
+*.log
+node_modules/
+specs/tla/tla2tools.jar
+specs/tla/*.out
+specs/tla/states/
+benchmarks/results/local/
