@@ -7,8 +7,10 @@
 //! ([`IgnoreIndex`]), with ranking and watch coalescing.
 //!
 //! Dependency direction (see `docs/project-structure.md` §2–§3): this crate
-//! depends on `scode-proto`, `fff-search`, `ignore`, `memchr` and
-//! `parking_lot` only. It never depends on the UI, LSP types, `nsh`,
+//! depends on `scode-proto`, `fff-search`, `ignore`, `memchr`,
+//! `parking_lot`, and the root-pinned `notify` / `notify-debouncer-full`
+//! pair shared with `scode-workspace` (W8 H4: the fallback watch is an OS
+//! watcher, not a poller). It never depends on the UI, LSP types, `nsh`,
 //! `tokio`, or text-search engines.
 //!
 //! Crash-hook ownership: this crate never calls fff's tracing/panic-hook
@@ -192,10 +194,11 @@ fn dir_size(path: &Path) -> u64 {
 
 /// Channel-backed watch subscription. Events arrive as batches coalesced
 /// over a 75 ms window (see `watch` module docs). Dropping the handle
-/// stops delivery and, for the polling fallback, its poll thread.
+/// stops delivery and tears down the engine's OS watcher / sender.
 pub struct WatchHandle {
     rx: mpsc::Receiver<Vec<IndexEvent>>,
     alive: Arc<AtomicBool>,
+    on_drop: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl WatchHandle {
@@ -223,11 +226,20 @@ impl WatchHandle {
     pub fn try_recv(&self) -> Option<Vec<IndexEvent>> {
         self.rx.try_recv().ok()
     }
+
+    /// Registers engine teardown to run when the handle is dropped (W7
+    /// L5: unregister the sender, stop the OS watcher). Crate-internal.
+    pub(crate) fn set_on_drop(&mut self, f: impl FnOnce() + Send + 'static) {
+        self.on_drop = Some(Box::new(f));
+    }
 }
 
 impl Drop for WatchHandle {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+        if let Some(f) = self.on_drop.take() {
+            f();
+        }
     }
 }
 
@@ -285,6 +297,7 @@ pub(crate) fn watch_channel() -> (mpsc::Sender<IndexEvent>, WatchHandle, Arc<Ato
         WatchHandle {
             rx: out_rx,
             alive: Arc::clone(&alive),
+            on_drop: None,
         },
         alive,
     )

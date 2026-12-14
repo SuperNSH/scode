@@ -1752,6 +1752,8 @@ dependencies = [
  "fff-search",
  "ignore",
  "memchr",
+ "notify",
+ "notify-debouncer-full",
  "parking_lot 0.13.0",
  "proptest",
  "scode-proto",

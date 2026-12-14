@@ -28,6 +28,13 @@ struct BackupMeta {
     doc_hash: u64,
     created_secs: u64,
     saved_secs: Option<u64>,
+    /// Doc mtime (unix nanos) observed when the backup was taken;
+    /// `None` for sidecars written before W8 / missing docs (M1).
+    #[serde(default)]
+    doc_mtime_nanos: Option<u64>,
+    /// Hash of the backed-up content bytes (M1 same-tick rule).
+    #[serde(default)]
+    content_hash: u64,
 }
 
 /// A backup found newer than its document (or whose document is gone).
@@ -148,11 +155,20 @@ impl BackupManager {
         let backup = self.backup_path_for(doc_path, now_secs);
         self.fs
             .write_atomic(&backup, original_bytes, WriteOptions::default())?;
+        let doc_mtime_nanos = self
+            .fs
+            .metadata(doc_path)
+            .ok()
+            .and_then(|m| m.modified)
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
         let meta = BackupMeta {
             doc_path: doc_path.to_string_lossy().into_owned(),
             doc_hash: hash_bytes(doc_path.to_string_lossy().as_bytes()),
             created_secs: now_secs,
             saved_secs: None,
+            doc_mtime_nanos,
+            content_hash: hash_bytes(original_bytes),
         };
         self.write_meta(&backup, &meta)?;
         Ok(backup)
@@ -170,6 +186,8 @@ impl BackupManager {
             doc_hash: hash_bytes(doc_path.to_string_lossy().as_bytes()),
             created_secs: 0,
             saved_secs: None,
+            doc_mtime_nanos: None,
+            content_hash: 0,
         });
         meta.saved_secs = Some(now_secs);
         self.write_meta(&backup, &meta)
@@ -231,8 +249,43 @@ impl BackupManager {
             let doc_path = PathBuf::from(&meta.doc_path);
             let backup_modified = self.fs.metadata(&entry.path).ok().and_then(|m| m.modified);
             let doc_modified = self.fs.metadata(&doc_path).ok().and_then(|m| m.modified);
+            // M1: strict mtime `>` misses backups taken in the same
+            // timestamp tick as the doc. A backup is also newer when
+            // the doc is unchanged since the backup was taken
+            // (sidecar-recorded mtime) or shares the backup tick,
+            // provided the bytes differ; a backup superseded by a
+            // recorded save is never offered while the doc exists.
+            let superseded = meta.saved_secs.is_some();
+            let recorded_hit = match (meta.doc_mtime_nanos, doc_modified) {
+                (Some(recorded), Some(doc_time)) => {
+                    doc_time
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+                        .ok()
+                        == Some(recorded)
+                }
+                _ => false,
+            };
+            let content_differs = |doc_path: &Path| -> bool {
+                match self.fs.read(doc_path, 100 * 1024 * 1024) {
+                    Ok(bytes) => hash_bytes(bytes.as_slice()) != meta.content_hash,
+                    Err(_) => true,
+                }
+            };
             let newer = match (backup_modified, doc_modified) {
-                (Some(backup_time), Some(doc_time)) => backup_time > doc_time,
+                (Some(backup_time), Some(doc_time)) => {
+                    if superseded {
+                        false
+                    } else if recorded_hit {
+                        content_differs(&doc_path)
+                    } else if backup_time > doc_time {
+                        true
+                    } else if backup_time == doc_time {
+                        content_differs(&doc_path)
+                    } else {
+                        false
+                    }
+                }
                 (Some(_), None) => true,
                 _ => false,
             };
@@ -353,5 +406,28 @@ mod tests {
         fs.write_atomic(&doc, b"v3-newest", WriteOptions::default())
             .unwrap();
         assert!(backups.find_newer_backups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn same_tick_backup_still_detected_newer_on_content() {
+        // M1: doc and backup sharing one mtime tick must still be
+        // offered when their bytes differ (injected mtimes, no sleep).
+        let dir = TestDir::new("backup-same-tick");
+        let (backups, fs) = manager(&dir);
+        let doc = dir.path().join("doc.txt");
+        fs.write_atomic(&doc, b"v1", WriteOptions::default())
+            .unwrap();
+        let backup = backups
+            .backup_before_first_write(&doc, b"v1-edited", 5_000)
+            .unwrap();
+        let tick = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for p in [&doc, &backup] {
+            let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+            f.set_times(std::fs::FileTimes::new().set_modified(tick))
+                .unwrap();
+        }
+        let found = backups.find_newer_backups().unwrap();
+        assert_eq!(found.len(), 1, "same-tick backup missed: {found:?}");
+        assert_eq!(found[0].backup_path, backup);
     }
 }

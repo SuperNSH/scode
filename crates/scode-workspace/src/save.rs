@@ -142,6 +142,14 @@ impl DocFileState {
                 self.path.display()
             )));
         }
+        // M7: a deletion observed on disk must not be undone by a
+        // silent save; the user chooses KeepMine (consent) first.
+        if self.deleted && !self.consented {
+            return Err(ScodeError::conflict(format!(
+                "save {}: file was deleted on disk; choose KeepMine (or Reload) before saving",
+                self.path.display()
+            )));
+        }
         let overwrote = self.disk_rev != self.base_rev;
         let report = fs.write_atomic(&self.path, bytes, WriteOptions::default())?;
         self.last_overwrote = overwrote;
@@ -212,11 +220,32 @@ impl DocFileState {
     }
 
     /// TLA `Reload`: discard buffer edits, rebase every revision on
-    /// `disk_rev`, clear conflict and consent. The spec defines
-    /// this action only under conflict; here it rebases
-    /// unconditionally (harmless when clean), and callers gate the
-    /// destructive case behind a confirm per 090 §6.
+    /// `disk_rev`, clear conflict and consent. Gated exactly like the
+    /// spec action (W7 M7): a no-op unless a conflict banner or a
+    /// deleted-on-disk state is visible, so a clean buffer's edits
+    /// are never silently discarded. Use [`Self::reload_checked`]
+    /// when the caller wants the refusal as an error.
     pub fn reload(&mut self) {
+        if !self.conflict && !self.deleted {
+            return;
+        }
+        self.reload_unchecked();
+    }
+
+    /// TLA `Reload` with the guard reported: `E_CONFLICT` when the
+    /// spec precondition (a visible conflict or deletion) is absent.
+    pub fn reload_checked(&mut self) -> ScodeResult<()> {
+        if !self.conflict && !self.deleted {
+            return Err(ScodeError::conflict(format!(
+                "reload {}: no conflict to resolve (buffer kept)",
+                self.path.display()
+            )));
+        }
+        self.reload_unchecked();
+        Ok(())
+    }
+
+    fn reload_unchecked(&mut self) {
         self.mirror_rev = self.disk_rev;
         self.saved_rev = self.disk_rev;
         self.base_rev = self.disk_rev;
@@ -226,9 +255,13 @@ impl DocFileState {
         self.sync_dirty();
     }
 
-    /// Reload with the freshly read disk identity attached.
+    /// Reload with the freshly read disk identity attached; the
+    /// identity is only recorded when the gated reload actually ran.
     pub fn reload_with_disk_state(&mut self, disk_hash: u64, disk_mtime: Option<SystemTime>) {
-        self.reload();
+        if !self.conflict && !self.deleted {
+            return;
+        }
+        self.reload_unchecked();
         self.disk_hash = disk_hash;
         self.disk_mtime = disk_mtime;
     }
@@ -455,6 +488,10 @@ mod tests {
             }
         }
         fn reload(&mut self) {
+            // TLA Reload precondition: conflict (M7 gate).
+            if !self.conflict {
+                return;
+            }
             self.buf = self.disk;
             self.saved = self.disk;
             self.base = self.disk;
@@ -593,6 +630,46 @@ mod tests {
         assert_eq!(state.conflict(), ConflictView::DeletedOnDisk);
         state.assert_invariants().unwrap();
         state.reload();
+        assert_eq!(state.conflict(), ConflictView::Clean);
+    }
+
+    #[test]
+    fn reload_when_clean_must_not_discard_edits() {
+        // M7: TLA Reload is guarded by conflict; a clean reload must
+        // not silently discard dirty edits.
+        let mut state = DocFileState::new("/x.txt");
+        state.type_edit();
+        state.type_edit();
+        state.reload();
+        assert_eq!(state.mirror_rev, 2, "clean reload discarded dirty edits");
+        assert!(state.is_dirty());
+        // The checked variant reports the TLA guard as an error.
+        let err = state.reload_checked().unwrap_err();
+        assert_eq!(err.code, scode_proto::ErrorCode::Conflict);
+        assert_eq!(state.mirror_rev, 2);
+    }
+
+    #[test]
+    fn save_while_deleted_blocked_until_keep_mine() {
+        // M7: a clean deleted-on-disk doc must not silently recreate
+        // the file on save; after KeepMine it may.
+        let dir = TestDir::new("save-deleted");
+        let fs = LocalFs::with_trash_root(dir.path().join("trash"));
+        let path = dir.path().join("doc.txt");
+        fs.write_atomic(&path, b"v1", WriteOptions::default())
+            .unwrap();
+        let mut state = DocFileState::from_disk(&path, hash_bytes(b"v1"), None);
+        state.deleted_on_disk();
+        assert_eq!(state.conflict(), ConflictView::DeletedOnDisk);
+        let blocked = state.save(&fs, b"mine");
+        assert!(blocked.is_err(), "save silently recreated deleted file");
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"v1");
+        // Dirty + deleted surfaces conflict; KeepMine consents.
+        state.type_edit();
+        state.deleted_on_disk();
+        state.keep_mine();
+        state.save(&fs, b"mine").unwrap();
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"mine");
         assert_eq!(state.conflict(), ConflictView::Clean);
     }
 

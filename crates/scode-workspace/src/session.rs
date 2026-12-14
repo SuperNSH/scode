@@ -209,8 +209,13 @@ impl Session {
             }
             Err(e) => return Err(e),
         };
-        let text = String::from_utf8_lossy(bytes.as_slice());
-        match Self::parse(&text) {
+        // L8: invalid UTF-8 is corrupt (recovery below), never a
+        // silent lossy parse.
+        let parsed = match std::str::from_utf8(bytes.as_slice()) {
+            Ok(text) => Self::parse(text),
+            Err(e) => Err(format!("not valid UTF-8: {e}")),
+        };
+        match parsed {
             Ok(loaded) => Ok(loaded),
             Err(detail) => {
                 let backup = backup_path(path);
@@ -293,6 +298,11 @@ fn backup_path(path: &Path) -> PathBuf {
 /// Pure v1 → v2 migration. The v1 layout (fixture in tests) was flat:
 /// `{"schema_version":1,"recents":[...],"tabs":[{"path","line","col"}],
 /// "active_tab":n,"theme":"...","workspace_path":"..."}`.
+/// Saturating u64 -> u32 for v1 cursor fields (L8: `as u32` wrapped).
+fn clamp_u32(n: u64) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 fn migrate_v1(value: &serde_json::Value) -> Session {
     let get_str = |key: &str| {
         value
@@ -311,8 +321,12 @@ fn migrate_v1(value: &serde_json::Value) -> Session {
                     let path_text = item.get("path")?.as_str()?;
                     Some(TabState {
                         path: PathBuf::from(path_text),
-                        cursor_line: item.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                        cursor_col: item.get("col").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                        cursor_line: clamp_u32(
+                            item.get("line").and_then(|v| v.as_u64()).unwrap_or(0),
+                        ),
+                        cursor_col: clamp_u32(
+                            item.get("col").and_then(|v| v.as_u64()).unwrap_or(0),
+                        ),
                         scroll_line: 0,
                         language_override: None,
                         preview: false,
@@ -338,7 +352,7 @@ fn migrate_v1(value: &serde_json::Value) -> Session {
             active_tab: value
                 .get("active_tab")
                 .and_then(|v| v.as_u64())
-                .map(|n| n as usize),
+                .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
             open_tabs: tabs,
             recent_files: recents,
             ..WindowState::default()
@@ -527,5 +541,38 @@ mod tests {
         assert_eq!(removed, 3);
         let remaining = fs.read_dir(&paths.sessions_dir()).unwrap();
         assert_eq!(remaining.len(), 2);
+    }
+
+    #[test]
+    fn load_non_utf8_session_is_corrupt_not_lossy() {
+        // L8: invalid UTF-8 takes the corrupt-recovery path with a notice.
+        let dir = TestDir::new("session-lossy");
+        let fs = fs_in(&dir);
+        let path = dir.path().join("state.json");
+        std::fs::write(
+            &path,
+            b"{\"schema_version\":2,\"window\":{\"theme\":\"bad\xff\"}}",
+        )
+        .unwrap();
+        let loaded = Session::load(&fs, &path).unwrap();
+        let notice = loaded.notice.as_deref().unwrap_or("");
+        assert!(
+            notice.contains("UTF-8"),
+            "notice={notice:?} session theme={:?}",
+            loaded.session.window.theme
+        );
+    }
+
+    #[test]
+    fn v1_cursor_clamps_instead_of_wrapping() {
+        // L8: v1 cursor values saturate at u32::MAX instead of wrapping.
+        let dir = TestDir::new("session-v1-clamp");
+        let fs = fs_in(&dir);
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, br#"{"schema_version":1,"tabs":[{"path":"/ws/a.rs","line":5000000000,"col":5000000000}]}"#).unwrap();
+        let loaded = Session::load(&fs, &path).unwrap();
+        let tab = &loaded.session.window.open_tabs[0];
+        assert_eq!(tab.cursor_line, u32::MAX, "{tab:?}");
+        assert_eq!(tab.cursor_col, u32::MAX, "{tab:?}");
     }
 }

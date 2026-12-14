@@ -53,11 +53,15 @@ impl Capabilities {
     }
 }
 
-/// Lexically canonicalises `path` best-effort: resolves `.`/`..`
-/// components and makes relative paths absolute against the current
-/// directory, without requiring the path to exist. When the path
-/// exists, the OS canonicalisation (symlink resolution) is used.
-/// This is the form trust decisions are stored and queried by.
+/// Canonicalises `path` best-effort: when `path` (or its deepest
+/// existing ancestor) exists, the OS canonicalisation resolves
+/// symlinks for that prefix and the not-yet-existing lexical
+/// remainder is appended (`.`/`..` in the remainder resolve
+/// lexically against it). Relative paths are made absolute
+/// against the current directory first. This is the form trust
+/// decisions are stored and queried by, so a decision recorded
+/// through a symlink spelling before the target subtree exists
+/// matches the same path queried after creation (W7 H1).
 #[must_use]
 pub fn canonical_ish(path: &Path) -> PathBuf {
     if let Ok(canonical) = std::fs::canonicalize(path) {
@@ -71,20 +75,34 @@ pub fn canonical_ish(path: &Path) -> PathBuf {
             Err(_) => path.to_path_buf(),
         }
     };
-    let mut out = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
+    for ancestor in absolute.ancestors() {
+        let Ok(canonical) = std::fs::canonicalize(ancestor) else {
+            continue;
+        };
+        let Ok(remainder) = absolute.strip_prefix(ancestor) else {
+            continue;
+        };
+        let mut out = canonical;
+        let mut pushed = 0usize;
+        for component in remainder.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                    pushed = pushed.saturating_sub(1);
+                }
+                other => {
+                    out.push(other.as_os_str());
+                    pushed += 1;
+                }
             }
-            other => out.push(other.as_os_str()),
         }
+        if out.as_os_str().is_empty() {
+            out.push(".");
+        }
+        return out;
     }
-    if out.as_os_str().is_empty() {
-        out.push(".");
-    }
-    out
+    absolute
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -306,5 +324,31 @@ mod tests {
         // Corrupt: error, never a silent trust.
         std::fs::write(&path, b"not json").unwrap();
         assert!(TrustStore::load(&fs, &path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revoke_through_symlink_before_target_exists_sticks() {
+        // H1: trust via a symlink, revoke a not-yet-created subdir
+        // through the symlink spelling, then create it. The revoke
+        // must win (canonical deepest-ancestor keys must agree).
+        let dir = TestDir::new("trust-symlink-revoke");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let store = TrustStore::new();
+        store.trust(&link);
+        store.revoke(&link.join("newsub"));
+        std::fs::create_dir_all(real.join("newsub")).unwrap();
+        assert!(
+            !store.is_trusted(&link.join("newsub")),
+            "revoke via symlink lost"
+        );
+        assert!(
+            !store.is_trusted(&real.join("newsub")),
+            "revoke via real path lost"
+        );
+        assert!(store.is_trusted(&link.join("other")));
     }
 }

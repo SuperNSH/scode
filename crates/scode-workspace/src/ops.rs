@@ -77,13 +77,10 @@ pub struct OptimisticOp {
 ///
 /// This is the committed form of [`create_file_optimistic`].
 pub fn create_file(fs: &dyn FileSystem, path: &Path) -> ScodeResult<()> {
-    if fs.metadata(path).is_ok() {
-        return Err(ScodeError::conflict(format!(
-            "create file {}: already exists",
-            path.display()
-        )));
-    }
-    fs.write_atomic(path, b"", crate::fs::WriteOptions::default())?;
+    // M6: exclusive create — a racer creating `path` between a
+    // metadata check and a write_atomic would be overwritten by
+    // the rename; create_new fails with E_CONFLICT instead.
+    fs.create_new(path, b"", crate::fs::WriteOptions::default())?;
     Ok(())
 }
 
@@ -127,19 +124,25 @@ pub fn rollback(fs: &dyn FileSystem, op: &mut OptimisticOp) -> ScodeResult<()> {
         return Ok(());
     }
     if op.is_dir {
-        match fs.read_dir(&op.path) {
-            Ok(entries) if entries.is_empty() => {
-                fs.remove(&op.path, false)?;
-            }
-            Ok(_) => {
-                op.rolled_back = true;
-                return Err(ScodeError::conflict(format!(
-                    "rollback {}: folder is no longer empty; keeping it",
-                    op.path.display()
-                )));
-            }
+        // M6: rmdir-only removal — an empty-check followed by a
+        // recursive remove could delete files added in between.
+        // remove_dir fails atomically on a non-empty directory;
+        // classify the failure by listing the folder.
+        match fs.remove_dir(&op.path) {
+            Ok(()) => {}
             Err(e) if e.code == ErrorCode::NotFound => {}
-            Err(e) => return Err(e),
+            Err(remove_err) => match fs.read_dir(&op.path) {
+                Ok(entries) if !entries.is_empty() => {
+                    op.rolled_back = true;
+                    return Err(ScodeError::conflict(format!(
+                        "rollback {}: folder is no longer empty; keeping it",
+                        op.path.display()
+                    )));
+                }
+                Ok(_) => return Err(remove_err),
+                Err(e) if e.code == ErrorCode::NotFound => {}
+                Err(_) => return Err(remove_err),
+            },
         }
     } else if fs.metadata(&op.path).is_ok() {
         fs.remove(&op.path, false)?;
@@ -332,5 +335,143 @@ mod tests {
         assert!(!path.exists());
         let trashed = fs.read_dir(&_dir.path().join("trash")).unwrap();
         assert_eq!(trashed.len(), 1);
+    }
+
+    // --- M6 race simulations -------------------------------------------
+    use crate::fs::{DirEntry, FileBytes, Metadata, WriteReport};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Simulates a racer creating the target between create_file's
+    /// existence check and its write.
+    struct RacingCreateFs {
+        inner: LocalFs,
+        raced: AtomicBool,
+    }
+    impl RacingCreateFs {
+        fn race_once(&self, path: &Path) {
+            if !self.raced.swap(true, Ordering::SeqCst) {
+                let _ = self
+                    .inner
+                    .write_atomic(path, b"racer", WriteOptions::default());
+            }
+        }
+    }
+    impl FileSystem for RacingCreateFs {
+        fn read(&self, path: &Path, max: usize) -> super::ScodeResult<FileBytes> {
+            self.inner.read(path, max)
+        }
+        fn write_atomic(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+            opts: WriteOptions,
+        ) -> super::ScodeResult<WriteReport> {
+            self.race_once(path);
+            self.inner.write_atomic(path, bytes, opts)
+        }
+        fn create_new(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+            opts: WriteOptions,
+        ) -> super::ScodeResult<WriteReport> {
+            self.race_once(path);
+            self.inner.create_new(path, bytes, opts)
+        }
+        fn metadata(&self, path: &Path) -> super::ScodeResult<Metadata> {
+            self.inner.metadata(path)
+        }
+        fn read_dir(&self, path: &Path) -> super::ScodeResult<Vec<DirEntry>> {
+            self.inner.read_dir(path)
+        }
+        fn create_dir_all(&self, path: &Path) -> super::ScodeResult<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> super::ScodeResult<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove(&self, path: &Path, trash: bool) -> super::ScodeResult<()> {
+            self.inner.remove(path, trash)
+        }
+    }
+
+    #[test]
+    fn create_file_race_does_not_overwrite_racer() {
+        // M6: a file created between the check and the write must
+        // survive; create_file must report Conflict instead.
+        let (_dir, inner, root) = setup("ops-race-create");
+        let fs = RacingCreateFs {
+            inner,
+            raced: AtomicBool::new(false),
+        };
+        let path = root.join("new.txt");
+        let result = create_file(&fs, &path);
+        assert!(
+            result.is_err(),
+            "create_file reported Ok despite racing creator"
+        );
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"racer");
+    }
+
+    /// Lies that the folder is empty on read_dir, simulating the
+    /// emptiness check racing a file added immediately afterwards.
+    struct LyingReadDirFs {
+        inner: LocalFs,
+        folder: PathBuf,
+    }
+    impl FileSystem for LyingReadDirFs {
+        fn remove_dir(&self, path: &Path) -> super::ScodeResult<()> {
+            self.inner.remove_dir(path)
+        }
+        fn read(&self, path: &Path, max: usize) -> super::ScodeResult<FileBytes> {
+            self.inner.read(path, max)
+        }
+        fn write_atomic(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+            opts: WriteOptions,
+        ) -> super::ScodeResult<WriteReport> {
+            self.inner.write_atomic(path, bytes, opts)
+        }
+        fn metadata(&self, path: &Path) -> super::ScodeResult<Metadata> {
+            self.inner.metadata(path)
+        }
+        fn read_dir(&self, path: &Path) -> super::ScodeResult<Vec<DirEntry>> {
+            if path == self.folder {
+                Ok(Vec::new())
+            } else {
+                self.inner.read_dir(path)
+            }
+        }
+        fn create_dir_all(&self, path: &Path) -> super::ScodeResult<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> super::ScodeResult<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove(&self, path: &Path, trash: bool) -> super::ScodeResult<()> {
+            self.inner.remove(path, trash)
+        }
+    }
+
+    #[test]
+    fn rollback_race_does_not_delete_racer_file() {
+        // M6: rollback must never recursively delete a folder that
+        // gained a file after the optimistic create.
+        let (_dir, inner, root) = setup("ops-race-rollback");
+        let folder = root.join("sub");
+        let fs = LyingReadDirFs {
+            inner,
+            folder: folder.clone(),
+        };
+        let mut op = create_folder_optimistic(&fs, &folder).unwrap();
+        std::fs::write(folder.join("keep.txt"), b"data").unwrap();
+        let result = rollback(&fs, &mut op);
+        assert!(result.is_err(), "rollback reported Ok");
+        assert!(
+            folder.join("keep.txt").exists(),
+            "rollback deleted the racer file"
+        );
     }
 }
