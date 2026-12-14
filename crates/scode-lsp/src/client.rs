@@ -17,7 +17,7 @@ use crate::router::{CoalesceKey, Pending, RecipeStatus, Recipes, RequestHandle, 
 use crate::server::{
     HookSlot, ServerHooks, ServerState, ServerStatus, ServerSupervisor, SupervisorConfig,
 };
-use crate::sync::{DidOpenOut, DocumentSync, SyncConfig};
+use crate::sync::{DidChangeOut, DidOpenOut, DocumentSync, SyncConfig};
 use parking_lot::Mutex;
 use scode_doc::DocCoords;
 use scode_proto::{
@@ -26,6 +26,7 @@ use scode_proto::{
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Status text for untrusted workspaces (060 section 10).
@@ -113,6 +114,11 @@ struct ClientInner {
     live_handles: Mutex<HashMap<RequestId, RequestHandle>>,
     doc_handles: Mutex<HashMap<DocId, Vec<RequestHandle>>>,
     policy: PathPolicy,
+    /// Caller runtime (lazy spawn M6, debounce timer L8,
+    /// Drop shutdown M7).
+    runtime: tokio::runtime::Handle,
+    flush_timer_active: AtomicBool,
+    shutting_down: AtomicBool,
 }
 
 impl ClientInner {
@@ -129,6 +135,28 @@ impl ClientInner {
 
     fn any_server_for_language(&self, language_id: &str) -> Option<Box<str>> {
         self.router.servers_for(language_id).into_iter().next()
+    }
+
+    /// M6 lazy spawn: start a supervisor for one server if it
+    /// is Stopped (never started, or cleanly shut down). Failed
+    /// supervisors stay Failed until manual restart_server.
+    fn ensure_started(&self, server_id: &str) {
+        let Some(sup) = self.supervisor(server_id) else {
+            return;
+        };
+        if sup.status().state == ServerState::Stopped {
+            self.runtime.spawn(async move {
+                let _ = sup.start().await;
+            });
+        }
+    }
+
+    /// M6: spawn (lazily) every candidate for a language on
+    /// first open/feature for that language (060 section 4).
+    fn ensure_started_for_language(&self, language_id: &str) {
+        for id in self.router.servers_for(language_id) {
+            self.ensure_started(&id);
+        }
     }
 
     fn language_of(&self, doc: DocId) -> ScodeResult<Box<str>> {
@@ -181,15 +209,10 @@ impl ServerHooks for ClientInner {
             return;
         };
         let caps = sup.capabilities();
-        self.sync
-            .set_server_params_all(caps.encoding, caps.sync_kind);
+        // M3: only documents whose primary server is this one
+        // get this server's encoding/kind/save registration and
+        // reopen. Other docs keep params of their own primary.
         for doc in self.sync.open_docs() {
-            self.sync.register_save(
-                doc,
-                caps.will_save,
-                caps.did_save,
-                caps.did_save_include_text,
-            );
             let lang = match self.doc_languages.lock().get(&doc).cloned() {
                 Some(l) => l,
                 None => continue,
@@ -198,6 +221,14 @@ impl ServerHooks for ClientInner {
             if first.as_deref() != Some(server_id) {
                 continue;
             }
+            self.sync
+                .set_server_params(doc, caps.encoding, caps.sync_kind);
+            self.sync.register_save(
+                doc,
+                caps.will_save,
+                caps.did_save,
+                caps.did_save_include_text,
+            );
             let Some(opened) = self.sync.reopen_params(doc) else {
                 continue;
             };
@@ -235,6 +266,107 @@ impl ClientInner {
         )
     }
 
+    /// Tears down all supervisors exactly once (Drop path, M7):
+    /// drains the supervisor map (breaking the hook cycle),
+    /// clears owner hooks, and spawns graceful shutdowns.
+    fn begin_shutdown(&self) {
+        if self.shutting_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let sups: Vec<Arc<ServerSupervisor>> = std::mem::take(&mut *self.supervisors.lock())
+            .into_values()
+            .collect();
+        for sup in sups {
+            sup.clear_hooks();
+            if sup.status().state == ServerState::Stopped {
+                continue;
+            }
+            // Spawn can fail (panic) if the runtime is already
+            // shut down; Drop must never panic.
+            let runtime = self.runtime.clone();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                runtime.spawn(async move {
+                    let _ = sup.shutdown().await;
+                });
+            }));
+        }
+        self.live_handles.lock().clear();
+    }
+
+    /// H1 peek/commit flush: peek due notifications, enqueue
+    /// each to a Ready server, and commit ONLY the ones that
+    /// were actually enqueued. Unenqueued notifications stay
+    /// pending for the next flush; one doc's queue-full error
+    /// no longer discards or blocks the others.
+    fn flush_documents_inner(&self, force: bool) -> ScodeResult<usize> {
+        let now = Instant::now();
+        let pending = self.sync.flush_due(now, force)?;
+        let mut committed: Vec<DidChangeOut> = Vec::new();
+        let mut first_err: Option<ScodeError> = None;
+        for change in pending {
+            let Some(doc) = self.uri_map.lock().get(change.uri.as_ref()).copied() else {
+                continue;
+            };
+            let Some(lang) = self.doc_languages.lock().get(&doc).cloned() else {
+                continue;
+            };
+            let Some(server_id) = self
+                .server_for_language(&lang)
+                .or_else(|| self.any_server_for_language(&lang))
+            else {
+                continue;
+            };
+            let Some(sup) = self.supervisor(&server_id) else {
+                continue;
+            };
+            let Some(conn) = sup.connection() else {
+                continue;
+            };
+            if sup.status().state != ServerState::Ready {
+                continue;
+            }
+            let changes: Vec<serde_json::Value> = change
+                .changes
+                .iter()
+                .map(|c| {
+                    let mut obj = serde_json::json!({ "text": c.text.as_ref() });
+                    if let Some(range) = &c.range
+                        && let Some(map) = obj.as_object_mut()
+                    {
+                        map.insert(
+                            "range".to_string(),
+                            match serde_json::to_value(range) {
+                                Ok(v) => v,
+                                Err(_) => serde_json::Value::Null,
+                            },
+                        );
+                    }
+                    obj
+                })
+                .collect();
+            match conn.send_notification(
+                "textDocument/didChange",
+                serde_json::json!({
+                    "textDocument": { "uri": change.uri.as_ref(), "version": change.version },
+                    "contentChanges": changes
+                }),
+            ) {
+                Ok(()) => committed.push(change),
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        let sent = committed.len();
+        self.sync.commit_flush(&committed, now);
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(sent),
+        }
+    }
+
     fn send_notification_for_doc(
         &self,
         doc: DocId,
@@ -269,6 +401,69 @@ impl ClientInner {
 /// async (or pending+finish for explicit cancellation).
 pub struct Client {
     inner: Arc<ClientInner>,
+}
+
+impl Drop for Client {
+    /// Dropping the client shuts every server down on the
+    /// runtime (shutdown request, then kill) instead of leaking
+    /// child processes and watchdog tasks until runtime teardown
+    /// (M7). Best-effort: if the runtime is already gone there
+    /// is nothing to spawn on and kill_on_drop covers children.
+    fn drop(&mut self) {
+        self.inner.begin_shutdown();
+    }
+}
+
+/// Feature capability consulted during routing (M2, 060
+/// section 8 first-with-capability).
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Capability {
+    Completion,
+    Hover,
+    Definition,
+    References,
+    Rename,
+    Formatting,
+    CodeAction,
+}
+
+impl Capability {
+    fn for_method(method: &str) -> Option<Self> {
+        match method {
+            "textDocument/completion" => Some(Self::Completion),
+            "textDocument/hover" => Some(Self::Hover),
+            "textDocument/definition" => Some(Self::Definition),
+            "textDocument/references" => Some(Self::References),
+            "textDocument/rename" | "textDocument/prepareRename" => Some(Self::Rename),
+            "textDocument/formatting" => Some(Self::Formatting),
+            "textDocument/codeAction" => Some(Self::CodeAction),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Completion => "completion",
+            Self::Hover => "hover",
+            Self::Definition => "definition",
+            Self::References => "references",
+            Self::Rename => "rename",
+            Self::Formatting => "formatting",
+            Self::CodeAction => "codeAction",
+        }
+    }
+
+    fn present(self, caps: &crate::server::CapabilityCache) -> bool {
+        match self {
+            Self::Completion => caps.completion,
+            Self::Hover => caps.hover,
+            Self::Definition => caps.definition,
+            Self::References => caps.references,
+            Self::Rename => caps.rename,
+            Self::Formatting => caps.formatting,
+            Self::CodeAction => caps.code_action,
+        }
+    }
 }
 
 fn timeout_choice(choice: Option<Duration>, fallback: Duration) -> Duration {
@@ -336,6 +531,17 @@ impl Client {
             live_handles: Mutex::new(HashMap::new()),
             doc_handles: Mutex::new(HashMap::new()),
             policy,
+            runtime: runtime.clone(),
+            flush_timer_active: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
+        });
+        // Version hook for the diagnostics floor (L2): mirrors
+        // uri -> last-sent server_version.
+        let version_sync = Arc::clone(&inner.sync);
+        let version_uri_map = Arc::clone(&inner.uri_map);
+        let version_hook: crate::server::VersionHook = Arc::new(move |uri: &str| {
+            let doc = version_uri_map.lock().get(uri).copied()?;
+            version_sync.server_version(doc)
         });
         // Build supervisors for installed recipes.
         for recipe in config.recipes.all() {
@@ -361,6 +567,7 @@ impl Client {
                 Arc::clone(&coords_hook),
             ));
             sup.attach_self(Arc::clone(&sup));
+            sup.set_version_hook(Arc::clone(&version_hook));
             inner
                 .supervisors
                 .lock()
@@ -369,9 +576,10 @@ impl Client {
                 let _guard = runtime.enter();
                 let _watchdog = sup.spawn_watchdog();
             }
-            runtime.spawn(async move {
-                let _ = sup.start().await;
-            });
+            // M6: do NOT spawn here. Servers start lazily on
+            // first open/feature for their language (ensure_*
+            // paths in open_document/issue).
+            let _ = &sup;
         }
         Ok(Self { inner })
     }
@@ -463,6 +671,8 @@ impl Client {
             .lock()
             .insert(doc, language_id.into());
         self.inner.uri_map.lock().insert(uri.to_string(), doc);
+        // M6 lazy spawn on first open for this language.
+        self.inner.ensure_started_for_language(language_id);
         if opened.enabled
             && let Some(server_id) = self.inner.server_for_language(language_id)
         {
@@ -488,65 +698,50 @@ impl Client {
     pub fn did_change(&self, delta: &DocDelta) -> ScodeResult<()> {
         self.inner.sync.did_change(delta)?;
         let _ = self.flush_documents(false);
+        // L8: the debounce must fire even if nobody polls again
+        // (typing stops): arm the flush timer.
+        Self::schedule_flush_timer(&self.inner);
         Ok(())
+    }
+
+    /// Arms the single debounce flush timer (L8): sleeps one
+    /// debounce window, flushes (which itself re-checks the
+    /// window from the last edit), and repeats until nothing is
+    /// pending or a 30 s cap elapses (next edit re-arms).
+    fn schedule_flush_timer(inner: &Arc<ClientInner>) {
+        if inner.flush_timer_active.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let inner2 = Arc::clone(inner);
+        inner.runtime.spawn(async move {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                tokio::time::sleep(
+                    inner2
+                        .config
+                        .sync_config
+                        .debounce
+                        .max(Duration::from_millis(1)),
+                )
+                .await;
+                let _ = inner2.flush_documents_inner(false);
+                if !inner2.sync.any_pending() || Instant::now() >= deadline {
+                    break;
+                }
+            }
+            inner2.flush_timer_active.store(false, Ordering::SeqCst);
+            if inner2.sync.any_pending() {
+                Client::schedule_flush_timer(&inner2);
+            }
+        });
     }
 
     /// Flushes pending didChange notifications (respecting the
     /// debounce/full-interval unless force). Returns count sent.
+    /// Peek/commit: only notifications actually enqueued to a
+    /// Ready server are committed in the sync layer (H1).
     pub fn flush_documents(&self, force: bool) -> ScodeResult<usize> {
-        let pending = self.inner.sync.flush_due(Instant::now(), force)?;
-        let mut sent = 0usize;
-        for change in pending {
-            let Some(doc) = self.inner.uri_map.lock().get(change.uri.as_ref()).copied() else {
-                continue;
-            };
-            let lang = self.inner.doc_languages.lock().get(&doc).cloned();
-            let Some(lang) = lang else { continue };
-            let Some(server_id) = self
-                .inner
-                .server_for_language(&lang)
-                .or_else(|| self.inner.any_server_for_language(&lang))
-            else {
-                continue;
-            };
-            let Some(sup) = self.inner.supervisor(&server_id) else {
-                continue;
-            };
-            let Some(conn) = sup.connection() else {
-                continue;
-            };
-            if sup.status().state != ServerState::Ready {
-                continue;
-            }
-            let changes: Vec<serde_json::Value> = change
-                .changes
-                .iter()
-                .map(|c| {
-                    let mut obj = serde_json::json!({ "text": c.text.as_ref() });
-                    if let Some(range) = &c.range
-                        && let Some(map) = obj.as_object_mut()
-                    {
-                        map.insert(
-                            "range".to_string(),
-                            match serde_json::to_value(range) {
-                                Ok(v) => v,
-                                Err(_) => serde_json::Value::Null,
-                            },
-                        );
-                    }
-                    obj
-                })
-                .collect();
-            conn.send_notification(
-                "textDocument/didChange",
-                serde_json::json!({
-                    "textDocument": { "uri": change.uri.as_ref(), "version": change.version },
-                    "contentChanges": changes
-                }),
-            )?;
-            sent += 1;
-        }
-        Ok(sent)
+        self.inner.flush_documents_inner(force)
     }
 
     /// Closes a document: drops pending sync changes, cancels its
@@ -659,6 +854,14 @@ impl Client {
             .map_or(0, |s| s.connection().map_or(0, |c| c.queue_len()))
     }
 
+    /// Number of live (unresolved) request handles currently
+    /// tracked (H3 diagnostics; must return to 0 as pendings
+    /// finish or drop).
+    #[must_use]
+    pub fn live_handle_count(&self) -> usize {
+        self.inner.live_handles.lock().len()
+    }
+
     /// Cancels a live request by id. Returns true when found.
     #[must_use]
     pub fn cancel(&self, id: RequestId) -> bool {
@@ -685,31 +888,60 @@ impl Client {
     where
         F: Fn(serde_json::Value) -> ScodeResult<T> + Send + Sync + 'static,
     {
-        let server_id = self
-            .inner
-            .router
-            .servers_for(language_id)
-            .into_iter()
-            .find(|id| {
-                self.inner
-                    .supervisor(id)
-                    .map_or(false, |s| s.status().state == ServerState::Ready)
-            })
-            .ok_or_else(|| {
-                // Distinguish unknown language from not-ready.
-                if self.inner.router.servers_for(language_id).is_empty() {
-                    ScodeError::new(
-                        ErrorCode::Unsupported,
-                        format!("no language server for language `{language_id}`"),
-                    )
-                } else {
-                    ScodeError::new(
-                        ErrorCode::Lsp,
-                        format!("server for `{language_id}` is not ready"),
-                    )
-                    .with_retryable(true)
+        // M6: first feature for a language lazily spawns its
+        // servers; M2: route to the first Ready server that
+        // actually declares this method's capability.
+        self.inner.ensure_started_for_language(language_id);
+        let capability = Capability::for_method(method);
+        let ready_with_cap = |id: &str| -> bool {
+            match self.inner.supervisor(id) {
+                Some(sup) => {
+                    sup.status().state == ServerState::Ready
+                        && match capability {
+                            Some(cap) => cap.present(&sup.capabilities()),
+                            None => true,
+                        }
                 }
-            })?;
+                None => false,
+            }
+        };
+        let server_id = match capability {
+            Some(_) => self
+                .inner
+                .router
+                .first_with_capability(language_id, &ready_with_cap),
+            None => self
+                .inner
+                .router
+                .servers_for(language_id)
+                .into_iter()
+                .find(|id| ready_with_cap(id)),
+        }
+        .ok_or_else(|| {
+            // Distinguish unknown language from not-ready /
+            // no-capable-server.
+            if self.inner.router.servers_for(language_id).is_empty() {
+                ScodeError::new(
+                    ErrorCode::Unsupported,
+                    format!("no language server for language `{language_id}`"),
+                )
+            } else if let Some(cap) = capability {
+                ScodeError::new(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "no ready server with {} capability for `{language_id}`",
+                        cap.name()
+                    ),
+                )
+                .with_retryable(true)
+            } else {
+                ScodeError::new(
+                    ErrorCode::Lsp,
+                    format!("server for `{language_id}` is not ready"),
+                )
+                .with_retryable(true)
+            }
+        })?;
         if self.inner.router.is_degraded(&server_id, Instant::now()) {
             return Err(ScodeError::new(
                 ErrorCode::Lsp,
@@ -761,6 +993,25 @@ impl Client {
             doc_closed,
             Arc::new(convert),
         );
+        // H3: live-handle bookkeeping is removed on finish AND
+        // on drop (Pending cleanup), via a Weak inner so the
+        // cleanup never pins the client. The cancel hook (which
+        // captures the ServerConn) is likewise cleared then.
+        {
+            let weak_inner = Arc::downgrade(&self.inner);
+            let cleanup_id = request_id;
+            let cleanup_doc = doc;
+            pending.set_on_forget(Arc::new(move || {
+                if let Some(inner) = weak_inner.upgrade() {
+                    inner.live_handles.lock().remove(&cleanup_id);
+                    if let Some(d) = cleanup_doc
+                        && let Some(handles) = inner.doc_handles.lock().get_mut(&d)
+                    {
+                        handles.retain(|h| h.id() != cleanup_id);
+                    }
+                }
+            }));
+        }
         self.inner
             .live_handles
             .lock()
@@ -859,6 +1110,37 @@ impl Client {
             .map_or(PositionEncoding::Utf16, |s| s.capabilities().encoding)
     }
 
+    /// First Ready server for a language declaring `capability`
+    /// (M2; used to pick the encoding before issue() re-picks
+    /// deterministically the same way).
+    fn server_id_for_capability(
+        &self,
+        language_id: &str,
+        capability: Capability,
+    ) -> ScodeResult<Box<str>> {
+        self.inner.ensure_started_for_language(language_id);
+        self.inner
+            .router
+            .first_with_capability(language_id, &|id| match self.inner.supervisor(id) {
+                Some(sup) => {
+                    sup.status().state == ServerState::Ready
+                        && capability.present(&sup.capabilities())
+                }
+                None => false,
+            })
+            .ok_or_else(|| {
+                ScodeError::new(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "no ready server with {} capability for `{language_id}`",
+                        capability.name()
+                    ),
+                )
+                .with_retryable(true)
+            })
+    }
+
+    #[allow(dead_code)]
     fn server_id_for(&self, language_id: &str) -> ScodeResult<Box<str>> {
         self.inner
             .router
@@ -886,7 +1168,7 @@ impl Client {
         pos: LineCol,
     ) -> ScodeResult<Pending<Vec<CompletionItemOut>>> {
         let (uri, lang) = self.uri_and_lang(doc)?;
-        let server_id = self.server_id_for(&lang)?;
+        let server_id = self.server_id_for_capability(&lang, Capability::Completion)?;
         let enc = self.encoding_for(&server_id);
         let position = self.inner.position_for(doc, pos, enc)?;
         let key: CoalesceKey = ("completion".into(), uri.clone().into_boxed_str(), pos);
@@ -953,7 +1235,7 @@ impl Client {
         pos: LineCol,
     ) -> ScodeResult<Pending<Option<HoverOut>>> {
         let (uri, lang) = self.uri_and_lang(doc)?;
-        let server_id = self.server_id_for(&lang)?;
+        let server_id = self.server_id_for_capability(&lang, Capability::Hover)?;
         let enc = self.encoding_for(&server_id);
         let position = self.inner.position_for(doc, pos, enc)?;
         let coords = self.inner.sync.coords(doc);
@@ -1009,7 +1291,7 @@ impl Client {
         pos: LineCol,
     ) -> ScodeResult<Pending<Vec<LocationOut>>> {
         let (uri, lang) = self.uri_and_lang(doc)?;
-        let server_id = self.server_id_for(&lang)?;
+        let server_id = self.server_id_for_capability(&lang, Capability::Definition)?;
         let enc = self.encoding_for(&server_id);
         let position = self.inner.position_for(doc, pos, enc)?;
         let inner = Arc::clone(&self.inner);
@@ -1056,7 +1338,7 @@ impl Client {
         pos: LineCol,
     ) -> ScodeResult<Pending<Vec<LocationOut>>> {
         let (uri, lang) = self.uri_and_lang(doc)?;
-        let server_id = self.server_id_for(&lang)?;
+        let server_id = self.server_id_for_capability(&lang, Capability::References)?;
         let enc = self.encoding_for(&server_id);
         let position = self.inner.position_for(doc, pos, enc)?;
         let inner = Arc::clone(&self.inner);
@@ -1104,7 +1386,7 @@ impl Client {
     /// formatted (060 section 6).
     pub fn formatting_pending(&self, doc: DocId) -> ScodeResult<Pending<Vec<IncomingTextEdit>>> {
         let (uri, lang) = self.uri_and_lang(doc)?;
-        let server_id = self.server_id_for(&lang)?;
+        let server_id = self.server_id_for_capability(&lang, Capability::Formatting)?;
         let enc = self.encoding_for(&server_id);
         let coords = self.inner.sync.coords(doc);
         let issued = self.issue(
@@ -1129,20 +1411,21 @@ impl Client {
                 })?;
                 let mut out = Vec::with_capacity(edits.len());
                 for e in edits {
+                    // M1: unconvertible ranges drop the edit.
                     let range = match &coords {
                         Some(c) => {
                             match crate::positions::lsp_range_to_line_col_range(&e.range, c, enc) {
                                 Ok(v) => v,
-                                Err(_) => LineColRange::new_unchecked_ordered(
-                                    LineCol::new(e.range.start.line, e.range.start.character),
-                                    LineCol::new(e.range.end.line, e.range.end.character),
-                                ),
+                                Err(_) => continue,
                             }
                         }
-                        None => LineColRange::new_unchecked_ordered(
+                        None => match LineColRange::new(
                             LineCol::new(e.range.start.line, e.range.start.character),
                             LineCol::new(e.range.end.line, e.range.end.character),
-                        ),
+                        ) {
+                            Ok(v) => v,
+                            Err(_) => continue,
+                        },
                     };
                     out.push(IncomingTextEdit {
                         range,
@@ -1184,7 +1467,7 @@ impl Client {
         pos: LineCol,
     ) -> ScodeResult<Pending<Vec<CodeActionOut>>> {
         let (uri, lang) = self.uri_and_lang(doc)?;
-        let server_id = self.server_id_for(&lang)?;
+        let server_id = self.server_id_for_capability(&lang, Capability::CodeAction)?;
         let enc = self.encoding_for(&server_id);
         let position = self.inner.position_for(doc, pos, enc)?;
         let lsp_range = self.inner.range_for(doc, range, enc)?;
@@ -1275,7 +1558,7 @@ impl Client {
     /// features::execute_plan with a FileOps).
     pub async fn rename(&self, doc: DocId, pos: LineCol, new_name: &str) -> ScodeResult<ApplyPlan> {
         let (uri, lang) = self.uri_and_lang(doc)?;
-        let server_id = self.server_id_for(&lang)?;
+        let server_id = self.server_id_for_capability(&lang, Capability::Rename)?;
         let enc = self.encoding_for(&server_id);
         let position = self.inner.position_for(doc, pos, enc)?;
         let coords = self.inner.sync.coords(doc);
@@ -1297,17 +1580,19 @@ impl Client {
                     }
                     // Range or {range, placeholder}
                     if let Ok(range) = serde_json::from_value::<lsp_types::Range>(v.clone()) {
+                        // M1: unconvertible prepare range -> None.
                         let converted = match &coords {
-                            Some(c) => match crate::positions::lsp_range_to_line_col_range(&range, c, enc) { Ok(v) => v, Err(_) => LineColRange::new_unchecked_ordered(
-                                        LineCol::new(range.start.line, range.start.character),
-                                        LineCol::new(range.end.line, range.end.character),
-                                    ) },
-                            None => LineColRange::new_unchecked_ordered(
+                            Some(c) => crate::positions::lsp_range_to_line_col_range(
+                                &range, c, enc,
+                            )
+                            .ok(),
+                            None => LineColRange::new(
                                 LineCol::new(range.start.line, range.start.character),
                                 LineCol::new(range.end.line, range.end.character),
-                            ),
+                            )
+                            .ok(),
                         };
-                        return Ok(Some(converted));
+                        return Ok(converted);
                     }
                     Ok(None)
                 },
@@ -1345,6 +1630,21 @@ impl Client {
             inner: Arc::clone(&inner),
         };
         plan_workspace_edit(&ops, &ops_source, &inner.policy)
+    }
+
+    /// Builds a FileOps adapter over mirrored docs + disk (for
+    /// execute_plan on closed files; open-doc writes go through
+    /// the editor in the real app and are rejected here).
+    /// Executes a plan with this client's path policy
+    /// re-checked at execute time (L3/H2 checked variant).
+    pub fn execute_plan(&self, plan: &ApplyPlan) -> ScodeResult<()> {
+        crate::features::execute_plan_with_policy(
+            plan,
+            &ClientFileOps {
+                inner: Arc::clone(&self.inner),
+            },
+            &self.inner.policy,
+        )
     }
 
     /// Builds a FileOps adapter over mirrored docs + disk (for
@@ -1415,24 +1715,23 @@ fn inner_locations(
     for (uri, range) in raw {
         inner.policy.canonical_inside_uri(&uri)?;
         let coords = inner.coords_for_uri(&uri);
+        // M1: unconvertible ranges drop the location.
         let converted = match &coords {
-            Some(c) => {
-                match crate::positions::lsp_range_to_line_col_range(
-                    &range,
-                    c,
-                    PositionEncoding::Utf16,
-                ) {
-                    Ok(v) => v,
-                    Err(_) => LineColRange::new_unchecked_ordered(
-                        LineCol::new(range.start.line, range.start.character),
-                        LineCol::new(range.end.line, range.end.character),
-                    ),
-                }
-            }
-            None => LineColRange::new_unchecked_ordered(
+            Some(c) => match crate::positions::lsp_range_to_line_col_range(
+                &range,
+                c,
+                PositionEncoding::Utf16,
+            ) {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
+            None => match LineColRange::new(
                 LineCol::new(range.start.line, range.start.character),
                 LineCol::new(range.end.line, range.end.character),
-            ),
+            ) {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
         };
         out.push(LocationOut {
             uri: uri.into_boxed_str(),
@@ -1462,7 +1761,9 @@ impl FileOps for ClientFileOps {
         {
             return Ok(text);
         }
-        let path = crate::features::uri_to_path(uri)?;
+        // L3: filesystem paths are policy-checked (canonical)
+        // at execution time, not just at plan time.
+        let path = self.inner.policy.canonical_inside_uri(uri)?;
         std::fs::read_to_string(&path).map_err(ScodeError::from)
     }
 
@@ -1473,12 +1774,12 @@ impl FileOps for ClientFileOps {
                 "open documents are written through the editor, not FileOps",
             ));
         }
-        let path = crate::features::uri_to_path(uri)?;
+        let path = self.inner.policy.canonical_inside_uri(uri)?;
         std::fs::write(&path, text).map_err(ScodeError::from)
     }
 
     fn create_file(&self, uri: &str) -> ScodeResult<()> {
-        let path = crate::features::uri_to_path(uri)?;
+        let path = self.inner.policy.canonical_inside_uri(uri)?;
         if path.exists() {
             return Err(ScodeError::conflict(format!("file already exists: {uri}")));
         }
@@ -1486,13 +1787,93 @@ impl FileOps for ClientFileOps {
     }
 
     fn rename_file(&self, old_uri: &str, new_uri: &str) -> ScodeResult<()> {
-        let old = crate::features::uri_to_path(old_uri)?;
-        let new = crate::features::uri_to_path(new_uri)?;
+        let old = self.inner.policy.canonical_inside_uri(old_uri)?;
+        let new = self.inner.policy.canonical_inside_uri(new_uri)?;
         std::fs::rename(&old, &new).map_err(ScodeError::from)
     }
 
     fn delete_file(&self, uri: &str) -> ScodeResult<()> {
-        let path = crate::features::uri_to_path(uri)?;
+        let path = self.inner.policy.canonical_inside_uri(uri)?;
         std::fs::remove_file(&path).map_err(ScodeError::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::{DiagnosticsStore, HookSlot, SupervisorConfig};
+    use scode_proto::{EditList, TextEdit};
+
+    fn m3_runtime_handle() -> tokio::runtime::Handle {
+        // Leaked intentionally: test-only runtime whose handle
+        // outlives the test process by construction below (the
+        // runtime itself is dropped at test end, after inner).
+        static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        let rt = RT.get_or_init(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        });
+        rt.handle().clone()
+    }
+
+    #[test]
+    fn m3_on_ready_only_touches_primary_docs() {
+        let mut recipes = Recipes::empty();
+        recipes.upsert(crate::router::Recipe::new("primary", "x", &["rust"]));
+        recipes.upsert(crate::router::Recipe::new("other", "y", &["rust"]));
+        let router = Arc::new(Router::new(recipes, vec![]));
+        let sync = Arc::new(DocumentSync::new(SyncConfig::default()));
+        let doc = DocId::new(7);
+        sync.did_open(doc, "file:///x.rs", "rust", "abc").unwrap();
+        sync.set_server_params(doc, PositionEncoding::Utf8, crate::sync::SyncKind::Full);
+        let mut edits = EditList::new();
+        edits.push(TextEdit::insert(3, "d"));
+        let delta = DocDelta::new(
+            doc,
+            Revision::ZERO,
+            Revision::new(1),
+            scode_proto::ChangeOrigin::UserTyping,
+            edits,
+            4,
+        );
+        sync.did_change(&delta).unwrap();
+        assert_eq!(sync.pending_count(doc), 1);
+        let sup_other = Arc::new(ServerSupervisor::new(
+            "other",
+            crate::router::Recipe::new("other", "y", &["rust"]),
+            PathBuf::from("."),
+            SupervisorConfig::default(),
+            Arc::new(DiagnosticsStore::new()),
+            Arc::new(HookSlot::new()),
+            Arc::new(|_| None),
+        ));
+        let mut sups: HashMap<Box<str>, Arc<ServerSupervisor>> = HashMap::new();
+        sups.insert(Box::from("other"), sup_other);
+        let mut langs: HashMap<DocId, Box<str>> = HashMap::new();
+        langs.insert(doc, Box::from("rust"));
+        let inner = ClientInner {
+            config: ClientConfig::new(PathBuf::from(".")),
+            router,
+            sync: Arc::clone(&sync),
+            supervisors: Mutex::new(sups),
+            diagnostics: Arc::new(DiagnosticsStore::new()),
+            doc_languages: Mutex::new(langs),
+            uri_map: Arc::new(Mutex::new(HashMap::new())),
+            live_handles: Mutex::new(HashMap::new()),
+            doc_handles: Mutex::new(HashMap::new()),
+            policy: PathPolicy::new(vec![PathBuf::from(".")], vec![]),
+            runtime: m3_runtime_handle(),
+            flush_timer_active: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
+        };
+        inner.on_ready("other");
+        assert_eq!(
+            sync.effective_kind(doc),
+            Some(crate::sync::SyncKind::Full),
+            "non-primary server ready must not clobber doc params/pending"
+        );
+        assert_eq!(sync.pending_count(doc), 1);
     }
 }

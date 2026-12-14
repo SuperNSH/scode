@@ -205,19 +205,30 @@ pub fn maybe_run_mock_server() {
                     serde_json::json!({"openClose": true, "change": 2, "save": {"includeText": true}})
                 };
                 let encoding = if script == "utf16" { "utf-16" } else { "utf-8" };
-                reply(serde_json::json!({
-                    "capabilities": {
-                        "textDocumentSync": sync_value,
-                        "positionEncoding": encoding,
-                        "completionProvider": {},
-                        "hoverProvider": {},
-                        "definitionProvider": {},
-                        "referencesProvider": {},
-                        "renameProvider": {"prepareProvider": true},
-                        "documentFormattingProvider": true,
-                        "codeActionProvider": {}
-                    }
-                }));
+                let mut caps = serde_json::json!({
+                    "textDocumentSync": sync_value,
+                    "positionEncoding": encoding,
+                });
+                if script != "nocaps"
+                    && let Some(obj) = caps.as_object_mut()
+                {
+                    // Real server shape (rust-analyzer): providers
+                    // at the capabilities top level.
+                    obj.insert("completionProvider".to_string(), serde_json::json!({}));
+                    obj.insert("hoverProvider".to_string(), serde_json::json!({}));
+                    obj.insert("definitionProvider".to_string(), serde_json::json!({}));
+                    obj.insert("referencesProvider".to_string(), serde_json::json!({}));
+                    obj.insert(
+                        "renameProvider".to_string(),
+                        serde_json::json!({"prepareProvider": true}),
+                    );
+                    obj.insert(
+                        "documentFormattingProvider".to_string(),
+                        serde_json::json!(true),
+                    );
+                    obj.insert("codeActionProvider".to_string(), serde_json::json!({}));
+                }
+                reply(serde_json::json!({ "capabilities": caps }));
                 if script == "slow" {
                     // Never read stdin again; hold stdout open.
                     loop {
@@ -346,7 +357,18 @@ pub fn maybe_run_mock_server() {
                 record_line(&record, &format!("frame method=cancel id={cid}"));
             }
             "textDocument/completion" => {
-                record_line(&record, "frame method=completion");
+                let pline = params
+                    .pointer("/position/line")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let pchar = params
+                    .pointer("/position/character")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                record_line(
+                    &record,
+                    &format!("frame method=completion position={pline}:{pchar}"),
+                );
                 if script == "delay_completion" {
                     std::thread::sleep(Duration::from_millis(500));
                 }

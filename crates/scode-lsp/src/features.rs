@@ -100,18 +100,23 @@ pub fn convert_diagnostics(
 ) -> Vec<DiagnosticOut> {
     let mut out = Vec::with_capacity(params.diagnostics.len());
     for d in &params.diagnostics {
+        // M1: for mirrored docs an unconvertible (out-of-bounds
+        // or inverted) server range drops the diagnostic instead
+        // of fabricating an unchecked range. Without a mirror
+        // the utf-16 reading is kept only when it is a valid
+        // ordered range.
         let range = match coords {
             Some(c) => match lsp_range_to_line_col_range(&d.range, c, enc) {
                 Ok(v) => v,
-                Err(_) => LineColRange::new_unchecked_ordered(
-                    scode_proto::LineCol::new(d.range.start.line, d.range.start.character),
-                    scode_proto::LineCol::new(d.range.end.line, d.range.end.character),
-                ),
+                Err(_) => continue,
             },
-            None => LineColRange::new_unchecked_ordered(
+            None => match LineColRange::new(
                 scode_proto::LineCol::new(d.range.start.line, d.range.start.character),
                 scode_proto::LineCol::new(d.range.end.line, d.range.end.character),
-            ),
+            ) {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
         };
         let severity = d.severity.map_or(1, |s| match s {
             lsp_types::DiagnosticSeverity::ERROR => 1,
@@ -146,6 +151,34 @@ pub fn parse_publish_diagnostics(body: &[u8]) -> ScodeResult<lsp_types::PublishD
             format!("publishDiagnostics parse failed: {e}"),
         )
     })
+}
+
+/// Typed direct decode of a whole publishDiagnostics JSON-RPC
+/// frame body (opt #1): ONE deserialisation straight into
+/// PublishDiagnosticsParams, skipping the serde_json::Value tree,
+/// the params clone, and from_value. Returns Ok(Some(params))
+/// only for a well-formed publishDiagnostics envelope; Ok(None)
+/// when the method is something else; Err(E_PARSE) when the
+/// envelope does not parse as this shape (callers gate on the
+/// method substring and fall back to generic parsing).
+pub fn parse_publish_diagnostics_envelope(
+    body: &[u8],
+) -> ScodeResult<Option<lsp_types::PublishDiagnosticsParams>> {
+    #[derive(serde::Deserialize)]
+    struct DiagEnvelope {
+        method: String,
+        params: lsp_types::PublishDiagnosticsParams,
+    }
+    let env: DiagEnvelope = serde_json::from_slice(body).map_err(|e| {
+        ScodeError::new(
+            ErrorCode::Parse,
+            format!("publishDiagnostics envelope parse failed: {e}"),
+        )
+    })?;
+    if env.method != "textDocument/publishDiagnostics" {
+        return Ok(None);
+    }
+    Ok(Some(env.params))
 }
 
 /// One completion item, mapped for the editor surface.
@@ -223,18 +256,14 @@ pub(crate) fn convert_hover(
             joined.into_boxed_str()
         }
     };
-    let range = hover.range.as_ref().map(|r| match coords {
-        Some(c) => match lsp_range_to_line_col_range(r, c, enc) {
-            Ok(v) => v,
-            Err(_) => LineColRange::new_unchecked_ordered(
-                scode_proto::LineCol::new(r.start.line, r.start.character),
-                scode_proto::LineCol::new(r.end.line, r.end.character),
-            ),
-        },
-        None => LineColRange::new_unchecked_ordered(
+    // M1: unconvertible ranges drop the range, not fabricated.
+    let range = hover.range.as_ref().and_then(|r| match coords {
+        Some(c) => lsp_range_to_line_col_range(r, c, enc).ok(),
+        None => LineColRange::new(
             scode_proto::LineCol::new(r.start.line, r.start.character),
             scode_proto::LineCol::new(r.end.line, r.end.character),
-        ),
+        )
+        .ok(),
     });
     HoverOut { text, range }
 }
@@ -631,11 +660,45 @@ pub enum PlannedOp {
 /// A fully validated workspace-edit application plan. Planning is
 /// all-or-nothing: any version mismatch or outside-root path
 /// fails here with E_CONFLICT/E_PERMISSION and nothing executes.
+/// The operation list is private (L3): plans can only be built
+/// through plan_workspace_edit / ApplyPlan::validated, so a
+/// hand-built plan cannot skip version+path policy at plan time.
+/// Execution re-validates versions (and paths, in the checked
+/// variant) regardless.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplyPlan {
+    ops: Vec<PlannedOp>,
+}
+
+impl ApplyPlan {
+    /// Validates ops against source+policy and builds a plan
+    /// (same checks as plan_workspace_edit).
+    pub fn validated(
+        ops: &[IncomingEditOp],
+        source: &dyn FileOps,
+        policy: &PathPolicy,
+    ) -> ScodeResult<Self> {
+        plan_workspace_edit(ops, source, policy)
+    }
+
     /// Operations in the order given (text edits internally
     /// descending per file).
-    pub ops: Vec<PlannedOp>,
+    #[must_use]
+    pub fn ops(&self) -> &[PlannedOp] {
+        &self.ops
+    }
+
+    /// Number of operations in the plan.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.ops.len()
+    }
+
+    /// Whether the plan is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
 }
 
 /// Validates every version and path, then builds the plan.
@@ -708,19 +771,111 @@ pub fn plan_workspace_edit(
     Ok(ApplyPlan { ops: planned })
 }
 
-/// Executes a validated plan through a FileOps. Text edits are
-/// applied descending using byte ranges computed from the
-/// original text (checked conversions; no panics on bad ranges).
-pub fn execute_plan(plan: &ApplyPlan, ops: &dyn FileOps) -> ScodeResult<()> {
+/// One pre-validated operation ready to apply (H2 two-phase
+/// execution: everything is validated and edit results are
+/// computed before the first mutation).
+enum PreparedOp {
+    Edit {
+        uri: Box<str>,
+        result: String,
+    },
+    Create {
+        uri: Box<str>,
+    },
+    Rename {
+        old_uri: Box<str>,
+        new_uri: Box<str>,
+    },
+    Delete {
+        uri: Box<str>,
+    },
+}
+
+fn snapshot_put(
+    snapshots: &mut Vec<(Box<str>, Option<String>)>,
+    uri: &str,
+    original: Option<String>,
+) {
+    if !snapshots.iter().any(|(u, _)| u.as_ref() == uri) {
+        snapshots.push((uri.into(), original));
+    }
+}
+
+fn rollback_plan(
+    ops: &dyn FileOps,
+    snapshots: &[(Box<str>, Option<String>)],
+    applied: &[PreparedOp],
+) {
+    // Undo renames first (in reverse application order), then
+    // restore every snapshotted uri to its pre-plan content
+    // (deleting files the plan created). Best-effort: rollback
+    // errors are swallowed so the original error surfaces.
+    for prep in applied.iter().rev() {
+        if let PreparedOp::Rename { old_uri, new_uri } = prep {
+            let _ = ops.rename_file(new_uri, old_uri);
+        }
+    }
+    for (uri, original) in snapshots.iter().rev() {
+        match original {
+            Some(text) => {
+                let _ = ops.write_text(uri, text);
+            }
+            None => {
+                let _ = ops.delete_file(uri);
+            }
+        }
+    }
+}
+
+fn execute_plan_inner(
+    plan: &ApplyPlan,
+    ops: &dyn FileOps,
+    policy: Option<&PathPolicy>,
+) -> ScodeResult<()> {
+    // Phase 1 (no mutations): re-validate versions and (when a
+    // policy is supplied) paths against current state, snapshot
+    // every touched uri, and compute all edit results. A stale
+    // plantherefore fails here with nothing applied (H2).
+    let mut prepared: Vec<PreparedOp> = Vec::with_capacity(plan.ops.len());
+    let mut snapshots: Vec<(Box<str>, Option<String>)> = Vec::new();
     for op in &plan.ops {
         match op {
             PlannedOp::Edit {
-                uri, edits_desc, ..
+                uri,
+                version,
+                edits_desc,
             } => {
+                if let Some(policy) = policy {
+                    policy.canonical_inside_uri(uri)?;
+                }
+                if let Some(expected) = version {
+                    match ops.version_of(uri)? {
+                        Some(cur) if cur == *expected => {}
+                        Some(cur) => {
+                            return Err(ScodeError::conflict(format!(
+                                "version mismatch at execute for {uri}: plan expects {expected}, current is {cur}"
+                            )));
+                        }
+                        None => {
+                            return Err(ScodeError::conflict(format!(
+                                "versioned edit for unknown document {uri} at execute"
+                            )));
+                        }
+                    }
+                }
                 let text = ops.read_text(uri)?;
+                snapshot_put(&mut snapshots, uri, Some(text.clone()));
                 let coords = DocCoords::new(&text);
                 let mut result = text;
-                for edit in edits_desc {
+                let mut desc = edits_desc.clone();
+                desc.sort_by(|a, b| {
+                    b.range
+                        .start
+                        .cmp(&a.range.start)
+                        .then_with(|| b.range.end.cmp(&a.range.end))
+                });
+                for edit in &desc {
+                    edit.range.validate()?;
                     let start_byte = coords.line_col_to_byte(edit.range.start)?;
                     let end_byte = coords.line_col_to_byte(edit.range.end)?;
                     let (s, e) = (start_byte as usize, end_byte as usize);
@@ -733,19 +888,93 @@ pub fn execute_plan(plan: &ApplyPlan, ops: &dyn FileOps) -> ScodeResult<()> {
                             "edit range for {uri} out of bounds or splits a character"
                         )));
                     }
-                    // Descending order: earlier (lower) edits have
-                    // not been applied to result yet in a way that
-                    // shifts these absolute offsets of the original.
                     result.replace_range(s..e, &edit.new_text);
                 }
-                ops.write_text(uri, &result)?;
+                prepared.push(PreparedOp::Edit {
+                    uri: uri.clone(),
+                    result,
+                });
             }
-            PlannedOp::Create { uri } => ops.create_file(uri)?,
-            PlannedOp::Rename { old_uri, new_uri } => ops.rename_file(old_uri, new_uri)?,
-            PlannedOp::Delete { uri } => ops.delete_file(uri)?,
+            PlannedOp::Create { uri } => {
+                if let Some(policy) = policy {
+                    policy.canonical_inside_uri(uri)?;
+                }
+                match ops.read_text(uri) {
+                    Ok(_) => {
+                        return Err(ScodeError::conflict(format!("file already exists: {uri}")));
+                    }
+                    Err(_) => snapshot_put(&mut snapshots, uri, None),
+                }
+                prepared.push(PreparedOp::Create { uri: uri.clone() });
+            }
+            PlannedOp::Rename { old_uri, new_uri } => {
+                if let Some(policy) = policy {
+                    policy.canonical_inside_uri(old_uri)?;
+                    policy.canonical_inside_uri(new_uri)?;
+                }
+                let text = ops.read_text(old_uri)?;
+                snapshot_put(&mut snapshots, old_uri, Some(text));
+                match ops.read_text(new_uri) {
+                    Ok(_) => {
+                        return Err(ScodeError::conflict(format!(
+                            "rename target already exists: {new_uri}"
+                        )));
+                    }
+                    Err(_) => snapshot_put(&mut snapshots, new_uri, None),
+                }
+                prepared.push(PreparedOp::Rename {
+                    old_uri: old_uri.clone(),
+                    new_uri: new_uri.clone(),
+                });
+            }
+            PlannedOp::Delete { uri } => {
+                if let Some(policy) = policy {
+                    policy.canonical_inside_uri(uri)?;
+                }
+                let text = ops.read_text(uri)?;
+                snapshot_put(&mut snapshots, uri, Some(text));
+                prepared.push(PreparedOp::Delete { uri: uri.clone() });
+            }
+        }
+    }
+    // Phase 2: apply prepared ops; on any failure roll back the
+    // already-applied prefix from snapshots (atomicity, H2).
+    for (idx, prep) in prepared.iter().enumerate() {
+        let applied = match prep {
+            PreparedOp::Edit { uri, result } => ops.write_text(uri, result),
+            PreparedOp::Create { uri } => ops.create_file(uri),
+            PreparedOp::Rename { old_uri, new_uri } => ops.rename_file(old_uri, new_uri),
+            PreparedOp::Delete { uri } => ops.delete_file(uri),
+        };
+        if let Err(e) = applied {
+            rollback_plan(ops, &snapshots, &prepared[..idx]);
+            return Err(e);
         }
     }
     Ok(())
+}
+
+/// Executes a validated plan through a FileOps, re-validating
+/// edit versions against current state first and rolling back
+/// every applied operation if a later one fails (H2). Text
+/// edits are applied descending using byte ranges computed
+/// from the original text (checked conversions; no panics).
+/// Path policy is NOT re-checked here; use
+/// execute_plan_with_policy for that (L3).
+pub fn execute_plan(plan: &ApplyPlan, ops: &dyn FileOps) -> ScodeResult<()> {
+    execute_plan_inner(plan, ops, None)
+}
+
+/// Like execute_plan, but additionally re-checks every path
+/// against the containment policy at execute time (closing the
+/// plan/execute TOCTOU for symlink swaps between planning and
+/// execution, L3). Client::execute_plan uses this variant.
+pub fn execute_plan_with_policy(
+    plan: &ApplyPlan,
+    ops: &dyn FileOps,
+    policy: &PathPolicy,
+) -> ScodeResult<()> {
+    execute_plan_inner(plan, ops, Some(policy))
 }
 
 /// Converts an lsp-types WorkspaceEdit to IncomingEditOps.
@@ -916,6 +1145,77 @@ mod tests {
             ErrorCode::Conflict
         );
         assert_eq!(store.get(&uri).unwrap().1, "HELLO WORLD");
+    }
+
+    #[test]
+    fn m1_convert_diagnostics_drops_oob_and_inverted_for_mirrored_doc() {
+        let coords = DocCoords::new("abc\n");
+        let params: lsp_types::PublishDiagnosticsParams = serde_json::from_value(serde_json::json!({
+            "uri": "file:///x.rs",
+            "diagnostics": [
+                {"range": {"start": {"line": 999999, "character": 0}, "end": {"line": 999999, "character": 1}}, "severity": 1, "message": "oob"},
+                {"range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 1}}, "severity": 1, "message": "inverted"}
+            ]
+        })).unwrap();
+        let out = convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf16);
+        assert!(
+            out.is_empty(),
+            "oob/inverted diagnostics must be dropped for mirrored docs, got {out:?}"
+        );
+    }
+
+    #[test]
+    fn h2_execute_plan_revalidates_version_and_is_atomic() {
+        let root = std::env::temp_dir();
+        let policy = PathPolicy::new(vec![root.clone()], vec![]);
+        let uri_a = path_to_file_uri(&root.join("w8-h2-a.rs"));
+        let uri_b = path_to_file_uri(&root.join("w8-h2-b.rs"));
+        let edit = |start: u32, end: u32, text: &str| IncomingTextEdit {
+            range: LineColRange::new_unchecked_ordered(
+                LineCol::new(0, start),
+                LineCol::new(0, end),
+            ),
+            new_text: text.into(),
+        };
+        // Stale version at execute time must be rejected, text untouched.
+        let store = MemoryFileOps::new();
+        store.insert(&uri_a, 1, "hello world");
+        let ops = vec![IncomingEditOp::Text {
+            uri: uri_a.clone().into_boxed_str(),
+            version: Some(1),
+            edits: vec![edit(0, 5, "HELLO")],
+        }];
+        let plan = plan_workspace_edit(&ops, &store, &policy).unwrap();
+        store.insert(&uri_a, 2, "changed entirely");
+        let r = execute_plan(&plan, &store);
+        let after = store.get(&uri_a).unwrap().1;
+        assert!(
+            r.is_err(),
+            "stale plan must be rejected at execute, got {r:?} text={after:?}"
+        );
+        assert_eq!(after, "changed entirely");
+        // Atomicity: edit then create-existing must roll back the edit.
+        let store2 = MemoryFileOps::new();
+        store2.insert(&uri_a, 1, "hello");
+        store2.insert(&uri_b, 0, "exists");
+        let ops2 = vec![
+            IncomingEditOp::Text {
+                uri: uri_a.clone().into_boxed_str(),
+                version: Some(1),
+                edits: vec![edit(0, 5, "HELLO")],
+            },
+            IncomingEditOp::Create {
+                uri: uri_b.clone().into_boxed_str(),
+            },
+        ];
+        let plan2 = plan_workspace_edit(&ops2, &store2, &policy).unwrap();
+        let r2 = execute_plan(&plan2, &store2);
+        assert!(r2.is_err(), "create-existing must fail the plan: {r2:?}");
+        assert_eq!(
+            store2.get(&uri_a).unwrap().1,
+            "hello",
+            "first edit must roll back on later failure"
+        );
     }
 
     #[test]

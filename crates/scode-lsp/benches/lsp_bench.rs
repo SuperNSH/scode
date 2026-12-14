@@ -7,8 +7,11 @@
 //! scode-doc). Run: cargo bench -p scode-lsp
 
 use scode_doc::DocCoords;
-use scode_lsp::features::{convert_diagnostics, parse_publish_diagnostics};
+use scode_lsp::features::{
+    convert_diagnostics, parse_publish_diagnostics, parse_publish_diagnostics_envelope,
+};
 use scode_lsp::positions::{PositionEncoding, batch_byte_to_lsp_positions};
+use scode_lsp::server::DiagnosticsStore;
 use scode_lsp::transport::{CappedLspReader, encode_frame};
 use std::sync::OnceLock;
 use tokio::io::BufReader;
@@ -68,6 +71,81 @@ fn diagnostics_batch_5k(bencher: divan::Bencher) {
         let params = parse_publish_diagnostics(json).unwrap();
         convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8).len()
     });
+}
+
+fn diagnostics_envelope_json_5k() -> &'static [u8] {
+    static JSON: OnceLock<Vec<u8>> = OnceLock::new();
+    JSON.get_or_init(|| {
+        let params = diagnostics_json_5k();
+        let mut s = String::from(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":",
+        );
+        s.push_str(std::str::from_utf8(params).unwrap());
+        s.push('}');
+        s.into_bytes()
+    })
+}
+
+/// Server-route BEFORE (opt #1 baseline simulation): Value tree +
+/// params clone + from_value, the pre-fix reader dispatch.
+#[divan::bench]
+fn diagnostics_value_route_5k(bencher: divan::Bencher) {
+    let json = diagnostics_envelope_json_5k();
+    let diag_text = "xxxx\n".repeat(5000);
+    let coords = DocCoords::new(&diag_text);
+    bencher.bench_local(|| {
+        let value: serde_json::Value = serde_json::from_slice(json).unwrap();
+        let params_value = value.get("params").cloned().unwrap();
+        let params: lsp_types::PublishDiagnosticsParams =
+            serde_json::from_value(params_value).unwrap();
+        convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8).len()
+    });
+}
+
+/// Server-route AFTER (opt #1): one typed envelope parse.
+#[divan::bench]
+fn diagnostics_typed_route_5k(bencher: divan::Bencher) {
+    let json = diagnostics_envelope_json_5k();
+    let diag_text = "xxxx\n".repeat(5000);
+    let coords = DocCoords::new(&diag_text);
+    bencher.bench_local(|| {
+        let params = parse_publish_diagnostics_envelope(json).unwrap().unwrap();
+        convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8).len()
+    });
+}
+
+/// DiagnosticsStore snapshot comparisons (opt #4): deep-clone
+/// snapshot vs shared-Arc snapshot on a 5k-entry store.
+#[divan::bench]
+fn diagnostics_snapshot_deep_clone_5k(bencher: divan::Bencher) {
+    let json = diagnostics_json_5k();
+    let diag_text = "xxxx\n".repeat(5000);
+    let coords = DocCoords::new(&diag_text);
+    let params = parse_publish_diagnostics(json).unwrap();
+    let store = DiagnosticsStore::new();
+    store.publish(
+        "bench",
+        "file:///fixture.rs",
+        params.version,
+        convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8),
+    );
+    bencher.bench_local(|| store.snapshot("file:///fixture.rs").len());
+}
+
+#[divan::bench]
+fn diagnostics_snapshot_shared_5k(bencher: divan::Bencher) {
+    let json = diagnostics_json_5k();
+    let diag_text = "xxxx\n".repeat(5000);
+    let coords = DocCoords::new(&diag_text);
+    let params = parse_publish_diagnostics(json).unwrap();
+    let store = DiagnosticsStore::new();
+    store.publish(
+        "bench",
+        "file:///fixture.rs",
+        params.version,
+        convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8),
+    );
+    bencher.bench_local(|| store.snapshot_shared("file:///fixture.rs").len());
 }
 
 #[divan::bench]

@@ -83,6 +83,10 @@ fn real_server_rust_analyzer_first_diagnostics() {
     config.request_timeout = Duration::from_secs(30);
     config.supervisor_config.shutdown_timeout = Duration::from_millis(800);
     let client = Client::start(config, WorkspaceTrust::Trusted, rt.handle().clone()).unwrap();
+    // M6 lazy spawn: opening the document is what spawns the
+    // server, so open before waiting for Ready.
+    let doc = DocId::new(1);
+    client.open_document(doc, &uri, "rust", &text).unwrap();
     // Wait Ready.
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
@@ -99,8 +103,6 @@ fn real_server_rust_analyzer_first_diagnostics() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let doc = DocId::new(1);
-    client.open_document(doc, &uri, "rust", &text).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while !client.has_diagnostics(&uri) {
         assert!(
