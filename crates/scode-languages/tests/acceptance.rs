@@ -445,10 +445,9 @@ fn highlight_slicing_progresses_and_concatenates_to_full() {
         calls += 1;
         assert!(calls <= 500, "slicing did not terminate");
         if !batch.complete {
-            assert!(
-                !batch.tokens.is_empty(),
-                "incomplete batch must carry at least one token"
-            );
+            // W10 LOW-1: an incomplete batch may be empty (the W8 H2
+            // contract allows expiry in an unmappable-only window);
+            // progress is carried by next_from, asserted below.
             assert!(
                 batch.next_from > from,
                 "incomplete batch made no progress: from={from} next={}",
@@ -902,6 +901,216 @@ fn reparse_error_tree_falls_back_to_fresh_parse() {
     doc.reparse(&model).unwrap();
     assert_matches_fresh(&registry, rust, &doc, &model);
 }
+/// W10 HIGH-1: a 1 ms highlight budget must be respected on an
+/// unclosed deeply nested JSON array (the shape the W8 segment
+/// bound missed: a single captures.next() inside a deep ERROR
+/// subtree costs with whole-tree depth, not segment bytes).
+#[test]
+fn w10_high1_highlight_bounded_deep_unclosed_json() {
+    use std::time::Instant;
+    let (registry, _, json) = builtin_registry();
+    let source = format!("{}1", "[".repeat(20_000));
+    let doc = Document::open(&registry, json, &source).unwrap();
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
+    let started = Instant::now();
+    let batch = doc.highlight(
+        ByteRange {
+            start: 0,
+            end: doc.len_bytes(),
+        },
+        Duration::from_millis(1),
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_millis(limit_ms),
+        "1ms budget took {elapsed:?} on unclosed deep JSON array"
+    );
+    assert!(!batch.complete);
+    assert!(batch.next_from > 0, "capped segment must advance next_from");
+    assert!(batch.next_from < doc.len_bytes());
+    let next = doc.highlight(
+        ByteRange {
+            start: batch.next_from,
+            end: doc.len_bytes(),
+        },
+        Duration::from_millis(1),
+    );
+    assert!(
+        next.next_from > batch.next_from,
+        "second slice made no progress"
+    );
+}
+
+/// W10 HIGH-1 pure-bracket shape: 20000 open brackets alone.
+#[test]
+fn w10_high1_highlight_bounded_pure_deep_json() {
+    use std::time::Instant;
+    let (registry, _, json) = builtin_registry();
+    let source = "[".repeat(20_000);
+    let doc = Document::open(&registry, json, &source).unwrap();
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
+    let started = Instant::now();
+    let batch = doc.highlight(
+        ByteRange {
+            start: 0,
+            end: doc.len_bytes(),
+        },
+        Duration::from_millis(1),
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_millis(limit_ms),
+        "1ms budget took {elapsed:?} on pure deep JSON brackets"
+    );
+    assert!(!batch.complete);
+    assert!(batch.next_from > 0 && batch.next_from < doc.len_bytes());
+}
+
+/// W10 HIGH-1 Rust shape of the same root cause.
+#[test]
+fn w10_high1_highlight_bounded_deep_rust_parens() {
+    use std::time::Instant;
+    let (registry, rust, _) = builtin_registry();
+    let source = format!("{}1;", "let x = (".repeat(100_000));
+    let doc = Document::open(&registry, rust, &source).unwrap();
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
+    let started = Instant::now();
+    let batch = doc.highlight(
+        ByteRange {
+            start: 0,
+            end: doc.len_bytes(),
+        },
+        Duration::from_millis(1),
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_millis(limit_ms),
+        "1ms budget took {elapsed:?} on deep Rust parens"
+    );
+    assert!(!batch.complete);
+    assert!(batch.next_from > 0 && batch.next_from < doc.len_bytes());
+}
+
+/// W10 MEDIUM-1: whole-document folds() must not pay an
+/// unbounded query traversal on a deep/error tree; partial
+/// (here empty) hint results are acceptable under the cap.
+#[test]
+fn w10_medium1_folds_bounded_on_deep_rust() {
+    use std::time::Instant;
+    let (registry, rust, _) = builtin_registry();
+    let source = format!("{}{}", "fn f() {".repeat(20_000), "}".repeat(20_000));
+    let doc = Document::open(&registry, rust, &source).unwrap();
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
+    let started = Instant::now();
+    let folds = doc.folds().unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_millis(limit_ms),
+        "folds() took {elapsed:?} on deep Rust nesting"
+    );
+    assert_folds_normalised(&source, &folds);
+}
+
+/// W10 MEDIUM-1: the viewport folds_in() promise is defeated on
+/// incomplete code being typed if one matches() sweep over a
+/// 4 KiB window inside a deep ERROR tree is unbounded.
+#[test]
+fn w10_medium1_folds_in_bounded_on_deep_json() {
+    use std::time::Instant;
+    let (registry, _, json) = builtin_registry();
+    let source = format!("{}1", "[".repeat(20_000));
+    let doc = Document::open(&registry, json, &source).unwrap();
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
+    let started = Instant::now();
+    let folds = doc
+        .folds_in(ByteRange {
+            start: 0,
+            end: 4096,
+        })
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_millis(limit_ms),
+        "folds_in(0..4096) took {elapsed:?} on deep JSON"
+    );
+    assert_folds_normalised(&source, &folds);
+}
+
+/// W10 MEDIUM-1: first brackets_at() per revision must not
+/// collect bracket tokens over the whole document through an
+/// unbounded query sweep on a deep/error tree.
+#[test]
+fn w10_medium1_brackets_bounded_on_deep_rust_parens() {
+    use std::time::Instant;
+    let (registry, rust, _) = builtin_registry();
+    let source = format!("{}1;", "let x = (".repeat(40_000));
+    let doc = Document::open(&registry, rust, &source).unwrap();
+    let offset = source.rfind('(').unwrap() as u32;
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
+    let started = Instant::now();
+    let pair = doc.brackets_at(offset).unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_millis(limit_ms),
+        "brackets_at took {elapsed:?} on deep Rust parens"
+    );
+    assert_eq!(pair, None, "unclosed parens have no match");
+}
+
+/// W10 MEDIUM-1: nested-block Rust shape of the bracket cost.
+#[test]
+fn w10_medium1_brackets_bounded_on_nested_rust_blocks() {
+    use std::time::Instant;
+    let (registry, rust, _) = builtin_registry();
+    let source = format!("{}{}", "fn f() {".repeat(20_000), "}".repeat(20_000));
+    let doc = Document::open(&registry, rust, &source).unwrap();
+    let offset = source.find('{').unwrap() as u32;
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
+    let started = Instant::now();
+    let pair = doc.brackets_at(offset).unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_millis(limit_ms),
+        "brackets_at took {elapsed:?} on nested Rust blocks"
+    );
+    let pair = pair.expect("outer brace pair");
+    assert_eq!(pair.0.start, offset);
+    assert_eq!(pair.0.end, offset + 1);
+    assert_eq!(pair.1.start as usize, source.len() - 1);
+    assert_eq!(pair.1.end as usize, source.len());
+}
+
+/// Guard for the segmented folds implementation: a fold node
+/// larger than one query segment must still be returned whole
+/// by folds() (its start lies in exactly one segment).
+#[test]
+fn folds_spanning_multiple_segments_returned() {
+    let (registry, rust, _) = builtin_registry();
+    let mut source = String::from("fn big() {\n");
+    for i in 0..600 {
+        source.push_str(&format!("    let v{i} = {i};\n"));
+    }
+    source.push_str("}\nfn small() {\n    1\n}\n");
+    assert!(
+        source.len() > 8192,
+        "fixture must span segments: {}",
+        source.len()
+    );
+    let doc = Document::open(&registry, rust, &source).unwrap();
+    let folds = doc.folds().unwrap();
+    assert_folds_normalised(&source, &folds);
+    let big_end = source.find("fn small").unwrap() as u32 - 1;
+    assert!(
+        folds.contains(&ByteRange {
+            start: 0,
+            end: big_end
+        }),
+        "whole-document folds must include the segment-spanning fold, got {folds:?}"
+    );
+    let view = doc.folds().unwrap();
+    assert_eq!(view, folds);
+}
+
 // p95 measurement probe for the 050 section 8 incremental budget
 // (<= 8 ms p95 over 100 edit positions on a 1k-line file). Divan
 // reports fastest/slowest/median/mean but no percentile, so this

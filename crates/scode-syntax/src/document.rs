@@ -156,15 +156,191 @@ pub fn input_edit(old_text: &str, range: ByteRange, new_text: &str) -> ScodeResu
     })
 }
 
-/// Highlight scans the range in segments of this many bytes
+/// Query scans run in segments/windows of this many bytes
 /// (W8 H2: 4 KiB, chosen so per-segment cursor restarts cost ~1%
 /// on full-document highlight while bounding a no-match scan):
 /// a QueryCursor capture iterator cannot be interrupted
 /// while it scans a long stretch with no matches, so bounding
 /// each scan to one segment bounds that overshoot. Captures are
 /// reported for every segment they overlap; duplicates are
-/// removed by normalize_tokens.
-const HIGHLIGHT_SEGMENT_BYTES: usize = 4096;
+/// removed by normalize_tokens (highlight) or de-duplicated by
+/// normalize_fold_ranges (folds).
+const QUERY_SEGMENT_BYTES: usize = 4096;
+
+/// Hard cap on nodes overlapping one query segment (W10 HIGH-1):
+/// a single captures/matches step inside a deep ERROR subtree
+/// costs with whole-tree depth, not segment bytes, so segments
+/// whose overlapping-node count exceeds this cap are skipped
+/// without running the query cursor at all. The count is
+/// deterministic (independent of any time budget), which keeps
+/// sliced highlighting equal to a full concatenation of slices:
+/// a capped segment drops its tokens on every path that meets
+/// it. The bench fixture peaks at ~945 overlapping nodes per
+/// segment, far below this cap. A separate lower cap bounds
+/// an overlapping ERROR node's child count (flat unclosed
+/// constructs; MAX_ERROR_NODE_CHILDREN). The full
+/// count runs only when sampled depth/ERROR-breadth indicates
+/// a possibly pathological segment (segment_query_bounded).
+const MAX_OVERLAPPING_NODES_PER_SEGMENT: usize = 8192;
+
+/// Depth gate for folds segments only (W10 MEDIUM-1): a folds
+/// segment whose first/last byte sits deeper than this is not
+/// scanned. Valid nesting at that depth makes a segmented
+/// matches sweep report every enclosing fold node per segment
+/// (measured tens of ms per segment and growing), while the
+/// highlight/bracket paths handle valid depth at a few ms per
+/// segment and keep the higher overlapping-node cap above.
+const MAX_FOLDS_SEGMENT_DEPTH: usize = 512;
+
+/// Retained-byte cap for the per-revision bracket-token cache
+/// (W10 opt #2), analogous to the token-cache caps in engine.rs.
+/// Collections larger than this are used for the current call
+/// but not retained.
+const MAX_BRACKETS_CACHE_BYTES: usize = 1024 * 1024;
+
+/// Child-count cap for an overlapping ERROR node (W10 HIGH-1
+/// fuzz residual): a query step over a flat ERROR node costs
+/// ~6 us per child for JSON-shaped trees (measured 43-50 ms
+/// at 7.4k children, any segment size/position), so the ERROR
+/// threshold is lower than the overlapping-node cap. Valid
+/// large nodes are unaffected (this only applies to ERROR
+/// nodes, whose breadth in ordinary typo-recovery trees is
+/// small); tokens/folds inside a capped ERROR region drop.
+const MAX_ERROR_NODE_CHILDREN: usize = 2048;
+
+/// Half-open byte interval overlap test for tree-sitter nodes;
+/// zero-width nodes (MISSING insertions) count as overlapping
+/// the segment that contains their point.
+#[inline]
+fn node_overlaps(node: Node<'_>, start: usize, end: usize) -> bool {
+    let node_start = node.start_byte();
+    let node_end = node.end_byte();
+    if node_start == node_end {
+        return node_start >= start && node_start < end;
+    }
+    node_start < end && node_end > start
+}
+
+/// Counts nodes overlapping [start, end), stopping as soon as
+/// the count exceeds cap (the caller only needs the over/under
+/// decision). The walk is an explicit-stack DFS that seeks to
+/// the first child overlapping start (TreeCursor
+/// goto_first_child_for_byte) and stops scanning siblings once
+/// they start at/after end, so it touches only overlapping
+/// nodes plus O(depth) boundary children -- never the hundreds
+/// of thousands of preceding siblings a naive walk would visit
+/// on a large flat file. An overlapping ERROR node with more
+/// than MAX_ERROR_NODE_CHILDREN children also returns cap+1:
+/// unclosed constructs
+/// parse as flat ERROR nodes with tens of thousands of
+/// children, and a query step over such a node costs with its
+/// breadth (measured 70-300 ms per segment at any segment
+/// size/position), while valid large nodes (a source_file with
+/// 20k children, an array with 40k children) query at a few
+/// ms per segment.
+fn overlapping_node_count_capped(root: Node<'_>, start: usize, end: usize, cap: usize) -> usize {
+    let mut count = 0usize;
+    let mut stack: Vec<Node<'_>> = vec![root];
+    while let Some(node) = stack.pop() {
+        if !node_overlaps(node, start, end) {
+            continue;
+        }
+        if node.is_error() && (node.child_count() as usize) > MAX_ERROR_NODE_CHILDREN {
+            return cap.saturating_add(1);
+        }
+        count = count.saturating_add(1);
+        if count > cap {
+            return count;
+        }
+        // Collect overlapping children from the first child that
+        // contains/starts after start, in reverse order for the
+        // stack. Children are in document order, so iteration
+        // stops at the first child starting at/after end.
+        let mut cursor = node.walk();
+        if cursor.goto_first_child_for_byte(start).is_none() {
+            continue;
+        }
+        let mut children: Vec<Node<'_>> = Vec::new();
+        loop {
+            let child = cursor.node();
+            if child.start_byte() >= end {
+                break;
+            }
+            if node_overlaps(child, start, end) {
+                children.push(child);
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+        stack.extend(children.into_iter().rev());
+    }
+    count
+}
+
+/// Sample depth above which a segment is treated as possibly
+/// pathological and gets the full overlapping-node count.
+const SEGMENT_SAMPLE_DEPTH_LIMIT: usize = 1024;
+
+/// Whether the descent to byte pos passes a possibly
+/// pathological ancestor: depth over the sample limit, or an
+/// ERROR ancestor with more than MAX_ERROR_NODE_CHILDREN
+/// children.
+fn byte_looks_pathological(root: Node<'_>, pos: usize, depth_limit: usize) -> bool {
+    let mut cursor = root.walk();
+    let mut depth = 0usize;
+    loop {
+        let node = cursor.node();
+        if node.is_error() && (node.child_count() as usize) > MAX_ERROR_NODE_CHILDREN {
+            return true;
+        }
+        depth = depth.saturating_add(1);
+        if depth > depth_limit {
+            return true;
+        }
+        if cursor.goto_first_child_for_byte(pos).is_none() {
+            return false;
+        }
+        if cursor.node().start_byte() > pos {
+            return false;
+        }
+    }
+}
+
+/// Whether a query may run over [start, end) under the full
+/// deterministic overlapping-node cap (W10 HIGH-1/MEDIUM-1).
+/// Used by highlight's sampled gate (once triggered) and by
+/// bracket collection.
+#[inline]
+fn segment_within_node_cap(root: Node<'_>, start: usize, end: usize) -> bool {
+    overlapping_node_count_capped(root, start, end, MAX_OVERLAPPING_NODES_PER_SEGMENT)
+        <= MAX_OVERLAPPING_NODES_PER_SEGMENT
+}
+
+/// Highlight variant of the cap: a cheap sampled pre-screen
+/// (depth / ERROR breadth on the descents to the segment's
+/// first, middle and last bytes) runs the full count only for
+/// possibly pathological segments. Normal segments query
+/// directly, so tiny-budget slicing keeps its progress per
+/// call (a full count per segment would itself consume the
+/// budget before the first capture). Catastrophic shapes are
+/// caught: flat ERROR roots trip at the descent root, deep
+/// unclosed subtrees trip at the segment edge they extend
+/// past, and a deep region fully inside a segment is bounded
+/// by its span (at most a few ms of query work).
+#[inline]
+fn segment_query_bounded(root: Node<'_>, start: usize, end: usize) -> bool {
+    if start >= end {
+        return true;
+    }
+    let mid = start.saturating_add(end.saturating_sub(start) / 2);
+    for pos in [start, mid, end - 1] {
+        if byte_looks_pathological(root, pos, SEGMENT_SAMPLE_DEPTH_LIMIT) {
+            return segment_within_node_cap(root, start, end);
+        }
+    }
+    true
+}
 
 /// Node kinds treated as string/comment context for bracket
 /// matching: a caret bracket inside one of these is ignored.
@@ -213,6 +389,33 @@ struct BracketToken {
     byte: u8,
     /// True for an opening bracket.
     open: bool,
+}
+
+/// Bracket tokens cached for one revision, collected over a
+/// contiguous byte window [window_start, window_end) of the
+/// document (the whole document when the window reaches both
+/// bounds). A cached pair found inside the window is conclusive;
+/// a cached miss is conclusive only when the window reaches the
+/// document bound in the direction the match search would run.
+struct CachedBrackets {
+    /// Revision the tokens were collected at.
+    revision: Revision,
+    /// Tokens in document order.
+    tokens: Vec<BracketToken>,
+    /// First byte of the collection window.
+    window_start: usize,
+    /// End (exclusive) of the collection window.
+    window_end: usize,
+}
+
+impl CachedBrackets {
+    /// Approximate retained bytes of the cached token vec.
+    #[inline]
+    fn retained_bytes(&self) -> usize {
+        self.tokens
+            .len()
+            .saturating_mul(std::mem::size_of::<BracketToken>())
+    }
 }
 
 /// Bracket family canonical byte: parentheses, square brackets
@@ -283,6 +486,45 @@ fn find_bracket_pair(
     None
 }
 
+/// Conclusive cached bracket result, if the cached window
+/// decides every candidate: a pair found inside the window is
+/// conclusive (all tokens between the pair are in the window);
+/// a miss is conclusive per candidate when its token is present
+/// and the window reaches the bound its depth search runs to,
+/// or when the candidate lies inside the window but has no token.
+/// Returns Some(pair) for conclusive, None for inconclusive.
+fn cached_brackets_result(
+    cache: &CachedBrackets,
+    candidates: &[usize],
+    doc_len: usize,
+) -> Option<Option<(ByteRange, ByteRange)>> {
+    if let Some(pair) = find_bracket_pair(&cache.tokens, candidates) {
+        return Some(Some(pair));
+    }
+    for &pos in candidates {
+        let index = cache
+            .tokens
+            .partition_point(|t| (t.range.start as usize) < pos);
+        let present = cache
+            .tokens
+            .get(index)
+            .is_some_and(|t| t.range.start as usize == pos);
+        if present {
+            let token = &cache.tokens[index];
+            let conclusive = if token.open {
+                cache.window_end >= doc_len
+            } else {
+                cache.window_start == 0
+            };
+            if !conclusive {
+                return None;
+            }
+        } else if pos < cache.window_start || pos >= cache.window_end {
+            return None;
+        }
+    }
+    Some(None)
+}
 /// Scans bracket tokens in `source`, skipping double-quoted
 /// strings (with backslash escapes), line comments and block
 /// comments. Byte-wise scanning is UTF-8 safe because every
@@ -474,8 +716,9 @@ pub struct Document {
     /// from the stale `source` snapshot once edits are pending).
     pending_len: usize,
     /// Bracket tokens cached for the current revision (W8 opt #3;
-    /// cleared by `edited` and `reparse`).
-    brackets_cache: RefCell<Option<(Revision, Vec<BracketToken>)>>,
+    /// cleared by `edited` and `reparse`; retained bytes bounded
+    /// by MAX_BRACKETS_CACHE_BYTES, W10 opt #2).
+    brackets_cache: RefCell<Option<CachedBrackets>>,
     /// Revision of the current tree (bumped by each reparse).
     revision: Revision,
     /// Successful parses performed (diagnostic counter).
@@ -628,6 +871,15 @@ impl Document {
     /// window is unmappable). Tokens are clipped to
     /// [range.start, next_from).
     ///
+    /// Node cap (W10 HIGH-1): before a segment is query-scanned,
+    /// its overlapping-node count is capped (see
+    /// MAX_OVERLAPPING_NODES_PER_SEGMENT). A capped segment is not
+    /// scanned at all -- its tokens are dropped on this and every
+    /// sliced path (deterministic, independent of budget) -- and
+    /// the batch stops incomplete at that segment's end (complete
+    /// when the capped segment is the last one), so the caller
+    /// slice loop still progresses and terminates.
+    ///
     /// Calling this while edits are recorded but not yet
     /// reparsed returns an incomplete empty batch at
     /// `range.start`: stale tokens are never emitted. Call
@@ -692,7 +944,16 @@ impl Document {
                 stopped_at = Some(segment_start);
                 break;
             }
-            let segment_end = (segment_start + HIGHLIGHT_SEGMENT_BYTES).min(end_usize);
+            let segment_end = (segment_start + QUERY_SEGMENT_BYTES).min(end_usize);
+            // W10 HIGH-1: do not query-scan a segment inside a deep
+            // ERROR subtree -- one captures.next() there costs with
+            // whole-tree depth and cannot be interrupted. Stopping
+            // at segment_end is deterministic, so sliced
+            // concatenation still equals a clipped full run.
+            if !segment_query_bounded(root, segment_start, segment_end) {
+                stopped_at = Some(segment_end);
+                break;
+            }
             let mut cursor = QueryCursor::new();
             cursor.set_byte_range(segment_start..segment_end);
             let mut captures = cursor.captures(&self.pack.highlights, root, source);
@@ -747,6 +1008,15 @@ impl Document {
     /// are then normalised exactly as in folds() (whole lines, at
     /// least two lines, duplicates and crossings removed), so a
     /// fold whose start lies in the window is returned whole.
+    ///
+    /// W10 MEDIUM-1: the range is scanned in QUERY_SEGMENT_BYTES
+    /// segments and a segment over the overlapping-node cap is
+    /// skipped without running the query cursor, so folds are a
+    /// bounded partial hint on deep/error trees instead of an
+    /// unbounded matches() sweep. Scanning stops at the first
+    /// segment whose sampled descents (start/mid/end) pass a
+    /// depth over MAX_FOLDS_SEGMENT_DEPTH or an ERROR ancestor
+    /// over MAX_ERROR_NODE_CHILDREN children.
     pub fn folds_in(&self, range: ByteRange) -> ScodeResult<Vec<ByteRange>> {
         let Some(query) = self.pack.folds.as_ref() else {
             return Ok(Vec::new());
@@ -759,25 +1029,49 @@ impl Document {
         if start >= end {
             return Ok(Vec::new());
         }
-        let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(start as usize..end as usize);
-        let mut matches = cursor.matches(query, tree.root_node(), self.source.as_bytes());
+        let root = tree.root_node();
+        let source = self.source.as_bytes();
         let mut ranges = Vec::new();
-        while let Some(query_match) = matches.next() {
-            for capture in query_match.captures() {
-                let is_fold = query
-                    .capture_names()
-                    .get(capture.index as usize)
-                    .is_some_and(|name| *name == "fold");
-                if is_fold {
-                    ranges.push(byte_range_of(
-                        capture.node.start_byte(),
-                        capture.node.end_byte(),
-                    ));
+        let mut segment_start = start as usize;
+        let end_usize = end as usize;
+        while segment_start < end_usize {
+            let segment_end = (segment_start + QUERY_SEGMENT_BYTES).min(end_usize);
+            // W10 MEDIUM-1: stop at the first segment inside a
+            // deep/error subtree (do not query it); folds are
+            // hints, so the result is partial there. Stopping
+            // (rather than skipping ahead) also bounds repeated
+            // preflight walks over the same enclosing ancestors.
+            let segment_mid = segment_start + (segment_end - segment_start) / 2;
+            if byte_looks_pathological(root, segment_start, MAX_FOLDS_SEGMENT_DEPTH)
+                || byte_looks_pathological(root, segment_mid, MAX_FOLDS_SEGMENT_DEPTH)
+                || byte_looks_pathological(
+                    root,
+                    segment_end.saturating_sub(1),
+                    MAX_FOLDS_SEGMENT_DEPTH,
+                )
+            {
+                break;
+            }
+            let mut cursor = QueryCursor::new();
+            cursor.set_byte_range(segment_start..segment_end);
+            let mut matches = cursor.matches(query, root, source);
+            while let Some(query_match) = matches.next() {
+                for capture in query_match.captures() {
+                    let is_fold = query
+                        .capture_names()
+                        .get(capture.index as usize)
+                        .is_some_and(|name| *name == "fold");
+                    if is_fold {
+                        ranges.push(byte_range_of(
+                            capture.node.start_byte(),
+                            capture.node.end_byte(),
+                        ));
+                    }
                 }
             }
+            segment_start = segment_end;
         }
-        Ok(normalize_fold_ranges(ranges, self.source.as_bytes()))
+        Ok(normalize_fold_ranges(ranges, source))
     }
 
     /// The bracket pair at `offset` (the byte at `offset`, else
@@ -792,6 +1086,15 @@ impl Document {
     /// when the aspect was disabled), a byte scanner that skips
     /// strings and comments provides the fallback.
     /// An offset past the document end is `E_PARSE`.
+    ///
+    /// W10 MEDIUM-1/opt #2: query tokens are collected in a window
+    /// expanding around the caret (doubling from ~4 KiB) until the
+    /// pair is found or the window reaches the document bounds,
+    /// instead of a whole-document sweep on the first call per
+    /// revision. A window over the overlapping-node cap falls
+    /// back to the linear byte scanner over the whole document.
+    /// Collected tokens are cached per revision with their window
+    /// and retained only under MAX_BRACKETS_CACHE_BYTES.
     pub fn brackets_at(&self, offset: u32) -> ScodeResult<Option<(ByteRange, ByteRange)>> {
         if offset > self.len_bytes {
             return Err(ScodeError::out_of_bounds(format!(
@@ -820,15 +1123,16 @@ impl Document {
                 return Ok(None);
             }
         }
-        // W8 opt #3: bracket tokens are cached per revision and
-        // reused across brackets_at calls (the cache is cleared
-        // by edited() and reparse()); a caret not on a bracket
-        // already returned above without touching the cache.
+        // W8 opt #3 / W10: bracket tokens are cached per revision
+        // with their collection window (cleared by edited() and
+        // reparse()) and reused only when conclusive for these
+        // candidates; a caret not on a bracket already returned
+        // above without touching the cache.
         let cached = {
             let cache = self.brackets_cache.borrow();
             match cache.as_ref() {
-                Some((cached_revision, tokens)) if *cached_revision == self.revision => {
-                    Some(find_bracket_pair(tokens, &candidates))
+                Some(entry) if entry.revision == self.revision => {
+                    cached_brackets_result(entry, &candidates, source.len())
                 }
                 _ => None,
             }
@@ -836,20 +1140,75 @@ impl Document {
         if let Some(pair) = cached {
             return Ok(pair);
         }
-        let tokens: Vec<BracketToken> = match self.pack.brackets.as_ref() {
-            Some(query) => self.bracket_tokens_from_query(query, root),
-            None => scan_bracket_tokens(source),
+        let (tokens, window_start, window_end) = match self.pack.brackets.as_ref() {
+            Some(query) => self.collect_brackets_expanding(
+                query,
+                root,
+                candidates.first().copied().unwrap_or(at),
+                &candidates,
+            ),
+            None => (scan_bracket_tokens(source), 0, source.len()),
         };
         let pair = find_bracket_pair(&tokens, &candidates);
-        *self.brackets_cache.borrow_mut() = Some((self.revision, tokens));
+        let entry = CachedBrackets {
+            revision: self.revision,
+            tokens,
+            window_start,
+            window_end,
+        };
+        // W10 opt #2: retain the collection only under the byte cap.
+        if entry.retained_bytes() <= MAX_BRACKETS_CACHE_BYTES {
+            *self.brackets_cache.borrow_mut() = Some(entry);
+        }
         Ok(pair)
     }
 
+    /// Collects bracket tokens in an expanding window around
+    /// `primary` until a candidate pair is found or the window
+    /// covers the whole document (W10 MEDIUM-1). A window over
+    /// the overlapping-node cap uses the linear scanner fallback
+    /// over the whole document instead of an unbounded query
+    /// sweep. Returns (tokens, window_start, window_end).
+    fn collect_brackets_expanding(
+        &self,
+        query: &Query,
+        root: Node<'_>,
+        primary: usize,
+        candidates: &[usize],
+    ) -> (Vec<BracketToken>, usize, usize) {
+        let source = self.source.as_bytes();
+        let doc_len = source.len();
+        let mut radius = QUERY_SEGMENT_BYTES / 2;
+        loop {
+            let window_start = primary.saturating_sub(radius);
+            let window_end = primary
+                .saturating_add(1)
+                .saturating_add(radius)
+                .min(doc_len);
+            if !segment_within_node_cap(root, window_start, window_end) {
+                return (scan_bracket_tokens(source), 0, doc_len);
+            }
+            let tokens = self.bracket_tokens_from_query(query, root, window_start, window_end);
+            let covers_doc = window_start == 0 && window_end >= doc_len;
+            if covers_doc || find_bracket_pair(&tokens, candidates).is_some() {
+                return (tokens, window_start, window_end);
+            }
+            radius = radius.saturating_mul(2);
+        }
+    }
+
     /// Collects @open/@close capture tokens from the brackets
-    /// query, in document order.
-    fn bracket_tokens_from_query(&self, query: &Query, root: Node<'_>) -> Vec<BracketToken> {
+    /// query within [window_start, window_end), in document order.
+    fn bracket_tokens_from_query(
+        &self,
+        query: &Query,
+        root: Node<'_>,
+        window_start: usize,
+        window_end: usize,
+    ) -> Vec<BracketToken> {
         let source = self.source.as_bytes();
         let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(window_start..window_end);
         let mut captures = cursor.captures(query, root, source);
         let mut tokens = Vec::new();
         while let Some((query_match, _)) = captures.next() {
@@ -1082,6 +1441,59 @@ mod tests {
         );
     }
 
+    fn json_doc(text: &str) -> Document {
+        let foreign = scode_languages::builtin_packs().unwrap();
+        let foreign = foreign.iter().find(|p| p.id == "json").unwrap();
+        let spec = crate::pack::PackSpec {
+            id: "json-test".to_string(),
+            extensions: Vec::new(),
+            filenames: Vec::new(),
+            line_comment: foreign.line_comment.clone(),
+            block_comment: foreign.block_comment.clone(),
+            grammar: foreign.grammar.clone(),
+            highlights_query: foreign.highlights_query.clone(),
+            folds_query: foreign.folds_query.clone(),
+            brackets_query: foreign.brackets_query.clone(),
+            lsp_recipe: None,
+        };
+        let (pack, warnings) = crate::pack::Pack::compile(spec).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut registry = Registry::new();
+        registry.register(pack).unwrap();
+        let json = registry.by_name("json-test").unwrap();
+        Document::open(&registry, json, text).unwrap()
+    }
+
+    #[test]
+    fn w10_brackets_cache_retained_bytes_bounded() {
+        // W10 opt #2: the per-revision bracket cache must be
+        // byte-bounded like the token cache, not grow with every
+        // bracket in a pathological document.
+        let source = "()".repeat(60_000);
+        let doc = json_doc(&source);
+        let pair = doc.brackets_at(0).unwrap().unwrap();
+        assert_eq!(pair.0.start, 0);
+        assert_eq!(pair.1.start, 1);
+        let cache = doc.brackets_cache.borrow();
+        let retained = cache.as_ref().map_or(0, CachedBrackets::retained_bytes);
+        assert!(
+            retained <= 1024 * 1024,
+            "brackets cache retained {retained} bytes exceeds 1MiB bound"
+        );
+    }
+
+    #[test]
+    fn overlapping_node_count_caps_on_deep_tree() {
+        // The preflight count must stop at the cap on a deep
+        // tree and stay exact/small on a shallow one.
+        let deep = json_doc(&format!("{}1", "[".repeat(20_000)));
+        let root = deep.tree.as_ref().unwrap().root_node();
+        assert!(!segment_query_bounded(root, 0, 4096));
+        let shallow = json_doc("{\"a\":[1,2]}");
+        let root = shallow.tree.as_ref().unwrap().root_node();
+        assert!(segment_query_bounded(root, 0, shallow.len_bytes() as usize));
+        assert!((overlapping_node_count_capped(root, 0, shallow.len_bytes() as usize, 8192) > 0));
+    }
     #[test]
     fn scanner_skips_strings_and_comments() {
         let source = b"(a) \"(b\" // (c\n /* (d */ [e]";
