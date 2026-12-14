@@ -6,3 +6,22 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+scode-proto.workspace = true
+notify.workspace = true
+notify-debouncer-full.workspace = true
+chardetng.workspace = true
+encoding_rs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+assert_fs.workspace = true
+proptest.workspace = true
+divan.workspace = true
+serde_json.workspace = true
+
+[[bench]]
+name = "workspace_bench"
+harness = false

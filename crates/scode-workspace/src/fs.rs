@@ -1,0 +1,981 @@
+//! Local file service (090 §2): chunked capped reads, atomic writes
+//! (temp file in the same directory, fsync policy, rename), and a
+//! fault-injecting wrapper for crash-safety tests.
+//!
+//! Write policy rationale follows `rust-embedded-storage`: a write is
+//! acknowledged only after the durability barrier named in
+//! [`WriteOptions`] succeeds — file fsync before the rename is the
+//! commit point for the bytes, the directory fsync after the rename
+//! is the commit point for the name. The target is never truncated
+//! before the new bytes are durable on the temp file.
+
+use crate::storage::StoragePaths;
+use parking_lot::Mutex;
+use scode_proto::{ErrorCode, ScodeError, ScodeResult};
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+/// Read chunk size: 1 MiB (090 §2 requires chunked 1–4 MB reads).
+pub const READ_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// FNV-1a 64-bit hash of `bytes` (deterministic, dependency-free).
+/// Used for disk-content identity in save/conflict and backup naming.
+#[must_use]
+pub fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Maps an `io::Error` plus path/op into a stable [`ScodeError`]
+/// whose message carries path, OS error text and raw OS code.
+pub(crate) fn io_error(path: &Path, op: &str, error: &io::Error) -> ScodeError {
+    use io::ErrorKind;
+    let (code, retryable) = match error.kind() {
+        ErrorKind::NotFound => (ErrorCode::NotFound, false),
+        ErrorKind::PermissionDenied => (ErrorCode::Permission, false),
+        ErrorKind::AlreadyExists => (ErrorCode::Conflict, false),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted => {
+            (ErrorCode::Io, true)
+        }
+        _ => (ErrorCode::Io, false),
+    };
+    let raw = match error.raw_os_error() {
+        Some(code) => format!(" (os error {code})"),
+        None => String::new(),
+    };
+    ScodeError::new(code, format!("{op} {}: {error}{raw}", path.display()))
+        .with_retryable(retryable)
+        .with_source(path.display().to_string())
+}
+
+/// Bytes read from a file (capped by the caller's `max`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileBytes {
+    /// The file content.
+    pub bytes: Vec<u8>,
+}
+
+impl FileBytes {
+    /// Creates from a byte vector.
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self { bytes }
+    }
+
+    /// Content length in bytes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Whether the content is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Content as a slice.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Consumes into the inner vector.
+    #[must_use]
+    pub fn into_vec(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+impl From<Vec<u8>> for FileBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self { bytes }
+    }
+}
+
+/// Durability barrier for [`LocalFs::write_atomic`] (per write, not
+/// per database — the storage skill's durability ladder).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FsyncPolicy {
+    /// Fsync the temp file before rename, then fsync the directory
+    /// after rename. The default: bytes and name both durable.
+    #[default]
+    FileDir,
+    /// Fsync the temp file before rename only. The name survives a
+    /// process crash but may not survive power loss on all filesystems.
+    FileOnly,
+    /// No fsync. Fastest; neither bytes nor name are durable until
+    /// the OS flushes — suitable only for throwaway/cache files.
+    None,
+}
+
+/// Options for an atomic write.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteOptions {
+    /// Fsync policy for this write.
+    pub fsync: FsyncPolicy,
+}
+
+impl WriteOptions {
+    /// Options with an explicit fsync policy.
+    #[must_use]
+    pub const fn new(fsync: FsyncPolicy) -> Self {
+        Self { fsync }
+    }
+}
+
+/// Report of a successful atomic write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteReport {
+    /// Path written.
+    pub path: PathBuf,
+    /// Bytes written.
+    pub bytes_written: u64,
+    /// [`hash_bytes`] of the bytes written.
+    pub hash: u64,
+    /// Modification time after the write, when available.
+    pub modified: Option<SystemTime>,
+}
+
+/// File metadata snapshot (our own type, not `std::fs::Metadata`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Metadata {
+    /// Length in bytes (0 for directories).
+    pub len: u64,
+    /// Whether this is a directory.
+    pub is_dir: bool,
+    /// Whether this is a regular file.
+    pub is_file: bool,
+    /// Whether the path itself is a symbolic link (metadata follows links).
+    pub is_symlink: bool,
+    /// Last modification time, when the platform provides one.
+    pub modified: Option<SystemTime>,
+    /// Unix permission bits (`mode & 0o7777`), when available.
+    pub mode: Option<u32>,
+}
+
+/// One directory entry (our own type, not `std::fs::DirEntry`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntry {
+    /// Full path (`parent.join(file_name)`).
+    pub path: PathBuf,
+    /// Bare file name.
+    pub file_name: OsString,
+    /// Whether the entry is a directory (does not follow links).
+    pub is_dir: bool,
+    /// Whether the entry is a regular file (does not follow links).
+    pub is_file: bool,
+    /// Whether the entry is a symbolic link.
+    pub is_symlink: bool,
+}
+
+/// File service (090 §2, exact signatures). All fallible operations
+/// return [`ScodeResult`] with stable codes; no operation panics on
+/// user-supplied paths or sizes.
+pub trait FileSystem: Send + Sync {
+    /// Reads `path` in 1 MiB chunks; fails with `E_UNSUPPORTED`
+    /// ("too large") once the content exceeds `max` bytes.
+    fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes>;
+    /// Atomically replaces `path` with `bytes` (temp file in the same
+    /// directory, fsync per `opts`, then rename). Never truncates the
+    /// target first; preserves permissions of an existing target.
+    fn write_atomic(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        opts: WriteOptions,
+    ) -> ScodeResult<WriteReport>;
+    /// Metadata for `path` (follows symlinks).
+    fn metadata(&self, path: &Path) -> ScodeResult<Metadata>;
+    /// Directory listing sorted by path; does not follow links.
+    fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>>;
+    /// Creates `path` and parents.
+    fn create_dir_all(&self, path: &Path) -> ScodeResult<()>;
+    /// Renames `from` to `to` (same-filesystem rename).
+    fn rename(&self, from: &Path, to: &Path) -> ScodeResult<()>;
+    /// Removes `path`; with `trash = true` moves it into the per-user
+    /// trash directory under a timestamped name (v1 headless trash,
+    /// no OS trash crate), otherwise deletes permanently (files and
+    /// symlink targets' links; directories recursively).
+    fn remove(&self, path: &Path, trash: bool) -> ScodeResult<()>;
+}
+
+/// Step names for fault injection into the atomic-write sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultStep {
+    /// Before the temp file is created.
+    BeforeWrite,
+    /// After bytes are written to the temp file, before fsync.
+    AfterTempWrite,
+    /// After the file fsync (or its logical point when policy is None).
+    AfterFsync,
+    /// After permissions are set, before the rename.
+    BeforeRename,
+    /// After the rename: the write is committed; an error returned
+    /// here reports a committed write whose caller must reconcile
+    /// via metadata/hash. There is no rollback past this point.
+    AfterRename,
+}
+
+/// What an armed fault does when its step is reached.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FaultAction {
+    /// Return an `E_IO` error (and clean up the temp file, except
+    /// past `AfterRename` where nothing remains to clean).
+    #[default]
+    Fail,
+    /// Abort the process like `kill -9` (test support only): no
+    /// cleanup runs, so a `.scode-tmp-*` file may be left behind.
+    Abort,
+}
+
+/// [`LocalFs`] on the local disk. Headless "trash" is a directory
+/// (`<storage>/trash/` by default, overridable for tests).
+#[derive(Clone, Debug)]
+pub struct LocalFs {
+    trash_root: PathBuf,
+}
+
+impl Default for LocalFs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LocalFs {
+    /// Local fs with trash at the default storage root
+    /// (`$XDG_DATA_HOME/scode/trash` or `$HOME/.local/share/scode/trash`).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            trash_root: StoragePaths::default_root().join("trash"),
+        }
+    }
+
+    /// Local fs with an explicit trash directory.
+    #[must_use]
+    pub fn with_trash_root(trash_root: impl Into<PathBuf>) -> Self {
+        Self {
+            trash_root: trash_root.into(),
+        }
+    }
+
+    /// Local fs whose trash is `<root>/trash`.
+    #[must_use]
+    pub fn with_storage_root(root: impl Into<PathBuf>) -> Self {
+        Self {
+            trash_root: root.into().join("trash"),
+        }
+    }
+
+    /// The trash directory.
+    #[must_use]
+    pub fn trash_root(&self) -> &Path {
+        &self.trash_root
+    }
+
+    fn move_to_trash(&self, path: &Path) -> ScodeResult<()> {
+        // Existence check first so a missing source is E_NOT_FOUND
+        // with this path, not a trash-dir error.
+        fs::symlink_metadata(path).map_err(|e| io_error(path, "remove (trash)", &e))?;
+        fs::create_dir_all(&self.trash_root)
+            .map_err(|e| io_error(&self.trash_root, "create trash dir", &e))?;
+        let base = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "item".to_string());
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        for _ in 0..64 {
+            let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = self.trash_root.join(format!("{stamp}-{counter}-{base}"));
+            if candidate.symlink_metadata().is_ok() {
+                continue;
+            }
+            match fs::rename(path, &candidate) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(_) => {
+                    // Cross-device (trash on another fs): copy, then remove.
+                    fallback_move(path, &candidate)?;
+                    return Ok(());
+                }
+            }
+        }
+        Err(ScodeError::new(
+            ErrorCode::Io,
+            format!(
+                "remove (trash) {}: could not allocate a trash name in {}",
+                path.display(),
+                self.trash_root.display()
+            ),
+        ))
+    }
+}
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn fallback_move(from: &Path, to: &Path) -> ScodeResult<()> {
+    let md = fs::symlink_metadata(from).map_err(|e| io_error(from, "move to trash", &e))?;
+    if md.file_type().is_symlink() {
+        return Err(ScodeError::new(
+            ErrorCode::Unsupported,
+            format!(
+                "move to trash {}: cross-device move of a symlink is unsupported",
+                from.display()
+            ),
+        ));
+    }
+    if md.is_dir() {
+        copy_dir_recursive(from, to)?;
+        fs::remove_dir_all(from).map_err(|e| io_error(from, "move to trash", &e))?;
+    } else {
+        fs::copy(from, to).map_err(|e| io_error(from, "move to trash", &e))?;
+        fs::remove_file(from).map_err(|e| io_error(from, "move to trash", &e))?;
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path) -> ScodeResult<()> {
+    fs::create_dir_all(to).map_err(|e| io_error(to, "move to trash", &e))?;
+    let entries = fs::read_dir(from).map_err(|e| io_error(from, "move to trash", &e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| io_error(from, "move to trash", &e))?;
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        let ft = entry
+            .file_type()
+            .map_err(|e| io_error(&src, "move to trash", &e))?;
+        if ft.is_dir() {
+            copy_dir_recursive(&src, &dst)?;
+        } else if ft.is_file() {
+            fs::copy(&src, &dst).map_err(|e| io_error(&src, "move to trash", &e))?;
+        } else {
+            return Err(ScodeError::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "move to trash {}: cross-device move of a special file is unsupported",
+                    src.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn mode_of(metadata: &fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Some(metadata.mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn mode_of(_metadata: &fs::Metadata) -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) -> ScodeResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|e| io_error(path, "set permissions", &e))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) -> ScodeResult<()> {
+    Ok(())
+}
+
+/// Resolves the file an atomic write should replace: the canonical
+/// target when it exists (so writing through a symlink updates its
+/// target and the link survives), else canonical parent + file name.
+fn resolve_write_target(path: &Path) -> ScodeResult<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Ok(md) => {
+            if md.file_type().is_symlink() {
+                fs::canonicalize(path).map_err(|e| io_error(path, "write_atomic", &e))
+            } else {
+                fs::canonicalize(path).map_err(|e| io_error(path, "write_atomic", &e))
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+            let parent_path: &Path = match parent {
+                Some(p) => p,
+                None => Path::new("."),
+            };
+            let canonical_parent =
+                fs::canonicalize(parent_path).map_err(|e| io_error(path, "write_atomic", &e))?;
+            let name = path.file_name().ok_or_else(|| {
+                ScodeError::new(
+                    ErrorCode::Unsupported,
+                    format!("write_atomic {}: path has no file name", path.display()),
+                )
+            })?;
+            Ok(canonical_parent.join(name))
+        }
+        Err(e) => Err(io_error(path, "write_atomic", &e)),
+    }
+}
+
+fn cleanup_temp(temp: &Path) {
+    let _ = fs::remove_file(temp);
+}
+
+/// Shared atomic-write sequence used by [`LocalFs`] (no-op hook) and
+/// [`FaultInjectingFs`] (fault hook). The hook is called at every
+/// [`FaultStep`]; returning `Err` aborts the write and removes the
+/// temp file, except at `AfterRename` where the write is committed.
+fn write_atomic_impl(
+    path: &Path,
+    bytes: &[u8],
+    opts: WriteOptions,
+    hook: &dyn Fn(FaultStep) -> ScodeResult<()>,
+) -> ScodeResult<WriteReport> {
+    hook(FaultStep::BeforeWrite)?;
+    let target = resolve_write_target(path)?;
+    let parent = target.parent().ok_or_else(|| {
+        ScodeError::new(
+            ErrorCode::Unsupported,
+            format!(
+                "write_atomic {}: path has no parent directory",
+                path.display()
+            ),
+        )
+    })?;
+    let preserved_mode = fs::metadata(&target).ok().and_then(|md| mode_of(&md));
+    let display_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "file".to_string());
+    let mut temp: Option<PathBuf> = None;
+    let mut file: Option<File> = None;
+    for _ in 0..64 {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".scode-tmp-{}-{counter}-{display_name}",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(opened) => {
+                temp = Some(candidate);
+                file = Some(opened);
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_error(path, "write_atomic (temp)", &e)),
+        }
+    }
+    let temp_path = match temp {
+        Some(p) => p,
+        None => {
+            return Err(ScodeError::new(
+                ErrorCode::Io,
+                format!(
+                    "write_atomic {}: could not allocate a temp file in {}",
+                    path.display(),
+                    parent.display()
+                ),
+            ));
+        }
+    };
+    let result: ScodeResult<()> = (|| {
+        let mut handle = match file {
+            Some(f) => f,
+            None => {
+                return Err(ScodeError::internal(
+                    "write_atomic: temp file handle missing",
+                ));
+            }
+        };
+        handle
+            .write_all(bytes)
+            .map_err(|e| io_error(path, "write_atomic (temp write)", &e))?;
+        hook(FaultStep::AfterTempWrite)?;
+        if opts.fsync != FsyncPolicy::None {
+            handle
+                .flush()
+                .map_err(|e| io_error(path, "write_atomic (flush)", &e))?;
+            handle
+                .sync_all()
+                .map_err(|e| io_error(path, "write_atomic (fsync file)", &e))?;
+        }
+        hook(FaultStep::AfterFsync)?;
+        drop(handle);
+        if let Some(mode) = preserved_mode {
+            set_mode(&temp_path, mode)?;
+        }
+        hook(FaultStep::BeforeRename)?;
+        fs::rename(&temp_path, &target).map_err(|e| io_error(path, "write_atomic (rename)", &e))?;
+        hook(FaultStep::AfterRename)?;
+        if opts.fsync == FsyncPolicy::FileDir {
+            let dir =
+                File::open(parent).map_err(|e| io_error(parent, "write_atomic (open dir)", &e))?;
+            dir.sync_all()
+                .map_err(|e| io_error(parent, "write_atomic (fsync dir)", &e))?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        cleanup_temp(&temp_path);
+        return Err(error);
+    }
+    let modified = fs::metadata(&target).ok().and_then(|md| md.modified().ok());
+    Ok(WriteReport {
+        path: target,
+        bytes_written: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        hash: hash_bytes(bytes),
+        modified,
+    })
+}
+
+fn metadata_of(md: &fs::Metadata) -> Metadata {
+    Metadata {
+        len: md.len(),
+        is_dir: md.is_dir(),
+        is_file: md.is_file(),
+        is_symlink: md.file_type().is_symlink(),
+        modified: md.modified().ok(),
+        mode: mode_of(md),
+    }
+}
+
+impl FileSystem for LocalFs {
+    fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes> {
+        let mut handle = File::open(path).map_err(|e| io_error(path, "read", &e))?;
+        let mut out: Vec<u8> = Vec::new();
+        let mut chunk = vec![0u8; READ_CHUNK_BYTES];
+        loop {
+            match handle.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let new_len = out.len().saturating_add(n);
+                    if new_len > max {
+                        return Err(ScodeError::new(
+                            ErrorCode::Unsupported,
+                            format!(
+                                "read {}: file too large: exceeds max {max} bytes (at least {new_len} bytes)",
+                                path.display()
+                            ),
+                        )
+                        .with_source(path.display().to_string()));
+                    }
+                    out.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(io_error(path, "read", &e)),
+            }
+        }
+        Ok(FileBytes::new(out))
+    }
+
+    fn write_atomic(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        opts: WriteOptions,
+    ) -> ScodeResult<WriteReport> {
+        write_atomic_impl(path, bytes, opts, &|_| Ok(()))
+    }
+
+    fn metadata(&self, path: &Path) -> ScodeResult<Metadata> {
+        let md = fs::metadata(path).map_err(|e| io_error(path, "metadata", &e))?;
+        Ok(metadata_of(&md))
+    }
+
+    fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>> {
+        let reader = fs::read_dir(path).map_err(|e| io_error(path, "read_dir", &e))?;
+        let mut entries = Vec::new();
+        for entry in reader {
+            let entry = entry.map_err(|e| io_error(path, "read_dir", &e))?;
+            let ft = entry
+                .file_type()
+                .map_err(|e| io_error(&entry.path(), "read_dir", &e))?;
+            entries.push(DirEntry {
+                path: entry.path(),
+                file_name: entry.file_name(),
+                is_dir: ft.is_dir(),
+                is_file: ft.is_file(),
+                is_symlink: ft.is_symlink(),
+            });
+        }
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(entries)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> ScodeResult<()> {
+        fs::create_dir_all(path).map_err(|e| io_error(path, "create_dir_all", &e))
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> ScodeResult<()> {
+        fs::rename(from, to).map_err(|e| io_error(from, "rename", &e))
+    }
+
+    fn remove(&self, path: &Path, trash: bool) -> ScodeResult<()> {
+        if trash {
+            return self.move_to_trash(path);
+        }
+        let md = fs::symlink_metadata(path).map_err(|e| io_error(path, "remove", &e))?;
+        if md.is_dir() {
+            fs::remove_dir_all(path).map_err(|e| io_error(path, "remove", &e))
+        } else {
+            fs::remove_file(path).map_err(|e| io_error(path, "remove", &e))
+        }
+    }
+}
+
+/// Test-support [`FileSystem`] wrapper: delegates everything to an
+/// inner [`LocalFs`] except `write_atomic`, which fails (or aborts
+/// the process) when the armed [`FaultStep`] is reached.
+pub struct FaultInjectingFs {
+    inner: LocalFs,
+    armed: Mutex<Option<(FaultStep, FaultAction)>>,
+}
+
+impl FaultInjectingFs {
+    /// Wrapper armed to fail at `step` until disarmed/re-armed.
+    #[must_use]
+    pub fn failing(inner: LocalFs, step: FaultStep) -> Self {
+        Self {
+            inner,
+            armed: Mutex::new(Some((step, FaultAction::Fail))),
+        }
+    }
+
+    /// Wrapper armed to abort the process at `step` (kill -9 analogue).
+    #[must_use]
+    pub fn aborting(inner: LocalFs, step: FaultStep) -> Self {
+        Self {
+            inner,
+            armed: Mutex::new(Some((step, FaultAction::Abort))),
+        }
+    }
+
+    /// Wrapper with no fault armed.
+    #[must_use]
+    pub fn disarmed(inner: LocalFs) -> Self {
+        Self {
+            inner,
+            armed: Mutex::new(None),
+        }
+    }
+
+    /// The wrapped filesystem.
+    #[must_use]
+    pub fn inner(&self) -> &LocalFs {
+        &self.inner
+    }
+
+    /// Arms or disarms the fault (`None` disarms).
+    pub fn arm(&self, step: Option<FaultStep>, action: FaultAction) {
+        *self.armed.lock() = step.map(|s| (s, action));
+    }
+
+    /// Arms/disarms a failing fault at `step`.
+    pub fn set_step(&self, step: Option<FaultStep>) {
+        self.arm(step, FaultAction::Fail);
+    }
+}
+
+impl FileSystem for FaultInjectingFs {
+    fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes> {
+        self.inner.read(path, max)
+    }
+
+    fn write_atomic(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        opts: WriteOptions,
+    ) -> ScodeResult<WriteReport> {
+        let display = path.display().to_string();
+        write_atomic_impl(path, bytes, opts, &|step| {
+            let armed = *self.armed.lock();
+            match armed {
+                Some((armed_step, action)) if armed_step == step => match action {
+                    FaultAction::Fail => Err(ScodeError::new(
+                        ErrorCode::Io,
+                        format!("injected fault at {step:?} writing {display}"),
+                    )
+                    .with_source(display.clone())),
+                    FaultAction::Abort => {
+                        std::process::abort();
+                    }
+                },
+                _ => Ok(()),
+            }
+        })
+    }
+
+    fn metadata(&self, path: &Path) -> ScodeResult<Metadata> {
+        self.inner.metadata(path)
+    }
+
+    fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> ScodeResult<()> {
+        self.inner.create_dir_all(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> ScodeResult<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn remove(&self, path: &Path, trash: bool) -> ScodeResult<()> {
+        self.inner.remove(path, trash)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestDir;
+    use std::process::Command;
+
+    fn local(dir: &TestDir) -> LocalFs {
+        LocalFs::with_trash_root(dir.path().join("trash"))
+    }
+
+    #[test]
+    fn write_read_roundtrip_and_replace() {
+        let dir = TestDir::new("fs-write");
+        let fs = local(&dir);
+        let path = dir.path().join("a.txt");
+        let report = fs
+            .write_atomic(&path, b"hello", WriteOptions::default())
+            .unwrap();
+        assert_eq!(report.bytes_written, 5);
+        assert_eq!(report.hash, hash_bytes(b"hello"));
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"hello");
+        fs.write_atomic(&path, b"bye!", WriteOptions::default())
+            .unwrap();
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"bye!");
+        let md = fs.metadata(&path).unwrap();
+        assert!(md.is_file);
+        assert_eq!(md.len, 4);
+        // No stray temp files after success.
+        let names: Vec<String> = fs
+            .read_dir(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|e| e.file_name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["a.txt".to_string()]);
+    }
+
+    #[test]
+    fn read_too_large_is_unsupported_and_exact_max_ok() {
+        let dir = TestDir::new("fs-read");
+        let fs = local(&dir);
+        let path = dir.path().join("big.bin");
+        fs.write_atomic(&path, b"0123456789", WriteOptions::default())
+            .unwrap();
+        let err = fs.read(&path, 4).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unsupported);
+        assert!(err.message.contains("too large"), "{err}");
+        assert!(err.message.contains("max 4"), "{err}");
+        assert_eq!(fs.read(&path, 10).unwrap().len(), 10);
+        let missing = fs.read(&dir.path().join("nope"), 10).unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
+        assert!(missing.message.contains("nope"), "{missing}");
+    }
+
+    #[test]
+    fn dirs_rename_and_remove() {
+        let dir = TestDir::new("fs-dirs");
+        let fs = local(&dir);
+        let sub = dir.path().join("sub/deep");
+        fs.create_dir_all(&sub).unwrap();
+        let file = sub.join("f.txt");
+        fs.write_atomic(&file, b"x", WriteOptions::default())
+            .unwrap();
+        let moved = sub.join("g.txt");
+        fs.rename(&file, &moved).unwrap();
+        assert_eq!(fs.read(&moved, 10).unwrap().as_slice(), b"x");
+        fs.remove(&moved, false).unwrap();
+        assert_eq!(fs.metadata(&moved).unwrap_err().code, ErrorCode::NotFound);
+        let entries = fs.read_dir(&sub).unwrap();
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn remove_trash_moves_with_timestamped_name() {
+        let dir = TestDir::new("fs-trash");
+        let fs = local(&dir);
+        let path = dir.path().join("gone.txt");
+        fs.write_atomic(&path, b"data", WriteOptions::default())
+            .unwrap();
+        fs.remove(&path, true).unwrap();
+        assert!(fs.metadata(&path).is_err());
+        let trashed = fs.read_dir(&dir.path().join("trash")).unwrap();
+        assert_eq!(trashed.len(), 1);
+        let name = trashed[0].file_name.to_string_lossy().into_owned();
+        assert!(name.ends_with("-gone.txt"), "{name}");
+        assert_eq!(fs.read(&trashed[0].path, 100).unwrap().as_slice(), b"data");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_preserves_permissions() {
+        let dir = TestDir::new("fs-mode");
+        let fs = local(&dir);
+        let path = dir.path().join("mode.txt");
+        fs.write_atomic(&path, b"a", WriteOptions::default())
+            .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        fs.write_atomic(&path, b"b", WriteOptions::default())
+            .unwrap();
+        assert_eq!(fs.metadata(&path).unwrap().mode, Some(0o640));
+    }
+
+    #[test]
+    fn fault_steps_preserve_original_and_clean_temp() {
+        for step in [
+            FaultStep::BeforeWrite,
+            FaultStep::AfterTempWrite,
+            FaultStep::AfterFsync,
+            FaultStep::BeforeRename,
+        ] {
+            let dir = TestDir::new("fs-fault");
+            let path = dir.path().join("doc.txt");
+            let good = local(&dir);
+            good.write_atomic(&path, b"old-bytes", WriteOptions::default())
+                .unwrap();
+            let faulty = FaultInjectingFs::failing(local(&dir), step);
+            let err = faulty
+                .write_atomic(&path, b"new-bytes", WriteOptions::default())
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Io, "{step:?}");
+            assert_eq!(
+                good.read(&path, 100).unwrap().as_slice(),
+                b"old-bytes",
+                "{step:?}"
+            );
+            for entry in good.read_dir(dir.path()).unwrap() {
+                let name = entry.file_name.to_string_lossy();
+                assert!(!name.starts_with(".scode-tmp-"), "{step:?} stray {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn fault_after_rename_is_committed() {
+        // Point of no return: the rename already replaced the target,
+        // so the error reports a committed write (documented).
+        let dir = TestDir::new("fs-fault-after");
+        let path = dir.path().join("doc.txt");
+        let good = local(&dir);
+        good.write_atomic(&path, b"old", WriteOptions::default())
+            .unwrap();
+        let faulty = FaultInjectingFs::failing(local(&dir), FaultStep::AfterRename);
+        let err = faulty
+            .write_atomic(&path, b"new", WriteOptions::default())
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Io);
+        assert_eq!(good.read(&path, 100).unwrap().as_slice(), b"new");
+        for entry in good.read_dir(dir.path()).unwrap() {
+            assert!(!entry.file_name.to_string_lossy().starts_with(".scode-tmp-"));
+        }
+    }
+
+    #[test]
+    fn fault_disarm_then_write_succeeds() {
+        let dir = TestDir::new("fs-fault-disarm");
+        let path = dir.path().join("doc.txt");
+        let faulty = FaultInjectingFs::failing(local(&dir), FaultStep::BeforeWrite);
+        faulty.set_step(None);
+        faulty
+            .write_atomic(&path, b"ok", WriteOptions::default())
+            .unwrap();
+        assert_eq!(local(&dir).read(&path, 10).unwrap().as_slice(), b"ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_through_symlink_updates_target_keeps_link() {
+        let dir = TestDir::new("fs-symlink");
+        let fs = local(&dir);
+        let target = dir.path().join("real.txt");
+        fs.write_atomic(&target, b"old", WriteOptions::default())
+            .unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        fs.write_atomic(&link, b"new", WriteOptions::default())
+            .unwrap();
+        assert_eq!(fs.read(&target, 10).unwrap().as_slice(), b"new");
+        let md = std::fs::symlink_metadata(&link).unwrap();
+        assert!(md.file_type().is_symlink());
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    }
+
+    #[test]
+    fn fault_child_aborts_after_temp_write() {
+        // Child mode: env points at the fixture dir; abort mid-write.
+        if let Some(dir_text) = std::env::var_os("SCODE_WS_FAULT_CHILD_DIR") {
+            let dir = PathBuf::from(dir_text);
+            let fs = FaultInjectingFs::aborting(
+                LocalFs::with_trash_root(dir.join("trash")),
+                FaultStep::AfterTempWrite,
+            );
+            let _ = fs.write_atomic(
+                &dir.join("doc.txt"),
+                b"new-bytes-that-never-commit",
+                WriteOptions::default(),
+            );
+            std::process::exit(2);
+        }
+        // Parent mode: spawn this test binary as the child.
+        let dir = TestDir::new("fs-abort-child");
+        let path = dir.path().join("doc.txt");
+        let fs = local(&dir);
+        fs.write_atomic(&path, b"old-bytes", WriteOptions::default())
+            .unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let output = Command::new(exe)
+            .args([
+                "fault_child_aborts_after_temp_write",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("SCODE_WS_FAULT_CHILD_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "child should abort; stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // kill -9 analogue: original intact, only a .scode-tmp-* stray.
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"old-bytes");
+        let strays: Vec<String> = fs
+            .read_dir(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|e| e.file_name.to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".scode-tmp-"))
+            .collect();
+        assert_eq!(strays.len(), 1, "expected one documented stray temp");
+    }
+}

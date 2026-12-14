@@ -1,0 +1,612 @@
+//! Save/conflict state machine (090 §6), mirroring
+//! `specs/tla/SaveWatch.tla` action for action (TLC green at
+//! MaxRev=4): `Type` → [`DocFileState::type_edit`], `Save` →
+//! [`DocFileState::save`], `ExternalWriteDirty`/`ExternalWriteClean` →
+//! [`DocFileState::external_write`], `KeepMine` →
+//! [`DocFileState::keep_mine`], `Reload` → [`DocFileState::reload`].
+//!
+//! Invariants are checked exactly as written in the spec:
+//! `SavedNotAhead` (`saved_rev <= buf_rev`), `ConflictVisible`
+//! (`disk_rev != base_rev /\ dirty /\ ~consented => conflict`) and
+//! `NoUnconsentedOverwrite` (`last_overwrote => last_consented`).
+//! [`DocFileState::assert_invariants`] returns `E_INTERNAL` naming
+//! the violated invariant instead of panicking (public inputs must
+//! never panic). Two fields extend the TLA state for the real disk
+//! (`disk_mtime`, `disk_hash`, plus `disk_rev`/`deleted` bookkeeping
+//! the spec keeps implicit): a save rejected while a conflict is
+//! visible, and a deletion observed while dirty, both keep the
+//! user's bytes safe — the banner model of 090 §6.
+
+use crate::fs::{FileSystem, WriteOptions, WriteReport};
+use scode_proto::{ScodeError, ScodeResult};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// What the UI should show for this document's disk state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictView {
+    /// No visible conflict: a clean external change has already
+    /// been reloaded, or the user chose KeepMine (banner clears).
+    Clean,
+    /// File changed on disk while the buffer is dirty.
+    ChangedOnDisk,
+    /// File was deleted on disk (Save as…/Close in the UI).
+    DeletedOnDisk,
+}
+
+/// Per-document save state (090 §6 state plus SaveWatch bookkeeping).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocFileState {
+    /// File path (original spelling, for display).
+    pub path: PathBuf,
+    /// Buffer revision (`bufRev`): advances on every [`Self::type_edit`].
+    pub mirror_rev: u64,
+    /// Revision last written to disk (`savedRev`).
+    pub saved_rev: u64,
+    /// Disk revision (`diskRev`): advances on every save and every
+    /// observed external write.
+    pub disk_rev: u64,
+    /// Disk revision the buffer is based on (`baseRev`).
+    pub base_rev: u64,
+    /// Whether the buffer differs from the saved revision; kept in
+    /// sync with `mirror_rev != saved_rev` by every action.
+    pub dirty: bool,
+    /// Whether a conflict banner is visible.
+    pub conflict: bool,
+    /// Whether the user consented to overwrite the external change
+    /// (KeepMine) and has not saved since.
+    pub consented: bool,
+    /// Whether the last successful save overwrote an external change.
+    pub last_overwrote: bool,
+    /// Whether that save was consented.
+    pub last_consented: bool,
+    /// Whether the file was observed deleted on disk.
+    pub deleted: bool,
+    /// Mtime of the file when last read/saved/observed.
+    pub disk_mtime: Option<SystemTime>,
+    /// [`crate::fs::hash_bytes`] of the content when last
+    /// read/saved/observed (0 = never observed).
+    pub disk_hash: u64,
+}
+
+impl DocFileState {
+    /// Fresh state for a newly opened file: all revisions 0, clean.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            mirror_rev: 0,
+            saved_rev: 0,
+            disk_rev: 0,
+            base_rev: 0,
+            dirty: false,
+            conflict: false,
+            consented: false,
+            last_overwrote: false,
+            last_consented: false,
+            deleted: false,
+            disk_mtime: None,
+            disk_hash: 0,
+        }
+    }
+
+    /// State for a file just read from disk with `disk_hash`/`mtime`.
+    #[must_use]
+    pub fn from_disk(
+        path: impl Into<PathBuf>,
+        disk_hash: u64,
+        disk_mtime: Option<SystemTime>,
+    ) -> Self {
+        Self {
+            disk_hash,
+            disk_mtime,
+            ..Self::new(path)
+        }
+    }
+
+    fn sync_dirty(&mut self) {
+        self.dirty = self.mirror_rev != self.saved_rev;
+    }
+
+    /// Whether the buffer is dirty (`mirror_rev != saved_rev`).
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.mirror_rev != self.saved_rev
+    }
+
+    /// TLA `Type`: one buffer edit. Saturates at `u64::MAX` instead
+    /// of overflowing (resync long before that bound in practice).
+    pub fn type_edit(&mut self) {
+        self.mirror_rev = self.mirror_rev.saturating_add(1);
+        self.sync_dirty();
+    }
+
+    /// Alias for [`Self::type_edit`] named after the TLA action
+    /// (`Type` is a Rust keyword, so the action name lives here).
+    pub fn type_action(&mut self) {
+        self.type_edit();
+    }
+
+    /// TLA `Save`: atomically write `bytes` via `fs`. Refused with
+    /// `E_CONFLICT` while a conflict is visible (the TLA guard
+    /// `~conflict`); KeepMine first. On success records
+    /// `last_overwrote = disk_rev != base_rev` and
+    /// `last_consented = consented` exactly as the spec, advances
+    /// `disk_rev`/`base_rev`, clears conflict+consent, marks clean.
+    /// A failed write changes no revision state.
+    pub fn save(&mut self, fs: &dyn FileSystem, bytes: &[u8]) -> ScodeResult<WriteReport> {
+        if self.conflict {
+            return Err(ScodeError::conflict(format!(
+                "save {}: file changed on disk; resolve the conflict \
+                 (KeepMine or Reload) before saving",
+                self.path.display()
+            )));
+        }
+        let overwrote = self.disk_rev != self.base_rev;
+        let report = fs.write_atomic(&self.path, bytes, WriteOptions::default())?;
+        self.last_overwrote = overwrote;
+        self.last_consented = self.consented;
+        self.saved_rev = self.mirror_rev;
+        self.disk_rev = self.disk_rev.saturating_add(1);
+        self.base_rev = self.disk_rev;
+        self.disk_hash = report.hash;
+        self.disk_mtime = report.modified;
+        self.conflict = false;
+        self.consented = false;
+        self.deleted = false;
+        self.sync_dirty();
+        Ok(report)
+    }
+
+    /// TLA `ExternalWriteDirty`/`ExternalWriteClean`, selected by the
+    /// actual dirty state (the caller's hint is never trusted):
+    /// dirty buffers gain a visible conflict and lose consent; clean
+    /// buffers silently reload (`bufRev`/`savedRev`/`baseRev` jump to
+    /// the new `diskRev`, consent untouched — exactly as specified).
+    pub fn external_write(&mut self) {
+        self.disk_rev = self.disk_rev.saturating_add(1);
+        if self.is_dirty() {
+            self.conflict = true;
+            self.consented = false;
+        } else {
+            self.mirror_rev = self.disk_rev;
+            self.saved_rev = self.disk_rev;
+            self.base_rev = self.disk_rev;
+            self.conflict = false;
+            // DeletedOnDisk no longer applies: the file exists again.
+            self.deleted = false;
+        }
+        self.sync_dirty();
+    }
+
+    /// External write with the observed disk identity attached
+    /// (watcher path): same revision logic as [`Self::external_write`],
+    /// then records `disk_hash`/`disk_mtime`. A clean observed write
+    /// is the silent-reload case of 090 §6.
+    pub fn external_write_observed(&mut self, disk_hash: u64, disk_mtime: Option<SystemTime>) {
+        self.external_write();
+        self.disk_hash = disk_hash;
+        self.disk_mtime = disk_mtime;
+    }
+
+    /// Observes the file deleted on disk (watcher Remove). Dirty
+    /// buffers surface a conflict; either way [`Self::conflict`]
+    /// reports `DeletedOnDisk`. This extends the TLA model, which
+    /// has no deletion action.
+    pub fn deleted_on_disk(&mut self) {
+        self.deleted = true;
+        if self.is_dirty() {
+            self.conflict = true;
+            self.consented = false;
+        }
+        self.sync_dirty();
+    }
+
+    /// TLA `KeepMine`: record consent to overwrite on the next save
+    /// and clear the banner. No-op when no conflict is visible.
+    pub fn keep_mine(&mut self) {
+        if self.conflict {
+            self.consented = true;
+            self.conflict = false;
+        }
+    }
+
+    /// TLA `Reload`: discard buffer edits, rebase every revision on
+    /// `disk_rev`, clear conflict and consent. The spec defines
+    /// this action only under conflict; here it rebases
+    /// unconditionally (harmless when clean), and callers gate the
+    /// destructive case behind a confirm per 090 §6.
+    pub fn reload(&mut self) {
+        self.mirror_rev = self.disk_rev;
+        self.saved_rev = self.disk_rev;
+        self.base_rev = self.disk_rev;
+        self.conflict = false;
+        self.consented = false;
+        self.deleted = false;
+        self.sync_dirty();
+    }
+
+    /// Reload with the freshly read disk identity attached.
+    pub fn reload_with_disk_state(&mut self, disk_hash: u64, disk_mtime: Option<SystemTime>) {
+        self.reload();
+        self.disk_hash = disk_hash;
+        self.disk_mtime = disk_mtime;
+    }
+
+    /// The UI-facing conflict view (090 §6 banners).
+    #[must_use]
+    pub fn conflict(&self) -> ConflictView {
+        if self.deleted {
+            ConflictView::DeletedOnDisk
+        } else if self.conflict {
+            ConflictView::ChangedOnDisk
+        } else {
+            ConflictView::Clean
+        }
+    }
+
+    /// Checks the three SaveWatch invariants exactly as written,
+    /// plus `dirty` field coherence (`dirty == bufRev != savedRev`,
+    /// the spec's definition of dirty). Returns `E_INTERNAL` naming
+    /// the first violated invariant; never panics.
+    pub fn assert_invariants(&self) -> ScodeResult<()> {
+        let fail = |name: &str, detail: String| {
+            Err(ScodeError::internal(format!(
+                "SaveWatch invariant {name} violated for {}: {detail}",
+                self.path.display()
+            )))
+        };
+        if self.saved_rev > self.mirror_rev {
+            return fail(
+                "SavedNotAhead",
+                format!(
+                    "saved_rev {} > mirror_rev {}",
+                    self.saved_rev, self.mirror_rev
+                ),
+            );
+        }
+        if self.disk_rev != self.base_rev && self.is_dirty() && !self.consented && !self.conflict {
+            return fail(
+                "ConflictVisible",
+                format!(
+                    "disk_rev {} != base_rev {} while dirty and unconsented, \
+                     but conflict is not visible",
+                    self.disk_rev, self.base_rev
+                ),
+            );
+        }
+        if self.last_overwrote && !self.last_consented {
+            return fail(
+                "NoUnconsentedOverwrite",
+                "last_overwrote is true but last_consented is false".to_string(),
+            );
+        }
+        if self.dirty != self.is_dirty() {
+            return fail(
+                "DirtyCoherent",
+                format!(
+                    "dirty field {} but mirror_rev {} vs saved_rev {}",
+                    self.dirty, self.mirror_rev, self.saved_rev
+                ),
+            );
+        }
+        Ok(())
+    }
+}
+
+impl From<&Path> for DocFileState {
+    fn from(path: &Path) -> Self {
+        Self::new(path.to_path_buf())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::{
+        DirEntry, FileBytes, FileSystem, LocalFs, Metadata, WriteOptions, WriteReport, hash_bytes,
+    };
+    use crate::test_support::TestDir;
+    use parking_lot::Mutex;
+    use proptest::prelude::*;
+    use scode_proto::ErrorCode;
+    use std::collections::HashMap;
+
+    /// In-memory FileSystem for the model test (no disk).
+    struct MemFs {
+        files: Mutex<HashMap<PathBuf, Vec<u8>>>,
+    }
+
+    impl MemFs {
+        fn new() -> Self {
+            Self {
+                files: Mutex::new(HashMap::new()),
+            }
+        }
+        fn seed(&self, path: &Path, bytes: &[u8]) {
+            self.files.lock().insert(path.to_path_buf(), bytes.to_vec());
+        }
+        fn get(&self, path: &Path) -> Option<Vec<u8>> {
+            self.files.lock().get(path).cloned()
+        }
+    }
+
+    impl FileSystem for MemFs {
+        fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes> {
+            match self.files.lock().get(path) {
+                Some(bytes) if bytes.len() <= max => Ok(FileBytes::new(bytes.clone())),
+                Some(_) => Err(ScodeError::new(ErrorCode::Unsupported, "too large")),
+                None => Err(ScodeError::new(ErrorCode::NotFound, "missing")),
+            }
+        }
+        fn write_atomic(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+            _opts: WriteOptions,
+        ) -> ScodeResult<WriteReport> {
+            self.files.lock().insert(path.to_path_buf(), bytes.to_vec());
+            Ok(WriteReport {
+                path: path.to_path_buf(),
+                bytes_written: bytes.len() as u64,
+                hash: hash_bytes(bytes),
+                modified: None,
+            })
+        }
+        fn metadata(&self, path: &Path) -> ScodeResult<Metadata> {
+            match self.files.lock().get(path) {
+                Some(bytes) => Ok(Metadata {
+                    len: bytes.len() as u64,
+                    is_dir: false,
+                    is_file: true,
+                    is_symlink: false,
+                    modified: None,
+                    mode: None,
+                }),
+                None => Err(ScodeError::new(ErrorCode::NotFound, "missing")),
+            }
+        }
+        fn read_dir(&self, _path: &Path) -> ScodeResult<Vec<DirEntry>> {
+            Ok(Vec::new())
+        }
+        fn create_dir_all(&self, _path: &Path) -> ScodeResult<()> {
+            Ok(())
+        }
+        fn rename(&self, from: &Path, to: &Path) -> ScodeResult<()> {
+            let mut files = self.files.lock();
+            match files.remove(from) {
+                Some(bytes) => {
+                    files.insert(to.to_path_buf(), bytes);
+                    Ok(())
+                }
+                None => Err(ScodeError::new(ErrorCode::NotFound, "missing")),
+            }
+        }
+        fn remove(&self, path: &Path, _trash: bool) -> ScodeResult<()> {
+            match self.files.lock().remove(path) {
+                Some(_) => Ok(()),
+                None => Err(ScodeError::new(ErrorCode::NotFound, "missing")),
+            }
+        }
+    }
+
+    /// Naive reference model: the TLA actions transcribed literally.
+    /// Bounded like TLC's MaxRev so comparisons stay meaningful.
+    #[derive(Clone, Copy, Debug)]
+    struct Model {
+        buf: u64,
+        saved: u64,
+        disk: u64,
+        base: u64,
+        conflict: bool,
+        consented: bool,
+        last_overwrote: bool,
+        last_consented: bool,
+    }
+
+    impl Model {
+        fn new() -> Self {
+            Self {
+                buf: 0,
+                saved: 0,
+                disk: 0,
+                base: 0,
+                conflict: false,
+                consented: false,
+                last_overwrote: false,
+                last_consented: false,
+            }
+        }
+        fn dirty(&self) -> bool {
+            self.buf != self.saved
+        }
+        fn type_edit(&mut self) {
+            self.buf += 1;
+        }
+        fn save(&mut self) -> bool {
+            if self.conflict {
+                return false;
+            }
+            self.last_overwrote = self.disk != self.base;
+            self.last_consented = self.consented;
+            self.saved = self.buf;
+            self.disk += 1;
+            self.base = self.disk;
+            self.conflict = false;
+            self.consented = false;
+            true
+        }
+        fn external_write(&mut self) {
+            self.disk += 1;
+            if self.dirty() {
+                self.conflict = true;
+                self.consented = false;
+            } else {
+                self.buf = self.disk;
+                self.saved = self.disk;
+                self.base = self.disk;
+                self.conflict = false;
+            }
+        }
+        fn keep_mine(&mut self) {
+            if self.conflict {
+                self.consented = true;
+                self.conflict = false;
+            }
+        }
+        fn reload(&mut self) {
+            self.buf = self.disk;
+            self.saved = self.disk;
+            self.base = self.disk;
+            self.conflict = false;
+            self.consented = false;
+        }
+        fn invariants_hold(&self) -> bool {
+            self.saved <= self.buf
+                && !(self.disk != self.base && self.dirty() && !self.consented && !self.conflict)
+                && !(self.last_overwrote && !self.last_consented)
+        }
+    }
+
+    fn assert_matches_model(state: &DocFileState, model: &Model) {
+        assert_eq!(state.mirror_rev, model.buf);
+        assert_eq!(state.saved_rev, model.saved);
+        assert_eq!(state.disk_rev, model.disk);
+        assert_eq!(state.base_rev, model.base);
+        assert_eq!(state.conflict, model.conflict);
+        assert_eq!(state.consented, model.consented);
+        assert_eq!(state.last_overwrote, model.last_overwrote);
+        assert_eq!(state.last_consented, model.last_consented);
+        assert_eq!(state.dirty, model.dirty());
+        state.assert_invariants().unwrap();
+        assert!(model.invariants_hold());
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Action {
+        Type,
+        Save,
+        ExternalWrite,
+        KeepMine,
+        Reload,
+    }
+
+    fn action_strategy() -> impl Strategy<Value = Action> {
+        prop_oneof![
+            Just(Action::Type),
+            Just(Action::Save),
+            Just(Action::ExternalWrite),
+            Just(Action::KeepMine),
+            Just(Action::Reload),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn conflict_props(actions in prop::collection::vec(action_strategy(), 0..40)) {
+            let fs = MemFs::new();
+            let path = PathBuf::from("/doc.txt");
+            fs.seed(&path, b"v0");
+            let mut state = DocFileState::from_disk(&path, hash_bytes(b"v0"), None);
+            let mut model = Model::new();
+            for action in actions {
+                match action {
+                    Action::Type => {
+                        state.type_edit();
+                        model.type_edit();
+                    }
+                    Action::Save => {
+                        let expected_ok = model.save();
+                        let result = state.save(&fs, b"buffer-bytes");
+                        assert_eq!(result.is_ok(), expected_ok);
+                        if expected_ok {
+                            assert_eq!(fs.get(&path), Some(b"buffer-bytes".to_vec()));
+                        }
+                    }
+                    Action::ExternalWrite => {
+                        state.external_write();
+                        model.external_write();
+                    }
+                    Action::KeepMine => {
+                        state.keep_mine();
+                        model.keep_mine();
+                    }
+                    Action::Reload => {
+                        state.reload();
+                        model.reload();
+                    }
+                }
+                assert_matches_model(&state, &model);
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_conflict_scenario() {
+        let dir = TestDir::new("save-scenario");
+        let fs = LocalFs::with_trash_root(dir.path().join("trash"));
+        let path = dir.path().join("doc.txt");
+        fs.write_atomic(&path, b"v1", WriteOptions::default())
+            .unwrap();
+        let mut state = DocFileState::from_disk(&path, hash_bytes(b"v1"), None);
+        state.type_edit();
+        assert!(state.is_dirty());
+        // External write while dirty -> conflict visible, save refused.
+        fs.write_atomic(&path, b"v2-external", WriteOptions::default())
+            .unwrap();
+        state.external_write_observed(hash_bytes(b"v2-external"), None);
+        assert_eq!(state.conflict(), ConflictView::ChangedOnDisk);
+        let refused = state.save(&fs, b"mine").unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"v2-external");
+        state.assert_invariants().unwrap();
+        // KeepMine then Save overwrites with consent recorded.
+        state.keep_mine();
+        assert_eq!(state.conflict(), ConflictView::Clean);
+        state.save(&fs, b"mine").unwrap();
+        assert!(state.last_overwrote);
+        assert!(state.last_consented);
+        assert!(!state.is_dirty());
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"mine");
+        state.assert_invariants().unwrap();
+        // External write while clean reloads silently...
+        state.type_edit();
+        state.external_write();
+        assert_eq!(state.conflict(), ConflictView::ChangedOnDisk);
+        // ...and Reload resets to the disk revision.
+        state.reload();
+        assert!(!state.is_dirty());
+        assert_eq!(state.conflict(), ConflictView::Clean);
+        assert_eq!(state.mirror_rev, state.disk_rev);
+        state.assert_invariants().unwrap();
+    }
+
+    #[test]
+    fn clean_external_write_reloads_and_deleted_states() {
+        let mut state = DocFileState::new("/x.txt");
+        state.external_write();
+        assert_eq!(state.mirror_rev, 1);
+        assert_eq!(state.saved_rev, 1);
+        assert_eq!(state.conflict(), ConflictView::Clean);
+        state.type_edit();
+        state.deleted_on_disk();
+        assert_eq!(state.conflict(), ConflictView::DeletedOnDisk);
+        state.assert_invariants().unwrap();
+        state.reload();
+        assert_eq!(state.conflict(), ConflictView::Clean);
+    }
+
+    #[test]
+    fn invariants_detect_corruption() {
+        let mut state = DocFileState::new("/x.txt");
+        state.saved_rev = 9;
+        let err = state.assert_invariants().unwrap_err();
+        assert_eq!(err.code, ErrorCode::Internal);
+        assert!(err.message.contains("SavedNotAhead"), "{err}");
+        let mut state = DocFileState::new("/x.txt");
+        state.type_edit();
+        state.disk_rev = 3; // disk moved, no conflict raised
+        let err = state.assert_invariants().unwrap_err();
+        assert!(err.message.contains("ConflictVisible"), "{err}");
+    }
+}
