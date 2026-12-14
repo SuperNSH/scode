@@ -514,3 +514,55 @@ fn scattered_300k_uses_tier3_and_reconstructs() {
     );
     assert_reconstructs(&old, &new, &result);
 }
+
+#[test]
+fn tier3_cdc_chunks_are_bounded_on_every_block_mid_char_text() {
+    // W3-review MEDIUM: crafted text whose every 32-byte block boundary is
+    // mid-char (emoji lead at byte 30) made the old scanner defer every cut,
+    // producing one unbounded chunk (>3x CDC_MAX_BYTES) and degrading Tier 3
+    // to a whole-span single edit. Chunks must now be <= CDC_MAX_BYTES, so
+    // two far-apart edits come back as two small edits, not one giant one.
+    let mut old = String::with_capacity(300 * 1024);
+    while old.len() < 300 * 1024 {
+        // 30 ASCII bytes, then a 4-byte emoji: the emoji occupies bytes
+        // 30..34, so the 32-byte block boundary at 32 lands inside it.
+        old.push_str("0123456789012345678901234567890\u{1F980}");
+    }
+    let mut new = old.clone();
+    // Edit near the start and near the end of the 300 KiB span.
+    new.replace_range(8..9, "X");
+    let end = new.len() - 40;
+    new.replace_range(end..end + 1, "Y");
+    let config = DocumentConfig::default();
+    let mut scratch = DiffScratch::new();
+    let rope = Rope::from_str(&old);
+    let result = diff_ropes(&rope, &new, &config, &mut scratch);
+    assert!(
+        result.used_block_mode && !result.used_imara,
+        "300 KiB exceeds diff_byte_cap, expected tier 3: {result:?}"
+    );
+    assert_reconstructs(&old, &new, &result);
+    let max_old_span = result
+        .byte_edits
+        .iter()
+        .map(|e| (e.end_byte - e.start_byte) as usize)
+        .max()
+        .unwrap_or(0);
+    let old_span: usize = result
+        .byte_edits
+        .iter()
+        .map(|e| (e.end_byte - e.start_byte) as usize)
+        .sum();
+    assert!(
+        old_span < 150 * 1024,
+        "two 1-byte edits must not degrade into a whole-span replacement: replaced {old_span} bytes across {} edits (max edit {max_old_span})",
+        result.byte_edits.len()
+    );
+    assert_eq!(
+        result.byte_edits.len(),
+        2,
+        "expected exactly two edits, got {}: {:?}",
+        result.byte_edits.len(),
+        result.byte_edits
+    );
+}

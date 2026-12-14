@@ -917,6 +917,10 @@ impl ShadowDoc {
     /// `apply_local` is rejected with `E_CONFLICT`.
     pub fn observe_pending(&mut self, editor_len_utf16: u32) {
         self.metrics.observe_calls += 1;
+        // An equal-length report is still pending: the Editor may have
+        // replaced text without changing length, so the mirror stays gated
+        // until a drain proves the value equal (see the length-4 case in
+        // `drain_and_observe_pending_edge_cases_finding4`).
         self.pending = true;
         self.editor_len_utf16 = editor_len_utf16;
         self.last_send_was_synced = false;

@@ -1223,21 +1223,26 @@ fn gear_low6(block: &[u8; CDC_BLOCK_BYTES]) -> u8 {
 /// current chunk's 4-lane `FastHasher64` while hot; once the
 /// chunk reaches `CDC_MIN_BYTES`, the gear predicate (and the
 /// `CDC_MAX_BYTES` hard cut) is evaluated at block boundaries;
-/// a cut that would land mid-char is delayed to the next block
-/// boundary that lands on a char boundary, so cuts only ever
-/// land on UTF-8 char boundaries.
-/// Whether the 32-byte block ends exactly on a char boundary:
-/// the last char in the block is complete within the block
-/// (scan back over trailing continuation bytes to its lead byte
-/// and check its length lands on the block end).
+/// a cut whose block ends mid-char lands at the block's last complete
+/// char instead (at most 3 bytes earlier), and the trailing continuation
+/// bytes open the next chunk, so cuts only ever land on UTF-8 char
+/// boundaries and no chunk exceeds `CDC_MAX_BYTES`.
+///
+/// Returns the length of `block`'s prefix that ends on a char
+/// boundary: `CDC_BLOCK_BYTES` when the block ends on a boundary,
+/// otherwise the position just past the last complete char (the
+/// trailing continuation bytes of the char that straddles the block
+/// end are excluded).
 #[inline(always)]
-fn block_ends_on_boundary(block: &[u8; CDC_BLOCK_BYTES]) -> bool {
+fn complete_char_prefix(block: &[u8; CDC_BLOCK_BYTES]) -> usize {
     let mut i = CDC_BLOCK_BYTES;
     while i > 0 && is_continuation(block[i - 1]) {
         i -= 1;
     }
     if i == 0 {
-        return false;
+        // A whole block of continuation bytes cannot occur in valid
+        // UTF-8; treat it as a boundary so the scanner still progresses.
+        return CDC_BLOCK_BYTES;
     }
     let lead = block[i - 1];
     let char_len = if lead < 0x80 {
@@ -1249,7 +1254,11 @@ fn block_ends_on_boundary(block: &[u8; CDC_BLOCK_BYTES]) -> bool {
     } else {
         2
     };
-    (i - 1) + char_len == CDC_BLOCK_BYTES
+    if (i - 1) + char_len == CDC_BLOCK_BYTES {
+        CDC_BLOCK_BYTES
+    } else {
+        i - 1
+    }
 }
 
 struct CdcScanner {
@@ -1259,7 +1268,6 @@ struct CdcScanner {
     abs_pos: usize,
     block_buf: [u8; CDC_BLOCK_BYTES],
     block_len: usize,
-    pending_cut: bool,
 }
 
 impl CdcScanner {
@@ -1271,40 +1279,59 @@ impl CdcScanner {
             abs_pos: start,
             block_buf: [0; CDC_BLOCK_BYTES],
             block_len: 0,
-            pending_cut: false,
         }
     }
 
     #[inline(always)]
     fn process_block(&mut self, block: &[u8; CDC_BLOCK_BYTES], out: &mut Vec<CdcChunk>) {
-        self.hasher.write_block(block);
-        self.chunk_len += CDC_BLOCK_BYTES;
-        if self.chunk_len < CDC_MIN_BYTES {
-            return;
-        }
-        let want_cut = self.pending_cut
-            || self.chunk_len >= CDC_MAX_BYTES
-            || (self.chunk_len & (CDC_EVAL_STEP_BYTES - 1) == 0 && gear_low6(block) == 0);
+        // Decide BEFORE feeding the hasher: the gear predicate and the max
+        // bound read only the block bytes and the chunk length, so the
+        // hasher snapshot that a mid-char cut needs is taken only on the
+        // rare cut path, never per block on the hot loop.
+        let may_cut = self.chunk_len + CDC_BLOCK_BYTES >= CDC_MIN_BYTES;
+        // Hard bound: the chunk must not exceed CDC_MAX_BYTES after this
+        // block. Test one block ahead (`+ 2 * CDC_BLOCK_BYTES`) so the cut
+        // lands on the last block that still fits: a chunk opened by 0-3
+        // carried continuation bytes grows as `carried + 32k`, which never
+        // hits the bound exactly, and a strict `>=` would overshoot. A
+        // mid-char cut only shortens the emitted chunk, never lengthens it.
+        let hard_cut = self.chunk_len + 2 * CDC_BLOCK_BYTES > CDC_MAX_BYTES;
+        let want_cut = may_cut
+            && (hard_cut
+                || ((self.chunk_len + CDC_BLOCK_BYTES) & (CDC_EVAL_STEP_BYTES - 1) == 0
+                    && gear_low6(block) == 0));
         if !want_cut {
+            if self.hasher.tail_is_empty() {
+                self.hasher.write_block(block);
+            } else {
+                // Carried continuation bytes from a previous mid-char cut
+                // are pending: `write` flushes them into the next block.
+                self.hasher.write(block);
+            }
+            self.chunk_len += CDC_BLOCK_BYTES;
             return;
         }
-        if !block_ends_on_boundary(block) {
-            // Mid-char at this block boundary: delay the cut to
-            // the next block boundary that lands on a boundary
-            // (at most a few dozen bytes later). This avoids any
-            // hasher snapshot/backtrack in the hot loop.
-            self.pending_cut = true;
-            return;
-        }
+        let cut_in_block = complete_char_prefix(block);
+        self.hasher.write(&block[..cut_in_block]);
+        let len = self.chunk_len + cut_in_block;
         out.push(CdcChunk {
             start: crate::hash::u32_saturating(self.chunk_start),
-            len: crate::hash::u32_saturating(self.chunk_len),
+            len: crate::hash::u32_saturating(len),
             hash: self.hasher.finish(),
         });
+        // The block may end inside a multi-byte char (at most 3 trailing
+        // continuation bytes). The cut lands at the last complete char, and
+        // the carried continuation bytes open the next chunk. A forced cut
+        // at CDC_MAX_BYTES therefore always lands on THIS block: crafted text
+        // whose every block boundary is mid-char can no longer defer every
+        // cut without bound.
+        let carried = CDC_BLOCK_BYTES - cut_in_block;
         self.hasher = FastHasher64::new();
-        self.chunk_len = 0;
-        self.chunk_start = self.abs_pos;
-        self.pending_cut = false;
+        if carried > 0 {
+            self.hasher.write(&block[cut_in_block..]);
+        }
+        self.chunk_len = carried;
+        self.chunk_start = self.abs_pos - carried;
     }
 
     #[inline(always)]
@@ -1980,6 +2007,61 @@ mod tests {
         let bad = vec![ByteEdit::insert(50, "x")];
         assert!(apply_byte_edits_to_rope(&mut rope, &bad).is_err());
         assert_eq!(rope.to_string(), "abc");
+    }
+
+    #[test]
+    fn cdc_chunks_bounded_when_every_block_boundary_is_mid_char() {
+        // W3-review MEDIUM: text whose every 32-byte block boundary falls
+        // inside a 4-byte char (emoji lead at byte 30) made the old scanner
+        // defer every cut without bound, emitting a single chunk far past
+        // CDC_MAX_BYTES. Cuts must now land at the block's last complete
+        // char so no chunk exceeds CDC_MAX_BYTES (plus at most 3 carried
+        // bytes that the next chunk absorbs).
+        let mut text = String::with_capacity(300 * 1024);
+        while text.len() < 300 * 1024 {
+            text.push_str("0123456789012345678901234567890\u{1F980}");
+        }
+        let bytes = text.as_bytes();
+        let mut chunks = Vec::new();
+        cdc_tokenize_new(bytes, 0, bytes.len(), &mut chunks);
+        assert!(
+            chunks.len() >= 4,
+            "expected many bounded chunks, got {}",
+            chunks.len()
+        );
+        let max_len = chunks.iter().map(|c| c.len as usize).max().unwrap_or(0);
+        assert!(
+            max_len <= CDC_MAX_BYTES,
+            "chunk exceeds CDC_MAX_BYTES ({CDC_MAX_BYTES}): {max_len}"
+        );
+        // Coverage: contiguous, on char boundaries, covering the whole span.
+        let mut pos = 0usize;
+        for c in &chunks {
+            assert_eq!(c.start as usize, pos, "chunks must tile the span");
+            assert!(text.is_char_boundary(c.start as usize));
+            pos += c.len as usize;
+            assert!(text.is_char_boundary(pos));
+        }
+        assert_eq!(pos, bytes.len());
+
+        // Random-ish but realistic text still produces bounded chunks.
+        let mut real = String::new();
+        for i in 0..20_000 {
+            real.push_str(&format!("fn f{i}() {{ /* 中文 🦀 */ }}\n"));
+        }
+        let rb = real.as_bytes();
+        let mut rc = Vec::new();
+        cdc_tokenize_new(rb, 0, rb.len(), &mut rc);
+        let rmax = rc.iter().map(|c| c.len as usize).max().unwrap_or(0);
+        assert!(
+            rmax <= CDC_MAX_BYTES,
+            "realistic text chunk too large: {rmax}"
+        );
+        let avg = rb.len() / rc.len().max(1);
+        assert!(
+            (2 * 1024..=64 * 1024).contains(&avg),
+            "avg chunk {avg} outside design range"
+        );
     }
 
     #[test]

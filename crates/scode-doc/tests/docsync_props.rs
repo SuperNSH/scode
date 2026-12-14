@@ -800,3 +800,60 @@ fn diff_matches_on_single_line_megabyte_json() {
         new
     );
 }
+
+#[test]
+fn observe_pending_equal_length_report_still_gates_sends() {
+    // W3-review F4 residual, pinned so it is not "fixed" the wrong way:
+    // a length report equal to the mirror is NOT a no-op. The Editor may
+    // have replaced text without changing length ("abc" -> "abd"), so the
+    // mirror must stay pending and gate sends/apply_local until a drain
+    // proves the value equal. MirrorNotAhead (growth-only in DocSync.tla)
+    // is a documented deviation: shrink reports also set pending.
+    let mut doc = ShadowDoc::new(DocId(7), "abc");
+    let before = doc.rev;
+    doc.observe_pending(3);
+    assert!(doc.pending, "equal-length report must set pending");
+    assert_eq!(doc.prepare_send(), None, "sends gated while pending");
+    assert_eq!(
+        doc.apply_local(&[TextEdit::insert(0, "Z")])
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(doc.rev, before, "no revision bump from a length report");
+    doc.assert_invariants();
+
+    // Drain proving equality clears pending without a revision bump. The
+    // send gate is then open (not pending), though there is nothing new to
+    // send until an edit advances the revision.
+    assert!(doc.drain("abc").unwrap().is_none());
+    assert!(!doc.pending);
+    assert_eq!(doc.rev, before);
+    assert_eq!(
+        doc.prepare_send(),
+        None,
+        "rev == server_rev: nothing to send"
+    );
+    doc.observe("abcd").unwrap();
+    assert_eq!(
+        doc.prepare_send(),
+        Some(doc.rev),
+        "gate open once an edit lands"
+    );
+    doc.assert_invariants();
+
+    // Growth, then shrink: both are pending and both drain exactly.
+    doc.observe_pending(7);
+    assert!(doc.pending);
+    assert!(doc.drain("abcdefg").unwrap().is_some());
+    doc.assert_invariants();
+    doc.observe_pending(2);
+    assert!(
+        doc.pending,
+        "shrink report sets pending (documented MirrorNotAhead deviation)"
+    );
+    assert!(doc.drain("ab").unwrap().is_some());
+    assert_eq!(doc.text(), "ab");
+    assert!(!doc.pending);
+    doc.assert_invariants();
+}
