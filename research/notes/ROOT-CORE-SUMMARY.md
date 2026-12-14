@@ -107,3 +107,18 @@ Harness bugs the loop also surfaced: `serde_json`'s default float parser is 1 UL
 8. **ADR-0008**: carve out `trust.json` (fail-closed Err) from the general corrupt -> .bak + clean rule.
 9. **SaveWatch.tla**: gate Rust `reload` on conflict or amend the `Reload` precondition and add a `DeletedOnDisk` action.
 10. **PRD 050 §8**: `register_pack` <= 5 ms/pack is unreachable for the Rust grammar on this VM (~18 ms is `Query::new` for the shipped 94-pattern highlights; pruned+lazy ~17-19 ms, estimate); waive for Rust with the lazy/active-pack fallback or gate on target hardware.
+
+## 8. Second review cycle (W9 -> W10 -> W11)
+
+W9 re-checked the W8 fixes with fresh fuzz and audited `scode-search` for the first time: **6 high / 14 medium / 20 low**. The important ones:
+
+| Crate | W9 finding | Outcome (W10) |
+|---|---|---|
+| scode-lsp | peek/commit flush race corrupted the server mirror under concurrent edits (threaded fuzz 281/281 divergent); execute-plan rollback could delete a binary it failed to create; double spawn; multi-server didOpen gaps | all 9 closed; flush mutex + version-tagged prefix commit; fuzz 0/65k writer deltas, 0/119M range cases |
+| scode-syntax | budget still unbounded on deep ERROR trees (`[`x100000: 6 s; a single `captures.next()` is not interruptible) | node/ERROR-breadth caps; all probes < 25 ms; fuzz 3132/0 (the fixer's own first fuzz found a residual at breadth ~7.4k and tightened the cap) |
+| scode-workspace | UTF-16 detection only partially fixed (pure-CJK no-BOM 75.6% misread); index coalescer still quadratic; coalescer correctness (43.5% divergence on rename-overwrite chains); `keep_mine` dead-end; trust via unborn symlink | byte-statistics discriminator (pure-CJK 1/514k; residuals argued information-theoretically impossible below ~3 code units); tombstone coalescer 26.6 s -> < 250 ms; coalescer 0/6.9M seqs; SaveWatch 0/4.5B steps |
+| scode-search | match spans wrong for regex+whole-word/CRLF/non-UTF-8; `max_results` ignored with O(file)-per-match conversion (3.7 s at cap 3); sink-panic thread leak; symlink escape; ast-grep dialect divergences; fuel bypass | 14 closed / 2 partial (index-path first-results p50 at the 400 ms budget edge under load; language coverage blocked on packs); re-fuzz found and fixed a literal-metachar bug |
+
+Workspace at this point: **514 tests, 0 failed**; TLC green on all 5 specs (`SearchCancel` 126/28 with a multiset `inflight`, all three mutations killed). The W11 re-check of the W10 fixes is running; the loop stops only when a review pass returns no critical/high/medium.
+
+Owner items added by W10 (full texts in the `W10-fix-*.md` notes): coalescer contract for rename-overwrite chains (emit `Removed(intermediate)` or document overwrite semantics); `SearchCancel.tla` `Start` removed (token is single-use); PRD 100 §2 first-results budget must use a worst-case fixture (needle in the last file), not the needle-dense one; PRD 050 ">= 1 line of tokens" -> "always advances next_from; incomplete batches may be empty".
