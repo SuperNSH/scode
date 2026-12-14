@@ -42,13 +42,33 @@ struct CdcChunk {
     hash: u64,
 }
 
+/// One tier-2 line-interner slot: a line's hash plus where its
+/// bytes live during the current diff (which window buffer, byte
+/// offset and length). It holds no borrowed content, so slots can
+/// live in DiffScratch across calls; a generation bump at the
+/// start of each tier-2 diff (and clear()) invalidates every
+/// slot from the previous diff. Token equality is always verified
+/// byte-for-byte against the window buffers, never by hash alone.
+#[derive(Clone, Copy, Default)]
+struct LineInternEntry {
+    hash: u64,
+    generation: u32,
+    token: u32,
+    start: u32,
+    len: u32,
+    from_new: bool,
+}
+
 /// Reusable diff workspace: the `imara-diff` state, token vectors,
 /// the chunk-token interner and scratch buffers all survive across
 /// edits, so steady-state keystrokes allocate only for the
 /// replacement texts themselves. Interners never retain tokens
 /// across calls: the tier-3 interner is cleared at the start of
-/// every tier-3 diff (capacity kept, entries dropped) and the
-/// tier-2 line map is a per-call local over borrowed slices.
+/// every tier-3 diff (capacity kept, entries dropped), the tier-2
+/// line table is invalidated by a generation bump at the start of
+/// every tier-2 diff (entries hold only hashes/offsets, never
+/// borrowed content), and every other buffer is cleared with its
+/// capacity kept.
 #[derive(Default)]
 pub struct DiffScratch {
     diff: imara_diff::Diff,
@@ -60,6 +80,15 @@ pub struct DiffScratch {
     after_tokens: Vec<Token>,
     old_chunks: Vec<CdcChunk>,
     new_chunks: Vec<CdcChunk>,
+    old_line_starts: Vec<u32>,
+    new_line_starts: Vec<u32>,
+    line_table: Vec<LineInternEntry>,
+    line_table_gen: u32,
+    hunks: Vec<(Range<u32>, Range<u32>)>,
+    myers_v: Vec<i32>,
+    myers_trace: Vec<i32>,
+    myers_removed: Vec<bool>,
+    myers_added: Vec<bool>,
 }
 
 impl DiffScratch {
@@ -81,6 +110,17 @@ impl DiffScratch {
         self.after_tokens.clear();
         self.old_chunks.clear();
         self.new_chunks.clear();
+        self.old_line_starts.clear();
+        self.new_line_starts.clear();
+        for entry in &mut self.line_table {
+            entry.generation = 0;
+        }
+        self.line_table_gen = 0;
+        self.hunks.clear();
+        self.myers_v.clear();
+        self.myers_trace.clear();
+        self.myers_removed.clear();
+        self.myers_added.clear();
     }
 }
 
@@ -451,30 +491,33 @@ fn guard_crlf_straddles(
 
 /// Fast `memchr`-driven line-start table for a byte slice
 /// (`\n` / `\r\n` / `\r` breaks only; same table as
-/// `coords::line_starts_for_str`).
-fn fast_line_starts_bytes(bytes: &[u8]) -> Vec<u32> {
-    let mut starts = vec![0u32];
+/// `coords::line_starts_for_str`). Fills (clears first) the
+/// caller-owned buffer so the allocation is amortized in scratch.
+fn fill_line_starts_bytes(bytes: &[u8], out: &mut Vec<u32>) {
+    out.clear();
+    out.push(0);
     let mut iter = memchr::memchr2_iter(b'\n', b'\r', bytes).peekable();
     while let Some(pos) = iter.next() {
         if bytes[pos] == b'\r' {
             if iter.peek() == Some(&(pos + 1)) {
                 iter.next();
-                starts.push(crate::hash::u32_saturating(pos + 2));
+                out.push(crate::hash::u32_saturating(pos + 2));
             } else {
-                starts.push(crate::hash::u32_saturating(pos + 1));
+                out.push(crate::hash::u32_saturating(pos + 1));
             }
         } else {
-            starts.push(crate::hash::u32_saturating(pos + 1));
+            out.push(crate::hash::u32_saturating(pos + 1));
         }
     }
-    starts
 }
 
 /// Fast `memchr`-driven line-start table for a rope (same table
 /// as `coords::line_starts_for_rope`), handling a `\r` at a chunk
-/// end whose `\n` starts the next chunk.
-fn fast_line_starts_rope(rope: &Rope) -> Vec<u32> {
-    let mut starts = vec![0u32];
+/// end whose `\n` starts the next chunk. Fills (clears first) the
+/// caller-owned buffer so the allocation is amortized in scratch.
+fn fill_line_starts_rope(rope: &Rope, out: &mut Vec<u32>) {
+    out.clear();
+    out.push(0);
     let mut offset = 0usize;
     let mut pending_cr = false;
     for chunk in rope.chunks() {
@@ -482,10 +525,10 @@ fn fast_line_starts_rope(rope: &Rope) -> Vec<u32> {
         let mut idx = 0usize;
         if pending_cr && !bytes.is_empty() {
             if bytes[0] == b'\n' {
-                starts.push(crate::hash::u32_saturating(offset + 1));
+                out.push(crate::hash::u32_saturating(offset + 1));
                 idx = 1;
             } else {
-                starts.push(crate::hash::u32_saturating(offset));
+                out.push(crate::hash::u32_saturating(offset));
             }
             pending_cr = false;
         }
@@ -499,32 +542,153 @@ fn fast_line_starts_rope(rope: &Rope) -> Vec<u32> {
                         pending_cr = true;
                     } else if bytes[pos + 1] == b'\n' {
                         iter.next();
-                        starts.push(crate::hash::u32_saturating(abs + 2));
+                        out.push(crate::hash::u32_saturating(abs + 2));
                     } else {
-                        starts.push(crate::hash::u32_saturating(abs + 1));
+                        out.push(crate::hash::u32_saturating(abs + 1));
                     }
                 } else {
-                    starts.push(crate::hash::u32_saturating(abs + 1));
+                    out.push(crate::hash::u32_saturating(abs + 1));
                 }
             }
         }
         offset += bytes.len();
     }
     if pending_cr {
-        starts.push(crate::hash::u32_saturating(offset));
+        out.push(crate::hash::u32_saturating(offset));
     }
-    starts
+}
+
+/// Fast word-at-a-time line hash (length-mixed, murmur-finalized).
+/// Used only for bucket choice and as an equality pre-filter in
+/// the tier-2 line table: token equality is always verified
+/// byte-for-byte, so a hash collision can only lengthen a probe
+/// chain, never merge distinct lines.
+fn hash_line(bytes: &[u8]) -> u64 {
+    let mut h = (bytes.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
+    let (words, tail) = bytes.as_chunks::<8>();
+    for word in words {
+        h ^= u64::from_le_bytes(*word).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h = h.rotate_left(27).wrapping_mul(0x94D0_49BB_1331_11EB);
+    }
+    if !tail.is_empty() {
+        let mut last = 0u64;
+        for (i, &b) in tail.iter().enumerate() {
+            last |= u64::from(b) << (8 * i);
+        }
+        h ^= last.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h = h.rotate_left(27).wrapping_mul(0x94D0_49BB_1331_11EB);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    h ^= h >> 33;
+    h
+}
+
+/// The bytes a line-table entry refers to in the current diff.
+fn line_entry_bytes<'a>(entry: &LineInternEntry, old_buf: &'a [u8], new_buf: &'a [u8]) -> &'a [u8] {
+    let buf = if entry.from_new { new_buf } else { old_buf };
+    let start = entry.start as usize;
+    &buf[start..start + entry.len as usize]
+}
+
+/// Grows the tier-2 line table to the next power of two (at
+/// least 1024 slots, at least twice the live distinct count) and
+/// rehashes the live (current-generation) entries into it by
+/// their stored hashes. Called only when the table is meant to
+/// grow, so in steady state interning allocates nothing.
+fn grow_line_table(table: &mut Vec<LineInternEntry>, generation: u32, distinct: usize) {
+    let need = distinct.saturating_add(1).saturating_mul(2);
+    let mut new_len = table.len().saturating_mul(2).max(1024);
+    while new_len < need {
+        new_len = new_len.saturating_mul(2).max(1024);
+    }
+    let mut new_table = vec![LineInternEntry::default(); new_len];
+    let mask = new_len - 1;
+    for entry in table.iter() {
+        if entry.generation != generation {
+            continue;
+        }
+        let mut idx = (entry.hash as usize) & mask;
+        while new_table[idx].generation == generation {
+            idx = (idx + 1) & mask;
+        }
+        new_table[idx] = *entry;
+    }
+    *table = new_table;
+}
+
+/// Returns the interned token for one line segment, inserting it
+/// into the scratch line table on first sight. Probing compares
+/// candidate bytes from the two window buffers, so distinct
+/// lines that merely share a hash keep distinct tokens.
+#[allow(clippy::too_many_arguments)]
+fn intern_line_segment(
+    segment: &[u8],
+    from_new: bool,
+    start: usize,
+    old_buf: &[u8],
+    new_buf: &[u8],
+    table: &mut Vec<LineInternEntry>,
+    generation: u32,
+    distinct: &mut usize,
+) -> Token {
+    let hash = hash_line(segment);
+    'restart: loop {
+        if table.is_empty() {
+            grow_line_table(table, generation, *distinct);
+        }
+        let mask = table.len() - 1;
+        let mut idx = (hash as usize) & mask;
+        loop {
+            let entry = table[idx];
+            if entry.generation != generation {
+                if (*distinct + 1) * 2 > table.len() {
+                    grow_line_table(table, generation, *distinct);
+                    continue 'restart;
+                }
+                let token = Token(u32::try_from(*distinct).unwrap_or(u32::MAX));
+                *distinct += 1;
+                table[idx] = LineInternEntry {
+                    hash,
+                    generation,
+                    token: token.0,
+                    start: u32::try_from(start).unwrap_or(u32::MAX),
+                    len: u32::try_from(segment.len()).unwrap_or(u32::MAX),
+                    from_new,
+                };
+                return token;
+            }
+            if entry.hash == hash
+                && entry.len as usize == segment.len()
+                && line_entry_bytes(&entry, old_buf, new_buf) == segment
+            {
+                return Token(entry.token);
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
 }
 
 /// Splits `bytes` into borrowed line segments (`\n`/`\r\n`/`\r`
 /// terminated, partitioning the bytes) and interns each segment
-/// as a borrowed `&[u8]` slice: zero per-line allocation. Fills
-/// `offsets` (`[0, end_of_line_1, ...]`) and `tokens`.
-fn intern_line_segments<'a>(
-    bytes: &'a [u8],
+/// in the scratch line table (zero per-line allocation; the
+/// table is generation-invalidated by the caller, never dropped).
+/// Fills `offsets` (`[0, end_of_line_1, ...]`) and `tokens`.
+/// `old_buf`/`new_buf` are the two window buffers the segments
+/// index into (one of them is `bytes` itself).
+#[allow(clippy::too_many_arguments)]
+fn intern_line_segments(
+    bytes: &[u8],
+    from_new: bool,
+    old_buf: &[u8],
+    new_buf: &[u8],
     offsets: &mut Vec<usize>,
     tokens: &mut Vec<Token>,
-    interner: &mut HashMap<&'a [u8], Token>,
+    table: &mut Vec<LineInternEntry>,
+    generation: u32,
+    distinct: &mut usize,
 ) {
     offsets.clear();
     offsets.push(0);
@@ -543,21 +707,22 @@ fn intern_line_segments<'a>(
             pos + 1
         };
         let segment = &bytes[start..end];
-        let next_id = u32::try_from(interner.len()).unwrap_or(u32::MAX);
-        let token = *interner.entry(segment).or_insert(Token(next_id));
+        let token = intern_line_segment(
+            segment, from_new, start, old_buf, new_buf, table, generation, distinct,
+        );
         tokens.push(token);
         offsets.push(end);
         start = end;
     }
     if start < bytes.len() {
         let segment = &bytes[start..];
-        let next_id = u32::try_from(interner.len()).unwrap_or(u32::MAX);
-        let token = *interner.entry(segment).or_insert(Token(next_id));
+        let token = intern_line_segment(
+            segment, from_new, start, old_buf, new_buf, table, generation, distinct,
+        );
         tokens.push(token);
         offsets.push(bytes.len());
     }
 }
-
 /// Trims the common byte prefix/suffix inside one hunk, aligned to
 /// char boundaries in both segments. Returns
 /// `(trimmed_prefix, old_end, new_end)` relative to segment starts.
@@ -658,6 +823,187 @@ fn verify_whole(old: &Rope, new: &str, edits: &[ByteEdit]) -> bool {
         && rope_slice_equals(old, cursor_old..old_len, &new_bytes[cursor_new..])
 }
 
+/// Tier 2 first attempts a bounded Myers search: for the common
+/// case (a handful of changed lines inside the window) the edit
+/// distance D is tiny and a trace-back Myers run over the token
+/// slices needs no per-call allocation at all (its work arrays
+/// live in `DiffScratch`). The search is bounded twice -- by
+/// `TIER2_MYERS_MAX_D` and by a snake-step work budget -- so a
+/// large rewrite aborts quickly and falls back to imara-diff's
+/// Histogram algorithm, exactly as before. The unconditional
+/// `verify_whole` in the caller remains the correctness guard for
+/// both paths; on any mismatch it falls back to the single coarse
+/// edit.
+const TIER2_MYERS_MAX_D: i32 = 256;
+
+fn token_range(start: usize, len: usize) -> Range<u32> {
+    let s = u32::try_from(start).unwrap_or(u32::MAX);
+    let e = u32::try_from(start + len).unwrap_or(u32::MAX);
+    s..e
+}
+
+/// Bounded Myers (O(ND) greedy trace) over the common token
+/// prefix/suffix-stripped middle of `before`/`after`. On success
+/// fills `removed`/`added` for the middle and appends the hunk
+/// ranges (full-window token coordinates) to the cleared `hunks`,
+/// returning true. Returns false (leaving `hunks` empty) when the
+/// edit distance exceeds the bound or the snake-step budget runs
+/// out; the caller then runs imara-diff instead. All work arrays
+/// are caller-owned scratch buffers, reused across calls.
+#[allow(clippy::too_many_arguments)]
+fn bounded_myers_hunks(
+    before: &[Token],
+    after: &[Token],
+    v: &mut Vec<i32>,
+    trace: &mut Vec<i32>,
+    removed: &mut Vec<bool>,
+    added: &mut Vec<bool>,
+    hunks: &mut Vec<(Range<u32>, Range<u32>)>,
+) -> bool {
+    hunks.clear();
+    let min_len = before.len().min(after.len());
+    let mut prefix = 0usize;
+    while prefix < min_len && before[prefix] == after[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < min_len - prefix
+        && before[before.len() - 1 - suffix] == after[after.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let b = &before[prefix..before.len() - suffix];
+    let a = &after[prefix..after.len() - suffix];
+    removed.clear();
+    removed.resize(b.len(), false);
+    added.clear();
+    added.resize(a.len(), false);
+    if b.is_empty() || a.is_empty() {
+        if !b.is_empty() || !a.is_empty() {
+            hunks.push((token_range(prefix, b.len()), token_range(prefix, a.len())));
+        }
+        return true;
+    }
+    let n = i32::try_from(b.len()).unwrap_or(i32::MAX);
+    let m = i32::try_from(a.len()).unwrap_or(i32::MAX);
+    let bound = TIER2_MYERS_MAX_D.min(n + m);
+    let offset = bound + 1;
+    let width = (2 * bound + 3) as usize;
+    v.clear();
+    v.resize(width, 0);
+    trace.clear();
+    let work_budget = 32 * (b.len() + a.len()) + 65_536;
+    let mut work = 0usize;
+    let mut found: Option<i32> = None;
+    for d in 0..=bound {
+        // Snapshot of v at the start of this d level (trace[d]);
+        // the backtrack below reads these snapshots.
+        trace.extend_from_slice(v);
+        let mut k = -d;
+        while k <= d {
+            work += 1;
+            if work > work_budget {
+                return false;
+            }
+            let mut x = if k == -d
+                || (k != d && v[(k - 1 + offset) as usize] < v[(k + 1 + offset) as usize])
+            {
+                v[(k + 1 + offset) as usize]
+            } else {
+                v[(k - 1 + offset) as usize] + 1
+            };
+            let mut y = x - k;
+            while x < n && y < m && b[x as usize] == a[y as usize] {
+                x += 1;
+                y += 1;
+                work += 1;
+                if work > work_budget {
+                    return false;
+                }
+            }
+            v[(k + offset) as usize] = x;
+            if x >= n && y >= m {
+                found = Some(d);
+                break;
+            }
+            k += 2;
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let Some(d_max) = found else {
+        return false;
+    };
+    // Backtrack through the trace snapshots, marking the middle
+    // tokens that were deleted (before side) or inserted (after
+    // side). Equal tokens stay unmarked on both sides.
+    let mut x = n;
+    let mut y = m;
+    for d in (0..=d_max).rev() {
+        let snap = d as usize * width;
+        let vat = |slot: i32| trace[snap + (slot + offset) as usize];
+        let (prev_x, prev_y) = if d == 0 {
+            (0, 0)
+        } else {
+            let k = x - y;
+            let prev_k = if k == -d || (k != d && vat(k - 1) < vat(k + 1)) {
+                k + 1
+            } else {
+                k - 1
+            };
+            let px = vat(prev_k);
+            (px, px - prev_k)
+        };
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+        }
+        if d == 0 {
+            break;
+        }
+        if x == prev_x {
+            // Down move: token a[y - 1] was inserted.
+            debug_assert!(y > prev_y);
+            y -= 1;
+            added[y as usize] = true;
+        } else {
+            debug_assert_eq!(y, prev_y);
+            x -= 1;
+            removed[x as usize] = true;
+        }
+    }
+    debug_assert_eq!(x, 0);
+    debug_assert_eq!(y, 0);
+    // Coalesce the flags into hunk ranges (full-window
+    // coordinates): equal tokens are positions where both the
+    // before-side and after-side flags are false.
+    let (mut bi, mut ai) = (0usize, 0usize);
+    while bi < removed.len() || ai < added.len() {
+        while bi < removed.len() && ai < added.len() && !removed[bi] && !added[ai] {
+            bi += 1;
+            ai += 1;
+        }
+        if bi >= removed.len() && ai >= added.len() {
+            break;
+        }
+        let (start_b, start_a) = (bi, ai);
+        while bi < removed.len() && removed[bi] {
+            bi += 1;
+        }
+        while ai < added.len() && added[ai] {
+            ai += 1;
+        }
+        if start_b < bi || start_a < ai {
+            hunks.push((
+                token_range(prefix + start_b, bi - start_b),
+                token_range(prefix + start_a, ai - start_a),
+            ));
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tier2_window_diff(
     old: &Rope,
@@ -673,11 +1019,27 @@ fn tier2_window_diff(
     let mut new_mid_end = new_mid_end;
     guard_crlf_straddles(old, new, &mut prefix, &mut old_mid_end, &mut new_mid_end);
 
-    let new_line_starts = fast_line_starts_bytes(new.as_bytes());
-    let (old_win_start, old_win_end) =
-        expand_to_line_boundaries(old_line_starts, prefix, old_mid_end, old.len_bytes());
+    // Line-start tables live in scratch (capacities kept across
+    // calls); each fill clears first. The caller-supplied old
+    // table is used when it passes the shape check (validation
+    // lives here, so no owned copy is ever needed); otherwise
+    // the rope table is (re)computed into scratch.
+    fill_line_starts_bytes(new.as_bytes(), &mut scratch.new_line_starts);
     let (new_win_start, new_win_end) =
-        expand_to_line_boundaries(&new_line_starts, prefix, new_mid_end, new.len());
+        expand_to_line_boundaries(&scratch.new_line_starts, prefix, new_mid_end, new.len());
+    let (old_win_start, old_win_end) = if !old_line_starts.is_empty()
+        && is_valid_line_starts_shape(old_line_starts, old.len_bytes())
+    {
+        expand_to_line_boundaries(old_line_starts, prefix, old_mid_end, old.len_bytes())
+    } else {
+        fill_line_starts_rope(old, &mut scratch.old_line_starts);
+        expand_to_line_boundaries(
+            &scratch.old_line_starts,
+            prefix,
+            old_mid_end,
+            old.len_bytes(),
+        )
+    };
 
     // Window symmetry + boundary validation: the outside-window
     // parts must be byte-identical in both documents, so starts
@@ -694,9 +1056,13 @@ fn tier2_window_diff(
     let (old_win_start, old_win_end, new_win_start, new_win_end) = if windows_ok {
         (old_win_start, old_win_end, new_win_start, new_win_end)
     } else {
-        let recomputed = fast_line_starts_rope(old);
-        let (ows, owe) =
-            expand_to_line_boundaries(&recomputed, prefix, old_mid_end, old.len_bytes());
+        fill_line_starts_rope(old, &mut scratch.old_line_starts);
+        let (ows, owe) = expand_to_line_boundaries(
+            &scratch.old_line_starts,
+            prefix,
+            old_mid_end,
+            old.len_bytes(),
+        );
         if ows == new_win_start && owe - old_mid_end == new_win_end - new_mid_end {
             (ows, owe, new_win_start, new_win_end)
         } else {
@@ -714,32 +1080,75 @@ fn tier2_window_diff(
     let new_window = &new[new_win_start..new_win_end];
     let new_window_bytes = new_window.as_bytes();
 
-    // Borrowed line interning: `&[u8]` slices of the two windows
-    // live across `compute_with`. The map is a per-call local, so
-    // no line content is ever retained in `scratch` (the old
-    // owned-`String` interner leaked for the life of the doc).
-    let capacity = ((old_buf.len() + new_window_bytes.len()) / 64).clamp(64, 1 << 20);
-    let mut interner: HashMap<&[u8], Token> = HashMap::with_capacity(capacity);
+    // Line interning into the scratch table: a generation bump
+    // invalidates every slot from the previous diff (slots hold
+    // only hashes and offsets into the two window buffers, which
+    // live until this call returns), so no content is retained
+    // across calls and the table allocation is amortized away.
+    scratch.line_table_gen = scratch.line_table_gen.wrapping_add(1);
+    if scratch.line_table_gen == 0 {
+        for entry in &mut scratch.line_table {
+            entry.generation = 0;
+        }
+        scratch.line_table_gen = 1;
+    }
+    let generation = scratch.line_table_gen;
+    let mut distinct = 0usize;
     intern_line_segments(
         &old_buf,
+        false,
+        &old_buf,
+        new_window_bytes,
         &mut scratch.before_offsets,
         &mut scratch.before_tokens,
-        &mut interner,
+        &mut scratch.line_table,
+        generation,
+        &mut distinct,
     );
     intern_line_segments(
         new_window_bytes,
+        true,
+        &old_buf,
+        new_window_bytes,
         &mut scratch.after_offsets,
         &mut scratch.after_tokens,
-        &mut interner,
+        &mut scratch.line_table,
+        generation,
+        &mut distinct,
     );
-    let num_tokens = u32::try_from(interner.len()).unwrap_or(u32::MAX);
-    drop(interner);
+    let num_tokens = u32::try_from(distinct).unwrap_or(u32::MAX);
 
-    let hunks: Vec<(Range<u32>, Range<u32>)> = {
+    // Diff the token sequences: bounded Myers over scratch work
+    // arrays first (zero per-call allocation when the edit
+    // distance is small); on abort, imara-diff Histogram into the
+    // scratch hunks vec, as before.
+    let myers_ok = {
+        let DiffScratch {
+            before_tokens,
+            after_tokens,
+            myers_v,
+            myers_trace,
+            myers_removed,
+            myers_added,
+            hunks,
+            ..
+        } = &mut *scratch;
+        bounded_myers_hunks(
+            before_tokens,
+            after_tokens,
+            myers_v,
+            myers_trace,
+            myers_removed,
+            myers_added,
+            hunks,
+        )
+    };
+    if !myers_ok {
         let DiffScratch {
             diff,
             before_tokens,
             after_tokens,
+            hunks,
             ..
         } = &mut *scratch;
         diff.compute_with(
@@ -748,11 +1157,13 @@ fn tier2_window_diff(
             after_tokens,
             num_tokens,
         );
-        diff.hunks().map(|h| (h.before, h.after)).collect()
-    };
+        hunks.clear();
+        hunks.extend(diff.hunks().map(|h| (h.before, h.after)));
+    }
 
     let mut byte_edits = ByteEditList::new();
-    for (before, after) in hunks {
+    for idx in 0..scratch.hunks.len() {
+        let (before, after) = scratch.hunks[idx].clone();
         let old_rel_start = scratch.before_offsets[before.start as usize];
         let old_rel_end = scratch.before_offsets[before.end as usize];
         let new_rel_start = scratch.after_offsets[after.start as usize];
@@ -782,7 +1193,6 @@ fn tier2_window_diff(
     scratch.old_window_buf = old_buf;
     finish_result(old, new, byte_edits, true, false)
 }
-
 /// Low 6 bits of the full Gear rolling hash at the end of
 /// `block`.
 ///
@@ -1014,7 +1424,8 @@ fn tier3_cdc_diff(
     // Clear the interner on every diff: capacities survive, but
     // no chunk token from a previous document is retained.
     scratch.block_interner.clear();
-    let hunks: Vec<(Range<u32>, Range<u32>)> = {
+    scratch.hunks.clear();
+    {
         intern_cdc_chunks(
             &old_chunks,
             &mut scratch.block_interner,
@@ -1030,6 +1441,7 @@ fn tier3_cdc_diff(
             before_tokens,
             after_tokens,
             block_interner,
+            hunks,
             ..
         } = &mut *scratch;
         let num_tokens = u32::try_from(block_interner.len()).unwrap_or(u32::MAX);
@@ -1040,11 +1452,12 @@ fn tier3_cdc_diff(
         // minimal token script (a handful of chunks per scattered
         // edit), which is cheap at ~10^3 tokens.
         diff.compute_with(Algorithm::Myers, before_tokens, after_tokens, num_tokens);
-        diff.hunks().map(|h| (h.before, h.after)).collect()
-    };
+        hunks.extend(diff.hunks().map(|h| (h.before, h.after)));
+    }
 
     let mut byte_edits = ByteEditList::new();
-    for (before, after) in hunks {
+    for idx in 0..scratch.hunks.len() {
+        let (before, after) = scratch.hunks[idx].clone();
         let (old_start, old_end) = chunk_span(&old_chunks, &before, old_mid_end);
         let (new_start, new_end) = chunk_span(&new_chunks, &after, new_mid_end);
         if old_start == old_end && new_start == new_end {
@@ -1135,19 +1548,13 @@ pub fn diff_ropes_with_line_starts(
     // The old line-start table is computed only here, only when
     // the caller's table is missing or malformed.
     if old_len <= config.diff_byte_cap && new_len <= config.diff_byte_cap {
-        let owned_starts;
-        let old_starts: &[u32] = if !old_line_starts.is_empty()
-            && is_valid_line_starts_shape(old_line_starts, old_len)
-        {
-            old_line_starts
-        } else {
-            owned_starts = fast_line_starts_rope(old);
-            &owned_starts
-        };
+        // The caller table is validated inside tier 2 (shape and
+        // window bounds); an invalid or missing table is recomputed
+        // into scratch there.
         return tier2_window_diff(
             old,
             new,
-            old_starts,
+            old_line_starts,
             prefix,
             old_mid_end,
             new_mid_end,
@@ -1370,6 +1777,107 @@ mod tests {
         result
     }
 
+    #[test]
+    fn bounded_myers_matches_or_beats_histogram_on_random_tokens() {
+        // Deterministic token sequences over small alphabets (heavy
+        // repetition) with a few edits: whenever the bounded search
+        // succeeds, its script must reconstruct `after` from
+        // `before` and use no more deleted+inserted tokens than
+        // imara Histogram's script (Myers is minimal).
+        fn next_rand(state: &mut u64) -> u32 {
+            *state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (*state >> 33) as u32
+        }
+        let mut state = 0x853c_49e6_748f_ea9bu64;
+        let mut succeeded = 0usize;
+        for case in 0..240u32 {
+            let alphabet = 2 + next_rand(&mut state) % 24;
+            let n = 40 + (next_rand(&mut state) % 260) as usize;
+            let before: Vec<Token> = (0..n)
+                .map(|_| Token(next_rand(&mut state) % alphabet))
+                .collect();
+            let mut after = before.clone();
+            for _ in 0..(1 + next_rand(&mut state) % 4) {
+                let at = (next_rand(&mut state) as usize) % (after.len() + 1);
+                match next_rand(&mut state) % 3 {
+                    0 => {
+                        let end = (at + (next_rand(&mut state) as usize % 5)).min(after.len());
+                        after.drain(at..end);
+                    }
+                    1 => {
+                        let cnt = next_rand(&mut state) as usize % 5;
+                        for j in 0..cnt {
+                            after.insert(at + j, Token(next_rand(&mut state) % alphabet));
+                        }
+                    }
+                    _ => {
+                        if at < after.len() {
+                            after[at] = Token(next_rand(&mut state) % alphabet);
+                        }
+                    }
+                }
+            }
+            let num_tokens = alphabet + 8;
+            let (mut v, mut trace, mut removed, mut added) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut hunks: Vec<(Range<u32>, Range<u32>)> = Vec::new();
+            if !bounded_myers_hunks(
+                &before,
+                &after,
+                &mut v,
+                &mut trace,
+                &mut removed,
+                &mut added,
+                &mut hunks,
+            ) {
+                continue;
+            }
+            succeeded += 1;
+            // Reconstruct `after` from `before` via the hunks; the
+            // equal-token walks on both sides must stay aligned.
+            let mut rebuilt: Vec<Token> = Vec::new();
+            let (mut bi, mut ai) = (0u32, 0u32);
+            for (br, ar) in &hunks {
+                while bi < br.start {
+                    rebuilt.push(before[bi as usize]);
+                    bi += 1;
+                    ai += 1;
+                }
+                assert_eq!(bi, br.start, "case {case}");
+                assert_eq!(ai, ar.start, "case {case}: hunks out of alignment");
+                rebuilt.extend_from_slice(&after[ar.start as usize..ar.end as usize]);
+                bi = br.end;
+                ai = ar.end;
+            }
+            while bi < before.len() as u32 {
+                rebuilt.push(before[bi as usize]);
+                bi += 1;
+                ai += 1;
+            }
+            assert_eq!(ai, after.len() as u32, "case {case}");
+            assert_eq!(rebuilt, after, "case {case}");
+            let myers_cost: usize = hunks
+                .iter()
+                .map(|(b, a)| (b.end - b.start) as usize + (a.end - a.start) as usize)
+                .sum();
+            let mut diff = imara_diff::Diff::default();
+            diff.compute_with(Algorithm::Histogram, &before, &after, num_tokens);
+            let hist_cost: u32 = diff
+                .hunks()
+                .map(|h| (h.before.end - h.before.start) + (h.after.end - h.after.start))
+                .sum();
+            assert!(
+                myers_cost as u32 <= hist_cost,
+                "case {case}: bounded myers cost {myers_cost} > histogram {hist_cost}"
+            );
+        }
+        assert!(
+            succeeded >= 200,
+            "bounded myers succeeded only {succeeded}/240 cases"
+        );
+    }
     #[test]
     fn diff_basic_cases() {
         assert!(check("", "").byte_edits.is_empty());

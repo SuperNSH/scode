@@ -5,9 +5,72 @@
 
 use scode_doc::{
     DiffResult, DiffScratch, Rope, apply_byte_edits_to_rope, apply_byte_edits_to_string,
-    apply_edits_to_string, diff_ropes_with_line_starts, diff_strs,
+    apply_edits_to_string, diff_ropes, diff_ropes_with_line_starts, diff_strs,
 };
 use scode_proto::DocumentConfig;
+
+/// Thread-local counting allocator for the W3 allocation
+/// regression test below: it counts only on the thread that
+/// enables measuring, so parallel tests in this binary cannot
+/// pollute the delta (bytes counted are allocation/growth bytes,
+/// mirroring scode-bench's counting allocator).
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+thread_local! {
+    static ALLOC_MEASURING: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+    static ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+struct CountingAllocator;
+
+fn alloc_measuring() -> bool {
+    ALLOC_MEASURING.try_with(|c| c.get()).unwrap_or(false)
+}
+
+fn record_counted_alloc(size: usize) {
+    if alloc_measuring() {
+        let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
+        let _ = ALLOC_BYTES.try_with(|c| c.set(c.get() + size));
+    }
+}
+
+fn counted_alloc_snapshot() -> (usize, usize) {
+    (
+        ALLOC_COUNT.try_with(|c| c.get()).unwrap_or(0),
+        ALLOC_BYTES.try_with(|c| c.get()).unwrap_or(0),
+    )
+}
+
+fn set_alloc_measuring(on: bool) {
+    let _ = ALLOC_MEASURING.try_with(|c| c.set(on));
+}
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            record_counted_alloc(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
+        if !new_ptr.is_null() && new_size > layout.size() {
+            record_counted_alloc(new_size - layout.size());
+        }
+        new_ptr
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
 
 fn assert_reconstructs(old: &str, new: &str, result: &DiffResult) {
     assert_eq!(
@@ -305,4 +368,149 @@ fn deterministic_fuzz_reconstruction() {
             "iter {iter} target {target} (utf16)"
         );
     }
+}
+
+fn floor_char_boundary_fixture(text: &str, offset: usize) -> usize {
+    let mut off = offset.min(text.len());
+    while off > 0 && !text.is_char_boundary(off) {
+        off -= 1;
+    }
+    off
+}
+
+fn rust_lines_block_fixture(line_count: usize) -> String {
+    let mut out = String::with_capacity(line_count.saturating_mul(56));
+    for i in 0..line_count {
+        let line = match i % 12 {
+            0 => format!(
+                "//! Fixture module {i}: generated deterministic Rust source for benchmarks."
+            ),
+            1 => "use std::collections::{BTreeMap, HashMap, HashSet};".to_string(),
+            2 => format!("/// Public record type {i} used by the synthetic benchmark corpus."),
+            3 => "#[derive(Debug, Clone, PartialEq, Eq, Hash)]".to_string(),
+            4 => format!("pub struct FixtureRecord{i} {{ id: u64, label: String, score: f64 }}"),
+            5 => format!(
+                "impl FixtureRecord{i} {{ pub fn new(id: u64) -> Self {{ Self {{ id, label: String::new(), score: 0.0 }} }} }}"
+            ),
+            6 => format!("pub fn process_record_{i}(input: &str) -> usize {{ input.len() }}"),
+            7 => "    match input.trim() { \"\" => 0, \"ready\" => 1, _ => input.len(), }"
+                .to_string(),
+            8 => {
+                format!("// NOTE(fixture): deterministic line {i} intentionally repeats patterns.")
+            }
+            9 => format!(
+                "pub const FIXTURE_{i}: u64 = {};",
+                (i as u64).wrapping_mul(31)
+            ),
+            10 => String::new(),
+            _ => {
+                format!("    let checksum_{i} = ({i} as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);")
+            }
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+fn sized_code_fixture(target_bytes: usize) -> String {
+    if target_bytes == 0 {
+        return String::new();
+    }
+    let block = rust_lines_block_fixture(1024);
+    let mut out = String::with_capacity(target_bytes);
+    while out.len() < target_bytes {
+        out.push_str(&block);
+    }
+    out.truncate(target_bytes);
+    out
+}
+
+fn scattered_fixture_variant(base: &str) -> String {
+    let mut out = base.to_owned();
+    for idx in 0..5usize {
+        let approx = base.len() * (idx + 1) / 6;
+        let pos = floor_char_boundary_fixture(&out, approx);
+        if pos >= out.len() {
+            continue;
+        }
+        let ch = out[pos..].chars().next().expect("pos inside text");
+        let replacement = if ch == 'Z' || ch == '\n' { 'Y' } else { 'Z' };
+        debug_assert_eq!(ch.len_utf8(), 1, "scattered fixtures are ASCII");
+        debug_assert_eq!(replacement.len_utf8(), 1);
+        out.replace_range(pos..pos + ch.len_utf8(), &replacement.to_string());
+    }
+    out
+}
+
+// ---- W3 allocation regression: tier-2 scattered 256 KiB ----
+//
+// Fixture generators below are verbatim replicas of the
+// scode-bench production fixtures (fixtures::rust_lines /
+// sized_code / floor_char_boundary and scenarios::scattered_variant)
+// so this test measures the exact `diff_256kb_scattered` inputs
+// through `diff_ropes` with a warm `DiffScratch`.
+
+#[test]
+fn tier2_scattered_256k_allocates_under_20k_bytes_per_diff() {
+    let old = sized_code_fixture(256 * 1024);
+    let new = scattered_fixture_variant(&old);
+    assert_eq!(old.len(), new.len());
+    let config = DocumentConfig::default();
+    assert_eq!(config.diff_byte_cap, 256 * 1024, "fixture sits at the cap");
+    let rope_old = Rope::from_str(&old);
+    let rope_new = Rope::from_str(&new);
+    let mut scratch = DiffScratch::new();
+    // Warmup in both directions (grows every scratch buffer to its
+    // steady-state capacity), unmeasured, with reconstruction checks.
+    for (rope, text, base) in [(&rope_old, &new, &old), (&rope_new, &old, &new)] {
+        let result = diff_ropes(rope, text, &config, &mut scratch);
+        assert!(
+            result.used_imara && !result.used_block_mode,
+            "expected tier 2: {result:?}"
+        );
+        assert_eq!(
+            apply_byte_edits_to_string(base, &result.byte_edits).unwrap(),
+            *text
+        );
+    }
+    // Measured segment: this thread only (see allocator above), so
+    // the counts are deterministic regardless of test parallelism.
+    let reps = 10usize;
+    set_alloc_measuring(true);
+    let (count0, bytes0) = counted_alloc_snapshot();
+    for i in 0..reps {
+        let result = if i % 2 == 0 {
+            diff_ropes(&rope_old, &new, &config, &mut scratch)
+        } else {
+            diff_ropes(&rope_new, &old, &config, &mut scratch)
+        };
+        std::hint::black_box(&result);
+    }
+    let (count1, bytes1) = counted_alloc_snapshot();
+    set_alloc_measuring(false);
+    let allocs = count1.saturating_sub(count0);
+    let bytes = bytes1.saturating_sub(bytes0);
+    assert!(
+        bytes < 20_000 * reps,
+        "tier-2 scattered 256 KiB diff allocated {bytes} bytes over {reps} diffs \
+         ({allocs} allocs): expected under 20000 bytes/op"
+    );
+}
+
+// Just over the byte cap the same scattered pattern must take the
+// tier-3 CDC path (and still reconstruct exactly).
+#[test]
+fn scattered_300k_uses_tier3_and_reconstructs() {
+    let old = sized_code_fixture(300 * 1024);
+    let new = scattered_fixture_variant(&old);
+    let config = DocumentConfig::default();
+    let mut scratch = DiffScratch::new();
+    let rope = Rope::from_str(&old);
+    let result = diff_ropes(&rope, &new, &config, &mut scratch);
+    assert!(
+        result.used_block_mode && !result.used_imara,
+        "300 KiB exceeds diff_byte_cap, expected tier 3: {result:?}"
+    );
+    assert_reconstructs(&old, &new, &result);
 }
