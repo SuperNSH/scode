@@ -6,3 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+scode-proto.workspace = true
+tree-sitter.workspace = true
+tree-sitter-highlight.workspace = true
+tree-sitter-language.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+divan.workspace = true
+# Dev-only edge so benches/tests in this crate can register the real
+# builtin packs (grammars live in scode-languages). Cargo allows this
+# dev cycle (scode-languages -> scode-syntax normally); it is absent
+# from the normal dependency graph (cargo tree -e normal).
+scode-languages.workspace = true
+
+[[bench]]
+name = "syntax_bench"
+harness = false
