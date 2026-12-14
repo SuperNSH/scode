@@ -370,3 +370,65 @@ fn empty_document_conversions() {
     assert!(coords.line_col_to_byte(LineCol::new(0, 1)).is_err());
     assert!(coords.line_col_to_byte(LineCol::new(1, 0)).is_err());
 }
+#[test]
+fn public_utf16_conversions_after_same_length_rope_edit() {
+    // Same byte length, different UTF-16 distribution: replacing
+    // "abcd" (4 bytes, 4 units) with one crab (4 bytes, 2 units)
+    // must not serve stale offsets through the cached index path.
+    let mut rope = Rope::from_str("abcd\u{4e2d}xyz");
+    assert_eq!(byte_to_utf16(&rope, false, 4).unwrap(), 4);
+    assert_eq!(utf16_to_byte(&rope, false, 4).unwrap(), 4);
+    rope.remove(0..4);
+    rope.insert(0, "\u{1f980}");
+    assert_eq!(byte_to_utf16(&rope, false, 4).unwrap(), 2);
+    assert_eq!(utf16_to_byte(&rope, false, 2).unwrap(), 4);
+    assert!(utf16_to_byte(&rope, false, 1).is_err()); // inside crab pair
+    assert!(byte_to_utf16(&rope, false, 5).is_err()); // inside CJK char (bytes 4..7)
+    // ASCII rope edited into a Unicode rope at the same length.
+    let mut ascii = Rope::from_str("abcd");
+    assert_eq!(byte_to_utf16(&ascii, false, 4).unwrap(), 4);
+    ascii.remove(0..1);
+    ascii.insert(0, "\u{4e2d}");
+    assert_eq!(byte_to_utf16(&ascii, false, 3).unwrap(), 1);
+    assert_eq!(utf16_to_byte(&ascii, false, 1).unwrap(), 3);
+}
+
+#[test]
+fn large_unicode_doc_exhaustive_utf16_roundtrip() {
+    // ~10 KiB of mixed-width text: spans many ropey chunks and
+    // index blocks, with CRLF and combining marks throughout.
+    let text = "a\u{4e2d}\u{1f980}e\u{301}\r\n".repeat(800);
+    let rope = Rope::from_str(&text);
+    let coords = DocCoords::new(&text);
+    for byte in 0..=(text.len() as u32) {
+        let boundary = text.is_char_boundary(byte as usize);
+        let via_coords = coords.byte_to_utf16(byte);
+        let via_free = byte_to_utf16(&rope, true, byte);
+        match (via_coords, via_free) {
+            (Ok(u), Ok(v)) => {
+                assert!(boundary, "byte {byte} unexpectedly ok");
+                assert_eq!(u, v, "byte {byte}");
+                assert_eq!(u as usize, text[..byte as usize].encode_utf16().count());
+                assert_eq!(coords.utf16_to_byte(u).unwrap(), byte);
+                assert_eq!(utf16_to_byte(&rope, true, u).unwrap(), byte);
+            }
+            (Err(_), Err(_)) => assert!(!boundary, "byte {byte} unexpectedly err"),
+            other => panic!("byte {byte} mismatch: {other:?}"),
+        }
+    }
+    let total = text.encode_utf16().count() as u32;
+    for unit in 0..=total {
+        let via_coords = coords.utf16_to_byte(unit);
+        match via_coords {
+            Ok(byte) => {
+                assert_eq!(coords.byte_to_utf16(byte).unwrap(), unit, "unit {unit}");
+            }
+            Err(_) => {
+                // Only surrogate splits may fail inside range.
+                assert!(unit < total, "unit {unit} at end unexpectedly err");
+            }
+        }
+    }
+    assert!(coords.byte_to_utf16(text.len() as u32 + 1).is_err());
+    assert!(coords.utf16_to_byte(total + 1).is_err());
+}

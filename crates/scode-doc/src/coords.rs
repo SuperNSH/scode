@@ -17,6 +17,9 @@
 //! char boundary. Columns may extend to the next line's start
 //! (inclusive) as an alias for the next line's column 0.
 
+use std::cell::RefCell;
+use std::sync::{Arc, OnceLock};
+
 use ropey::Rope;
 use scode_proto::{EolKind, LineCol, LineColByte, ScodeError, ScodeResult};
 
@@ -643,12 +646,497 @@ pub(crate) fn validate_utf16(
     Ok(chars)
 }
 
+/// Number of text bytes covered by one Utf16Index block. Blocks
+/// start on char boundaries, so a block spans at most this many
+/// bytes plus a partial char trimmed from its end.
+const UTF16_INDEX_BLOCK_BYTES: usize = 32;
+/// Largest rope (in bytes) eligible for the implicit thread-local
+/// index cache. Larger ropes fall back to the ropey walk
+/// implementations, bounding the cache to one copied text of at
+/// most this size per thread.
+const UTF16_INDEX_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Cumulative UTF-16 index over one immutable rope snapshot.
+///
+/// Built in one pass over the rope chunks: the text is copied once
+/// and split into blocks of at most 32 bytes starting on char
+/// boundaries, each recording its byte and UTF-16 start offsets.
+/// A conversion is then a branchless binary search over the block
+/// table plus SWAR counting over at most one block, with no ropey
+/// tree walk. (Measured in a scratch crate: branchless search and
+/// the small block size beat partition_point over 64-byte blocks
+/// by roughly a third, mostly branch mispredicts avoided.)
+/// The index keeps a clone of its source rope, and matches_rope
+/// uses ropey instance identity (shared root Arc), so an edit that
+/// produces a new root invalidates the index in O(1) and callers
+/// fall back to the walk implementations. Owners of a mutable rope
+/// must rebuild or drop the index after edits, exactly like the
+/// line-start table contract.
+#[derive(Clone)]
+pub(crate) struct Utf16Index {
+    source: Rope,
+    text: Arc<str>,
+    /// Parallel (block byte start, block UTF-16 start) tables.
+    /// Empty iff the source exceeds the u32 coordinate range, in
+    /// which case conversions fall back to the walk paths (the
+    /// thread-local cache never builds such indexes: it is capped
+    /// at 8 MiB).
+    block_bytes: Arc<[u32]>,
+    block_utf16: Arc<[u32]>,
+    /// Highest power of two not exceeding the block count; the
+    /// starting step for the branchless block search.
+    block_search_step: usize,
+    len_bytes: usize,
+    len_chars: usize,
+    len_utf16: usize,
+}
+
+impl std::fmt::Debug for Utf16Index {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Utf16Index")
+            .field("len_bytes", &self.len_bytes)
+            .field("len_chars", &self.len_chars)
+            .field("len_utf16", &self.len_utf16)
+            .field("blocks", &self.block_bytes.len())
+            .finish()
+    }
+}
+
+impl Utf16Index {
+    /// Builds the index for rope in one pass over its chunks.
+    pub(crate) fn build(rope: &Rope) -> Self {
+        let mut text = String::with_capacity(rope.len_bytes());
+        for chunk in rope.chunks() {
+            text.push_str(chunk);
+        }
+        debug_assert_eq!(text.len(), rope.len_bytes());
+        let bytes = text.as_bytes();
+        let wide = bytes.len() > u32::MAX as usize;
+        let mut block_bytes: Vec<u32> = Vec::new();
+        let mut block_utf16: Vec<u32> = Vec::new();
+        if !wide {
+            let mut pos = 0usize;
+            let mut units = 0usize;
+            if bytes.is_empty() {
+                block_bytes.push(0);
+                block_utf16.push(0);
+            }
+            while pos < bytes.len() {
+                block_bytes.push(pos as u32);
+                block_utf16.push(units as u32);
+                let mut end = (pos + UTF16_INDEX_BLOCK_BYTES).min(bytes.len());
+                while end < bytes.len() && end > pos && (bytes[end] & 0xC0) == 0x80 {
+                    end -= 1;
+                }
+                units += utf16_len_bytes(&bytes[pos..end]);
+                pos = end;
+            }
+        }
+        let block_search_step = if block_bytes.is_empty() {
+            0
+        } else {
+            1usize << block_bytes.len().ilog2()
+        };
+        Self {
+            source: rope.clone(),
+            text: Arc::from(text.into_boxed_str()),
+            block_bytes: Arc::from(block_bytes),
+            block_utf16: Arc::from(block_utf16),
+            block_search_step,
+            len_bytes: rope.len_bytes(),
+            len_chars: rope.len_chars(),
+            len_utf16: rope.len_utf16_cu(),
+        }
+    }
+
+    /// Whether this index was built from exactly this rope
+    /// instance (same shared root). A cloned-and-edited rope is
+    /// not an instance, so stale indexes never match after edits.
+    #[must_use]
+    pub(crate) fn matches_rope(&self, rope: &Rope) -> bool {
+        self.source.is_instance(rope)
+    }
+
+    /// Byte offset to UTF-16 offset via this index when it
+    /// matches rope; otherwise the ropey walk fallback.
+    pub(crate) fn byte_to_utf16(&self, rope: &Rope, byte_offset: usize) -> ScodeResult<usize> {
+        if self.matches_rope(rope) && !self.block_bytes.is_empty() {
+            self.byte_to_utf16_indexed(byte_offset)
+        } else {
+            byte_to_utf16_walk(rope, false, byte_offset)
+        }
+    }
+
+    /// UTF-16 offset to byte offset via this index when it
+    /// matches rope; otherwise the ropey walk fallback.
+    pub(crate) fn utf16_to_byte(&self, rope: &Rope, utf16_offset: usize) -> ScodeResult<usize> {
+        if self.matches_rope(rope) && !self.block_bytes.is_empty() {
+            self.utf16_to_byte_indexed(utf16_offset)
+        } else {
+            utf16_to_byte_walk(rope, false, utf16_offset)
+        }
+    }
+
+    fn is_char_boundary(&self, byte_offset: usize) -> bool {
+        byte_offset >= self.len_bytes || (self.text.as_bytes()[byte_offset] & 0xC0) != 0x80
+    }
+
+    fn validate_byte_indexed(&self, byte_offset: usize) -> ScodeResult<()> {
+        if byte_offset > self.len_bytes {
+            return Err(err_out_of_bounds(format!(
+                "byte offset {byte_offset} exceeds document length {}",
+                self.len_bytes
+            )));
+        }
+        if byte_offset == 0 || byte_offset == self.len_bytes {
+            return Ok(());
+        }
+        if !self.is_char_boundary(byte_offset) {
+            return Err(err_invalid(format!(
+                "byte offset {byte_offset} is not a char boundary"
+            )));
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn byte_to_utf16_indexed(&self, byte_offset: usize) -> ScodeResult<usize> {
+        if byte_offset > self.len_bytes {
+            return Err(err_out_of_bounds(format!(
+                "byte offset {byte_offset} exceeds document length {}",
+                self.len_bytes
+            )));
+        }
+        if byte_offset == 0 {
+            return Ok(0);
+        }
+        if byte_offset == self.len_bytes {
+            return Ok(self.len_utf16);
+        }
+        if !self.is_char_boundary(byte_offset) {
+            return Err(err_invalid(format!(
+                "byte offset {byte_offset} is not a char boundary"
+            )));
+        }
+        let i = block_index_at_or_before(&self.block_bytes, byte_offset, self.block_search_step);
+        let block_byte = self.block_bytes[i] as usize;
+        let block_utf16 = self.block_utf16[i] as usize;
+        Ok(block_utf16 + utf16_len_small(&self.text.as_bytes()[block_byte..byte_offset]))
+    }
+
+    #[inline]
+    fn utf16_to_byte_indexed(&self, utf16_offset: usize) -> ScodeResult<usize> {
+        if utf16_offset > self.len_utf16 {
+            return Err(err_out_of_bounds(format!(
+                "utf16 offset {utf16_offset} exceeds document utf16 length {}",
+                self.len_utf16
+            )));
+        }
+        if utf16_offset == 0 {
+            return Ok(0);
+        }
+        if utf16_offset == self.len_utf16 {
+            return Ok(self.len_bytes);
+        }
+        let i = block_index_at_or_before(&self.block_utf16, utf16_offset, self.block_search_step);
+        let block_byte = self.block_bytes[i] as usize;
+        let block_utf16 = self.block_utf16[i] as usize;
+        let consumed = consume_utf16_prefix(
+            &self.text.as_bytes()[block_byte..],
+            utf16_offset - block_utf16,
+            utf16_offset,
+        )?;
+        Ok(block_byte + consumed)
+    }
+}
+
+/// UTF-16 length of a short valid UTF-8 slice (at most one index
+/// block) in a single SWAR pass, without the is_ascii pre-scan the
+/// general utf16_len_bytes does first.
+#[inline]
+fn utf16_len_small(bytes: &[u8]) -> usize {
+    let mut cont = 0u64;
+    let mut leads = 0u64;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let x = u64::from_le_bytes(*chunk);
+        cont += swar_cont_ones(x);
+        leads += swar_leads_ones(x);
+    }
+    let mut cont = swar_hsum(cont);
+    let mut leads = swar_hsum(leads);
+    for &b in remainder {
+        cont += usize::from((b & 0xC0) == 0x80);
+        leads += usize::from(b >= 0xF0);
+    }
+    bytes.len() - cont + leads
+}
+
+/// Index of the last entry in table (ascending, first entry 0) at
+/// or before target. Branchless descent from the largest power of
+/// two step: the next < len guard is the only data-dependent
+/// branch, and it is predictable except near the tail.
+#[inline]
+fn block_index_at_or_before(table: &[u32], target: usize, mut step: usize) -> usize {
+    let mut idx = 0usize;
+    while step > 0 {
+        let next = idx + step;
+        if next < table.len() && (table[next] as usize) <= target {
+            idx = next;
+        }
+        step >>= 1;
+    }
+    idx
+}
+
+/// One thread-local cache entry: a rope snapshot's lengths plus,
+/// for non-ASCII ropes at or under the size cap, its Utf16Index.
+/// ASCII ropes cache lengths only (index None), so their
+/// conversions are bounds checks against stored lengths with no
+/// text copy and no per-call ropey length queries (each len_*
+/// call re-sums the root's child aggregates in combined_info).
+struct Utf16CacheEntry {
+    source: Rope,
+    len_bytes: usize,
+    index: Option<Utf16Index>,
+}
+
+thread_local! {
+    static UTF16_INDEX_CACHE: RefCell<Option<Utf16CacheEntry>> = const { RefCell::new(None) };
+}
+
+/// Index-backed byte-to-UTF-16 through the thread-local cache.
+/// The cache holds at most one index, keyed by rope instance
+/// identity; a miss builds the index (bounded by
+/// UTF16_INDEX_CACHE_MAX_BYTES) and returns None above the bound
+/// so the caller takes the walk fallback. Sound against edits:
+/// the cached index keeps a clone of its source rope, so any
+/// edit to a live rope goes through copy-on-write and yields a
+/// new root that fails the instance check.
+#[inline]
+fn cached_byte_to_utf16(rope: &Rope, byte_offset: usize) -> Option<ScodeResult<usize>> {
+    UTF16_INDEX_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(entry) = slot.as_ref()
+            && entry.source.is_instance(rope)
+        {
+            // The cache only builds indexes at or under the cap,
+            // so their block tables are never the wide empty form.
+            return Some(match entry.index.as_ref() {
+                Some(ix) => ix.byte_to_utf16_indexed(byte_offset),
+                None => {
+                    if byte_offset > entry.len_bytes {
+                        Err(err_out_of_bounds(format!(
+                            "byte offset {byte_offset} exceeds document length {}",
+                            entry.len_bytes
+                        )))
+                    } else {
+                        Ok(byte_offset)
+                    }
+                }
+            });
+        }
+        let len_bytes = rope.len_bytes();
+        let len_chars = rope.len_chars();
+        if len_chars == len_bytes {
+            let result = if byte_offset > len_bytes {
+                Err(err_out_of_bounds(format!(
+                    "byte offset {byte_offset} exceeds document length {len_bytes}"
+                )))
+            } else {
+                Ok(byte_offset)
+            };
+            *slot = Some(Utf16CacheEntry {
+                source: rope.clone(),
+                len_bytes,
+                index: None,
+            });
+            return Some(result);
+        }
+        if len_bytes > UTF16_INDEX_CACHE_MAX_BYTES {
+            return None;
+        }
+        let ix = Utf16Index::build(rope);
+        let result = ix.byte_to_utf16_indexed(byte_offset);
+        *slot = Some(Utf16CacheEntry {
+            source: rope.clone(),
+            len_bytes,
+            index: Some(ix),
+        });
+        Some(result)
+    })
+}
+
+#[inline]
+fn cached_utf16_to_byte(rope: &Rope, utf16_offset: usize) -> Option<ScodeResult<usize>> {
+    UTF16_INDEX_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(entry) = slot.as_ref()
+            && entry.source.is_instance(rope)
+        {
+            return Some(match entry.index.as_ref() {
+                Some(ix) => ix.utf16_to_byte_indexed(utf16_offset),
+                None => {
+                    if utf16_offset > entry.len_bytes {
+                        Err(err_out_of_bounds(format!(
+                            "utf16 offset {utf16_offset} exceeds document length {}",
+                            entry.len_bytes
+                        )))
+                    } else {
+                        Ok(utf16_offset)
+                    }
+                }
+            });
+        }
+        let len_bytes = rope.len_bytes();
+        let len_chars = rope.len_chars();
+        if len_chars == len_bytes {
+            let result = if utf16_offset > len_bytes {
+                Err(err_out_of_bounds(format!(
+                    "utf16 offset {utf16_offset} exceeds document length {len_bytes}"
+                )))
+            } else {
+                Ok(utf16_offset)
+            };
+            *slot = Some(Utf16CacheEntry {
+                source: rope.clone(),
+                len_bytes,
+                index: None,
+            });
+            return Some(result);
+        }
+        if len_bytes > UTF16_INDEX_CACHE_MAX_BYTES {
+            return None;
+        }
+        let ix = Utf16Index::build(rope);
+        let result = ix.utf16_to_byte_indexed(utf16_offset);
+        *slot = Some(Utf16CacheEntry {
+            source: rope.clone(),
+            len_bytes,
+            index: Some(ix),
+        });
+        Some(result)
+    })
+}
+
+#[inline]
+pub(crate) fn byte_to_utf16_usize_with_index(
+    rope: &Rope,
+    byte_offset: usize,
+    index: Option<&Utf16Index>,
+) -> ScodeResult<usize> {
+    // ASCII is two O(1) length reads on every rope: answer before the
+    // thread-local cache is touched, so the common case pays no TLS borrow.
+    if index.is_none() && rope.len_chars() == rope.len_bytes() {
+        let len = rope.len_bytes();
+        return if byte_offset > len {
+            Err(err_out_of_bounds(format!(
+                "byte offset {byte_offset} exceeds document length {len}"
+            )))
+        } else {
+            Ok(byte_offset)
+        };
+    }
+    match index {
+        Some(ix) if ix.matches_rope(rope) => {
+            if ix.len_chars == ix.len_bytes {
+                if byte_offset > ix.len_bytes {
+                    Err(err_out_of_bounds(format!(
+                        "byte offset {byte_offset} exceeds document length {}",
+                        ix.len_bytes
+                    )))
+                } else {
+                    Ok(byte_offset)
+                }
+            } else {
+                ix.byte_to_utf16(rope, byte_offset)
+            }
+        }
+        Some(_) => byte_to_utf16_walk(rope, false, byte_offset),
+        None => cached_byte_to_utf16(rope, byte_offset)
+            .unwrap_or_else(|| byte_to_utf16_walk(rope, false, byte_offset)),
+    }
+}
+
 #[inline]
 pub(crate) fn byte_to_utf16_usize(
     rope: &Rope,
     _is_ascii: bool,
     byte_offset: usize,
 ) -> ScodeResult<usize> {
+    byte_to_utf16_usize_with_index(rope, byte_offset, None)
+}
+
+#[inline]
+pub(crate) fn utf16_to_byte_usize_with_index(
+    rope: &Rope,
+    utf16_offset: usize,
+    index: Option<&Utf16Index>,
+) -> ScodeResult<usize> {
+    // ASCII is two O(1) length reads on every rope: answer before the
+    // thread-local cache is touched, so the common case pays no TLS borrow.
+    if index.is_none() && rope.len_chars() == rope.len_bytes() {
+        let len = rope.len_bytes();
+        return if utf16_offset > len {
+            Err(err_out_of_bounds(format!(
+                "utf16 offset {utf16_offset} exceeds document length {len}"
+            )))
+        } else {
+            Ok(utf16_offset)
+        };
+    }
+    match index {
+        Some(ix) if ix.matches_rope(rope) => {
+            if ix.len_chars == ix.len_bytes {
+                if utf16_offset > ix.len_bytes {
+                    Err(err_out_of_bounds(format!(
+                        "utf16 offset {utf16_offset} exceeds document length {}",
+                        ix.len_bytes
+                    )))
+                } else {
+                    Ok(utf16_offset)
+                }
+            } else {
+                ix.utf16_to_byte(rope, utf16_offset)
+            }
+        }
+        Some(_) => utf16_to_byte_walk(rope, false, utf16_offset),
+        None => cached_utf16_to_byte(rope, utf16_offset)
+            .unwrap_or_else(|| utf16_to_byte_walk(rope, false, utf16_offset)),
+    }
+}
+
+#[inline]
+pub(crate) fn utf16_to_byte_usize(
+    rope: &Rope,
+    _is_ascii: bool,
+    utf16_offset: usize,
+) -> ScodeResult<usize> {
+    utf16_to_byte_usize_with_index(rope, utf16_offset, None)
+}
+
+#[inline]
+pub(crate) fn byte_to_utf16_with_index(
+    rope: &Rope,
+    byte_offset: u32,
+    index: Option<&Utf16Index>,
+) -> ScodeResult<u32> {
+    let units = byte_to_utf16_usize_with_index(rope, byte_offset as usize, index)?;
+    u32_from_usize(units, "utf16 offset")
+}
+
+#[inline]
+pub(crate) fn utf16_to_byte_with_index(
+    rope: &Rope,
+    utf16_offset: u32,
+    index: Option<&Utf16Index>,
+) -> ScodeResult<u32> {
+    let byte = utf16_to_byte_usize_with_index(rope, utf16_offset as usize, index)?;
+    u32_from_usize(byte, "byte offset")
+}
+
+#[inline]
+fn byte_to_utf16_walk(rope: &Rope, _is_ascii: bool, byte_offset: usize) -> ScodeResult<usize> {
     let len = rope.len_bytes();
     if rope.len_chars() == len {
         if byte_offset > len {
@@ -690,11 +1178,7 @@ pub(crate) fn byte_to_utf16_usize(
 }
 
 #[inline]
-pub(crate) fn utf16_to_byte_usize(
-    rope: &Rope,
-    _is_ascii: bool,
-    utf16_offset: usize,
-) -> ScodeResult<usize> {
+fn utf16_to_byte_walk(rope: &Rope, _is_ascii: bool, utf16_offset: usize) -> ScodeResult<usize> {
     let len_bytes = rope.len_bytes();
     if rope.len_chars() == len_bytes {
         if utf16_offset > len_bytes {
@@ -736,7 +1220,20 @@ pub(crate) fn byte_to_utf16_with(
     is_ascii: bool,
     byte_offset: u32,
 ) -> ScodeResult<u32> {
-    let units = byte_to_utf16_usize(rope, is_ascii, byte_offset as usize)?;
+    let _ = is_ascii;
+    // ASCII fast path inline: a leaf function for the common case, with no
+    // hop through the usize core (which exists for the index/walk paths).
+    let len = rope.len_bytes();
+    if rope.len_chars() == len {
+        return if byte_offset as usize > len {
+            Err(err_out_of_bounds(format!(
+                "byte offset {byte_offset} exceeds document length {len}"
+            )))
+        } else {
+            Ok(byte_offset)
+        };
+    }
+    let units = byte_to_utf16_usize_with_index(rope, byte_offset as usize, None)?;
     u32_from_usize(units, "utf16 offset")
 }
 
@@ -746,7 +1243,20 @@ pub(crate) fn utf16_to_byte_with(
     is_ascii: bool,
     utf16_offset: u32,
 ) -> ScodeResult<u32> {
-    let byte = utf16_to_byte_usize(rope, is_ascii, utf16_offset as usize)?;
+    let _ = is_ascii;
+    // ASCII fast path inline: a leaf function for the common case, with no
+    // hop through the usize core (which exists for the index/walk paths).
+    let len = rope.len_bytes();
+    if rope.len_chars() == len {
+        return if utf16_offset as usize > len {
+            Err(err_out_of_bounds(format!(
+                "utf16 offset {utf16_offset} exceeds document length {len}"
+            )))
+        } else {
+            Ok(utf16_offset)
+        };
+    }
+    let byte = utf16_to_byte_usize_with_index(rope, utf16_offset as usize, None)?;
     u32_from_usize(byte, "byte offset")
 }
 
@@ -798,16 +1308,29 @@ pub(crate) fn byte_to_line_col_with(
     line_starts: &[u32],
     byte_offset: u32,
 ) -> ScodeResult<LineCol> {
+    byte_to_line_col_with_index(rope, line_starts, byte_offset, None)
+}
+
+pub(crate) fn byte_to_line_col_with_index(
+    rope: &Rope,
+    line_starts: &[u32],
+    byte_offset: u32,
+    index: Option<&Utf16Index>,
+) -> ScodeResult<LineCol> {
     let ascii = rope_is_ascii(rope);
     let byte = byte_offset as usize;
-    validate_byte(rope, byte)?;
+    if let Some(ix) = index.filter(|ix| ix.matches_rope(rope)) {
+        ix.validate_byte_indexed(byte)?;
+    } else {
+        validate_byte(rope, byte)?;
+    }
     let line = line_index_for_byte(line_starts, byte);
     let start = line_starts.get(line).map_or(0, |&s| s as usize);
     let column = if ascii {
         byte.saturating_sub(start)
     } else {
-        byte_to_utf16_usize(rope, ascii, byte)?
-            .saturating_sub(byte_to_utf16_usize(rope, ascii, start)?)
+        byte_to_utf16_usize_with_index(rope, byte, index)?
+            .saturating_sub(byte_to_utf16_usize_with_index(rope, start, index)?)
     };
     Ok(LineCol {
         line: u32_from_usize(line, "line")?,
@@ -836,6 +1359,15 @@ pub(crate) fn line_col_to_byte_with(
     line_starts: &[u32],
     pos: LineCol,
 ) -> ScodeResult<u32> {
+    line_col_to_byte_with_index(rope, line_starts, pos, None)
+}
+
+pub(crate) fn line_col_to_byte_with_index(
+    rope: &Rope,
+    line_starts: &[u32],
+    pos: LineCol,
+    index: Option<&Utf16Index>,
+) -> ScodeResult<u32> {
     let ascii = rope_is_ascii(rope);
     let start_byte = line_start_byte(line_starts, pos.line)?;
     let bound = line_bound_byte(line_starts, pos.line, rope.len_bytes());
@@ -851,8 +1383,8 @@ pub(crate) fn line_col_to_byte_with(
         }
         return u32_from_usize(byte, "byte offset");
     }
-    let start_utf16 = byte_to_utf16_usize(rope, ascii, start_byte)?;
-    let bound_utf16 = byte_to_utf16_usize(rope, ascii, bound)?;
+    let start_utf16 = byte_to_utf16_usize_with_index(rope, start_byte, index)?;
+    let bound_utf16 = byte_to_utf16_usize_with_index(rope, bound, index)?;
     let target = start_utf16
         .checked_add(pos.column_utf16 as usize)
         .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
@@ -862,7 +1394,7 @@ pub(crate) fn line_col_to_byte_with(
             pos.column_utf16, pos.line
         )));
     }
-    let byte = utf16_to_byte_usize(rope, ascii, target)?;
+    let byte = utf16_to_byte_usize_with_index(rope, target, index)?;
     if byte > bound {
         return Err(err_out_of_bounds(format!(
             "column {} exceeds length of line {}",
@@ -1614,6 +2146,7 @@ pub struct DocCoords {
     is_ascii: bool,
     exotic_breaks: usize,
     line_starts: Vec<u32>,
+    utf16_index_cache: OnceLock<Utf16Index>,
 }
 
 impl DocCoords {
@@ -1639,6 +2172,7 @@ impl DocCoords {
             rope,
             exotic_breaks: scan.exotic_breaks,
             line_starts: scan.line_starts,
+            utf16_index_cache: OnceLock::new(),
         }
     }
 
@@ -1702,24 +2236,60 @@ impl DocCoords {
         detect_eol_rope(&self.rope)
     }
 
+    /// Lazily built cumulative UTF-16 index over this snapshot's
+    /// rope. Only built on the Unicode paths below; ASCII
+    /// conversions keep their O(1) form and never build it. The
+    /// rope is never mutated through this immutable snapshot, so
+    /// the index stays instance-matched for its lifetime.
+    fn utf16_index(&self) -> &Utf16Index {
+        self.utf16_index_cache
+            .get_or_init(|| Utf16Index::build(&self.rope))
+    }
+
     /// Converts a byte offset to a UTF-16 offset (O(1) if ASCII).
     pub fn byte_to_utf16(&self, byte_offset: u32) -> ScodeResult<u32> {
-        byte_to_utf16_with(&self.rope, self.is_ascii, byte_offset)
+        if self.is_ascii {
+            byte_to_utf16_with(&self.rope, self.is_ascii, byte_offset)
+        } else {
+            byte_to_utf16_with_index(&self.rope, byte_offset, Some(self.utf16_index()))
+        }
     }
 
     /// Converts a UTF-16 offset to a byte offset (O(1) if ASCII).
     pub fn utf16_to_byte(&self, utf16_offset: u32) -> ScodeResult<u32> {
-        utf16_to_byte_with(&self.rope, self.is_ascii, utf16_offset)
+        if self.is_ascii {
+            utf16_to_byte_with(&self.rope, self.is_ascii, utf16_offset)
+        } else {
+            utf16_to_byte_with_index(&self.rope, utf16_offset, Some(self.utf16_index()))
+        }
     }
 
-    /// Converts a byte offset to `(line, column_utf16)`.
+    /// Converts a byte offset to (line, column_utf16).
     pub fn byte_to_line_col(&self, byte_offset: u32) -> ScodeResult<LineCol> {
-        byte_to_line_col_with(&self.rope, self.is_ascii, &self.line_starts, byte_offset)
+        if self.is_ascii {
+            byte_to_line_col_with(&self.rope, self.is_ascii, &self.line_starts, byte_offset)
+        } else {
+            byte_to_line_col_with_index(
+                &self.rope,
+                &self.line_starts,
+                byte_offset,
+                Some(self.utf16_index()),
+            )
+        }
     }
 
-    /// Converts `(line, column_utf16)` to a byte offset.
+    /// Converts (line, column_utf16) to a byte offset.
     pub fn line_col_to_byte(&self, pos: LineCol) -> ScodeResult<u32> {
-        line_col_to_byte_with(&self.rope, self.is_ascii, &self.line_starts, pos)
+        if self.is_ascii {
+            line_col_to_byte_with(&self.rope, self.is_ascii, &self.line_starts, pos)
+        } else {
+            line_col_to_byte_with_index(
+                &self.rope,
+                &self.line_starts,
+                pos,
+                Some(self.utf16_index()),
+            )
+        }
     }
 
     /// Converts a UTF-16 offset to `(line, column_utf16)`.
@@ -2162,5 +2732,109 @@ mod tests {
             assert!(r1.is_err() && r2.is_err(), "{text:?} batch OOB");
             assert_eq!(out_rope, out_with, "{text:?} batch OOB out");
         }
+    }
+    #[test]
+    fn utf16_index_matches_naive_and_walk() {
+        let long = "a\u{4e2d}\u{1f980}e\u{301}\r\n".repeat(1500);
+        for text in [
+            "",
+            "a",
+            "hello",
+            "a\u{4e2d}\u{1f980}\r\nb\rc\u{b}d\u{2028}e\u{85}f",
+            "\r\n\r\n",
+            long.as_str(),
+        ] {
+            let rope = Rope::from_str(text);
+            let ix = Utf16Index::build(&rope);
+            assert!(ix.matches_rope(&rope), "len {}", text.len());
+            assert_eq!(ix.len_bytes, text.len());
+            assert_eq!(ix.len_chars, text.chars().count());
+            assert_eq!(ix.len_utf16, text.encode_utf16().count());
+            assert_eq!(ix.block_bytes.len(), ix.block_utf16.len());
+            if text.len() > UTF16_INDEX_BLOCK_BYTES {
+                assert!(ix.block_bytes.len() > 1);
+            }
+            for byte in 0..=(text.len() + 1) {
+                let naive = if byte <= text.len() && text.is_char_boundary(byte) {
+                    Ok(text[..byte].encode_utf16().count())
+                } else {
+                    Err(())
+                };
+                let got = ix.byte_to_utf16(&rope, byte).map_err(|_| ());
+                assert_eq!(got, naive, "byte {byte} in {}-byte text", text.len());
+                let walk = byte_to_utf16_walk(&rope, false, byte).map_err(|_| ());
+                assert_eq!(got, walk, "walk mismatch at byte {byte}");
+                let via_with =
+                    byte_to_utf16_usize_with_index(&rope, byte, Some(&ix)).map_err(|_| ());
+                assert_eq!(got, via_with, "with_index mismatch at byte {byte}");
+            }
+            let total = text.encode_utf16().count();
+            let mut boundaries: Vec<usize> = Vec::new();
+            {
+                let mut units = 0usize;
+                for (_b, ch) in text.char_indices() {
+                    boundaries.push(units);
+                    units += ch.len_utf16();
+                }
+                boundaries.push(units);
+            }
+            for unit in 0..=(total + 1) {
+                let naive = if let Some(pos) = boundaries.iter().position(|&u| u == unit) {
+                    let byte = text.char_indices().nth(pos).map_or(text.len(), |(b, _)| b);
+                    Ok(byte)
+                } else {
+                    Err(())
+                };
+                let got = ix.utf16_to_byte(&rope, unit).map_err(|_| ());
+                assert_eq!(got, naive, "unit {unit} in {}-byte text", text.len());
+                let walk = utf16_to_byte_walk(&rope, false, unit).map_err(|_| ());
+                assert_eq!(got, walk, "walk mismatch at unit {unit}");
+                let via_with =
+                    utf16_to_byte_usize_with_index(&rope, unit, Some(&ix)).map_err(|_| ());
+                assert_eq!(got, via_with, "with_index mismatch at unit {unit}");
+            }
+            let coords = DocCoords::new(text);
+            for (byte, _) in text.char_indices() {
+                let u = coords.byte_to_utf16(byte as u32).unwrap();
+                assert_eq!(coords.utf16_to_byte(u).unwrap(), byte as u32);
+            }
+            assert_eq!(
+                coords.byte_to_utf16(text.len() as u32).unwrap() as usize,
+                total
+            );
+        }
+    }
+
+    #[test]
+    fn utf16_index_stale_after_rope_edit_falls_back() {
+        let mut rope = Rope::from_str("abcd\u{4e2d}xyz");
+        let ix = Utf16Index::build(&rope);
+        assert!(ix.matches_rope(&rope));
+        assert_eq!(ix.byte_to_utf16(&rope, 4).unwrap(), 4);
+        rope.remove(0..4);
+        rope.insert(0, "\u{1f980}");
+        assert!(!ix.matches_rope(&rope));
+        assert_eq!(ix.byte_to_utf16(&rope, 4).unwrap(), 2);
+        assert_eq!(ix.utf16_to_byte(&rope, 2).unwrap(), 4);
+        let fresh = Utf16Index::build(&rope);
+        assert!(fresh.matches_rope(&rope));
+        assert_eq!(fresh.byte_to_utf16(&rope, 4).unwrap(), 2);
+    }
+
+    #[test]
+    fn cached_utf16_path_invalidation_same_length_swap() {
+        let mut rope = Rope::from_str("abcd\u{4e2d}xyz");
+        assert_eq!(byte_to_utf16_usize(&rope, false, 4).unwrap(), 4);
+        assert_eq!(utf16_to_byte_usize(&rope, false, 4).unwrap(), 4);
+        rope.remove(0..4);
+        rope.insert(0, "\u{1f980}");
+        assert_eq!(byte_to_utf16_usize(&rope, false, 4).unwrap(), 2);
+        assert_eq!(utf16_to_byte_usize(&rope, false, 2).unwrap(), 4);
+        assert!(utf16_to_byte_usize(&rope, false, 1).is_err());
+        let mut ascii = Rope::from_str("abcd");
+        assert_eq!(byte_to_utf16_usize(&ascii, false, 4).unwrap(), 4);
+        ascii.remove(0..1);
+        ascii.insert(0, "\u{4e2d}");
+        assert_eq!(byte_to_utf16_usize(&ascii, false, 3).unwrap(), 1);
     }
 }
