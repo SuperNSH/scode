@@ -41,24 +41,203 @@ pub fn is_ascii_fast(bytes: &[u8]) -> bool {
     bytes.is_ascii()
 }
 
-/// Number of UTF-16 code units in `s`.
-///
-/// ASCII fast path first; otherwise a single pass counts every
-/// non-continuation byte (one unit per char) plus one extra unit per
-/// 4-byte lead byte (surrogate pair).
-#[must_use]
-pub fn utf16_len_str(s: &str) -> usize {
-    let bytes = s.as_bytes();
-    if is_ascii_fast(bytes) {
-        return bytes.len();
-    }
-    let mut units = 0usize;
-    for &b in bytes {
-        units += usize::from((b & 0xC0) != 0x80) + usize::from(b >= 0xF0);
-    }
-    units
+#[inline]
+fn swar_hsum(x: u64) -> usize {
+    let x = (x & 0x00FF_00FF_00FF_00FF).wrapping_add((x >> 8) & 0x00FF_00FF_00FF_00FF);
+    let x = (x & 0x0000_FFFF_0000_FFFF).wrapping_add((x >> 16) & 0x0000_FFFF_0000_FFFF);
+    let x = (x & 0x0000_0000_FFFF_FFFF).wrapping_add(x >> 32);
+    (x & 0xFF) as usize
 }
 
+#[inline]
+fn swar_cont_ones(x: u64) -> u64 {
+    let z = (x & 0xC0C0_C0C0_C0C0_C0C0) ^ 0x8080_8080_8080_8080;
+    ((z.wrapping_sub(0x0101_0101_0101_0101)) & !z & 0x8080_8080_8080_8080) >> 7
+}
+
+#[inline]
+fn swar_leads_ones(x: u64) -> u64 {
+    let z = (x & 0xF0F0_F0F0_F0F0_F0F0) ^ 0xF0F0_F0F0_F0F0_F0F0;
+    ((z.wrapping_sub(0x0101_0101_0101_0101)) & !z & 0x8080_8080_8080_8080) >> 7
+}
+
+#[inline]
+fn swar_cont_leads(x: u64) -> (usize, usize) {
+    (
+        swar_cont_ones(x).count_ones() as usize,
+        swar_leads_ones(x).count_ones() as usize,
+    )
+}
+
+/// UTF-16 code-unit length of valid UTF-8 `bytes` via SWAR counting
+/// of continuation bytes and 4-byte lead bytes.
+fn utf16_len_bytes(bytes: &[u8]) -> usize {
+    if bytes.is_ascii() {
+        return bytes.len();
+    }
+    let mut cont = 0usize;
+    let mut leads = 0usize;
+    let (blocks, remainder32) = bytes.as_chunks::<32>();
+    for block in blocks {
+        let mut acc_c = 0u64;
+        let mut acc_l = 0u64;
+        for part in block.as_chunks::<8>().0 {
+            let x = u64::from_le_bytes(*part);
+            acc_c += swar_cont_ones(x);
+            acc_l += swar_leads_ones(x);
+        }
+        cont += swar_hsum(acc_c);
+        leads += swar_hsum(acc_l);
+    }
+    let (chunks, remainder) = remainder32.as_chunks::<8>();
+    for chunk in chunks {
+        let x = u64::from_le_bytes(*chunk);
+        let (c, l) = swar_cont_leads(x);
+        cont += c;
+        leads += l;
+    }
+    for &b in remainder {
+        cont += usize::from((b & 0xC0) == 0x80);
+        leads += usize::from(b >= 0xF0);
+    }
+    bytes.len() - cont + leads
+}
+
+fn count_continuation_bytes(bytes: &[u8]) -> usize {
+    let mut cont = 0usize;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let x = u64::from_le_bytes(*chunk);
+        cont += swar_cont_ones(x).count_ones() as usize;
+    }
+    for &b in remainder {
+        cont += usize::from((b & 0xC0) == 0x80);
+    }
+    cont
+}
+#[inline]
+fn utf8_len_from_lead(b: u8) -> usize {
+    if b < 0x80 {
+        1
+    } else if b >= 0xF0 {
+        4
+    } else if b >= 0xE0 {
+        3
+    } else {
+        2
+    }
+}
+
+/// Consumes exactly `needed` UTF-16 code units from the start of
+/// valid UTF-8 `bytes` (which begins and ends on char boundaries),
+/// returning the byte count consumed. `target_for_error` is the
+/// absolute UTF-16 offset used in the surrogate-split message.
+fn consume_utf16_prefix(
+    bytes: &[u8],
+    needed: usize,
+    target_for_error: usize,
+) -> ScodeResult<usize> {
+    let mut units = 0usize;
+    let mut idx = 0usize;
+    while units < needed {
+        if idx >= bytes.len() {
+            return Err(err_out_of_bounds(format!(
+                "utf16 offset {target_for_error} exceeds document utf16 length"
+            )));
+        }
+        let remaining = &bytes[idx..];
+        let mut block_len = remaining.len().min(32);
+        if block_len < remaining.len() {
+            while block_len > 0 && (bytes[idx + block_len] & 0xC0) == 0x80 {
+                block_len -= 1;
+            }
+        }
+        let block = &bytes[idx..idx + block_len];
+        let block_units = utf16_len_bytes(block);
+        if units + block_units <= needed {
+            units += block_units;
+            idx += block_len;
+            continue;
+        }
+        while units < needed {
+            let b = bytes[idx];
+            let char_len = utf8_len_from_lead(b);
+            let width = if char_len == 4 { 2 } else { 1 };
+            if units + width > needed {
+                return Err(err_invalid(format!(
+                    "utf16 offset {target_for_error} splits a surrogate pair"
+                )));
+            }
+            units += width;
+            idx += char_len;
+        }
+    }
+    Ok(idx)
+}
+
+/// Returns `(byte_offset, utf16_offset)` of local char `local_char`
+/// within valid UTF-8 `chunk` bytes; `local_char` may equal the
+/// chunk's char count (one past its end).
+fn local_byte_and_utf16(chunk: &[u8], local_char: usize) -> (usize, usize) {
+    let mut chars = 0usize;
+    let mut units = 0usize;
+    let mut pos = 0usize;
+    let (blocks, remainder32) = chunk.as_chunks::<32>();
+    for block in blocks {
+        let mut acc_c = 0u64;
+        let mut acc_l = 0u64;
+        for part in block.as_chunks::<8>().0 {
+            let x = u64::from_le_bytes(*part);
+            acc_c += swar_cont_ones(x);
+            acc_l += swar_leads_ones(x);
+        }
+        let block_chars = 32 - swar_hsum(acc_c);
+        let block_units = block_chars + swar_hsum(acc_l);
+        if chars + block_chars <= local_char {
+            chars += block_chars;
+            units += block_units;
+            pos += 32;
+            continue;
+        }
+        for &b in block.iter() {
+            if (b & 0xC0) != 0x80 {
+                if chars == local_char {
+                    return (pos, units);
+                }
+                chars += 1;
+                units += 1;
+                if b >= 0xF0 {
+                    units += 1;
+                }
+            }
+            pos += 1;
+        }
+        return (pos, units);
+    }
+    for &b in remainder32 {
+        if (b & 0xC0) != 0x80 {
+            if chars == local_char {
+                return (pos, units);
+            }
+            chars += 1;
+            units += 1;
+            if b >= 0xF0 {
+                units += 1;
+            }
+        }
+        pos += 1;
+    }
+    (pos, units)
+}
+/// Number of UTF-16 code units in `s`.
+///
+/// ASCII fast path first; otherwise SWAR counting (32-byte blocks)
+/// of continuation bytes and 4-byte lead bytes, so
+/// `utf16_len = len - continuations + 4-byte leads`.
+#[must_use]
+pub fn utf16_len_str(s: &str) -> usize {
+    utf16_len_bytes(s.as_bytes())
+}
 /// Converts a UTF-8 byte offset in `s` to a UTF-16 offset.
 /// `E_PARSE` on out-of-bounds or non-char-boundary offsets.
 pub fn byte_to_utf16_in_str(s: &str, byte_offset: usize) -> ScodeResult<usize> {
@@ -138,128 +317,179 @@ pub struct TextScan {
     pub exotic_breaks: usize,
 }
 
-fn scan_chunks<'a>(chunks: impl Iterator<Item = &'a str>) -> TextScan {
+fn count_exotic_in_bytes(bytes: &[u8]) -> usize {
+    // One-shot `memchr2` loops rather than `memchr2_iter`: in this
+    // crate's codegen the iterator's `next()` does not inline the
+    // SIMD dispatch (measured ~50x slower than the one-shot form
+    // on 1 MiB, 1.35 ms vs 29 us for the 0x0B/0x0C count).
+    let mut count = 0usize;
+    let mut rest = bytes;
+    while let Some(i) = memchr::memchr2(0x0B, 0x0C, rest) {
+        count += 1;
+        rest = &rest[i + 1..];
+    }
+    if !bytes.is_ascii() {
+        let mut rest = bytes;
+        while let Some(i) = memchr::memchr2(0xC2, 0xE2, rest) {
+            if rest[i] == 0xC2 {
+                if i + 1 < rest.len() && rest[i + 1] == 0x85 {
+                    count += 1;
+                }
+            } else if i + 2 < rest.len()
+                && rest[i + 1] == 0x80
+                && (rest[i + 2] == 0xA8 || rest[i + 2] == 0xA9)
+            {
+                count += 1;
+            }
+            rest = &rest[i + 1..];
+        }
+    }
+    count
+}
+fn scan_chunks_impl<'a>(chunks: impl Iterator<Item = &'a str>, count_exotic: bool) -> TextScan {
     let mut line_starts = vec![0u32];
     let mut exotic_breaks = 0usize;
     let mut pos = 0usize;
     let mut pending_cr = false;
     for chunk in chunks {
         let bytes = chunk.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            if pending_cr {
-                if bytes[i] == b'\n' {
-                    line_starts.push(u32_saturating(pos + 1));
-                    i += 1;
-                    pos += 1;
-                    pending_cr = false;
-                    continue;
-                }
-                line_starts.push(u32_saturating(pos));
-                pending_cr = false;
+        if count_exotic {
+            exotic_breaks += count_exotic_in_bytes(bytes);
+        }
+        let mut rest_start = 0usize;
+        if pending_cr {
+            if bytes.is_empty() {
+                continue;
             }
-            let b = bytes[i];
-            // Exotic breaks. Chunks are &str slices, so a multi-byte
-            // char never straddles a chunk boundary.
-            if b == 0x0B
-                || b == 0x0C
-                || (b == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] == 0x85)
-                || (b == 0xE2
-                    && i + 2 < bytes.len()
-                    && bytes[i + 1] == 0x80
-                    && (bytes[i + 2] == 0xA8 || bytes[i + 2] == 0xA9))
-            {
-                exotic_breaks += 1;
+            if bytes[0] == b'\n' {
+                line_starts.push((pos + 1).min(u32::MAX as usize) as u32);
+                rest_start = 1;
+            } else {
+                line_starts.push(pos.min(u32::MAX as usize) as u32);
             }
-            if b == b'\r' {
-                if i + 1 < bytes.len() {
-                    if bytes[i + 1] == b'\n' {
-                        line_starts.push(u32_saturating(pos + 2));
-                        i += 2;
-                        pos += 2;
+            pending_cr = false;
+        }
+        while let Some(hit_rel) = memchr::memchr2(b'\n', b'\r', &bytes[rest_start..]) {
+            let hit = rest_start + hit_rel;
+            if bytes[hit] == b'\r' {
+                if hit + 1 < bytes.len() {
+                    if bytes[hit + 1] == b'\n' {
+                        line_starts.push((pos + hit + 2).min(u32::MAX as usize) as u32);
+                        rest_start = hit + 2;
                     } else {
-                        line_starts.push(u32_saturating(pos + 1));
-                        i += 1;
-                        pos += 1;
+                        line_starts.push((pos + hit + 1).min(u32::MAX as usize) as u32);
+                        rest_start = hit + 1;
                     }
                 } else {
                     pending_cr = true;
-                    i += 1;
-                    pos += 1;
+                    rest_start = hit + 1;
                 }
-            } else if b == b'\n' {
-                line_starts.push(u32_saturating(pos + 1));
-                i += 1;
-                pos += 1;
             } else {
-                i += 1;
-                pos += 1;
+                line_starts.push((pos + hit + 1).min(u32::MAX as usize) as u32);
+                rest_start = hit + 1;
             }
         }
+        pos += bytes.len();
     }
     if pending_cr {
-        line_starts.push(u32_saturating(pos));
+        line_starts.push(pos.min(u32::MAX as usize) as u32);
     }
     TextScan {
         line_starts,
         exotic_breaks,
     }
 }
-
 /// Scans a string for its `\n` / `\r\n` / `\r` line-start table and
 /// exotic-break count.
 #[must_use]
 pub fn scan_str(s: &str) -> TextScan {
-    scan_chunks(std::iter::once(s))
+    scan_chunks_impl(std::iter::once(s), true)
 }
 
 /// Scans a rope for its line-start table and exotic-break count.
 #[must_use]
 pub fn scan_rope(rope: &Rope) -> TextScan {
-    scan_chunks(rope.chunks())
+    scan_chunks_impl(rope.chunks(), true)
 }
 
 /// Line-start table (`\n`, `\r\n`, `\r` breaks only) for a string.
 #[must_use]
 pub fn line_starts_for_str(s: &str) -> Vec<u32> {
-    scan_str(s).line_starts
+    scan_chunks_impl(std::iter::once(s), false).line_starts
 }
 
 /// Line-start table (`\n`, `\r\n`, `\r` breaks only) for a rope.
 #[must_use]
 pub fn line_starts_for_rope(rope: &Rope) -> Vec<u32> {
-    scan_rope(rope).line_starts
+    scan_chunks_impl(rope.chunks(), false).line_starts
 }
 
 /// Count of exotic Unicode line-break chars in a string.
 #[must_use]
 pub fn count_exotic_breaks_str(s: &str) -> usize {
-    scan_str(s).exotic_breaks
+    count_exotic_in_bytes(s.as_bytes())
 }
 
 /// Count of exotic Unicode line-break chars in a rope.
 #[must_use]
 pub fn count_exotic_breaks_rope(rope: &Rope) -> usize {
-    scan_rope(rope).exotic_breaks
+    rope.chunks()
+        .map(|c| count_exotic_in_bytes(c.as_bytes()))
+        .sum()
+}
+
+/// Count of exotic Unicode line-break chars in a rope slice.
+/// For O(changed_bytes) incremental updates by `shadow.rs`.
+#[allow(dead_code)]
+pub(crate) fn count_exotic_breaks_slice(slice: ropey::RopeSlice<'_>) -> usize {
+    slice
+        .chunks()
+        .map(|c| count_exotic_in_bytes(c.as_bytes()))
+        .sum()
 }
 
 fn detect_eol_chunks<'a>(chunks: impl Iterator<Item = &'a str>) -> EolKind {
     let (mut seen_lf, mut seen_crlf, mut seen_cr) = (false, false, false);
     let mut pending_cr = false;
     for chunk in chunks {
-        for &b in chunk.as_bytes() {
-            if pending_cr {
-                pending_cr = false;
-                if b == b'\n' {
-                    seen_crlf = true;
-                    continue;
-                }
+        let bytes = chunk.as_bytes();
+        let mut rest_start = 0usize;
+        if pending_cr {
+            if bytes.is_empty() {
+                continue;
+            }
+            pending_cr = false;
+            if bytes[0] == b'\n' {
+                seen_crlf = true;
+                rest_start = 1;
+            } else {
                 seen_cr = true;
             }
-            match b {
-                b'\r' => pending_cr = true,
-                b'\n' => seen_lf = true,
-                _ => {}
+            if seen_lf && seen_crlf && seen_cr {
+                return EolKind::Mixed;
+            }
+        }
+        while let Some(hit_rel) = memchr::memchr2(b'\n', b'\r', &bytes[rest_start..]) {
+            let hit = rest_start + hit_rel;
+            if bytes[hit] == b'\r' {
+                if hit + 1 < bytes.len() {
+                    if bytes[hit + 1] == b'\n' {
+                        seen_crlf = true;
+                        rest_start = hit + 2;
+                    } else {
+                        seen_cr = true;
+                        rest_start = hit + 1;
+                    }
+                } else {
+                    pending_cr = true;
+                    rest_start = hit + 1;
+                }
+            } else {
+                seen_lf = true;
+                rest_start = hit + 1;
+            }
+            if seen_lf && seen_crlf && seen_cr {
+                return EolKind::Mixed;
             }
         }
     }
@@ -274,7 +504,6 @@ fn detect_eol_chunks<'a>(chunks: impl Iterator<Item = &'a str>) -> EolKind {
         _ => EolKind::Mixed,
     }
 }
-
 /// Detects the dominant line ending of a string (`Lf` when there is
 /// no line break at all).
 #[must_use]
@@ -287,21 +516,26 @@ pub fn detect_eol_str(s: &str) -> EolKind {
 pub fn detect_eol_rope(rope: &Rope) -> EolKind {
     detect_eol_chunks(rope.chunks())
 }
-
 /// Whether `byte_offset` is a char boundary in `rope`.
 #[must_use]
 pub fn is_byte_char_boundary(rope: &Rope, byte_offset: usize) -> bool {
     if byte_offset > rope.len_bytes() {
         return false;
     }
-    match rope.try_byte_to_char(byte_offset) {
-        Ok(chars) => rope.try_char_to_byte(chars).ok() == Some(byte_offset),
-        Err(_) => false,
+    if rope_is_ascii(rope) {
+        return true;
     }
+    if byte_offset == rope.len_bytes() {
+        return true;
+    }
+    let (chunk, chunk_byte_start, _, _) = rope.chunk_at_byte(byte_offset);
+    let local = byte_offset - chunk_byte_start;
+    local >= chunk.len() || (chunk.as_bytes()[local] & 0xC0) != 0x80
 }
 
 /// Whether the whole rope is ASCII, answered from ropey's O(1)
 /// aggregate counts.
+#[inline]
 #[must_use]
 pub fn rope_is_ascii(rope: &Rope) -> bool {
     rope.len_chars() == rope.len_bytes()
@@ -326,52 +560,81 @@ pub fn rope_equals_str(rope: &Rope, text: &str) -> bool {
 }
 
 pub(crate) fn validate_byte(rope: &Rope, byte_offset: usize) -> ScodeResult<usize> {
-    if byte_offset > rope.len_bytes() {
+    let len = rope.len_bytes();
+    if byte_offset > len {
         return Err(err_out_of_bounds(format!(
-            "byte offset {byte_offset} exceeds document length {}",
-            rope.len_bytes()
+            "byte offset {byte_offset} exceeds document length {len}"
         )));
     }
-    let chars = rope.try_byte_to_char(byte_offset).map_err(|_| {
-        err_out_of_bounds(format!(
-            "byte offset {byte_offset} exceeds document length {}",
-            rope.len_bytes()
-        ))
-    })?;
-    if rope.try_char_to_byte(chars).ok() != Some(byte_offset) {
+    if rope_is_ascii(rope) {
+        return Ok(byte_offset);
+    }
+    if byte_offset == 0 {
+        return Ok(0);
+    }
+    if byte_offset == len {
+        return Ok(rope.len_chars());
+    }
+    let (chunk, chunk_byte_start, chunk_char_start, _) = rope.chunk_at_byte(byte_offset);
+    let local = byte_offset - chunk_byte_start;
+    if local < chunk.len() && (chunk.as_bytes()[local] & 0xC0) == 0x80 {
         return Err(err_invalid(format!(
             "byte offset {byte_offset} is not a char boundary"
         )));
     }
-    Ok(chars)
+    let prefix = &chunk.as_bytes()[..local.min(chunk.len())];
+    Ok(chunk_char_start + prefix.len() - count_continuation_bytes(prefix))
 }
 
+fn char_boundary_info(rope: &Rope, chars: usize) -> ScodeResult<(usize, usize)> {
+    if chars == 0 {
+        return Ok((0, 0));
+    }
+    if chars == rope.len_chars() {
+        return Ok((rope.len_bytes(), rope.len_utf16_cu()));
+    }
+    let (chunk, byte_start, char_start, _) = rope.chunk_at_char(chars);
+    let (local_byte, local_utf16) = local_byte_and_utf16(chunk.as_bytes(), chars - char_start);
+    let base = if char_start == 0 {
+        0
+    } else {
+        rope.try_char_to_utf16_cu(char_start).map_err(|_| {
+            err_out_of_bounds(format!(
+                "char offset {chars} exceeds document length {}",
+                rope.len_chars()
+            ))
+        })?
+    };
+    Ok((byte_start + local_byte, base + local_utf16))
+}
+
+#[allow(dead_code)]
 pub(crate) fn validate_utf16(
     rope: &Rope,
-    is_ascii: bool,
+    _is_ascii: bool,
     utf16_offset: usize,
 ) -> ScodeResult<usize> {
-    if is_ascii {
-        if utf16_offset > rope.len_bytes() {
+    let len_bytes = rope.len_bytes();
+    if rope.len_chars() == len_bytes {
+        if utf16_offset > len_bytes {
             return Err(err_out_of_bounds(format!(
-                "utf16 offset {utf16_offset} exceeds document length {}",
-                rope.len_bytes()
+                "utf16 offset {utf16_offset} exceeds document length {len_bytes}"
             )));
         }
         return Ok(utf16_offset);
     }
+    let len_utf16 = rope.len_utf16_cu();
+    if utf16_offset > len_utf16 {
+        return Err(err_out_of_bounds(format!(
+            "utf16 offset {utf16_offset} exceeds document utf16 length {len_utf16}"
+        )));
+    }
     let chars = rope.try_utf16_cu_to_char(utf16_offset).map_err(|_| {
         err_out_of_bounds(format!(
-            "utf16 offset {utf16_offset} exceeds document utf16 length {}",
-            rope.len_utf16_cu()
+            "utf16 offset {utf16_offset} exceeds document utf16 length {len_utf16}"
         ))
     })?;
-    let back = rope.try_char_to_utf16_cu(chars).map_err(|_| {
-        err_out_of_bounds(format!(
-            "utf16 offset {utf16_offset} exceeds document utf16 length {}",
-            rope.len_utf16_cu()
-        ))
-    })?;
+    let (_, back) = char_boundary_info(rope, chars)?;
     if back != utf16_offset {
         return Err(err_invalid(format!(
             "utf16 offset {utf16_offset} splits a surrogate pair"
@@ -380,42 +643,94 @@ pub(crate) fn validate_utf16(
     Ok(chars)
 }
 
+#[inline]
 pub(crate) fn byte_to_utf16_usize(
     rope: &Rope,
-    is_ascii: bool,
+    _is_ascii: bool,
     byte_offset: usize,
 ) -> ScodeResult<usize> {
-    if is_ascii {
-        validate_byte(rope, byte_offset)?;
+    let len = rope.len_bytes();
+    if rope.len_chars() == len {
+        if byte_offset > len {
+            return Err(err_out_of_bounds(format!(
+                "byte offset {byte_offset} exceeds document length {len}"
+            )));
+        }
         return Ok(byte_offset);
     }
-    let chars = validate_byte(rope, byte_offset)?;
-    rope.try_char_to_utf16_cu(chars).map_err(|_| {
-        err_out_of_bounds(format!(
-            "byte offset {byte_offset} exceeds document length {}",
-            rope.len_bytes()
-        ))
-    })
+    if byte_offset > len {
+        return Err(err_out_of_bounds(format!(
+            "byte offset {byte_offset} exceeds document length {len}"
+        )));
+    }
+    if byte_offset == 0 {
+        return Ok(0);
+    }
+    if byte_offset == len {
+        return Ok(rope.len_utf16_cu());
+    }
+    let (chunk, chunk_byte_start, chunk_char_start, _) = rope.chunk_at_byte(byte_offset);
+    let local = byte_offset - chunk_byte_start;
+    if local < chunk.len() && (chunk.as_bytes()[local] & 0xC0) == 0x80 {
+        return Err(err_invalid(format!(
+            "byte offset {byte_offset} is not a char boundary"
+        )));
+    }
+    let prefix = &chunk.as_bytes()[..local.min(chunk.len())];
+    let base = if chunk_char_start == 0 {
+        0
+    } else {
+        rope.try_char_to_utf16_cu(chunk_char_start).map_err(|_| {
+            err_out_of_bounds(format!(
+                "byte offset {byte_offset} exceeds document length {len}"
+            ))
+        })?
+    };
+    Ok(base + utf16_len_bytes(prefix))
 }
 
+#[inline]
 pub(crate) fn utf16_to_byte_usize(
     rope: &Rope,
-    is_ascii: bool,
+    _is_ascii: bool,
     utf16_offset: usize,
 ) -> ScodeResult<usize> {
-    if is_ascii {
-        validate_utf16(rope, true, utf16_offset)?;
+    let len_bytes = rope.len_bytes();
+    if rope.len_chars() == len_bytes {
+        if utf16_offset > len_bytes {
+            return Err(err_out_of_bounds(format!(
+                "utf16 offset {utf16_offset} exceeds document length {len_bytes}"
+            )));
+        }
         return Ok(utf16_offset);
     }
-    let chars = validate_utf16(rope, false, utf16_offset)?;
-    rope.try_char_to_byte(chars).map_err(|_| {
+    let len_utf16 = rope.len_utf16_cu();
+    if utf16_offset > len_utf16 {
+        return Err(err_out_of_bounds(format!(
+            "utf16 offset {utf16_offset} exceeds document utf16 length {len_utf16}"
+        )));
+    }
+    if utf16_offset == 0 {
+        return Ok(0);
+    }
+    if utf16_offset == len_utf16 {
+        return Ok(rope.len_bytes());
+    }
+    let chars = rope.try_utf16_cu_to_char(utf16_offset).map_err(|_| {
         err_out_of_bounds(format!(
-            "utf16 offset {utf16_offset} exceeds document utf16 length {}",
-            rope.len_utf16_cu()
+            "utf16 offset {utf16_offset} exceeds document utf16 length {len_utf16}"
         ))
-    })
+    })?;
+    let (byte, back) = char_boundary_info(rope, chars)?;
+    if back != utf16_offset {
+        return Err(err_invalid(format!(
+            "utf16 offset {utf16_offset} splits a surrogate pair"
+        )));
+    }
+    Ok(byte)
 }
 
+#[inline]
 pub(crate) fn byte_to_utf16_with(
     rope: &Rope,
     is_ascii: bool,
@@ -425,6 +740,7 @@ pub(crate) fn byte_to_utf16_with(
     u32_from_usize(units, "utf16 offset")
 }
 
+#[inline]
 pub(crate) fn utf16_to_byte_with(
     rope: &Rope,
     is_ascii: bool,
@@ -434,18 +750,20 @@ pub(crate) fn utf16_to_byte_with(
     u32_from_usize(byte, "byte offset")
 }
 
-/// Converts a rope byte offset to a UTF-16 offset. The caller
-/// supplies the document ASCII flag for the O(1) fast path.
+/// Converts a rope byte offset to a UTF-16 offset. The
+/// `is_ascii` argument is retained for compatibility but never
+/// trusted: the ASCII flag is verified against the rope in O(1),
+/// so a stale `true` on a Unicode rope still yields exact offsets.
 pub fn byte_to_utf16(rope: &Rope, is_ascii: bool, byte_offset: u32) -> ScodeResult<u32> {
     byte_to_utf16_with(rope, is_ascii, byte_offset)
 }
 
 /// Converts a rope UTF-16 offset to a byte offset, rejecting
-/// surrogate splits with `E_PARSE`.
+/// surrogate splits with `E_PARSE`. As in [`byte_to_utf16`], the
+/// ASCII flag is verified against the rope, never trusted.
 pub fn utf16_to_byte(rope: &Rope, is_ascii: bool, utf16_offset: u32) -> ScodeResult<u32> {
     utf16_to_byte_with(rope, is_ascii, utf16_offset)
 }
-
 fn line_index_for_byte(line_starts: &[u32], byte_offset: usize) -> usize {
     if line_starts.is_empty() {
         return 0;
@@ -476,19 +794,24 @@ fn line_bound_byte(line_starts: &[u32], line: u32, total_len: usize) -> usize {
 
 pub(crate) fn byte_to_line_col_with(
     rope: &Rope,
-    is_ascii: bool,
+    _is_ascii: bool,
     line_starts: &[u32],
     byte_offset: u32,
 ) -> ScodeResult<LineCol> {
+    let ascii = rope_is_ascii(rope);
     let byte = byte_offset as usize;
     validate_byte(rope, byte)?;
     let line = line_index_for_byte(line_starts, byte);
     let start = line_starts.get(line).map_or(0, |&s| s as usize);
-    let col_at_byte = byte_to_utf16_usize(rope, is_ascii, byte)?;
-    let col_at_start = byte_to_utf16_usize(rope, is_ascii, start)?;
+    let column = if ascii {
+        byte.saturating_sub(start)
+    } else {
+        byte_to_utf16_usize(rope, ascii, byte)?
+            .saturating_sub(byte_to_utf16_usize(rope, ascii, start)?)
+    };
     Ok(LineCol {
         line: u32_from_usize(line, "line")?,
-        column_utf16: u32_from_usize(col_at_byte - col_at_start, "column")?,
+        column_utf16: u32_from_usize(column, "column")?,
     })
 }
 
@@ -509,14 +832,27 @@ pub(crate) fn byte_to_line_col_byte_with(
 
 pub(crate) fn line_col_to_byte_with(
     rope: &Rope,
-    is_ascii: bool,
+    _is_ascii: bool,
     line_starts: &[u32],
     pos: LineCol,
 ) -> ScodeResult<u32> {
+    let ascii = rope_is_ascii(rope);
     let start_byte = line_start_byte(line_starts, pos.line)?;
     let bound = line_bound_byte(line_starts, pos.line, rope.len_bytes());
-    let start_utf16 = byte_to_utf16_usize(rope, is_ascii, start_byte)?;
-    let bound_utf16 = byte_to_utf16_usize(rope, is_ascii, bound)?;
+    if ascii {
+        let byte = start_byte
+            .checked_add(pos.column_utf16 as usize)
+            .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
+        if byte > bound {
+            return Err(err_out_of_bounds(format!(
+                "column {} exceeds length of line {}",
+                pos.column_utf16, pos.line
+            )));
+        }
+        return u32_from_usize(byte, "byte offset");
+    }
+    let start_utf16 = byte_to_utf16_usize(rope, ascii, start_byte)?;
+    let bound_utf16 = byte_to_utf16_usize(rope, ascii, bound)?;
     let target = start_utf16
         .checked_add(pos.column_utf16 as usize)
         .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
@@ -526,7 +862,7 @@ pub(crate) fn line_col_to_byte_with(
             pos.column_utf16, pos.line
         )));
     }
-    let byte = utf16_to_byte_usize(rope, is_ascii, target)?;
+    let byte = utf16_to_byte_usize(rope, ascii, target)?;
     if byte > bound {
         return Err(err_out_of_bounds(format!(
             "column {} exceeds length of line {}",
@@ -575,7 +911,6 @@ pub(crate) fn line_col_to_utf16_with(
     let byte = line_col_to_byte_with(rope, is_ascii, line_starts, pos)?;
     byte_to_utf16_with(rope, is_ascii, byte)
 }
-
 /// Converts a rope byte offset to `(line, column_utf16)`, building
 /// the line-start table for this call.
 pub fn byte_to_line_col(rope: &Rope, is_ascii: bool, byte_offset: u32) -> ScodeResult<LineCol> {
@@ -611,76 +946,147 @@ fn is_sorted_line_cols(positions: &[LineCol]) -> bool {
 }
 
 /// Single-pass forward cursor used by the sorted batch conversions.
-/// Walks the rope's chars once, in document order, so a sorted batch
-/// costs one pass over the covered prefix instead of a tree search
-/// per item.
+/// Walks rope chunks once in document order, counting UTF-16 units
+/// per chunk segment with SWAR instead of decoding char by char.
 struct ForwardCursor<'a> {
-    chars: ropey::iter::Chars<'a>,
+    chunks: ropey::iter::Chunks<'a>,
+    cur: Option<&'a str>,
+    chunk_start_byte: usize,
     byte_pos: usize,
     utf16_pos: usize,
     line_starts: &'a [u32],
     line_idx: usize,
     line_start_utf16: usize,
+    track_lines: bool,
 }
 
 impl<'a> ForwardCursor<'a> {
-    fn new(rope: &'a Rope, line_starts: &'a [u32]) -> Self {
+    fn new(rope: &'a Rope, line_starts: &'a [u32], track_lines: bool) -> Self {
+        let mut chunks = rope.chunks();
+        let cur = chunks.next();
         Self {
-            chars: rope.chars(),
+            chunks,
+            cur,
+            chunk_start_byte: 0,
             byte_pos: 0,
             utf16_pos: 0,
             line_starts,
             line_idx: 0,
             line_start_utf16: 0,
+            track_lines,
+        }
+    }
+
+    fn next_line_start(&self) -> usize {
+        if self.track_lines {
+            self.line_starts
+                .get(self.line_idx + 1)
+                .map_or(usize::MAX, |&s| s as usize)
+        } else {
+            usize::MAX
         }
     }
 
     fn sync_line(&mut self) {
+        if !self.track_lines {
+            return;
+        }
         while self.line_idx + 1 < self.line_starts.len() {
             let next = self.line_starts[self.line_idx + 1] as usize;
             if next > self.byte_pos {
                 break;
             }
             self.line_idx += 1;
-            // Line starts are char boundaries and the cursor only
-            // ever sits on char boundaries, so byte_pos == next
-            // exactly when a start is crossed.
             self.line_start_utf16 = self.utf16_pos;
         }
     }
 
     fn advance_to_byte(&mut self, target: usize) -> ScodeResult<()> {
         while self.byte_pos < target {
-            let ch = self.chars.next().ok_or_else(|| {
-                err_out_of_bounds(format!("byte offset {target} exceeds document length"))
-            })?;
-            if self.byte_pos + ch.len_utf8() > target {
-                return Err(err_invalid(format!(
-                    "byte offset {target} is not a char boundary"
-                )));
+            if self.track_lines {
+                self.sync_line();
             }
-            self.byte_pos += ch.len_utf8();
-            self.utf16_pos += ch.len_utf16();
-            self.sync_line();
+            let Some(chunk) = self.cur else {
+                return Err(err_out_of_bounds(format!(
+                    "byte offset {target} exceeds document length"
+                )));
+            };
+            let chunk_end = self.chunk_start_byte + chunk.len();
+            if self.byte_pos >= chunk_end {
+                self.chunk_start_byte = chunk_end;
+                self.cur = self.chunks.next();
+                continue;
+            }
+            let mut seg_end = target.min(chunk_end);
+            if self.track_lines {
+                seg_end = seg_end.min(self.next_line_start());
+            }
+            if seg_end <= self.byte_pos {
+                self.sync_line();
+                continue;
+            }
+            if seg_end == target && seg_end < chunk_end {
+                let b = chunk.as_bytes()[seg_end - self.chunk_start_byte];
+                if (b & 0xC0) == 0x80 {
+                    return Err(err_invalid(format!(
+                        "byte offset {target} is not a char boundary"
+                    )));
+                }
+            }
+            let local_start = self.byte_pos - self.chunk_start_byte;
+            let local_end = seg_end - self.chunk_start_byte;
+            self.utf16_pos += utf16_len_bytes(&chunk.as_bytes()[local_start..local_end]);
+            self.byte_pos = seg_end;
+            if self.track_lines {
+                self.sync_line();
+            }
         }
         Ok(())
     }
 
     fn advance_to_utf16(&mut self, target: usize) -> ScodeResult<()> {
         while self.utf16_pos < target {
-            let ch = self.chars.next().ok_or_else(|| {
-                err_out_of_bounds(format!(
-                    "utf16 offset {target} exceeds document utf16 length"
-                ))
-            })?;
-            if self.utf16_pos + ch.len_utf16() > target {
-                return Err(err_invalid(format!(
-                    "utf16 offset {target} splits a surrogate pair"
-                )));
+            if self.track_lines {
+                self.sync_line();
             }
-            self.byte_pos += ch.len_utf8();
-            self.utf16_pos += ch.len_utf16();
-            self.sync_line();
+            let Some(chunk) = self.cur else {
+                return Err(err_out_of_bounds(format!(
+                    "utf16 offset {target} exceeds document utf16 length"
+                )));
+            };
+            let chunk_end = self.chunk_start_byte + chunk.len();
+            if self.byte_pos >= chunk_end {
+                self.chunk_start_byte = chunk_end;
+                self.cur = self.chunks.next();
+                continue;
+            }
+            let mut seg_end = chunk_end;
+            if self.track_lines {
+                seg_end = seg_end.min(self.next_line_start());
+            }
+            if seg_end <= self.byte_pos {
+                self.sync_line();
+                continue;
+            }
+            let local_start = self.byte_pos - self.chunk_start_byte;
+            let local_end = seg_end - self.chunk_start_byte;
+            let segment = &chunk.as_bytes()[local_start..local_end];
+            let seg_units = utf16_len_bytes(segment);
+            let needed = target - self.utf16_pos;
+            if seg_units <= needed {
+                self.utf16_pos += seg_units;
+                self.byte_pos = seg_end;
+                if self.track_lines {
+                    self.sync_line();
+                }
+            } else {
+                let consumed = consume_utf16_prefix(segment, needed, target)?;
+                self.byte_pos += consumed;
+                self.utf16_pos = target;
+                if self.track_lines {
+                    self.sync_line();
+                }
+            }
         }
         Ok(())
     }
@@ -688,33 +1094,53 @@ impl<'a> ForwardCursor<'a> {
 
 pub(crate) fn batch_byte_to_line_col_with(
     rope: &Rope,
-    is_ascii: bool,
+    _is_ascii: bool,
     line_starts: &[u32],
     sorted_byte_offsets: &[u32],
     out: &mut Vec<LineCol>,
 ) -> ScodeResult<()> {
     out.clear();
+    let ascii = rope_is_ascii(rope);
     if !is_sorted_bytes(sorted_byte_offsets) {
         for &byte in sorted_byte_offsets {
-            out.push(byte_to_line_col_with(rope, is_ascii, line_starts, byte)?);
+            out.push(byte_to_line_col_with(rope, ascii, line_starts, byte)?);
         }
         return Ok(());
     }
-    if is_ascii {
-        // byte == utf16 == char index; the line-start table alone
-        // answers every item, no rope walk needed.
+    if ascii {
+        if let Some(&last) = sorted_byte_offsets.last()
+            && (last as usize) > rope.len_bytes()
+        {
+            for &byte in sorted_byte_offsets {
+                out.push(byte_to_line_col_with(rope, ascii, line_starts, byte)?);
+            }
+            return Ok(());
+        }
+        let n = line_starts.len();
+        let mut line = 0usize;
         for &byte in sorted_byte_offsets {
-            validate_byte(rope, byte as usize)?;
-            let line = line_index_for_byte(line_starts, byte as usize);
+            let off = byte as usize;
+            if line + 1 < n && (line_starts[line + 1] as usize) <= off {
+                if line + 32 < n && (line_starts[line + 24] as usize) <= off {
+                    let idx = line
+                        + 1
+                        + line_starts[line + 1..].partition_point(|&s| (s as usize) <= off);
+                    line = idx.saturating_sub(1);
+                } else {
+                    while line + 1 < n && (line_starts[line + 1] as usize) <= off {
+                        line += 1;
+                    }
+                }
+            }
             let start = line_starts.get(line).map_or(0, |&s| s as usize);
             out.push(LineCol {
                 line: u32_from_usize(line, "line")?,
-                column_utf16: byte.saturating_sub(u32_saturating(start)),
+                column_utf16: u32_from_usize(off.saturating_sub(start), "column")?,
             });
         }
         return Ok(());
     }
-    let mut cursor = ForwardCursor::new(rope, line_starts);
+    let mut cursor = ForwardCursor::new(rope, line_starts, true);
     for &byte in sorted_byte_offsets {
         cursor.advance_to_byte(byte as usize)?;
         out.push(LineCol {
@@ -727,33 +1153,43 @@ pub(crate) fn batch_byte_to_line_col_with(
 
 pub(crate) fn batch_line_col_to_byte_with(
     rope: &Rope,
-    is_ascii: bool,
+    _is_ascii: bool,
     line_starts: &[u32],
     sorted_positions: &[LineCol],
     out: &mut Vec<u32>,
 ) -> ScodeResult<()> {
     out.clear();
+    let ascii = rope_is_ascii(rope);
     if !is_sorted_line_cols(sorted_positions) {
         for &pos in sorted_positions {
-            out.push(line_col_to_byte_with(rope, is_ascii, line_starts, pos)?);
+            out.push(line_col_to_byte_with(rope, ascii, line_starts, pos)?);
         }
         return Ok(());
     }
-    let mut cursor = ForwardCursor::new(rope, line_starts);
+    if ascii {
+        for &pos in sorted_positions {
+            let start_byte = line_start_byte(line_starts, pos.line)?;
+            let bound = line_bound_byte(line_starts, pos.line, rope.len_bytes());
+            let byte = start_byte
+                .checked_add(pos.column_utf16 as usize)
+                .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
+            if byte > bound {
+                return Err(err_out_of_bounds(format!(
+                    "column {} exceeds length of line {}",
+                    pos.column_utf16, pos.line
+                )));
+            }
+            out.push(u32_from_usize(byte, "byte offset")?);
+        }
+        return Ok(());
+    }
+    let mut cursor = ForwardCursor::new(rope, line_starts, true);
     for &pos in sorted_positions {
         let start_byte = line_start_byte(line_starts, pos.line)?;
         let bound = line_bound_byte(line_starts, pos.line, rope.len_bytes());
         if start_byte > cursor.byte_pos {
-            // Moving to a later line: walk to its start (sync_line
-            // fixes line_start_utf16 on the way).
             cursor.advance_to_byte(start_byte)?;
         } else if cursor.line_idx != pos.line as usize {
-            // Same-line repeats leave the cursor inside the line
-            // (start_byte < byte_pos is expected there); anything
-            // else is not document order. The column-alias case
-            // (previous position reaching exactly this start) has
-            // start_byte == byte_pos and lands here with matching
-            // line_idx after sync_line.
             return Err(err_invalid(
                 "line positions are not in document order".to_string(),
             ));
@@ -776,26 +1212,32 @@ pub(crate) fn batch_line_col_to_byte_with(
 
 pub(crate) fn batch_byte_to_utf16_with(
     rope: &Rope,
-    is_ascii: bool,
+    _is_ascii: bool,
     line_starts: &[u32],
     sorted_byte_offsets: &[u32],
     out: &mut Vec<u32>,
 ) -> ScodeResult<()> {
     out.clear();
+    let ascii = rope_is_ascii(rope);
     if !is_sorted_bytes(sorted_byte_offsets) {
         for &byte in sorted_byte_offsets {
-            out.push(byte_to_utf16_with(rope, is_ascii, byte)?);
+            out.push(byte_to_utf16_with(rope, ascii, byte)?);
         }
         return Ok(());
     }
-    if is_ascii {
-        for &byte in sorted_byte_offsets {
-            validate_byte(rope, byte as usize)?;
-            out.push(byte);
+    if ascii {
+        if let Some(&last) = sorted_byte_offsets.last()
+            && (last as usize) > rope.len_bytes()
+        {
+            for &byte in sorted_byte_offsets {
+                out.push(byte_to_utf16_with(rope, ascii, byte)?);
+            }
+            return Ok(());
         }
+        out.extend_from_slice(sorted_byte_offsets);
         return Ok(());
     }
-    let mut cursor = ForwardCursor::new(rope, line_starts);
+    let mut cursor = ForwardCursor::new(rope, line_starts, false);
     for &byte in sorted_byte_offsets {
         cursor.advance_to_byte(byte as usize)?;
         out.push(u32_from_usize(cursor.utf16_pos, "utf16 offset")?);
@@ -805,33 +1247,363 @@ pub(crate) fn batch_byte_to_utf16_with(
 
 pub(crate) fn batch_utf16_to_byte_with(
     rope: &Rope,
-    is_ascii: bool,
+    _is_ascii: bool,
     line_starts: &[u32],
     sorted_utf16_offsets: &[u32],
     out: &mut Vec<u32>,
 ) -> ScodeResult<()> {
     out.clear();
+    let ascii = rope_is_ascii(rope);
     if !is_sorted_bytes(sorted_utf16_offsets) {
         for &unit in sorted_utf16_offsets {
-            out.push(utf16_to_byte_with(rope, is_ascii, unit)?);
+            out.push(utf16_to_byte_with(rope, ascii, unit)?);
         }
         return Ok(());
     }
-    if is_ascii {
-        for &unit in sorted_utf16_offsets {
-            validate_utf16(rope, true, unit as usize)?;
-            out.push(unit);
+    if ascii {
+        if let Some(&last) = sorted_utf16_offsets.last()
+            && (last as usize) > rope.len_bytes()
+        {
+            for &unit in sorted_utf16_offsets {
+                out.push(utf16_to_byte_with(rope, ascii, unit)?);
+            }
+            return Ok(());
         }
+        out.extend_from_slice(sorted_utf16_offsets);
         return Ok(());
     }
-    let mut cursor = ForwardCursor::new(rope, line_starts);
+    let mut cursor = ForwardCursor::new(rope, line_starts, false);
     for &unit in sorted_utf16_offsets {
         cursor.advance_to_utf16(unit as usize)?;
         out.push(u32_from_usize(cursor.byte_pos, "byte offset")?);
     }
     Ok(())
 }
+fn rope_line_start_byte(rope: &Rope, line: u32) -> ScodeResult<usize> {
+    let n = rope.len_lines();
+    if (line as usize) >= n {
+        return Err(err_out_of_bounds(format!(
+            "line {line} exceeds document line count {n}"
+        )));
+    }
+    rope.try_line_to_byte(line as usize)
+        .map_err(|_| err_out_of_bounds(format!("line {line} exceeds document line count {n}")))
+}
 
+fn rope_line_bound_byte(rope: &Rope, line: u32) -> usize {
+    let n = rope.len_lines();
+    if (line as usize) + 1 < n {
+        rope.try_line_to_byte(line as usize + 1)
+            .unwrap_or_else(|_| rope.len_bytes())
+    } else {
+        rope.len_bytes()
+    }
+}
+
+/// Rope-native byte -> `(line, column_utf16)`. Equivalent to
+/// [`byte_to_line_col_with`] when `exotic_breaks == 0` (ropey's
+/// line index then matches the explicit `\n`/`\r\n`/`\r` table).
+/// The ASCII flag is verified against the rope, never trusted.
+#[allow(dead_code)]
+pub(crate) fn byte_to_line_col_rope(
+    rope: &Rope,
+    _is_ascii: bool,
+    byte_offset: u32,
+) -> ScodeResult<LineCol> {
+    let ascii = rope_is_ascii(rope);
+    let byte = byte_offset as usize;
+    validate_byte(rope, byte)?;
+    let line = rope.try_byte_to_line(byte).map_err(|_| {
+        err_out_of_bounds(format!(
+            "byte offset {byte} exceeds document length {}",
+            rope.len_bytes()
+        ))
+    })?;
+    let start = rope_line_start_byte(rope, u32_from_usize(line, "line")?)?;
+    let column = if ascii {
+        byte.saturating_sub(start)
+    } else {
+        byte_to_utf16_usize(rope, ascii, byte)?
+            .saturating_sub(byte_to_utf16_usize(rope, ascii, start)?)
+    };
+    Ok(LineCol {
+        line: u32_from_usize(line, "line")?,
+        column_utf16: u32_from_usize(column, "column")?,
+    })
+}
+
+/// Rope-native `(line, column_utf16)` -> byte. See
+/// [`byte_to_line_col_rope`] for the equivalence precondition.
+#[allow(dead_code)]
+pub(crate) fn line_col_to_byte_rope(
+    rope: &Rope,
+    _is_ascii: bool,
+    pos: LineCol,
+) -> ScodeResult<u32> {
+    let ascii = rope_is_ascii(rope);
+    let start_byte = rope_line_start_byte(rope, pos.line)?;
+    let bound = rope_line_bound_byte(rope, pos.line);
+    if ascii {
+        let byte = start_byte
+            .checked_add(pos.column_utf16 as usize)
+            .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
+        if byte > bound {
+            return Err(err_out_of_bounds(format!(
+                "column {} exceeds length of line {}",
+                pos.column_utf16, pos.line
+            )));
+        }
+        return u32_from_usize(byte, "byte offset");
+    }
+    let start_utf16 = byte_to_utf16_usize(rope, ascii, start_byte)?;
+    let bound_utf16 = byte_to_utf16_usize(rope, ascii, bound)?;
+    let target = start_utf16
+        .checked_add(pos.column_utf16 as usize)
+        .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
+    if target > bound_utf16 {
+        return Err(err_out_of_bounds(format!(
+            "column {} exceeds length of line {}",
+            pos.column_utf16, pos.line
+        )));
+    }
+    let byte = utf16_to_byte_usize(rope, ascii, target)?;
+    if byte > bound {
+        return Err(err_out_of_bounds(format!(
+            "column {} exceeds length of line {}",
+            pos.column_utf16, pos.line
+        )));
+    }
+    u32_from_usize(byte, "byte offset")
+}
+
+/// Rope-native UTF-16 offset -> `(line, column_utf16)`.
+#[allow(dead_code)]
+pub(crate) fn utf16_to_line_col_rope(
+    rope: &Rope,
+    is_ascii: bool,
+    utf16_offset: u32,
+) -> ScodeResult<LineCol> {
+    let byte = utf16_to_byte_with(rope, is_ascii, utf16_offset)?;
+    byte_to_line_col_rope(rope, is_ascii, byte)
+}
+
+/// Rope-native `(line, column_utf16)` -> UTF-16 offset.
+#[allow(dead_code)]
+pub(crate) fn line_col_to_utf16_rope(
+    rope: &Rope,
+    is_ascii: bool,
+    pos: LineCol,
+) -> ScodeResult<u32> {
+    let byte = line_col_to_byte_rope(rope, is_ascii, pos)?;
+    byte_to_utf16_with(rope, is_ascii, byte)
+}
+
+/// Rope-native byte -> `(line, column_byte)`.
+#[allow(dead_code)]
+pub(crate) fn byte_to_line_col_byte_rope(
+    rope: &Rope,
+    byte_offset: u32,
+) -> ScodeResult<LineColByte> {
+    let byte = byte_offset as usize;
+    validate_byte(rope, byte)?;
+    let line = rope.try_byte_to_line(byte).map_err(|_| {
+        err_out_of_bounds(format!(
+            "byte offset {byte} exceeds document length {}",
+            rope.len_bytes()
+        ))
+    })?;
+    let line_u32 = u32_from_usize(line, "line")?;
+    let start = rope_line_start_byte(rope, line_u32)?;
+    Ok(LineColByte {
+        line: line_u32,
+        column_byte: u32_from_usize(byte.saturating_sub(start), "column")?,
+    })
+}
+
+/// Rope-native `(line, column_byte)` -> byte.
+#[allow(dead_code)]
+pub(crate) fn line_col_byte_to_byte_rope(rope: &Rope, pos: LineColByte) -> ScodeResult<u32> {
+    let start_byte = rope_line_start_byte(rope, pos.line)?;
+    let bound = rope_line_bound_byte(rope, pos.line);
+    let byte = start_byte
+        .checked_add(pos.column_byte as usize)
+        .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
+    if byte > bound {
+        return Err(err_out_of_bounds(format!(
+            "byte column {} exceeds length of line {}",
+            pos.column_byte, pos.line
+        )));
+    }
+    validate_byte(rope, byte)?;
+    u32_from_usize(byte, "byte offset")
+}
+
+fn batch_byte_to_line_col_rope_ascii_dense(
+    rope: &Rope,
+    offsets: &[u32],
+    out: &mut Vec<LineCol>,
+) -> ScodeResult<()> {
+    let len = rope.len_bytes();
+    let mut idx = 0usize;
+    let mut line = 0usize;
+    let mut line_start = 0usize;
+    let mut pos = 0usize;
+    let mut pending_cr = false;
+    macro_rules! resolve_before {
+        ($bound:expr) => {
+            while idx < offsets.len() && (offsets[idx] as usize) < $bound {
+                let off = offsets[idx] as usize;
+                out.push(LineCol {
+                    line: u32_from_usize(line, "line")?,
+                    column_utf16: u32_from_usize(off - line_start, "column")?,
+                });
+                idx += 1;
+            }
+        };
+    }
+    for chunk in rope.chunks() {
+        let bytes = chunk.as_bytes();
+        if bytes.is_empty() {
+            continue;
+        }
+        let mut rest_start = 0usize;
+        if pending_cr {
+            if bytes[0] == b'\n' {
+                let ns = pos + 1;
+                resolve_before!(ns);
+                line += 1;
+                line_start = ns;
+                rest_start = 1;
+            } else {
+                let ns = pos;
+                resolve_before!(ns);
+                line += 1;
+                line_start = ns;
+            }
+            pending_cr = false;
+        }
+        while let Some(hit_rel) = memchr::memchr2(b'\n', b'\r', &bytes[rest_start..]) {
+            let hit = rest_start + hit_rel;
+            if bytes[hit] == b'\r' {
+                if hit + 1 < bytes.len() {
+                    let ns = if bytes[hit + 1] == b'\n' {
+                        rest_start = hit + 2;
+                        pos + hit + 2
+                    } else {
+                        rest_start = hit + 1;
+                        pos + hit + 1
+                    };
+                    resolve_before!(ns);
+                    line += 1;
+                    line_start = ns;
+                } else {
+                    pending_cr = true;
+                    rest_start = hit + 1;
+                }
+            } else {
+                rest_start = hit + 1;
+                let ns = pos + hit + 1;
+                resolve_before!(ns);
+                line += 1;
+                line_start = ns;
+            }
+        }
+        pos += bytes.len();
+    }
+    if pending_cr {
+        let ns = pos;
+        resolve_before!(ns);
+        line += 1;
+        line_start = ns;
+    }
+    while idx < offsets.len() {
+        let off = offsets[idx] as usize;
+        if off > len {
+            return Err(err_out_of_bounds(format!(
+                "byte offset {off} exceeds document length {len}"
+            )));
+        }
+        out.push(LineCol {
+            line: u32_from_usize(line, "line")?,
+            column_utf16: u32_from_usize(off - line_start, "column")?,
+        });
+        idx += 1;
+    }
+    Ok(())
+}
+/// Rope-native batch byte -> `(line, column_utf16)`. ASCII sorted
+/// dense inputs take a single `memchr` pass over the chunks; sparse
+/// inputs use ropey's per-item line index. Unicode sorted inputs
+/// build the line table once and take the SWAR forward cursor.
+#[allow(dead_code)]
+pub(crate) fn batch_byte_to_line_col_rope(
+    rope: &Rope,
+    _is_ascii: bool,
+    offsets: &[u32],
+    out: &mut Vec<LineCol>,
+) -> ScodeResult<()> {
+    out.clear();
+    let ascii = rope_is_ascii(rope);
+    if !is_sorted_bytes(offsets) {
+        for &byte in offsets {
+            out.push(byte_to_line_col_rope(rope, ascii, byte)?);
+        }
+        return Ok(());
+    }
+    if !ascii {
+        let starts = line_starts_for_rope(rope);
+        return batch_byte_to_line_col_with(rope, ascii, &starts, offsets, out);
+    }
+    let sparse = offsets
+        .last()
+        .is_some_and(|&last| (last as usize) / offsets.len().max(1) > 128);
+    if sparse {
+        for &byte in offsets {
+            out.push(byte_to_line_col_rope(rope, ascii, byte)?);
+        }
+        return Ok(());
+    }
+    batch_byte_to_line_col_rope_ascii_dense(rope, offsets, out)
+}
+
+/// Rope-native batch `(line, column_utf16)` -> byte. ASCII uses
+/// ropey's per-item line index; Unicode builds the line table once
+/// and takes the SWAR forward cursor.
+#[allow(dead_code)]
+pub(crate) fn batch_line_col_to_byte_rope(
+    rope: &Rope,
+    _is_ascii: bool,
+    positions: &[LineCol],
+    out: &mut Vec<u32>,
+) -> ScodeResult<()> {
+    out.clear();
+    let ascii = rope_is_ascii(rope);
+    if !is_sorted_line_cols(positions) {
+        for &pos in positions {
+            out.push(line_col_to_byte_rope(rope, ascii, pos)?);
+        }
+        return Ok(());
+    }
+    if ascii {
+        for &pos in positions {
+            let start_byte = rope_line_start_byte(rope, pos.line)?;
+            let bound = rope_line_bound_byte(rope, pos.line);
+            let byte = start_byte
+                .checked_add(pos.column_utf16 as usize)
+                .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
+            if byte > bound {
+                return Err(err_out_of_bounds(format!(
+                    "column {} exceeds length of line {}",
+                    pos.column_utf16, pos.line
+                )));
+            }
+            out.push(u32_from_usize(byte, "byte offset")?);
+        }
+        return Ok(());
+    }
+    let starts = line_starts_for_rope(rope);
+    batch_line_col_to_byte_with(rope, ascii, &starts, positions, out)
+}
 /// Coordinate helper over one rope snapshot: owns the rope plus its
 /// ASCII flag, exotic-break count and explicit line-start table,
 /// and answers every byte/char/UTF-16/line conversion. `ShadowDoc`
@@ -1139,5 +1911,256 @@ mod tests {
         assert!(coords.byte_to_utf16(u32::MAX).is_err());
         assert!(coords.line_col_to_byte(LineCol::new(99, 0)).is_err());
         assert!(coords.line_col_to_byte(LineCol::new(0, 999)).is_err());
+    }
+    fn assert_same<T: std::fmt::Debug + PartialEq>(
+        a: ScodeResult<T>,
+        b: ScodeResult<T>,
+        ctx: &str,
+    ) {
+        match (a, b) {
+            (Ok(x), Ok(y)) => assert_eq!(x, y, "{ctx}"),
+            (Err(_), Err(_)) => {}
+            (a, b) => panic!("result mismatch for {ctx}: {a:?} vs {b:?}"),
+        }
+    }
+
+    #[test]
+    fn swar_counters_match_scalar_on_pseudo_random_bytes() {
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as u8
+        };
+        for len in [0usize, 1, 7, 8, 9, 31, 32, 33, 63, 64, 100, 257] {
+            let bytes: Vec<u8> = (0..len).map(|_| next()).collect();
+            let cont: usize = bytes.iter().filter(|&&b| (b & 0xC0) == 0x80).count();
+            let leads: usize = bytes.iter().filter(|&&b| b >= 0xF0).count();
+            assert_eq!(count_continuation_bytes(&bytes), cont, "len {len}");
+            assert_eq!(utf16_len_bytes(&bytes), len - cont + leads, "len {len}");
+        }
+    }
+
+    #[test]
+    fn local_helpers_match_char_indices() {
+        for text in ["", "abc", "a中🦀é\nxyz", "🦀🦀🦀"] {
+            let bytes = text.as_bytes();
+            let boundaries: Vec<(usize, usize, usize)> = std::iter::once((0, 0, 0))
+                .chain(
+                    text.char_indices()
+                        .scan((0usize, 0usize), |(b, u), (bi, ch)| {
+                            *b = bi;
+                            *u += ch.len_utf16();
+                            Some((bi + ch.len_utf8(), *u, text[..bi].chars().count() + 1))
+                        }),
+                )
+                .collect();
+            for &(byte, units, local_char) in &boundaries {
+                assert_eq!(
+                    local_byte_and_utf16(bytes, local_char),
+                    (byte, units),
+                    "{text:?} @{local_char}"
+                );
+                assert_eq!(
+                    consume_utf16_prefix(bytes, units, units).unwrap(),
+                    byte,
+                    "{text:?} @{units}"
+                );
+            }
+            let total = utf16_len_bytes(bytes);
+            if text.contains('\u{1f980}') {
+                assert!(consume_utf16_prefix(bytes, 1, 1).is_err() || text.starts_with('a'));
+            }
+            assert_eq!(
+                consume_utf16_prefix(bytes, total, total).unwrap(),
+                bytes.len()
+            );
+        }
+        assert!(consume_utf16_prefix("🦀x".as_bytes(), 1, 1).is_err());
+    }
+
+    #[test]
+    fn scan_chunks_handles_crlf_split_across_chunks() {
+        let scan = scan_chunks_impl(["a\r", "\nb\r", "\nc\r"].into_iter(), true);
+        assert_eq!(scan.line_starts, vec![0, 3, 6, 8]);
+        assert_eq!(scan.exotic_breaks, 0);
+        let scan2 = scan_chunks_impl(["\u{b}x", "y\u{2028}z"].into_iter(), true);
+        assert_eq!(scan2.exotic_breaks, 2);
+        let eol = detect_eol_chunks(["a\r", "\nb"].into_iter());
+        assert_eq!(eol, EolKind::CrLf);
+    }
+
+    #[test]
+    fn stale_is_ascii_true_on_unicode_rope_is_exact_unit() {
+        let text = "a中🦀\r\nb";
+        let rope = Rope::from_str(text);
+        assert!(!rope_is_ascii(&rope));
+        let starts = line_starts_for_rope(&rope);
+        for (byte, _) in text.char_indices() {
+            let b = byte as u32;
+            assert_eq!(
+                byte_to_utf16_with(&rope, true, b).unwrap(),
+                byte_to_utf16_with(&rope, false, b).unwrap()
+            );
+            assert_same(
+                byte_to_line_col_with(&rope, true, &starts, b),
+                byte_to_line_col_with(&rope, false, &starts, b),
+                "byte_to_line_col stale",
+            );
+        }
+        // Mid-char byte (inside 中 at bytes 1..4) must error even with stale true.
+        assert!(byte_to_utf16_with(&rope, true, 2).is_err());
+        assert!(byte_to_line_col_with(&rope, true, &starts, 2).is_err());
+        // Surrogate split (🦀 units 2..4) must error even with stale true.
+        assert!(utf16_to_byte_with(&rope, true, 3).is_err());
+        assert_eq!(
+            line_col_to_byte_with(&rope, true, &starts, LineCol::new(0, 2)).unwrap(),
+            line_col_to_byte_with(&rope, false, &starts, LineCol::new(0, 2)).unwrap()
+        );
+    }
+
+    #[test]
+    fn count_exotic_slice_matches_rope_and_str() {
+        for text in [
+            "",
+            "abc",
+            "a\u{b}\u{c}\u{85}\u{2028}\u{2029}中🦀",
+            "x\n\r\n",
+        ] {
+            let rope = Rope::from_str(text);
+            let slice = rope.slice(..);
+            assert_eq!(
+                count_exotic_breaks_slice(slice),
+                count_exotic_breaks_rope(&rope),
+                "{text:?}"
+            );
+            assert_eq!(
+                count_exotic_breaks_slice(slice),
+                count_exotic_breaks_str(text),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rope_native_matches_with_exhaustively_when_no_exotics() {
+        let texts = [
+            "",
+            "a",
+            "hello\nworld\n",
+            "a\r\nb\rc\n",
+            "a中🦀éx\r\ny\rz\n",
+            "\n\n",
+            "trailing\r\n",
+            "trailing\r",
+            "no breaks 中🦀",
+            "\r\n\r\n",
+            "x\ny\r\nz\r",
+        ];
+        for text in texts {
+            let rope = Rope::from_str(text);
+            let scan = scan_rope(&rope);
+            assert_eq!(scan.exotic_breaks, 0, "{text:?}");
+            let starts = &scan.line_starts;
+            let ascii = rope_is_ascii(&rope);
+            // Every byte offset, valid or not (incl. mid-char / mid-CRLF).
+            for byte in 0..=(text.len() as u32 + 1) {
+                assert_same(
+                    byte_to_line_col_rope(&rope, true, byte),
+                    byte_to_line_col_with(&rope, ascii, starts, byte),
+                    &format!("{text:?} byte_to_line_col @{byte}"),
+                );
+                assert_same(
+                    byte_to_line_col_byte_rope(&rope, byte),
+                    byte_to_line_col_byte_with(&rope, starts, byte),
+                    &format!("{text:?} byte_to_line_col_byte @{byte}"),
+                );
+            }
+            assert_same(
+                byte_to_line_col_rope(&rope, true, u32::MAX),
+                byte_to_line_col_with(&rope, ascii, starts, u32::MAX),
+                "byte_to_line_col MAX",
+            );
+            // Every UTF-16 offset, incl. surrogate splits.
+            let total_utf16 = text.encode_utf16().count() as u32;
+            for unit in 0..=(total_utf16 + 1) {
+                assert_same(
+                    utf16_to_line_col_rope(&rope, true, unit),
+                    utf16_to_line_col_with(&rope, ascii, starts, unit),
+                    &format!("{text:?} utf16_to_line_col @{unit}"),
+                );
+            }
+            // Every (line, col) in and around range, UTF-16 and byte cols.
+            let nlines = starts.len() as u32;
+            for line in 0..=(nlines + 1) {
+                for col in 0..=24u32 {
+                    let pos = LineCol::new(line, col);
+                    assert_same(
+                        line_col_to_byte_rope(&rope, true, pos),
+                        line_col_to_byte_with(&rope, ascii, starts, pos),
+                        &format!("{text:?} line_col_to_byte {pos:?}"),
+                    );
+                    assert_same(
+                        line_col_to_utf16_rope(&rope, true, pos),
+                        line_col_to_utf16_with(&rope, ascii, starts, pos),
+                        &format!("{text:?} line_col_to_utf16 {pos:?}"),
+                    );
+                    let posb = LineColByte::new(line, col);
+                    assert_same(
+                        line_col_byte_to_byte_rope(&rope, posb),
+                        line_col_byte_to_byte_with(&rope, starts, posb),
+                        &format!("{text:?} line_col_byte_to_byte {posb:?}"),
+                    );
+                }
+            }
+            // Sorted batches over all char boundaries.
+            let boundary_bytes: Vec<u32> = text
+                .char_indices()
+                .map(|(b, _)| b as u32)
+                .chain(std::iter::once(text.len() as u32))
+                .collect();
+            let mut out_rope: Vec<LineCol> = Vec::new();
+            let mut out_with: Vec<LineCol> = Vec::new();
+            batch_byte_to_line_col_rope(&rope, true, &boundary_bytes, &mut out_rope).unwrap();
+            batch_byte_to_line_col_with(&rope, ascii, starts, &boundary_bytes, &mut out_with)
+                .unwrap();
+            assert_eq!(out_rope, out_with, "{text:?} batch sorted");
+            let mut reversed = boundary_bytes.clone();
+            reversed.reverse();
+            batch_byte_to_line_col_rope(&rope, true, &reversed, &mut out_rope).unwrap();
+            batch_byte_to_line_col_with(&rope, ascii, starts, &reversed, &mut out_with).unwrap();
+            assert_eq!(out_rope, out_with, "{text:?} batch reversed");
+            // Sparse sorted batch (stride over a longer repeated text is
+            // covered by boundary batch; add a far-apart pair here).
+            if text.len() > 8 {
+                let sparse = [0u32, text.len() as u32];
+                batch_byte_to_line_col_rope(&rope, true, &sparse, &mut out_rope).unwrap();
+                batch_byte_to_line_col_with(&rope, ascii, starts, &sparse, &mut out_with).unwrap();
+                assert_eq!(out_rope, out_with, "{text:?} batch sparse");
+            }
+            // Batch line_col -> byte over positions derived from boundaries.
+            let positions: Vec<LineCol> = boundary_bytes
+                .iter()
+                .map(|&b| byte_to_line_col_with(&rope, ascii, starts, b).unwrap())
+                .collect();
+            let mut b_rope: Vec<u32> = Vec::new();
+            let mut b_with: Vec<u32> = Vec::new();
+            batch_line_col_to_byte_rope(&rope, true, &positions, &mut b_rope).unwrap();
+            batch_line_col_to_byte_with(&rope, ascii, starts, &positions, &mut b_with).unwrap();
+            assert_eq!(b_rope, b_with, "{text:?} batch_line_col sorted");
+            let mut rev_pos = positions.clone();
+            rev_pos.reverse();
+            batch_line_col_to_byte_rope(&rope, true, &rev_pos, &mut b_rope).unwrap();
+            batch_line_col_to_byte_with(&rope, ascii, starts, &rev_pos, &mut b_with).unwrap();
+            assert_eq!(b_rope, b_with, "{text:?} batch_line_col reversed");
+            // Batch OOB: prior results are retained before the error.
+            let mut bad = boundary_bytes.clone();
+            bad.push(text.len() as u32 + 100);
+            let r1 = batch_byte_to_line_col_rope(&rope, true, &bad, &mut out_rope);
+            let r2 = batch_byte_to_line_col_with(&rope, ascii, starts, &bad, &mut out_with);
+            assert!(r1.is_err() && r2.is_err(), "{text:?} batch OOB");
+            assert_eq!(out_rope, out_with, "{text:?} batch OOB out");
+        }
     }
 }
