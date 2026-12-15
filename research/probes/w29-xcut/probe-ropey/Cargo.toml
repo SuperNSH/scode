@@ -1,0 +1,27 @@
+[package]
+name = "probe-ropey"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+rs = ["ropey/simd"]
+
+[dependencies]
+ropey = { version = "=1.6.1", default-features = false, features = ["cr_lines"] }
+
+[[bin]]
+name = "ropey-simd"
+path = "src/bin/ropey_simd.rs"
+required-features = ["rs"]
+
+[[bin]]
+name = "ropey-nosimd"
+path = "src/bin/ropey_nosimd.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

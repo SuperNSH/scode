@@ -1,0 +1,32 @@
+uptime:  20:40:35 up 39 days,  9:47,  2 users,  load average: 2.45, 5.44, 7.07
+--- bare / sleep 20:40:35
+RESULT setup=bare regime=sleep window_s=10.000 threads=1->1 iterations=0 main_voluntary=1 main_nonvoluntary=0 total_voluntary=1 wakeups_per_s=0.1 cpu_ms=0.00 cpu_pct=0.000
+THREADS main_tid=2494165 tid=2494165:vol=1:cpu_ticks=0
+--- app / sleep 20:40:48
+RESULT setup=app regime=sleep window_s=10.000 threads=3->3 iterations=0 main_voluntary=1 main_nonvoluntary=0 total_voluntary=1 wakeups_per_s=0.1 cpu_ms=0.00 cpu_pct=0.000
+THREADS main_tid=2494612 tid=2494612:vol=1:cpu_ticks=0
+--- app / poll0 20:41:01
+RESULT setup=app regime=poll0 window_s=10.000 threads=3->3 iterations=625 main_voluntary=625 main_nonvoluntary=0 total_voluntary=625 wakeups_per_s=62.5 cpu_ms=30.00 cpu_pct=0.300
+THREADS main_tid=2494827 tid=2494827:vol=625:cpu_ticks=3
+--- app / poll16 20:41:15
+RESULT setup=app regime=poll16 window_s=10.011 threads=3->3 iterations=615 main_voluntary=3495 main_nonvoluntary=5 total_voluntary=3495 wakeups_per_s=349.1 cpu_ms=60.00 cpu_pct=0.599
+THREADS main_tid=2494943 tid=2494943:vol=3495:cpu_ticks=6
+--- untrusted / sleep 20:41:28
+RESULT setup=untrusted regime=sleep window_s=10.000 threads=11->11 iterations=0 main_voluntary=1 main_nonvoluntary=0 total_voluntary=102299 wakeups_per_s=10229.8 cpu_ms=2800.00 cpu_pct=28.000
+THREADS main_tid=2496956 tid=2496962:vol=55255:cpu_ticks=94 tid=2496972:vol=45562:cpu_ticks=172 tid=2496960:vol=948:cpu_ticks=1 tid=2496963:vol=533:cpu_ticks=13 tid=2496956:vol=1:cpu_ticks=0
+--- untrusted / poll0 20:41:41
+RESULT setup=untrusted regime=poll0 window_s=10.013 threads=11->14 iterations=625 main_voluntary=623 main_nonvoluntary=39 total_voluntary=66512 wakeups_per_s=6642.6 cpu_ms=1980.00 cpu_pct=19.774
+THREADS main_tid=2498117 tid=2498142:vol=35099:cpu_ticks=61 tid=2498150:vol=30268:cpu_ticks=116 tid=2498117:vol=623:cpu_ticks=10 tid=2498143:vol=438:cpu_ticks=11 tid=2498718:vol=79:cpu_ticks=0 tid=2498719:vol=3:cpu_ticks=0 tid=2498720:vol=1:cpu_ticks=0 tid=2498721:vol=1:cpu_ticks=0
+--- untrusted / poll16 20:41:55
+RESULT setup=untrusted regime=poll16 window_s=10.001 threads=11->14 iterations=618 main_voluntary=3545 main_nonvoluntary=39 total_voluntary=91652 wakeups_per_s=9164.7 cpu_ms=3530.00 cpu_pct=35.298
+THREADS main_tid=2498964 tid=2498969:vol=46516:cpu_ticks=117 tid=2498979:vol=41037:cpu_ticks=182 tid=2498964:vol=3545:cpu_ticks=34 tid=2498970:vol=462:cpu_ticks=20 tid=2500945:vol=87:cpu_ticks=0 tid=2500946:vol=3:cpu_ticks=0 tid=2500947:vol=1:cpu_ticks=0 tid=2500948:vol=1:cpu_ticks=0
+--- trusted / sleep 20:42:08
+RESULT setup=trusted regime=sleep window_s=10.000 threads=14->14 iterations=0 main_voluntary=1 main_nonvoluntary=0 total_voluntary=397 wakeups_per_s=39.7 cpu_ms=20.00 cpu_pct=0.200
+THREADS main_tid=2500959 tid=2501017:vol=396:cpu_ticks=1 tid=2500959:vol=1:cpu_ticks=1
+--- trusted / poll0 20:42:22
+RESULT setup=trusted regime=poll0 window_s=10.000 threads=14->14 iterations=625 main_voluntary=625 main_nonvoluntary=7 total_voluntary=1021 wakeups_per_s=102.1 cpu_ms=100.00 cpu_pct=1.000
+THREADS main_tid=2501509 tid=2501509:vol=625:cpu_ticks=10 tid=2501535:vol=396:cpu_ticks=0
+--- trusted / poll16 20:42:35
+RESULT setup=trusted regime=poll16 window_s=10.001 threads=14->14 iterations=619 main_voluntary=3599 main_nonvoluntary=3 total_voluntary=3997 wakeups_per_s=399.6 cpu_ms=340.00 cpu_pct=3.400
+THREADS main_tid=2501548 tid=2501548:vol=3599:cpu_ticks=33 tid=2501573:vol=398:cpu_ticks=1
+uptime:  20:42:48 up 39 days,  9:49,  2 users,  load average: 2.59, 4.45, 6.48

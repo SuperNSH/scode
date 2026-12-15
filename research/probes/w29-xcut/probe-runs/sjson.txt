@@ -1,0 +1,22 @@
+uptime:  20:40:09 up 39 days,  9:46,  2 users,  load average: 3.40, 5.91, 7.27
+=== sjson-nofr (float_roundtrip OFF) ===
+serde_json float_roundtrip feature: false
+B Value parse 5k objs x3 floats    p50=4.1588 p95=4.8950 min=3.9816 ms (n=30)
+   payload bytes: 332278
+C1 samples ns/1e6              0/200000 values differ after print+parse 
+C2 ratios a/b (allocs_per_op)  10273/200000 values differ after print+parse 1803.2105263157894 -> 1803.2105263157896
+C3 sqrt (stddev)               26241/200000 values differ after print+parse 20795.154050884066 -> 20795.154050884063
+C4 random-bit finite f64       56200/190000 values differ after print+parse 2.5450868742891413e-183 -> 2.545086874289141e-183
+E Vec<f64> parse 100k floats       p50=4.4002 p95=5.2764 min=4.1748 ms (n=30)
+   payload bytes: 2343618, sanity sum -inf
+=== sjson-fr (float_roundtrip ON) ===
+serde_json float_roundtrip feature: true
+B Value parse 5k objs x3 floats    p50=5.1265 p95=6.9368 min=4.6256 ms (n=30)
+   payload bytes: 332278
+C1 samples ns/1e6              0/200000 values differ after print+parse 
+C2 ratios a/b (allocs_per_op)  0/200000 values differ after print+parse 
+C3 sqrt (stddev)               0/200000 values differ after print+parse 
+C4 random-bit finite f64       0/190000 values differ after print+parse 
+E Vec<f64> parse 100k floats       p50=7.0021 p95=9.0111 min=6.6597 ms (n=30)
+   payload bytes: 2343618, sanity sum -inf
+uptime:  20:40:10 up 39 days,  9:46,  2 users,  load average: 3.40, 5.91, 7.27

@@ -1,0 +1,4 @@
+uptime:  20:55:50 up 39 days, 10:02,  2 users,  load average: 3.14, 2.43, 4.07
+RESULT setup=coalescer regime=std window_s=10 worker_voluntary=990 wakeups_per_s=99.0 worker_cpu_ms=30.00
+RESULT setup=coalescer regime=blocking window_s=10 worker_voluntary=1 wakeups_per_s=0.1 worker_cpu_ms=0.00
+uptime:  20:56:10 up 39 days, 10:02,  2 users,  load average: 2.66, 2.37, 4.02
