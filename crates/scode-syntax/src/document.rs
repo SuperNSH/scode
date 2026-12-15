@@ -945,6 +945,23 @@ impl Document {
     /// for parse_count purposes); if the redo itself fails,
     /// the seeded tree is kept.
     pub fn reparse(&mut self, text: &str) -> ScodeResult<ChangedRanges> {
+        self.reparse_impl(text, true)
+    }
+
+    /// Reparses like Document::reparse but skips computing the
+    /// changed ranges, for callers that discard them. The
+    /// resulting tree, revision and parse count are identical;
+    /// only the returned ranges are omitted.
+    pub fn reparse_skip_changed_ranges(&mut self, text: &str) -> ScodeResult<()> {
+        self.reparse_impl(text, false)?;
+        Ok(())
+    }
+
+    fn reparse_impl(
+        &mut self,
+        text: &str,
+        want_changed_ranges: bool,
+    ) -> ScodeResult<ChangedRanges> {
         let len_bytes = u32::try_from(text.len()).map_err(|_| too_large_err(text.len()))?;
         if !self.pending_edits.is_empty() && text.len() != self.pending_len {
             return Err(desync_err(self.pending_len, text.len()));
@@ -989,7 +1006,9 @@ impl Document {
             self.tree = old_tree;
             return Err(parse_failed_err());
         };
-        let changed: ChangedRanges = if use_old_tree {
+        let changed: ChangedRanges = if !want_changed_ranges {
+            Vec::new()
+        } else if use_old_tree {
             old_tree
                 .as_ref()
                 .map(|old| {
@@ -1275,7 +1294,7 @@ impl Document {
     /// Fold ranges from the pack's folds query (captures named
     /// @fold), normalised: whole lines only, at least two lines,
     /// duplicates and crossing ranges removed. No folds query
-    /// (or a broken one, disabled at compile time) yields an
+    /// (or a broken one, disabled on first use) yields an
     /// empty vec, not an error.
     pub fn folds(&self) -> ScodeResult<Vec<ByteRange>> {
         self.folds_in(ByteRange {
@@ -1309,7 +1328,7 @@ impl Document {
         if !self.pending_edits.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(query) = self.pack.folds.as_ref() else {
+        let Some(query) = self.pack.folds() else {
             return Ok(Vec::new());
         };
         let Some(tree) = self.tree.as_ref() else {
@@ -1444,7 +1463,7 @@ impl Document {
         if let Some(pair) = cached {
             return Ok(pair);
         }
-        let (tokens, window_start, window_end) = match self.pack.brackets.as_ref() {
+        let (tokens, window_start, window_end) = match self.pack.brackets() {
             Some(query) => self.collect_brackets_expanding(
                 query,
                 root,
