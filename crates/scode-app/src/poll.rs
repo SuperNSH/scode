@@ -169,6 +169,7 @@ fn repath_doc(
         // (mirroring revoke) so apply cannot edit a
         // sentinel recreated at the old location.
         e.clear_code_actions();
+        e.backup = None;
     }
     settle_deleted_after_repath(state, doc, new_doc_path, out);
     crate::state::refresh_file_identity(state, doc);

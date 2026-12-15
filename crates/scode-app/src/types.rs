@@ -8,8 +8,8 @@ use scode_lsp::features::{
 };
 use scode_lsp::server::ServerStatus;
 use scode_proto::{
-    ByteRange, DocId, LineColRange, RequestId, Revision, ScodeError, ScodeResult, TextEdit,
-    Utf16Range,
+    ByteRange, DocId, LineCol, LineColRange, RequestId, Revision, ScodeError, ScodeResult,
+    TextEdit, Utf16Range,
 };
 use scode_workspace::{ConflictView, Encoding, Eol};
 use std::collections::{HashMap, VecDeque};
@@ -141,6 +141,106 @@ pub struct DocumentInfo {
     pub len_utf16: u32,
     /// Disk-conflict banner state (090 section 6).
     pub conflict: ConflictView,
+    /// The first 8 KiB contain a NUL byte and no UTF-16 BOM
+    /// is present (binary guard, F-34).
+    pub binary: bool,
+    /// Persisted per-tab UI state (cursor, anchor, scroll,
+    /// language override, preview).
+    pub tab_state: TabState,
+}
+
+/// One entry of an explorer directory listing (`App::list_dir`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntry {
+    /// Full path of the entry.
+    pub path: PathBuf,
+    /// Bare entry name (lossy when not valid UTF-8; `path`
+    /// always carries the exact OS bytes).
+    pub name: String,
+    /// Whether the entry is a directory (links not followed).
+    pub is_dir: bool,
+    /// Entry length in bytes (0 for directories).
+    pub len: u64,
+    /// Modification time in epoch milliseconds, when known.
+    pub modified_ms: Option<u64>,
+}
+
+/// Options for `App::list_dir`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListOpts {
+    /// Include dot-file/dot-directory entries.
+    pub show_hidden: bool,
+    /// Apply the workspace ignore rules.
+    pub use_ignore_rules: bool,
+}
+
+impl Default for ListOpts {
+    fn default() -> Self {
+        Self {
+            show_hidden: true,
+            use_ignore_rules: true,
+        }
+    }
+}
+
+/// Options for `App::open_document_with`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenOpts {
+    /// Open a file the binary guard would otherwise refuse.
+    pub allow_binary: bool,
+}
+
+/// Per-tab UI state persisted with the session (F-01/F-77).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TabState {
+    /// Cursor position (line, UTF-16 column), when reported.
+    pub cursor: Option<LineCol>,
+    /// Selection anchor, when reported.
+    pub anchor: Option<LineCol>,
+    /// First visible line as a fractional scroll offset,
+    /// when reported.
+    pub scroll_top: Option<f32>,
+    /// Language-pack name the user forced for this tab.
+    pub language_override: Option<String>,
+    /// Whether this is a preview tab.
+    pub preview: bool,
+}
+
+/// One recent-workspace record (F-79).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentProject {
+    /// Canonical workspace root.
+    pub root: PathBuf,
+    /// Last-opened time in epoch milliseconds, when known.
+    pub last_opened_ms: Option<u64>,
+}
+
+/// Outcome of `App::shutdown` (030 section 7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShutdownReport {
+    /// Servers that shut down gracefully within the timeout.
+    pub servers_stopped: usize,
+    /// Servers not stopped within the timeout (killed on drop
+    /// of the runtime).
+    pub killed: usize,
+    /// Elapsed wall time in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// Trust state of a path from the trust store (090 section 11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrustState {
+    /// No decision applies; the UI must prompt. Never treated
+    /// as trusted.
+    Undecided,
+    /// Trusted by the decision at `parent` (the longest-prefix
+    /// granting decision at or above the queried root).
+    Trusted {
+        /// Canonical path carrying the granting decision.
+        parent: PathBuf,
+    },
+    /// An untrusted decision is the longest-prefix winner.
+    Untrusted,
 }
 
 /// Outcome of `save_document`.
@@ -374,6 +474,9 @@ pub enum AppEvent {
         tabs: Vec<PathBuf>,
         /// Recovery/migration notice, when any.
         notice: Option<String>,
+        /// Persisted per-tab state in the same order as
+        /// `tabs` (empty when the session carried none).
+        tab_states: Vec<TabState>,
     },
     /// Diagnostics arrived for a document (W14 task 2): emitted
     /// on every accepted publish, including byte-identical

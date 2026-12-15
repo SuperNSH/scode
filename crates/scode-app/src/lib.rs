@@ -35,6 +35,7 @@
 //!   the edited tree (fresh reopen on error trees/desync).
 
 mod features;
+mod gaps;
 mod poll;
 mod project;
 mod search;
@@ -44,9 +45,9 @@ mod types;
 pub use search::{StructuralSearchOutcome, WorkspaceSearchOutcome};
 pub use types::{
     AppEvent, ApplyCodeAction, CloseReport, Completed, CompletedResult, ConflictResolution,
-    DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery,
-    HighlightRange, PendingRequest, ProjectHandle, RenameReport, ReplaceScope, SaveAllReport,
-    SaveReport, TrustDecision,
+    DirEntry, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery,
+    HighlightRange, ListOpts, OpenOpts, PendingRequest, ProjectHandle, RecentProject, RenameReport,
+    ReplaceScope, SaveAllReport, SaveReport, ShutdownReport, TabState, TrustDecision, TrustState,
 };
 
 use scode_lsp::client::{Client, ClientConfig, WorkspaceTrust};
@@ -54,7 +55,7 @@ use scode_lsp::router::Recipes;
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use scode_workspace::trust::canonical_ish;
 use scode_workspace::{FileSystem, LocalFs, StoragePaths, TrustStore};
-use state::{AppState, DocEntry};
+use state::{AppState, DocEntry, ProjectExt};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -166,6 +167,7 @@ impl App {
             .enable_all()
             .build()
             .map_err(|e| ScodeError::new(ErrorCode::Internal, format!("tokio runtime: {e}")))?;
+        let (recents, ext_projects) = load_ext_store(fs.as_ref(), &ext_store_path_for(&paths));
         let state = AppState {
             fs,
             paths,
@@ -180,6 +182,8 @@ impl App {
             next_request: 1,
             next_open_seq: 1,
             request_timeout: config.request_timeout,
+            recents,
+            ext_projects,
         };
         Ok(Self {
             state: Arc::new(parking_lot::Mutex::new(state)),
@@ -320,6 +324,186 @@ pub(crate) fn flush_all_sessions_locked(state: &mut AppState) {
     }
 }
 
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn ext_store_path_for(paths: &StoragePaths) -> PathBuf {
+    paths.root().join("app-ext-v1.json")
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ExtFile {
+    version: u32,
+    recents: Vec<ExtRecent>,
+    projects: Vec<ExtProject>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ExtRecent {
+    root: PathBuf,
+    last_opened_ms: Option<u64>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ExtProject {
+    root: PathBuf,
+    window_layout: Option<String>,
+    tabs: Vec<ExtTab>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ExtTab {
+    path: PathBuf,
+    cursor: Option<scode_proto::LineCol>,
+    anchor: Option<scode_proto::LineCol>,
+    scroll_top: Option<f32>,
+    language_override: Option<String>,
+    preview: bool,
+}
+
+fn load_ext_store(
+    fs: &dyn FileSystem,
+    path: &Path,
+) -> (
+    Vec<RecentProject>,
+    std::collections::HashMap<PathBuf, ProjectExt>,
+) {
+    let Ok(bytes) = fs.read(path, 4 * 1024 * 1024) else {
+        return (Vec::new(), std::collections::HashMap::new());
+    };
+    let Ok(text) = std::str::from_utf8(bytes.as_slice()) else {
+        return (Vec::new(), std::collections::HashMap::new());
+    };
+    let Ok(file) = serde_json::from_str::<ExtFile>(text) else {
+        return (Vec::new(), std::collections::HashMap::new());
+    };
+    let recents = file
+        .recents
+        .into_iter()
+        .take(20)
+        .map(|r| RecentProject {
+            root: r.root,
+            last_opened_ms: r.last_opened_ms,
+        })
+        .collect();
+    let mut projects = std::collections::HashMap::new();
+    for project in file.projects {
+        let tabs = project
+            .tabs
+            .into_iter()
+            .map(|t| {
+                (
+                    t.path,
+                    TabState {
+                        cursor: t.cursor,
+                        anchor: t.anchor,
+                        scroll_top: t.scroll_top,
+                        language_override: t.language_override,
+                        preview: t.preview,
+                    },
+                )
+            })
+            .collect();
+        projects.insert(
+            project.root,
+            ProjectExt {
+                window_layout: project.window_layout,
+                tabs,
+            },
+        );
+    }
+    (recents, projects)
+}
+
+fn write_ext_store_locked(state: &AppState) {
+    let mut roots: Vec<PathBuf> = state.ext_projects.keys().cloned().collect();
+    roots.sort();
+    let file = ExtFile {
+        version: 1,
+        recents: state
+            .recents
+            .iter()
+            .map(|r| ExtRecent {
+                root: r.root.clone(),
+                last_opened_ms: r.last_opened_ms,
+            })
+            .collect(),
+        projects: roots
+            .iter()
+            .filter_map(|root| {
+                state.ext_projects.get(root).map(|ext| ExtProject {
+                    root: root.clone(),
+                    window_layout: ext.window_layout.clone(),
+                    tabs: ext
+                        .tabs
+                        .iter()
+                        .map(|(path, tab)| ExtTab {
+                            path: path.clone(),
+                            cursor: tab.cursor,
+                            anchor: tab.anchor,
+                            scroll_top: tab.scroll_top,
+                            language_override: tab.language_override.clone(),
+                            preview: tab.preview,
+                        })
+                        .collect(),
+                })
+            })
+            .collect(),
+    };
+    let Ok(json) = serde_json::to_string(&file) else {
+        return;
+    };
+    let path = ext_store_path_for(&state.paths);
+    let _ = state.fs.write_atomic(
+        &path,
+        json.as_bytes(),
+        scode_workspace::WriteOptions::default(),
+    );
+}
+
+pub(crate) fn record_recent_locked(state: &mut AppState, root: &Path) {
+    let root = root.to_path_buf();
+    state.recents.retain(|r| r.root != root);
+    state.recents.insert(
+        0,
+        RecentProject {
+            root,
+            last_opened_ms: Some(now_ms()),
+        },
+    );
+    state.recents.truncate(20);
+    write_ext_store_locked(state);
+}
+
+fn refresh_ext_locked(state: &mut AppState, project: ProjectHandle) {
+    let Some(proj) = state.projects.get(&project) else {
+        return;
+    };
+    let root = proj.root.clone();
+    let window_layout = proj.window_layout.clone();
+    let mut docs: Vec<&DocEntry> = state
+        .docs
+        .values()
+        .filter(|d| d.project == project)
+        .collect();
+    docs.sort_by_key(|d| d.open_seq);
+    let tabs = docs
+        .iter()
+        .map(|d| (d.path.clone(), d.tab_state.clone()))
+        .collect();
+    state.ext_projects.insert(
+        root,
+        ProjectExt {
+            window_layout,
+            tabs,
+        },
+    );
+}
+
 /// Writes the session for one project from its open tabs.
 /// Best-effort (errors are swallowed: a lost session must never
 /// fail an edit; the next open reports `recovered` honestly).
@@ -336,7 +520,25 @@ pub(crate) fn write_session_locked(state: &mut AppState, project: ProjectHandle)
     docs.sort_by_key(|d| d.open_seq);
     let tabs: Vec<scode_workspace::TabState> = docs
         .iter()
-        .map(|d| scode_workspace::TabState::new(d.path.clone()))
+        .map(|d| {
+            let mut tab = scode_workspace::TabState::new(d.path.clone());
+            if let Some(cursor) = d.tab_state.cursor {
+                tab.cursor_line = cursor.line;
+                tab.cursor_col = d
+                    .shadow
+                    .line_col_to_byte(cursor)
+                    .ok()
+                    .and_then(|byte| d.shadow.byte_to_line_col_byte(byte).ok())
+                    .map(|lc| lc.column_byte)
+                    .unwrap_or(cursor.column_utf16);
+            }
+            if let Some(scroll) = d.tab_state.scroll_top {
+                tab.scroll_line = scroll.max(0.0) as u32;
+            }
+            tab.language_override = d.tab_state.language_override.clone();
+            tab.preview = d.tab_state.preview;
+            tab
+        })
         .collect();
     let active = tabs.len().checked_sub(1);
     let recents: Vec<PathBuf> = tabs.iter().rev().map(|t| t.path.clone()).collect();
@@ -352,6 +554,8 @@ pub(crate) fn write_session_locked(state: &mut AppState, project: ProjectHandle)
     };
     let path = state.paths.session_file(&root);
     let _ = session.save(state.fs.as_ref(), &path);
+    refresh_ext_locked(state, project);
+    write_ext_store_locked(state);
     if let Some(proj) = state.projects.get_mut(&project) {
         proj.session_last_write = Some(std::time::Instant::now());
         proj.session_dirty = false;

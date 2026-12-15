@@ -7,8 +7,8 @@
 //! points back at `current_exe`).
 
 use scode_app::{
-    App, AppConfig, AppEvent, DirtyPolicy, DocHandle, FindCase, FindQuery, ProjectHandle,
-    TrustDecision,
+    App, AppConfig, AppEvent, DirtyPolicy, DocHandle, FindCase, FindQuery, ListOpts, OpenOpts,
+    ProjectHandle, TabState, TrustDecision, TrustState,
 };
 use scode_lsp::mock_server::{mock_args, mock_exe};
 use scode_lsp::router::{Recipe, Recipes};
@@ -456,5 +456,318 @@ fn highlight_after_typing_1k(bencher: divan::Bencher) {
                 )
                 .expect("highlight viewport");
             batch.tokens.len()
+        });
+}
+
+fn text_10k_lines() -> String {
+    let mut s = String::with_capacity(512 * 1024);
+    for i in 0..10_000 {
+        if i % 997 == 0 {
+            s.push_str(&format!(
+                "fn function_{i}() {{}} // \u{4e2d}\u{6587} \u{1f600} needle\n"
+            ));
+        } else {
+            s.push_str(&format!(
+                "fn function_{i}() -> i32 {{ let value = {i}; value }}\n"
+            ));
+        }
+    }
+    s
+}
+
+struct ConvState {
+    app: App,
+    project: ProjectHandle,
+    doc: DocHandle,
+    mid_byte: u32,
+    mid_utf16: u32,
+    mid_line: scode_proto::LineCol,
+    end_byte: u32,
+}
+
+fn make_conv_state() -> ConvState {
+    let root = bench_root("w32conv");
+    let text = text_10k_lines();
+    std::fs::write(root.join("big.txt"), &text).expect("write 10k");
+    let storage = bench_storage("w32conv");
+    let app = App::new(AppConfig::with_storage_root(storage)).expect("app");
+    let project = app
+        .open_project(&root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app
+        .open_document(project, &root.join("big.txt"))
+        .expect("open doc");
+    let mut mid_byte = 0usize;
+    for line in text.lines().take(5000) {
+        mid_byte += line.len() + 1;
+    }
+    let mid_utf16 = u32::try_from(text[..mid_byte].encode_utf16().count()).expect("mid u16");
+    ConvState {
+        app,
+        project,
+        doc,
+        mid_byte: u32::try_from(mid_byte).expect("mid byte"),
+        mid_line: scode_proto::LineCol::new(5000, 0),
+        end_byte: u32::try_from(text.len()).expect("end byte"),
+        mid_utf16,
+    }
+}
+
+#[divan::bench]
+fn byte_to_utf16_10k_mid(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_conv_state)
+        .bench_local_refs(|state: &mut ConvState| {
+            state
+                .app
+                .byte_to_utf16(state.doc, state.mid_byte)
+                .expect("byte_to_utf16")
+        });
+}
+
+#[divan::bench]
+fn utf16_to_byte_10k_mid(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_conv_state)
+        .bench_local_refs(|state: &mut ConvState| {
+            state
+                .app
+                .utf16_to_byte(state.doc, state.mid_utf16)
+                .expect("utf16_to_byte")
+        });
+}
+
+#[divan::bench]
+fn byte_to_line_col_10k_end(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_conv_state)
+        .bench_local_refs(|state: &mut ConvState| {
+            state
+                .app
+                .byte_to_line_col(state.doc, state.end_byte)
+                .expect("byte_to_line_col")
+        });
+}
+
+#[divan::bench]
+fn line_col_to_utf16_10k(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_conv_state)
+        .bench_local_refs(|state: &mut ConvState| {
+            state
+                .app
+                .line_col_to_utf16(state.doc, state.mid_line)
+                .expect("line_col_to_utf16")
+        });
+}
+
+#[divan::bench]
+fn set_eol_noop_10k(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_conv_state)
+        .bench_local_refs(|state: &mut ConvState| {
+            state
+                .app
+                .set_eol(state.project, state.doc, scode_workspace::Eol::Lf)
+                .expect("set_eol")
+                .len()
+        });
+}
+
+#[divan::bench]
+fn disk_text_10k(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_conv_state)
+        .bench_local_refs(|state: &mut ConvState| {
+            state
+                .app
+                .disk_text(state.project, state.doc)
+                .expect("disk_text")
+                .len()
+        });
+}
+
+#[divan::bench]
+fn document_info_10k(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_conv_state)
+        .bench_local_refs(|state: &mut ConvState| {
+            state.app.document(state.doc).expect("document").len_bytes
+        });
+}
+
+fn ensure_flat_100k() -> PathBuf {
+    let root = cache_root().join("bench-flat100k");
+    let marker = root.join(".complete-flat100k");
+    if marker.exists() {
+        return root;
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    let big = root.join("big");
+    std::fs::create_dir_all(&big).expect("flat dir");
+    for i in 0..100_000u32 {
+        std::fs::write(big.join(format!("f{i:06}.txt")), b"x").expect("flat file");
+    }
+    std::fs::write(&marker, "100000\n").expect("marker");
+    root
+}
+
+struct ListState {
+    app: App,
+    project: ProjectHandle,
+    path: PathBuf,
+}
+
+fn make_list_state() -> ListState {
+    let root = ensure_flat_100k();
+    let storage = bench_storage("w32list");
+    let app = App::new(AppConfig::with_storage_root(storage)).expect("app");
+    let project = app
+        .open_project(&root, TrustDecision::Untrusted)
+        .expect("open");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let batch = app.poll_events(Duration::from_millis(50));
+        if batch
+            .iter()
+            .any(|ev| matches!(ev, AppEvent::IndexReady { complete: true, .. }))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "index never complete");
+    }
+    ListState {
+        app,
+        project,
+        path: PathBuf::from("big"),
+    }
+}
+
+#[divan::bench]
+fn list_dir_flat_100k(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_list_state)
+        .bench_local_refs(|state: &mut ListState| {
+            state
+                .app
+                .list_dir(
+                    state.project,
+                    &state.path,
+                    &ListOpts {
+                        show_hidden: true,
+                        use_ignore_rules: false,
+                    },
+                )
+                .expect("list_dir")
+                .len()
+        });
+}
+
+struct TabBenchState {
+    app: App,
+    project: ProjectHandle,
+    doc: DocHandle,
+}
+
+fn make_tab_bench_state() -> TabBenchState {
+    let root = bench_root("w32tab");
+    std::fs::write(root.join("a.txt"), "one\ntwo\n").expect("tab file");
+    let storage = bench_storage("w32tab");
+    let app = App::new(AppConfig::with_storage_root(storage)).expect("app");
+    let project = app
+        .open_project(&root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app
+        .open_document(project, &root.join("a.txt"))
+        .expect("open doc");
+    TabBenchState { app, project, doc }
+}
+
+#[divan::bench]
+fn tab_state_set_get(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_tab_bench_state)
+        .bench_local_refs(|state: &mut TabBenchState| {
+            let tab = TabState {
+                cursor: Some(scode_proto::LineCol::new(1, 2)),
+                anchor: None,
+                scroll_top: Some(3.5),
+                language_override: Some("rust".to_string()),
+                preview: false,
+            };
+            state
+                .app
+                .set_tab_state(state.project, state.doc, tab)
+                .expect("set_tab_state");
+            state.app.tab_state(state.doc).expect("tab_state").preview
+        });
+}
+
+#[divan::bench]
+fn trust_state_nested(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let root = bench_root("w32trust");
+            let nested = root.join("a/b/c/d");
+            std::fs::create_dir_all(&nested).expect("nested");
+            let storage = bench_storage("w32trust");
+            let app = App::new(AppConfig::with_storage_root(storage)).expect("app");
+            app.trust(&root, false).expect("trust");
+            (app, nested)
+        })
+        .bench_local_refs(|(app, nested): &mut (App, PathBuf)| {
+            matches!(app.trust_state(nested), TrustState::Trusted { .. })
+        });
+}
+
+#[divan::bench]
+fn recent_projects_list(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let root = bench_root("w32recent");
+            let storage = bench_storage("w32recent");
+            let app = App::new(AppConfig::with_storage_root(storage)).expect("app");
+            let project = app
+                .open_project(&root, TrustDecision::Untrusted)
+                .expect("open");
+            (app, project)
+        })
+        .bench_local_refs(|(app, _project): &mut (App, ProjectHandle)| app.recent_projects().len());
+}
+
+#[divan::bench]
+fn open_binary_refused(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let root = bench_root("w32bin");
+            std::fs::write(root.join("b.bin"), b"\x00abc\n").expect("bin file");
+            let storage = bench_storage("w32bin");
+            let app = App::new(AppConfig::with_storage_root(storage)).expect("app");
+            let project = app
+                .open_project(&root, TrustDecision::Untrusted)
+                .expect("open");
+            (app, project)
+        })
+        .bench_local_refs(|(app, project): &mut (App, ProjectHandle)| {
+            app.open_document_with(
+                *project,
+                &bench_root("w32bin").join("b.bin"),
+                &OpenOpts {
+                    allow_binary: false,
+                },
+            )
+            .map_or(0, |_| 1)
+        });
+}
+
+#[divan::bench]
+fn set_window_layout_small(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_tab_bench_state)
+        .bench_local_refs(|state: &mut TabBenchState| {
+            state
+                .app
+                .set_window_layout(state.project, "{\"sidebar\":320}".to_string())
+                .is_ok()
         });
 }

@@ -1733,6 +1733,8 @@ dependencies = [
  "scode-search",
  "scode-syntax",
  "scode-workspace",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
