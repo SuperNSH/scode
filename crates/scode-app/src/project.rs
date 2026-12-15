@@ -133,6 +133,7 @@ fn open_document_locked_inner(
         last_code_actions: Vec::new(),
         last_code_actions_rev: None,
         last_code_actions_consumed: Vec::new(),
+        last_code_actions_path: None,
         file_identity,
     };
     state.docs.insert(handle, entry);
@@ -903,9 +904,7 @@ impl App {
             // keeps no stale menu around for a later re-trust).
             for doc in &docs {
                 if let Some(entry) = state.docs.get_mut(doc) {
-                    entry.last_code_actions.clear();
-                    entry.last_code_actions_rev = None;
-                    entry.last_code_actions_consumed.clear();
+                    entry.clear_code_actions();
                 }
             }
             (clients, docs)
@@ -1160,6 +1159,11 @@ impl App {
             if let Some(entry) = state.docs.get_mut(&doc) {
                 entry.path = new_path.clone();
                 entry.file_state.path = new_path.clone();
+                // W24-M1: stored code-action offers name the
+                // old path; clear them on every api re-path
+                // (mirroring revoke) so apply cannot edit a
+                // sentinel recreated at the old location.
+                entry.clear_code_actions();
             }
             crate::state::refresh_file_identity(&mut state, doc);
             if !doc_notified && let Some(client) = &client {

@@ -974,24 +974,35 @@ fn scan_created_dir(
 /// unpaired rename-to becomes Created.
 fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
     // W19 (re-fuzz): notify-debouncer-full also emits duplicate
-    // unpaired From/To events for paths already covered by a
-    // paired Both rename in the same emission (raw capture:
-    // every folder rename arrives as Both + From(from), and
-    // sometimes Both + From(to)). Downstream, the coalescer
+    // unpaired From events for the source of a paired Both
+    // rename in the same emission (raw capture: folder renames
+    // arrive as Both + From(source)). Downstream, the coalescer
     // can then eat the Renamed (Removed on the rename slot),
-    // stranding open docs at the old path. Drop From/To paths
-    // that a Both rename in this emission already covers;
-    // genuinely unpaired From/To events pass through.
-    let both_paths: HashSet<PathBuf> = events
-        .iter()
-        .filter_map(|d| match &d.event.kind {
-            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if d.event.paths.len() >= 2 => {
-                Some([d.event.paths[0].clone(), d.event.paths[1].clone()])
-            }
-            _ => None,
-        })
-        .flatten()
-        .collect();
+    // stranding open docs at the old path.
+    // W24-L1: per-endpoint occurrence counts by role, not a
+    // whole-emission set. W25 raw captures through the real
+    // Watcher (root/subdir files, folders, cross-parent and
+    // nested renames, immediate double renames) show a
+    // From(dest) in the same emission is a genuine second
+    // move-out (a->b then b->outside in one debounce window:
+    // emission is exactly Both(a,b) + From(b)), never a
+    // duplicate, while From(source) duplicates (folder
+    // MOVE_SELF) and To(dest) duplicates are consumed exactly
+    // once per Both. A second occurrence in a consumed role
+    // (From(source) again, To(dest) again) is a genuine later
+    // move and passes through below.
+    let mut from_source_counts: HashMap<PathBuf, usize> = HashMap::new();
+    let mut to_dest_counts: HashMap<PathBuf, usize> = HashMap::new();
+    for d in events {
+        if let EventKind::Modify(ModifyKind::Name(RenameMode::Both)) = &d.event.kind
+            && d.event.paths.len() >= 2
+        {
+            *from_source_counts
+                .entry(d.event.paths[0].clone())
+                .or_insert(0) += 1;
+            *to_dest_counts.entry(d.event.paths[1].clone()).or_insert(0) += 1;
+        }
+    }
     let mut out = Vec::new();
     for debounced in events {
         let event = &debounced.event;
@@ -1013,15 +1024,21 @@ fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
                 for path in &event.paths {
-                    if !both_paths.contains(path) {
-                        out.push(FsEvent::removed(path.clone()));
+                    match from_source_counts.get_mut(path) {
+                        Some(remaining) if *remaining > 0 => {
+                            *remaining -= 1;
+                        }
+                        _ => out.push(FsEvent::removed(path.clone())),
                     }
                 }
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
                 for path in &event.paths {
-                    if !both_paths.contains(path) {
-                        out.push(FsEvent::created(path.clone()));
+                    match to_dest_counts.get_mut(path) {
+                        Some(remaining) if *remaining > 0 => {
+                            *remaining -= 1;
+                        }
+                        _ => out.push(FsEvent::created(path.clone())),
                     }
                 }
             }
@@ -1062,10 +1079,13 @@ mod tests {
     }
 
     /// W19 (re-fuzz): debouncer-full emits duplicate unpaired
-    /// From/To events for paths covered by a Both rename in
-    /// the same emission; translate must drop those duplicates
+    /// From(source)/To(dest) events for a Both rename in the
+    /// same emission; translate must drop those duplicates
     /// (the coalescer otherwise eats the Renamed and strands
     /// open docs) while passing genuinely unpaired events.
+    /// W24-L1 captures (real Watcher, 7 shapes) never produced
+    /// a From(dest) duplicate: From(dest) is a genuine second
+    /// move-out and passes (see the W24-L1 test below).
     #[test]
     fn w19_translate_drops_duplicate_from_to_of_both_rename() {
         use notify::Event;
@@ -1087,15 +1107,15 @@ mod tests {
             EventKind::Modify(ModifyKind::Name(RenameMode::From)),
             &["/w/sub"],
         );
-        let dup_from_dst = deb(
-            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+        let dup_to_dst = deb(
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
             &["/w/sub_r"],
         );
         let genuine_from = deb(
             EventKind::Modify(ModifyKind::Name(RenameMode::From)),
             &["/w/other"],
         );
-        let out = translate(&[both, dup_from_src, dup_from_dst, genuine_from]);
+        let out = translate(&[both, dup_from_src, dup_to_dst, genuine_from]);
         assert_eq!(
             out,
             vec![
@@ -1103,6 +1123,117 @@ mod tests {
                 FsEvent::removed(p("/w/other")),
             ],
             "W19 regression: duplicate From events of a Both rename must be dropped by translate"
+        );
+    }
+
+    /// W24-L1 regression (red on pre-fix code): duplicate-drop
+    /// must be per-occurrence. A second From/To for an endpoint
+    /// of a Both rename in the same emission is a genuine later
+    /// move-out/move-in (a->b then b->outside within one
+    /// debounce window) and must pass through; pre-fix the
+    /// whole-emission endpoint set dropped every occurrence,
+    /// stranding the doc at b Clean. The W19 same-emission
+    /// duplicate cases and the inside chain collapse must
+    /// still hold.
+    #[test]
+    fn w24_l1_translate_second_from_to_of_both_endpoint_passes_through() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        fn both(from: &str, to: &str) -> notify_debouncer_full::DebouncedEvent {
+            deb(
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                &[from, to],
+            )
+        }
+        fn from(path: &str) -> notify_debouncer_full::DebouncedEvent {
+            deb(
+                EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+                &[path],
+            )
+        }
+        fn to(path: &str) -> notify_debouncer_full::DebouncedEvent {
+            deb(EventKind::Modify(ModifyKind::Name(RenameMode::To)), &[path])
+        }
+        // Real captured shape (W25): immediate a->b->outside
+        // arrives as exactly Both(a,b) + From(b); the From(b)
+        // is genuine and must pass.
+        let out = translate(&[both("/w/a", "/w/b"), from("/w/b")]);
+        assert_eq!(
+            out,
+            vec![
+                FsEvent::renamed(p("/w/a"), p("/w/b")),
+                FsEvent::removed(p("/w/b"))
+            ],
+            "W24-L1 regression: genuine From(b) after Both(a->b) was dropped (expected Removed(b) to pass through)"
+        );
+        // Folder then move-out (captured): Both + genuine
+        // From(dest) + duplicate From(source); only the
+        // duplicate is consumed.
+        let out = translate(&[both("/w/r", "/w/r2"), from("/w/r2"), from("/w/r")]);
+        assert_eq!(
+            out,
+            vec![
+                FsEvent::renamed(p("/w/r"), p("/w/r2")),
+                FsEvent::removed(p("/w/r2"))
+            ],
+            "W24-L1 regression: folder move-out From(dest) must pass while duplicate From(source) is dropped"
+        );
+        // Plain folder rename (captured): Both + duplicate
+        // From(source) only; the duplicate is consumed.
+        let out = translate(&[both("/w/sub", "/w/sub_r"), from("/w/sub")]);
+        assert_eq!(
+            out,
+            vec![FsEvent::renamed(p("/w/sub"), p("/w/sub_r"))],
+            "W19/W24-L1 regression: duplicate From(source) of a folder Both rename must be dropped"
+        );
+        let out = translate(&[both("/w/a", "/w/b"), to("/w/b"), to("/w/b")]);
+        assert_eq!(
+            out,
+            vec![
+                FsEvent::renamed(p("/w/a"), p("/w/b")),
+                FsEvent::created(p("/w/b"))
+            ],
+            "W24-L1 regression: genuine second To(b) after Both(a->b) was dropped by whole-set duplicate suppression (expected Created(b) to pass through)"
+        );
+        let out = translate(&[
+            both("/w/sub", "/w/sub_r"),
+            from("/w/sub"),
+            to("/w/sub_r"),
+            from("/w/other"),
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                FsEvent::renamed(p("/w/sub"), p("/w/sub_r")),
+                FsEvent::removed(p("/w/other")),
+            ],
+            "W24-L1/W19 regression: single duplicates of a Both rename must still be dropped"
+        );
+        let out = translate(&[
+            both("/w/a", "/w/b"),
+            both("/w/b", "/w/c"),
+            from("/w/a"),
+            from("/w/b"),
+            from("/w/b"),
+            to("/w/c"),
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                FsEvent::renamed(p("/w/a"), p("/w/b")),
+                FsEvent::renamed(p("/w/b"), p("/w/c")),
+                FsEvent::removed(p("/w/b")),
+            ],
+            "W24-L1 regression: chain counts by role (From(b) dup of Both(b->c) source consumed once, second From(b) passes; To(c) dup consumed)"
         );
     }
 

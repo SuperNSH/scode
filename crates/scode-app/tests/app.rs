@@ -3780,3 +3780,275 @@ fn w22_l2_identical_recreate_clears_deleted_regression() {
     );
     let _ = fx;
 }
+
+/// W24-M1 regression (red on pre-fix code): a stored
+/// code-action offer must not survive a re-path. Pre-fix,
+/// an api rename left the stored offer intact, so
+/// apply(0) edited a sentinel recreated at the old path
+/// as a closed file (SENTINEL became FIXEDENTINEL) while
+/// the re-pathed mirror stayed unchanged. Post-fix the
+/// offer is cleared on re-path (mirroring revoke), apply
+/// is refused, the sentinel and the mirror are intact,
+/// and a new offer at the new path applies.
+#[test]
+fn w24_m1_offer_cleared_on_api_rename_regression() {
+    let (app, fx) = make_fixture(
+        "w24-m1-api-",
+        &[("main.rs", "hello world\nfn main() {}\n")],
+        "code_actions",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let old_path = fx.root.join("main.rs");
+    let new_path = fx.root.join("renamed.rs");
+    let doc = app.open_document(p, &old_path).expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let range = LineColRange {
+        start: LineCol::new(0, 0),
+        end: LineCol::new(0, 5),
+    };
+    let pend = app.code_actions(doc, range).expect("code_actions issue");
+    let actions = match wait_completed(&app, pend.id(), Duration::from_secs(15)) {
+        CompletedResult::CodeActions(actions) => actions,
+        other => panic!("expected CodeActions, got {other:?}"),
+    };
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    app.rename_file(p, &old_path, &new_path)
+        .expect("api rename");
+    assert_eq!(
+        app.document(doc).expect("info").path,
+        new_path,
+        "setup: api rename must re-path synchronously"
+    );
+    std::fs::write(&old_path, "SENTINEL\n").expect("sentinel at old path");
+    let applied = app.apply_code_action(doc, 0);
+    assert!(
+        applied.is_err(),
+        "W24-M1 regression: apply_code_action(0) after api rename returned Ok({applied:?}) (stored offer survived re-path)"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&old_path).expect("sentinel"),
+        "SENTINEL\n",
+        "W24-M1 regression: apply mutated the sentinel file recreated at the old path"
+    );
+    assert_eq!(
+        app.document_text(doc).expect("text"),
+        "hello world\nfn main() {}\n",
+        "W24-M1 regression: apply mutated the re-pathed mirror"
+    );
+    let applied_cmd = app.apply_code_action(doc, 1);
+    assert!(
+        applied_cmd.is_err(),
+        "W24-M1 regression: command-only offer survived api rename: apply_code_action(1) returned Ok({applied_cmd:?})"
+    );
+    let pend = app.code_actions(doc, range).expect("re-offer at new path");
+    let actions = match wait_completed(&app, pend.id(), Duration::from_secs(15)) {
+        CompletedResult::CodeActions(actions) => actions,
+        other => panic!("expected CodeActions at new path, got {other:?}"),
+    };
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    let applied = app
+        .apply_code_action(doc, 0)
+        .expect("W24-M1: new offer at the new path must apply");
+    assert!(
+        matches!(applied, ApplyCodeAction::Edits(ref e) if !e.is_empty()),
+        "W24-M1: new offer at the new path applied no edits: {applied:?}"
+    );
+    assert!(
+        app.document_text(doc)
+            .expect("text after new apply")
+            .starts_with("FIXED"),
+        "W24-M1: new offer at the new path did not edit the mirror"
+    );
+    let _ = fx;
+}
+
+/// W24-M1 regression (external/watcher path, red on
+/// pre-fix code): same as the api case, but the re-path
+/// arrives via the watcher. Pre-fix the stored plan still
+/// named the old URI and apply edited the sentinel at the
+/// old path as a closed file.
+#[test]
+fn w24_m1_offer_cleared_on_external_rename_regression() {
+    let (app, fx) = make_fixture(
+        "w24-m1-ext-",
+        &[("main.rs", "hello world\nfn main() {}\n")],
+        "code_actions",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let old_path = fx.root.join("main.rs");
+    let new_path = fx.root.join("renamed.rs");
+    let doc = app.open_document(p, &old_path).expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let range = LineColRange {
+        start: LineCol::new(0, 0),
+        end: LineCol::new(0, 5),
+    };
+    let pend = app.code_actions(doc, range).expect("code_actions issue");
+    let actions = match wait_completed(&app, pend.id(), Duration::from_secs(15)) {
+        CompletedResult::CodeActions(actions) => actions,
+        other => panic!("expected CodeActions, got {other:?}"),
+    };
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    std::fs::rename(&old_path, &new_path).expect("external rename");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = app.poll_events(Duration::from_millis(50));
+        if app.document(doc).expect("info").path == new_path {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "setup: external rename never re-pathed the doc (path {:?})",
+            app.document(doc).expect("info").path
+        );
+    }
+    std::fs::write(&old_path, "SENTINEL\n").expect("sentinel at old path");
+    let applied = app.apply_code_action(doc, 0);
+    assert!(
+        applied.is_err(),
+        "W24-M1 regression: apply_code_action(0) after external rename returned Ok({applied:?}) (stored offer survived watcher re-path)"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&old_path).expect("sentinel"),
+        "SENTINEL\n",
+        "W24-M1 regression: apply mutated the sentinel file recreated at the old path"
+    );
+    assert_eq!(
+        app.document_text(doc).expect("text"),
+        "hello world\nfn main() {}\n",
+        "W24-M1 regression: apply mutated the re-pathed mirror"
+    );
+    let _ = fx;
+}
+
+/// W24-L2 regression (red on pre-fix code): an identical
+/// recreate after a delete clears the DeletedOnDisk state
+/// (W22-L2) but pre-fix emitted no event, so an
+/// event-driven UI kept showing the DeletedOnDisk banner.
+/// Post-fix the cleared-deleted branch emits Conflict
+/// with the recomputed view. This test asserts the event
+/// stream, not only document().
+#[test]
+fn w24_l2_identical_recreate_emits_conflict_event_regression() {
+    let (app, fx) = make_fixture(
+        "w24-l2-",
+        &[
+            ("clean.rs", "fn clean() {}\n"),
+            ("dirty.rs", "fn dirty() {}\n"),
+        ],
+        "default",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let clean_path = fx.root.join("clean.rs");
+    let dirty_path = fx.root.join("dirty.rs");
+    let clean_doc = app.open_document(p, &clean_path).expect("open clean");
+    let dirty_doc = app.open_document(p, &dirty_path).expect("open dirty");
+    wait_index_ready(&app, Duration::from_secs(15));
+    let _ = app.poll_events(Duration::from_millis(500));
+    let wait_view = |doc: DocHandle, want: scode_workspace::ConflictView, secs: u64| -> bool {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let _ = app.poll_events(Duration::from_millis(50));
+            if app.document(doc).expect("info").conflict == want {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+        }
+    };
+    // Clean doc, identical recreate: a Conflict{Clean}
+    // event must arrive (the DeletedOnDisk banner clears
+    // in the event stream, not only in document()).
+    let bytes = std::fs::read(&clean_path).expect("read clean");
+    std::fs::remove_file(&clean_path).expect("external delete clean");
+    assert!(
+        wait_view(clean_doc, scode_workspace::ConflictView::DeletedOnDisk, 8),
+        "setup: clean doc never showed DeletedOnDisk after external delete"
+    );
+    let _ = app.poll_events(Duration::from_millis(200));
+    std::fs::write(&clean_path, &bytes).expect("external recreate identical (clean)");
+    let events = collect_until(
+        &app,
+        Duration::from_secs(8),
+        "W24-L2 regression: Conflict{Clean} event for clean doc after identical recreate",
+        |ev| {
+            matches!(
+                ev,
+                AppEvent::Conflict {
+                    doc,
+                    view: scode_workspace::ConflictView::Clean
+                } if *doc == clean_doc
+            )
+        },
+    );
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            AppEvent::Conflict {
+                doc,
+                view: scode_workspace::ConflictView::Clean
+            } if *doc == clean_doc
+        )),
+        "W24-L2 regression: identical recreate (clean) emitted no Conflict event; events: {events:?}"
+    );
+    app.save_document(clean_doc)
+        .expect("W24-L2: save after identical recreate refused");
+    // Dirty doc, identical recreate vs disk: the recomputed
+    // view is Clean (dirty state is separate) and a
+    // Conflict{Clean} event must arrive.
+    let dtext = app.document_text(dirty_doc).expect("dirty text");
+    let dedited = format!("{dtext}// dirty\n");
+    app.document_edited(dirty_doc, &dedited)
+        .expect("edit dirty");
+    let bytes = std::fs::read(&dirty_path).expect("read dirty");
+    std::fs::remove_file(&dirty_path).expect("external delete dirty");
+    assert!(
+        wait_view(dirty_doc, scode_workspace::ConflictView::DeletedOnDisk, 8),
+        "setup: dirty doc never showed DeletedOnDisk after external delete"
+    );
+    let _ = app.poll_events(Duration::from_millis(200));
+    std::fs::write(&dirty_path, &bytes).expect("external recreate identical (dirty)");
+    let events = collect_until(
+        &app,
+        Duration::from_secs(8),
+        "W24-L2 regression: Conflict{Clean} event for dirty doc after identical recreate",
+        |ev| {
+            matches!(
+                ev,
+                AppEvent::Conflict {
+                    doc,
+                    view: scode_workspace::ConflictView::Clean
+                } if *doc == dirty_doc
+            )
+        },
+    );
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            AppEvent::Conflict {
+                doc,
+                view: scode_workspace::ConflictView::Clean
+            } if *doc == dirty_doc
+        )),
+        "W24-L2 regression: identical recreate (dirty) emitted no Conflict event; events: {events:?}"
+    );
+    assert_eq!(
+        app.document_text(dirty_doc).expect("dirty text intact"),
+        dedited,
+        "W24-L2 regression: dirty buffer text lost on identical recreate"
+    );
+    assert!(
+        app.document(dirty_doc).expect("info").dirty,
+        "W24-L2 regression: dirty-identical recreate must show its normal dirty state"
+    );
+    app.save_document(dirty_doc)
+        .expect("W24-L2: dirty save after identical recreate refused");
+    let _ = fx;
+}

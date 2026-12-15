@@ -151,12 +151,32 @@ pub(crate) struct DocEntry {
     /// applicable via the rev restamp). Reset on every new
     /// offer, cleared on revoke.
     pub last_code_actions_consumed: Vec<bool>,
+    /// W24-M1: doc path when the current offer was issued.
+    /// `apply_code_action` refuses an edit-bearing plan
+    /// whose Edit URI still names this offered path after
+    /// the doc moved (a missed repath route or a
+    /// store-after-repath race); cleared with the offer on
+    /// revoke and on every re-path (watcher and api).
+    pub last_code_actions_path: Option<PathBuf>,
     /// W20-L4: snapshot of the file identity (dev/ino/birth)
     /// last observed for this doc's path (open/save/reload/
     /// repath/external-write). Unpaired-rename pairing
     /// refuses a destination whose identity provably differs.
     /// `None` = never observed / unsupported fs.
     pub file_identity: Option<FileIdentity>,
+}
+
+impl DocEntry {
+    /// Clears the stored code-action offer (W24-M1): used
+    /// on trust revocation and on every re-path (watcher
+    /// `repath_doc` and api `rename_file`), mirroring the
+    /// revoke clear so no stale menu survives a rename.
+    pub(crate) fn clear_code_actions(&mut self) {
+        self.last_code_actions.clear();
+        self.last_code_actions_rev = None;
+        self.last_code_actions_consumed.clear();
+        self.last_code_actions_path = None;
+    }
 }
 
 pub(crate) struct ProjectState {
