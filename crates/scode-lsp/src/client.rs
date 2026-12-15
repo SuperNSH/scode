@@ -1056,7 +1056,10 @@ impl Client {
             .doc_languages
             .lock()
             .insert(doc, language_id.into());
-        self.inner.uri_map.lock().insert(uri.to_string(), doc);
+        self.inner
+            .uri_map
+            .lock()
+            .insert(opened.uri.to_string(), doc);
         // M6 lazy spawn on first open for this language.
         self.inner.ensure_started_for_language(language_id);
         if opened.enabled
@@ -2226,9 +2229,34 @@ impl Client {
     /// Ready server advertising it and re-points the local sync
     /// mirror at the new URI. Returns whether any server was
     /// notified; `false` means callers should fall back to
-    /// didClose/didOpen for open documents.
+    /// didClose/didOpen for open documents. An unparseable new
+    /// URI, or a new URI held by another open document, is an
+    /// error returned before any server is notified, leaving
+    /// the sync mirror and uri map untouched; the mirror is
+    /// re-pointed only when a server was actually notified and
+    /// the rename succeeds.
     pub fn did_rename_files(&self, old_uri: &str, new_uri: &str) -> ScodeResult<bool> {
-        let doc = self.inner.uri_map.lock().get(old_uri).copied();
+        let canonical_new = crate::sync::canonical_document_uri(new_uri)?;
+        let verbatim_doc = self.inner.uri_map.lock().get(old_uri).copied();
+        let (doc, old_key) = match verbatim_doc {
+            Some(d) => (Some(d), old_uri.to_string()),
+            None => {
+                let canonical_old = crate::sync::canonical_or_verbatim_uri(old_uri);
+                match self
+                    .inner
+                    .uri_map
+                    .lock()
+                    .get(canonical_old.as_str())
+                    .copied()
+                {
+                    Some(d) => (Some(d), canonical_old),
+                    None => (None, old_uri.to_string()),
+                }
+            }
+        };
+        if let Some(d) = doc {
+            self.inner.sync.validate_rename_uri(d, &canonical_new)?;
+        }
         let sups: Vec<Arc<ServerSupervisor>> =
             self.inner.supervisors.lock().values().cloned().collect();
         let mut sent = false;
@@ -2240,23 +2268,23 @@ impl Client {
                 && conn
                     .send_notification(
                         "workspace/didRenameFiles",
-                        serde_json::json!({ "files": [{ "oldUri": old_uri, "newUri": new_uri }] }),
+                        serde_json::json!({
+                            "files": [{
+                                "oldUri": old_key.as_str(),
+                                "newUri": canonical_new.as_ref()
+                            }]
+                        }),
                     )
                     .is_ok()
             {
                 sent = true;
             }
         }
-        // W15 M3: repoint the sync mirror + uri map ONLY when a
-        // server was actually notified. Pre-fix this ran even
-        // when `sent == false`, so the app's didClose/didOpen
-        // fallback closed by the NEW uri (never opened) and
-        // left the old uri open in the server forever.
         if sent && let Some(d) = doc {
-            let _ = self.inner.sync.rename_uri(d, new_uri);
+            self.inner.sync.rename_uri(d, &canonical_new)?;
             let mut map = self.inner.uri_map.lock();
-            map.remove(old_uri);
-            map.insert(new_uri.to_string(), d);
+            map.remove(old_key.as_str());
+            map.insert(canonical_new.to_string(), d);
         }
         Ok(sent)
     }
