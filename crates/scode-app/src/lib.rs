@@ -229,6 +229,7 @@ impl Drop for App {
         // (session tests) does not leak server processes.
         let clients: Vec<Arc<Client>> = {
             let mut st = self.state.lock();
+            flush_all_sessions_locked(&mut st);
             st.projects
                 .values_mut()
                 .filter_map(|p| p.client.take())
@@ -282,10 +283,47 @@ pub(crate) fn resolve_inside(root: &Path, path: &Path) -> ScodeResult<PathBuf> {
     Ok(resolved)
 }
 
-/// Persists the session for one project from its open tabs.
+pub(crate) const SESSION_WRITE_INTERVAL: Duration = Duration::from_millis(500);
+
+pub(crate) fn persist_session_locked(state: &mut AppState, project: ProjectHandle) {
+    let now = std::time::Instant::now();
+    let due = match state.projects.get(&project) {
+        Some(proj) => match proj.session_last_write {
+            None => true,
+            Some(last) => now.duration_since(last) >= SESSION_WRITE_INTERVAL,
+        },
+        None => return,
+    };
+    if !due {
+        if let Some(proj) = state.projects.get_mut(&project) {
+            proj.session_dirty = true;
+        }
+        return;
+    }
+    write_session_locked(state, project);
+}
+
+pub(crate) fn flush_session_locked(state: &mut AppState, project: ProjectHandle) {
+    let should_write = state
+        .projects
+        .get(&project)
+        .is_some_and(|p| p.session_dirty || p.session_last_write.is_none());
+    if should_write {
+        write_session_locked(state, project);
+    }
+}
+
+pub(crate) fn flush_all_sessions_locked(state: &mut AppState) {
+    let handles: Vec<ProjectHandle> = state.projects.keys().copied().collect();
+    for handle in handles {
+        flush_session_locked(state, handle);
+    }
+}
+
+/// Writes the session for one project from its open tabs.
 /// Best-effort (errors are swallowed: a lost session must never
 /// fail an edit; the next open reports `recovered` honestly).
-pub(crate) fn persist_session_locked(state: &mut AppState, project: ProjectHandle) {
+pub(crate) fn write_session_locked(state: &mut AppState, project: ProjectHandle) {
     let Some(proj) = state.projects.get(&project) else {
         return;
     };
@@ -314,6 +352,10 @@ pub(crate) fn persist_session_locked(state: &mut AppState, project: ProjectHandl
     };
     let path = state.paths.session_file(&root);
     let _ = session.save(state.fs.as_ref(), &path);
+    if let Some(proj) = state.projects.get_mut(&project) {
+        proj.session_last_write = Some(std::time::Instant::now());
+        proj.session_dirty = false;
+    }
 }
 
 /// Forwards a shadow delta to the project's LSP client (when the

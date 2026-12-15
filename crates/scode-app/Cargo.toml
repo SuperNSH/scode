@@ -19,11 +19,13 @@ parking_lot.workspace = true
 # Existing workspace pin (same regex engine family as grep-regex in
 # scode-search); used only for find-in-document / $1 expansion.
 regex.workspace = true
+memchr.workspace = true
 
 [dev-dependencies]
 scode-lsp = { workspace = true, features = ["mock-server"] }
 tempfile.workspace = true
 divan.workspace = true
+proptest.workspace = true
 
 [[bench]]
 name = "app_bench"

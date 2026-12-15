@@ -9,7 +9,7 @@ use scode_index::{EngineId, FileIndex, WatchHandle};
 use scode_lsp::client::Client;
 use scode_lsp::router::Recipes;
 use scode_lsp::server::ServerStatus;
-use scode_proto::{DocId, Revision};
+use scode_proto::{ByteRange, DocId, Revision};
 use scode_syntax::{Document, Registry};
 use scode_workspace::{
     Decoded, DocFileState, Encoding, Eol, FileSystem, Metadata, StoragePaths, TrustStore, Watcher,
@@ -136,6 +136,7 @@ pub(crate) struct DocEntry {
     /// Language id of `syntax` (fresh-reopen fallback, W14).
     pub syntax_language_id: Option<scode_syntax::LanguageId>,
     pub syntax_stale: bool,
+    pub folds_cache: Option<(Revision, Arc<Vec<ByteRange>>)>,
     pub open_seq: u64,
     pub last_diagnostics: Vec<scode_lsp::features::DiagnosticOut>,
     /// Last diagnostics generation emitted for this doc (W14).
@@ -200,6 +201,8 @@ pub(crate) struct ProjectState {
     /// bounds work per call and defers the remainder here
     /// instead of holding the lock through a whole batch).
     pub pending_fs_events: std::collections::VecDeque<scode_workspace::FsEvent>,
+    pub session_last_write: Option<std::time::Instant>,
+    pub session_dirty: bool,
 }
 
 impl AppState {

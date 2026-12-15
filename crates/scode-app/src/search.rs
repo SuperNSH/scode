@@ -86,6 +86,53 @@ fn build_regex(q: &FindQuery) -> ScodeResult<regex::Regex> {
     })
 }
 
+struct IncrementalLineCol {
+    cursor_byte: usize,
+    cursor16: usize,
+    line: u32,
+    line_start16: usize,
+}
+
+impl IncrementalLineCol {
+    fn new() -> Self {
+        Self {
+            cursor_byte: 0,
+            cursor16: 0,
+            line: 0,
+            line_start16: 0,
+        }
+    }
+
+    fn advance(&mut self, text: &str, byte: usize) -> (u32, scode_proto::LineCol) {
+        if byte < self.cursor_byte {
+            self.cursor_byte = 0;
+            self.cursor16 = 0;
+            self.line = 0;
+            self.line_start16 = 0;
+        }
+        let seg = &text[self.cursor_byte..byte];
+        let seg16 = scode_doc::utf16_len_str(seg);
+        let s16 = self.cursor16 + seg16;
+        let nls = memchr::memchr_iter(b'\n', seg.as_bytes()).count();
+        if nls > 0 {
+            self.line += u32::try_from(nls).unwrap_or(u32::MAX);
+            if let Some(last) = memchr::memrchr(b'\n', seg.as_bytes()) {
+                let tail16 = scode_doc::utf16_len_str(&seg[last + 1..]);
+                self.line_start16 = s16 - tail16;
+            }
+        }
+        self.cursor_byte = byte;
+        self.cursor16 = s16;
+        (
+            u32::try_from(s16).unwrap_or(u32::MAX),
+            scode_proto::LineCol {
+                line: self.line,
+                column_utf16: u32::try_from(s16 - self.line_start16).unwrap_or(u32::MAX),
+            },
+        )
+    }
+}
+
 fn find_locked(state: &AppState, doc: DocHandle, q: &FindQuery) -> ScodeResult<Vec<FindMatch>> {
     let entry = state
         .docs
@@ -94,6 +141,7 @@ fn find_locked(state: &AppState, doc: DocHandle, q: &FindQuery) -> ScodeResult<V
     let re = build_regex(q)?;
     let text = entry.shadow.text();
     let mut out = Vec::new();
+    let mut conv = IncrementalLineCol::new();
     for cap in re.captures_iter(&text) {
         if out.len() >= MAX_FIND_MATCHES {
             break;
@@ -102,16 +150,16 @@ fn find_locked(state: &AppState, doc: DocHandle, q: &FindQuery) -> ScodeResult<V
             Some(m) => m,
             None => continue,
         };
-        let s_byte = u32::try_from(m.start()).unwrap_or(u32::MAX);
-        let e_byte = u32::try_from(m.end()).unwrap_or(u32::MAX);
+        let (s16, s_line_col) = conv.advance(&text, m.start());
+        let (e16, e_line_col) = conv.advance(&text, m.end());
         out.push(FindMatch {
             range: Utf16Range {
-                start: entry.shadow.byte_to_utf16(s_byte)?,
-                end: entry.shadow.byte_to_utf16(e_byte)?,
+                start: s16,
+                end: e16,
             },
             line_col: LineColRange {
-                start: entry.shadow.byte_to_line_col(s_byte)?,
-                end: entry.shadow.byte_to_line_col(e_byte)?,
+                start: s_line_col,
+                end: e_line_col,
             },
             matched_text: m.as_str().into(),
         });
@@ -145,6 +193,7 @@ impl App {
         let re = build_regex(q)?;
         let text = entry.shadow.text();
         let mut edits: Vec<TextEdit> = Vec::new();
+        let mut conv = IncrementalLineCol::new();
         for (count, cap) in re.captures_iter(&text).enumerate() {
             if count >= MAX_FIND_MATCHES {
                 break;
@@ -153,12 +202,12 @@ impl App {
                 Some(m) => m,
                 None => continue,
             };
-            let s_byte = u32::try_from(m.start())
+            u32::try_from(m.start())
                 .map_err(|_| ScodeError::new(ErrorCode::Parse, "match offset overflow"))?;
-            let e_byte = u32::try_from(m.end())
+            u32::try_from(m.end())
                 .map_err(|_| ScodeError::new(ErrorCode::Parse, "match offset overflow"))?;
-            let s16 = entry.shadow.byte_to_utf16(s_byte)?;
-            let e16 = entry.shadow.byte_to_utf16(e_byte)?;
+            let (s16, _) = conv.advance(&text, m.start());
+            let (e16, _) = conv.advance(&text, m.end());
             let wanted = match scope {
                 ReplaceScope::All => true,
                 ReplaceScope::One { range } => range.start == s16 && range.end == e16,
