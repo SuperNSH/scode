@@ -622,18 +622,10 @@ impl DocumentSync {
     /// Unknown docs are `E_NOT_FOUND`; a new URI held by another
     /// open doc is `E_CONFLICT`.
     pub fn rename_uri(&self, doc: DocId, new_uri: &str) -> ScodeResult<()> {
-        let old_uri = {
-            let mut guard = self.docs.lock();
-            let Some(st) = guard.get_mut(&doc) else {
-                return Err(ScodeError::new(
-                    ErrorCode::NotFound,
-                    format!("rename_uri for unopened document {doc}"),
-                ));
-            };
-            let old = st.uri.clone();
-            st.uri = new_uri.into();
-            old
-        };
+        // W15 M4: validate BEFORE mutating (lock order:
+        // uri_index before docs). Pre-fix, `st.uri` was set
+        // before the held-URI check, so a conflicted rename
+        // returned Err with the doc corrupted to the new URI.
         let mut index = self.uri_index.lock();
         if let Some(other) = index.get(new_uri)
             && *other != doc
@@ -642,6 +634,15 @@ impl DocumentSync {
                 "uri {new_uri} already open as {other}"
             )));
         }
+        let mut guard = self.docs.lock();
+        let Some(st) = guard.get_mut(&doc) else {
+            return Err(ScodeError::new(
+                ErrorCode::NotFound,
+                format!("rename_uri for unopened document {doc}"),
+            ));
+        };
+        let old_uri = st.uri.clone();
+        st.uri = new_uri.into();
         index.remove(old_uri.as_ref());
         index.insert(new_uri.into(), doc);
         Ok(())
@@ -860,6 +861,31 @@ mod tests {
         let bad = delta(doc, 5, vec![TextEdit::insert(3, "x")], 4);
         assert_eq!(sync.did_change(&bad).unwrap_err().code, ErrorCode::Conflict);
         assert_eq!(sync.text_snapshot(doc).unwrap(), "abc");
+    }
+
+    /// W15 M4 regression (red on pre-fix code): a conflicted
+    /// rename_uri must leave both docs' URIs (and the index)
+    /// untouched. Pre-fix `uri_of(A)` showed B after the Err.
+    #[test]
+    fn w15_m4_rename_uri_conflict_leaves_state_unchanged() {
+        let sync = DocumentSync::new(SyncConfig::default());
+        let (a, b) = (DocId::new(41), DocId::new(42));
+        sync.did_open(a, "file:///a.rs", "rust", "a\n").unwrap();
+        sync.did_open(b, "file:///b.rs", "rust", "b\n").unwrap();
+        let err = sync.rename_uri(a, "file:///b.rs").unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
+        assert_eq!(
+            sync.uri_of(a).as_deref(),
+            Some("file:///a.rs"),
+            "W15 M4 regression: uri_of(A) corrupted to held URI after failed rename"
+        );
+        assert_eq!(sync.uri_of(b).as_deref(), Some("file:///b.rs"));
+        assert_eq!(sync.doc_for_uri("file:///a.rs"), Some(a));
+        assert_eq!(sync.doc_for_uri("file:///b.rs"), Some(b));
+        // A later valid rename still works.
+        sync.rename_uri(a, "file:///a2.rs").unwrap();
+        assert_eq!(sync.uri_of(a).as_deref(), Some("file:///a2.rs"));
+        assert_eq!(sync.doc_for_uri("file:///a2.rs"), Some(a));
     }
 
     #[test]

@@ -2217,11 +2217,48 @@ impl Client {
                 sent = true;
             }
         }
-        if let Some(d) = doc {
+        // W15 M3: repoint the sync mirror + uri map ONLY when a
+        // server was actually notified. Pre-fix this ran even
+        // when `sent == false`, so the app's didClose/didOpen
+        // fallback closed by the NEW uri (never opened) and
+        // left the old uri open in the server forever.
+        if sent && let Some(d) = doc {
             let _ = self.inner.sync.rename_uri(d, new_uri);
             let mut map = self.inner.uri_map.lock();
             map.remove(old_uri);
             map.insert(new_uri.to_string(), d);
+        }
+        Ok(sent)
+    }
+
+    /// `workspace/didCreateFiles` (W15 L2): notifies every Ready
+    /// server advertising it. Returns whether any server was
+    /// notified.
+    pub fn did_create_files(&self, uris: &[&str]) -> ScodeResult<bool> {
+        if uris.is_empty() {
+            return Ok(false);
+        }
+        let files: Vec<serde_json::Value> = uris
+            .iter()
+            .map(|u| serde_json::json!({ "uri": u }))
+            .collect();
+        let sups: Vec<Arc<ServerSupervisor>> =
+            self.inner.supervisors.lock().values().cloned().collect();
+        let mut sent = false;
+        for sup in &sups {
+            if sup.status().state != ServerState::Ready || !sup.capabilities().did_create_files {
+                continue;
+            }
+            if let Some(conn) = sup.connection()
+                && conn
+                    .send_notification(
+                        "workspace/didCreateFiles",
+                        serde_json::json!({ "files": files }),
+                    )
+                    .is_ok()
+            {
+                sent = true;
+            }
         }
         Ok(sent)
     }

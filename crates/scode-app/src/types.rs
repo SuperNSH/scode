@@ -123,6 +123,17 @@ pub struct DocumentInfo {
     pub encoding: Encoding,
     /// Dominant EOL style (preserved across saves).
     pub eol: Eol,
+    /// The open-time decode was lossy (invalid bytes became
+    /// U+FFFD); a plain save refuses with `E_ENCODING` until
+    /// the caller consents via
+    /// `App::save_document_allow_lossy` (W15 M5).
+    pub lossy: bool,
+    /// A byte-order mark was present at open (preserved).
+    pub bom: bool,
+    /// The user consented to overwrite an external change /
+    /// deleted file (`KeepMine`); the next save is the
+    /// consented overwrite (W15 L6).
+    pub consented: bool,
     /// Mirror length in UTF-8 bytes.
     pub len_bytes: usize,
     /// Mirror length in UTF-16 code units.
@@ -441,22 +452,49 @@ pub enum AppEvent {
 /// independently delivers `AppEvent::Completed` (or
 /// `StaleDropped` when the document moved past `rev` or the
 /// request was cancelled).
-#[derive(Debug)]
 pub struct PendingRequest<T> {
     id: RequestId,
     doc: DocHandle,
     rev: Revision,
-    rx: Receiver<ScodeResult<T>>,
+    rx: StdMutex<Option<Receiver<ScodeResult<T>>>>,
+    /// W15 M1: the first observed result, cached so repeat
+    /// `try_result`/`wait` calls return it instead of consuming
+    /// a one-shot mpsc (pre-fix a second poll yielded `None` or
+    /// a bogus disconnected Err). Requires `T: Clone` (all
+    /// feature result types are).
+    cached: StdMutex<Option<ScodeResult<T>>>,
+    /// Hub to forget the cancel flag once the result has been
+    /// consumed through this handle (W15 L5: wait-only callers
+    /// must not leak cancel entries until `poll_events` drains).
+    hub: Option<Arc<CompletedHub>>,
+}
+
+impl<T> std::fmt::Debug for PendingRequest<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingRequest")
+            .field("id", &self.id)
+            .field("doc", &self.doc)
+            .field("rev", &self.rev)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> PendingRequest<T> {
-    pub(crate) fn new(
+    pub(crate) fn with_hub(
         id: RequestId,
         doc: DocHandle,
         rev: Revision,
         rx: Receiver<ScodeResult<T>>,
+        hub: Option<Arc<CompletedHub>>,
     ) -> Self {
-        Self { id, doc, rev, rx }
+        Self {
+            id,
+            doc,
+            rev,
+            rx: StdMutex::new(Some(rx)),
+            cached: StdMutex::new(None),
+            hub,
+        }
     }
     /// App request id (pass to `App::cancel`).
     #[must_use]
@@ -473,21 +511,60 @@ impl<T> PendingRequest<T> {
     pub const fn revision(&self) -> Revision {
         self.rev
     }
+}
+
+impl<T: Clone> PendingRequest<T> {
+    fn cached_result(&self) -> Option<ScodeResult<T>> {
+        self.cached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn store_result(&self, value: ScodeResult<T>) -> ScodeResult<T> {
+        let stored = value.clone();
+        *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some(stored);
+        if let Some(hub) = &self.hub {
+            hub.forget(self.id);
+        }
+        value
+    }
+
     /// Non-blocking typed result, when the task has finished.
+    /// Repeatable: once observed, the cached result is returned
+    /// by every later `try_result`/`wait` call.
     #[must_use]
     pub fn try_result(&self) -> Option<ScodeResult<T>> {
-        match self.rx.try_recv() {
-            Ok(v) => Some(v),
+        if let Some(c) = self.cached_result() {
+            return Some(c);
+        }
+        let guard = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+        let rx = guard.as_ref()?;
+        match rx.try_recv() {
+            Ok(v) => Some(self.store_result(v)),
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Some(Err(ScodeError::internal("pending request task dropped")))
+                Some(self.store_result(Err(ScodeError::internal("pending request task dropped"))))
             }
         }
     }
-    /// Waits up to `timeout` for the typed result.
+
+    /// Waits up to `timeout` for the typed result. Repeatable
+    /// (see `try_result`): a cached result returns immediately.
     #[must_use]
     pub fn wait(&self, timeout: Duration) -> Option<ScodeResult<T>> {
-        self.rx.recv_timeout(timeout).ok()
+        if let Some(c) = self.cached_result() {
+            return Some(c);
+        }
+        let guard = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+        let rx = guard.as_ref()?;
+        match rx.recv_timeout(timeout) {
+            Ok(v) => Some(self.store_result(v)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Some(self.store_result(Err(ScodeError::internal("pending request task dropped"))))
+            }
+        }
     }
 }
 
@@ -506,7 +583,14 @@ pub(crate) struct RawCompleted {
 /// `MAX_QUEUED_COMPLETED`).
 pub(crate) struct CompletedHub {
     pub queue: StdMutex<VecDeque<RawCompleted>>,
-    pub cancels: StdMutex<HashMap<RequestId, Arc<std::sync::atomic::AtomicBool>>>,
+    /// W15 L5: items evicted by the bound, drained by
+    /// `poll_events` as `StaleDropped` instead of vanishing
+    /// silently (pre-fix overflow was silent loss).
+    pub dropped: StdMutex<VecDeque<RawCompleted>>,
+    /// Cancel flags keyed by request, tagged with the owning
+    /// doc so trust revocation can cancel a project's
+    /// in-flight requests (W15 H1).
+    pub cancels: StdMutex<HashMap<RequestId, (Arc<std::sync::atomic::AtomicBool>, DocHandle)>>,
 }
 
 pub(crate) const MAX_QUEUED_COMPLETED: usize = 4096;
@@ -515,22 +599,57 @@ impl CompletedHub {
     pub(crate) fn new() -> Self {
         Self {
             queue: StdMutex::new(VecDeque::new()),
+            dropped: StdMutex::new(VecDeque::new()),
             cancels: StdMutex::new(HashMap::new()),
         }
     }
     pub(crate) fn push(&self, item: RawCompleted) {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         while q.len() >= MAX_QUEUED_COMPLETED {
-            let _ = q.pop_front();
+            if let Some(old) = q.pop_front() {
+                let mut d = self.dropped.lock().unwrap_or_else(|e| e.into_inner());
+                while d.len() >= MAX_QUEUED_COMPLETED {
+                    let _ = d.pop_front();
+                }
+                d.push_back(old);
+            }
         }
         q.push_back(item);
+    }
+    pub(crate) fn drain_dropped(&self) -> Vec<RawCompleted> {
+        self.dropped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect()
+    }
+    pub(crate) fn register_cancel(
+        &self,
+        req: RequestId,
+        doc: DocHandle,
+        flag: Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        self.cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(req, (flag, doc));
+    }
+    /// Sets the cancel flag on every registered request whose
+    /// doc is in `docs` (W15 H1 trust revocation).
+    pub(crate) fn cancel_for_docs(&self, docs: &[DocHandle]) {
+        let guard = self.cancels.lock().unwrap_or_else(|e| e.into_inner());
+        for (flag, doc) in guard.values() {
+            if docs.contains(doc) {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
     }
     pub(crate) fn flag(&self, req: RequestId) -> Option<Arc<std::sync::atomic::AtomicBool>> {
         self.cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&req)
-            .cloned()
+            .map(|(f, _)| f.clone())
     }
     pub(crate) fn is_cancelled(&self, req: RequestId) -> bool {
         self.flag(req)
@@ -547,3 +666,35 @@ impl CompletedHub {
 
 /// Byte range alias used in `highlight` signatures.
 pub type HighlightRange = ByteRange;
+
+#[cfg(test)]
+mod w15_hub_tests {
+    use super::*;
+
+    /// W15 L5 regression (red on pre-fix code — no `dropped`
+    /// queue existed): overflowing the hub must surface the
+    /// evicted item for a StaleDropped event, not lose it.
+    #[test]
+    fn w15_l5_hub_overflow_surfaces_dropped() {
+        let hub = CompletedHub::new();
+        let item = |n: u64| RawCompleted {
+            request: RequestId::new(n),
+            doc: DocHandle::new(1),
+            rev: Revision::ZERO,
+            effective_rev: Revision::ZERO,
+            result: CompletedResult::Error(ScodeError::cancelled()),
+        };
+        for n in 1..=(MAX_QUEUED_COMPLETED as u64 + 1) {
+            hub.push(item(n));
+        }
+        let dropped = hub.drain_dropped();
+        assert_eq!(dropped.len(), 1, "exactly the oldest item must be evicted");
+        assert_eq!(dropped[0].request, RequestId::new(1));
+        assert_eq!(
+            hub.queue.lock().unwrap().len(),
+            MAX_QUEUED_COMPLETED,
+            "queue stays at the bound"
+        );
+        assert!(hub.drain_dropped().is_empty(), "dropped queue drained");
+    }
+}

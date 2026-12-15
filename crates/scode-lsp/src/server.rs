@@ -124,6 +124,8 @@ pub struct CapabilityCache {
     pub will_delete_files: bool,
     /// workspace/fileOperations didDelete advertised.
     pub did_delete_files: bool,
+    /// workspace/fileOperations didCreate advertised (W15 L2).
+    pub did_create_files: bool,
 }
 
 impl Default for CapabilityCache {
@@ -145,6 +147,7 @@ impl Default for CapabilityCache {
             did_rename_files: false,
             will_delete_files: false,
             did_delete_files: false,
+            did_create_files: false,
         }
     }
 }
@@ -1538,6 +1541,7 @@ fn parse_capabilities(value: &serde_json::Value) -> CapabilityCache {
     caps.did_rename_files = fo_present("didRename");
     caps.will_delete_files = fo_present("willDelete");
     caps.did_delete_files = fo_present("didDelete");
+    caps.did_create_files = fo_present("didCreate");
     caps
 }
 

@@ -373,7 +373,16 @@ pub fn maybe_run_mock_server() {
                 send_diagnostics(&mut out, &uri, version, "mock diagnostic");
             }
             "textDocument/didClose" => {
-                record_line(&record, "frame method=didClose");
+                // W15: include the URI so fallback-rename tests
+                // can prove WHICH uri was closed (old vs new).
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("");
+                record_line(&record, &format!("frame method=didClose uri={uri}"));
+            }
+            "workspace/didCreateFiles" => {
+                record_line(&record, "frame method=didCreateFiles");
             }
             "textDocument/didSave" => {
                 record_line(&record, "frame method=didSave");
