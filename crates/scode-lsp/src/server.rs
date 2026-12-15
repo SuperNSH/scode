@@ -878,9 +878,16 @@ impl ServerSupervisor {
     }
 
     fn set_state(&self, state: ServerState, detail: &str) {
-        let mut guard = self.inner.lock();
-        guard.state = state;
-        guard.detail = detail.into();
+        {
+            let mut guard = self.inner.lock();
+            guard.state = state;
+            guard.detail = detail.into();
+        }
+        match state {
+            ServerState::Degraded => self.signal_disconnect(),
+            ServerState::Failed => self.disconnect_notify.notify_waiters(),
+            _ => {}
+        }
     }
 
     /// Spawns (no shell), initializes, and marks Ready. Safe to
@@ -1041,7 +1048,6 @@ impl ServerSupervisor {
             Err(e) => {
                 self.kill_child();
                 self.set_state(ServerState::Degraded, "initialize failed");
-                self.signal_disconnect();
                 return Err(e);
             }
         };
@@ -1501,9 +1507,8 @@ impl ServerSupervisor {
         }
         // Preserve document versions: sync state untouched; the
         // watchdog restarts and on_ready reopens docs.
-        self.set_state(ServerState::Degraded, "disconnected; restart pending");
         self.hooks.fire_disconnect(&self.id);
-        self.signal_disconnect();
+        self.set_state(ServerState::Degraded, "disconnected; restart pending");
     }
 }
 
