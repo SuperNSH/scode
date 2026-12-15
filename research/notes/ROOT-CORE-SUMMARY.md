@@ -163,3 +163,22 @@ Open/close/delete project with trust (revocation cascades across nested projects
 
 ### Owner decisions still open (texts in the fix notes)
 `docs/START-HERE.md` gate; ADR-0004 (async-lsp removed); 060 §3/§4/§5/§8/§10 amendments; `LspSync.tla` text invariant; `SaveWatch.tla` Deleted action (applied in code+spec, ADR note); ADR-0010 cap/dotfile/notify-rc pin; ADR-0008 trust.json fail-closed carve-out; PRD 050 register_pack budget for the Rust grammar (~24 ms on this VM, `Query::new` dominated) and the "always advances next_from" highlight contract; PRD 100 first-results budget must be measured on a worst-case fixture (needle in the last file) and the fresh-vs-warm index method defined (W17 L6: p50 77-133 ms fresh / 108-113 ms warm at 100k on this loaded VM vs the 100 ms budget; load-dominated).
+
+## 12. Final state (2026-12-15): every crate PASS; the loop converged
+
+The app crate went through the same loop as the cores: W14 audit 0/3/7/12 -> W16 0/1/2/6 -> W18 0/0/2/5 -> W20 0/0/1/4 -> W22 PASS (0/0/0/3) -> W24 0/0/1/2 -> W26 0/0/1/3 -> **W28 PASS (0/0/0/2)**. Every cycle: fixes red-first (the pre-fix failing assertion quoted), the reviewer's fuzz re-run to 0 in every previously failing category, benches before/after. Findings closed in the app alone: 3+7+1+2+2+1+1+3+4 = 24 highs/mediums/lows plus 4 more its own re-fuzz found; the two residual lows (delete_file(SaveAll) partial close on a later save failure; a latent synthetic-pairing mis-pair with no real-emission reproduction) are recorded in `research/notes/W28-review-app.md`.
+
+### Final verification (`feat/root-core` f5c9dbf+, quiet box)
+- `cargo test --workspace --no-fail-fast`: **660 passed, 0 failed, 5 ignored**, twice. Release `--ignored`: real rust-analyzer round-trips (`scode-lsp`, `scode-app`), RSS 200k, p95 probes all pass.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean (one expected manifest warning: `scode-app` is not yet consumed by a bridge). `cargo fmt --check`: clean.
+- TLC: all five specs green (`DocSync` 363/114, `ExtRpc` 848/227, `LspSync` 13701/2461, `SaveWatch` 6564/1202 with the `Deleted` action, `SearchCancel` 126/28 with multiset inflight; all invariants mutation-verified).
+- Harness audit (`scode-bench --all --audit`): 16 of 18 budgeted rows PASS. The two FAILs are known and owned: `syntax_register_pack` (Rust grammar `Query::new` ~24 ms vs 5 ms; owner budget decision) and `syntax_reparse_1char_1k` **marginal** (p50 1.4 ms, p95 8.5-9.5 ms vs 8 ms on the harness's dense `rust_lines` fixture; 1.2-7.3 ms on the acceptance probe's sparser fixture) — needs the reference-hardware run PRD 100 §5 prescribes before it is called either way.
+
+### Loop totals
+28 waves, 150+ findings across nine crates, every one reproduced and closed red-first or deferred with a written reason; ~40 independent audits; differential fuzz at every step (text-oracle didChange 14M episodes, encoding 127M cases, coalescer 32.9M sequences, SaveWatch 4.5B steps, rg differential 30k queries, bracket 23.9M offsets, app operation-model fuzz 18k+ ops). Three findings the fixers' own re-fuzz caught before any reviewer saw them.
+
+### What the UI binds to
+`crates/scode-app`: project open/close/delete with live trust (revocation cascades across nested projects and is checked at every LSP use site); new/create/rename/delete file with watcher-correct re-pathing (folder renames, overwrites, split emissions, unpaired renames); open/close/edit/apply_edits/save/save_all/reload/revert with the Editor-ownership invariant and a buffer that survives reload faults; every cursor capability (highlight, folds, brackets, completion, hover, definition, references, rename with rollback, format, one-shot code actions with payloads, diagnostics with arrival generations); find/replace; workspace + structural search incl. dirty buffers; quick open; palette; one `poll_events` stream; session restore. The bridge (`ext/scode-native`) is a typed wrapper with no logic.
+
+### Owner decisions (unchanged, texts in the fix notes)
+`docs/START-HERE.md` gate; ADR-0004 (async-lsp removed) and the 060 amendments; `LspSync.tla` text invariant; ADR-0010 cap/dotfile/notify-rc pin; ADR-0008 trust.json carve-out; PRD 050 register_pack budget and the "always advances next_from" contract; PRD 100 first-results budget on a worst-case fixture and the fresh-vs-warm index method (direct 100k open->first-rows p50 83-107 ms on this loaded VM vs 100 ms); `register_pack` and the marginal reparse p95 need reference hardware.
