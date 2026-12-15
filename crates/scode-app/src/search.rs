@@ -8,7 +8,8 @@ use crate::types::{DocHandle, FindCase, FindMatch, FindQuery, ProjectHandle, Rep
 use scode_proto::{ErrorCode, LineColRange, ScodeError, ScodeResult, TextEdit, Utf16Range};
 use scode_search::{
     CancelToken, CollectSink, FileMatch, PaletteMatcher, SearchReport, StructuralMatch,
-    StructuralQuery, StructuralSink, TextQuery, search_slice, search_structural, search_text,
+    StructuralQuery, StructuralSink, TextQuery, search_slice_compiled, search_structural,
+    search_text,
 };
 use std::path::{Path, PathBuf};
 
@@ -40,8 +41,8 @@ impl StructuralSink for CollectStructural {
     fn on_file(&mut self, _path: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, m: StructuralMatch) -> bool {
-        self.matches.push(m);
+    fn on_match(&mut self, m: &StructuralMatch) -> bool {
+        self.matches.push(m.clone());
         true
     }
     fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
@@ -239,16 +240,22 @@ impl App {
         let mut matches = sink.matches;
         matches.retain(|m| !dirty_paths.contains(&m.path));
         if q.max_results > 0 {
+            let compiled = q.validate()?;
             for (path, text) in &dirty {
                 if matches.len() >= q.max_results {
                     report.truncated = true;
                     break;
                 }
-                let mut slice_q = q.clone();
-                slice_q.max_results = q.max_results - matches.len();
+                let remaining = q.max_results - matches.len();
                 let mut slice_sink = CollectSink::new();
-                let slice_report =
-                    search_slice(path, text.as_bytes(), &slice_q, &mut slice_sink, &cancel)?;
+                let slice_report = search_slice_compiled(
+                    path,
+                    text.as_bytes(),
+                    &compiled,
+                    remaining,
+                    &mut slice_sink,
+                    &cancel,
+                )?;
                 if !disk_seen.contains(path) {
                     report.files = report.files.saturating_add(1);
                 }

@@ -52,8 +52,8 @@ impl StructuralSink for Collect {
     fn on_file(&mut self, _path: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, m: StructuralMatch) -> bool {
-        self.matches.push(m);
+    fn on_match(&mut self, m: &StructuralMatch) -> bool {
+        self.matches.push(m.clone());
         true
     }
     fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
@@ -393,7 +393,7 @@ impl scode_search::MatchSink for PanicSink {
     fn on_file(&mut self, _path: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: FileMatch) -> bool {
+    fn on_match(&mut self, _m: &FileMatch) -> bool {
         panic!("w12 n5 sink panic");
     }
     fn on_file_done(&mut self, _path: &Path, _matches: &[FileMatch]) {}

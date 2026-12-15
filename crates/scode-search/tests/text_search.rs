@@ -161,7 +161,7 @@ impl MatchSink for StopAtFirst {
     fn on_file(&mut self, _path: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: FileMatch) -> bool {
+    fn on_match(&mut self, _m: &FileMatch) -> bool {
         self.seen += 1;
         false
     }
@@ -433,7 +433,7 @@ impl MatchSink for DoneLenSink {
     fn on_file(&mut self, _path: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: FileMatch) -> bool {
+    fn on_match(&mut self, _m: &FileMatch) -> bool {
         self.seen += 1;
         !self.false_on_first
     }
