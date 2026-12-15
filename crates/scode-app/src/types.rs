@@ -15,7 +15,7 @@ use scode_workspace::{ConflictView, Encoding, Eol};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::Duration;
 
 /// Opaque handle to an open project. Invalid after close/delete
@@ -613,6 +613,37 @@ pub(crate) struct CompletedHub {
     /// doc so trust revocation can cancel a project's
     /// in-flight requests (W15 H1).
     pub cancels: StdMutex<HashMap<RequestId, (Arc<std::sync::atomic::AtomicBool>, DocHandle)>>,
+    pub poll_notify: PollNotify,
+}
+
+pub(crate) struct PollNotify {
+    generation: StdMutex<u64>,
+    condvar: Condvar,
+}
+
+impl PollNotify {
+    pub(crate) fn new() -> Self {
+        Self {
+            generation: StdMutex::new(0),
+            condvar: Condvar::new(),
+        }
+    }
+    pub(crate) fn generation(&self) -> u64 {
+        *self.generation.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn notify(&self) {
+        {
+            let mut guard = self.generation.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = guard.wrapping_add(1);
+        }
+        self.condvar.notify_all();
+    }
+    pub(crate) fn wait_for_change(&self, generation: u64, timeout: Duration) {
+        let guard = self.generation.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard == generation {
+            let _ = self.condvar.wait_timeout(guard, timeout);
+        }
+    }
 }
 
 pub(crate) const MAX_QUEUED_COMPLETED: usize = 4096;
@@ -624,6 +655,7 @@ impl CompletedHub {
             dropped: StdMutex::new(VecDeque::new()),
             dropped_overflow: StdMutex::new(0),
             cancels: StdMutex::new(HashMap::new()),
+            poll_notify: PollNotify::new(),
         }
     }
     pub(crate) fn push(&self, item: RawCompleted) {
@@ -644,6 +676,17 @@ impl CompletedHub {
             }
         }
         q.push_back(item);
+        drop(q);
+        self.poll_notify.notify();
+    }
+    pub(crate) fn poll_generation(&self) -> u64 {
+        self.poll_notify.generation()
+    }
+    pub(crate) fn notify_poll(&self) {
+        self.poll_notify.notify();
+    }
+    pub(crate) fn wait_poll_change(&self, generation: u64, timeout: Duration) {
+        self.poll_notify.wait_for_change(generation, timeout);
     }
     /// Drains evicted items plus the count lost past the
     /// dropped queue's own bound (W16-L5), resetting both.

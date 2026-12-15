@@ -6,7 +6,9 @@ use crate::types::{
     CloseReport, ConflictResolution, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin,
     ProjectHandle, RenameReport, SaveAllReport, SaveReport, TrustDecision,
 };
-use crate::{App, canon, lsp_forward_delta, persist_session_locked, resolve_inside};
+use crate::{
+    App, canon, flush_session_locked, lsp_forward_delta, persist_session_locked, resolve_inside,
+};
 use scode_doc::ShadowDoc;
 use scode_index::StoragePaths as IndexStorage;
 use scode_lsp::features::path_to_file_uri;
@@ -127,6 +129,7 @@ fn open_document_locked_inner(
         syntax,
         syntax_language_id,
         syntax_stale: false,
+        folds_cache: None,
         open_seq,
         last_diagnostics: Vec::new(),
         last_diagnostics_generation: 0,
@@ -198,10 +201,14 @@ pub(crate) fn save_locked(
     let rev = entry.shadow.rev;
     // Backup the on-disk bytes before the first dirty write.
     let is_dirty = entry.shadow.is_dirty();
-    let original: Option<Vec<u8>> = match state.fs.read(&path, MAX_DOC_BYTES) {
-        Ok(b) => Some(b.as_slice().to_vec()),
-        Err(e) if e.code == ErrorCode::NotFound => None,
-        Err(e) => return Err(e),
+    let original: Option<Vec<u8>> = if is_dirty {
+        match state.fs.read(&path, MAX_DOC_BYTES) {
+            Ok(b) => Some(b.as_slice().to_vec()),
+            Err(e) if e.code == ErrorCode::NotFound => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
     };
     let now_secs = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -324,6 +331,12 @@ impl App {
     /// Opens a project: trust check, index, watcher, lazy LSP,
     /// session restore. Emits `SessionRestored` now and
     /// `IndexReady` (partial, then complete) via `poll_events`.
+    /// The ignore-engine index is published immediately so
+    /// first rows arrive before the best engine finishes
+    /// opening; swapping to that engine is atomic for readers
+    /// under the state lock and does not re-emit `IndexReady`,
+    /// so an `IndexReady` pair may carry the ignore engine
+    /// even though later queries run on the swapped engine.
     /// Opening an already-open root is `E_CONFLICT`.
     pub fn open_project(&self, root: &Path, trust: TrustDecision) -> ScodeResult<ProjectHandle> {
         if !root.is_dir() {
@@ -385,6 +398,8 @@ impl App {
                 index_complete_emitted: false,
                 last_status: None,
                 pending_fs_events: std::collections::VecDeque::new(),
+                session_last_write: None,
+                session_dirty: false,
             };
             state.projects.insert(handle, proj);
             (handle, root_c, index_storage)
@@ -397,8 +412,23 @@ impl App {
             let (handle, root_c2, index_storage) =
                 (handle, root_for_session.clone(), index_storage);
             let state_arc = self.state.clone();
+            let hub = self.hub.clone();
             std::thread::spawn(move || {
                 let _ = index_storage.ensure();
+                let placeholder: Option<Arc<dyn scode_index::FileIndex>> =
+                    scode_index::IgnoreIndex::open(&root_c2)
+                        .ok()
+                        .map(|idx| Arc::new(idx) as Arc<dyn scode_index::FileIndex>);
+                if let Some(ph) = &placeholder {
+                    let mut st = state_arc.lock();
+                    if let Some(proj) = st.projects.get_mut(&handle)
+                        && proj.index.is_none()
+                    {
+                        proj.index = Some(ph.clone());
+                        proj.engine = scode_index::EngineId::Ignore;
+                    }
+                    hub.notify_poll();
+                }
                 // W18-M2: start creating the workspace watcher
                 // FIRST, on its own thread, before the scan.
                 // Its debouncer queues events on an unbounded
@@ -429,13 +459,18 @@ impl App {
                         // (watcher-ready lags scan completion).
                         {
                             let mut st = state_arc.lock();
-                            if let Some(proj) = st.projects.get_mut(&handle)
-                                && proj.index.is_none()
-                            {
-                                proj.index = Some(index.clone());
-                                proj.engine = engine;
+                            if let Some(proj) = st.projects.get_mut(&handle) {
+                                let is_placeholder = placeholder.as_ref().is_some_and(|ph| {
+                                    proj.index.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, ph))
+                                });
+                                if proj.index.is_none() || is_placeholder {
+                                    proj.index = Some(index.clone());
+                                    proj.engine = engine;
+                                }
                             }
                         }
+                        drop(placeholder);
+                        hub.notify_poll();
                         let index_watch = index.watch();
                         // W18-M2: join the parallel watcher
                         // creation now (after publish); events
@@ -554,14 +589,18 @@ impl App {
                             );
                         }
                         st.events.extend(reconcile_events);
+                        hub.notify_poll();
                     }
                     Err(_) => {
+                        // why: the placeholder stays installed in the project so quick-open and search keep working when the best engine fails to open.
+                        drop(placeholder);
                         let _ = watcher_thread.join();
                         let mut st = state_arc.lock();
                         st.events.push_back(crate::types::AppEvent::RescanNeeded {
                             project: handle,
                             root: root_c2.clone(),
                         });
+                        hub.notify_poll();
                     }
                 }
             });
@@ -610,6 +649,9 @@ impl App {
         let mut notice: Option<String> = None;
         {
             let mut state = self.state.lock();
+            if state.projects.get(&handle).is_some_and(|p| p.session_dirty) {
+                flush_session_locked(&mut state, handle);
+            }
             let session_path = state.paths.session_file(&root_for_session);
             match Session::load(state.fs.as_ref(), &session_path) {
                 Ok(loaded) => {
@@ -654,6 +696,7 @@ impl App {
                 }
             }
         }
+        self.hub.notify_poll();
         let _ = recovered;
         Ok(handle)
     }
@@ -700,7 +743,7 @@ impl App {
                     DirtyPolicy::Prompt => {}
                 }
             }
-            persist_session_locked(&mut state, handle);
+            flush_session_locked(&mut state, handle);
         }
         // Extract the project, then shut servers down unlocked.
         let (client, closed_docs) = {
@@ -825,6 +868,11 @@ impl App {
                     }
                     None => false,
                 };
+                if attached {
+                    for entry in state.docs.values_mut().filter(|d| d.project == handle) {
+                        entry.last_diagnostics_generation = 0;
+                    }
+                }
                 let docs: Vec<(scode_proto::DocId, PathBuf, String, String)> = if attached {
                     state
                         .docs
@@ -849,6 +897,7 @@ impl App {
                 let _ = client.open_document(doc_id, &path_to_file_uri(&path), &lang, &text);
             }
         }
+        self.hub.notify_poll();
         Ok(())
     }
 

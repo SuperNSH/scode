@@ -24,15 +24,80 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Converts a `DocDelta`'s UTF-16 edits (pre-edit coordinates,
-/// ascending) into sequential byte-based `InputEdit`s for
-/// `Document::edited` (W14 task 3). Each edit's UTF-16 offsets
-/// are shifted by the cumulative length delta of the edits
-/// before it, mapped to bytes on the evolving text via
-/// `scode_doc::coords` (`utf16_to_byte_in_str`), and validated
-/// by `scode_syntax::input_edit` (points + boundaries).
-/// Insertions have `start_byte == old_end_byte`.
-pub(crate) fn input_edits_for_delta(
+struct DeltaCursor<'a> {
+    ascii: bool,
+    chars: std::str::CharIndices<'a>,
+    next: Option<(usize, char)>,
+    cur_byte: usize,
+    cur16: usize,
+    row: usize,
+    column: usize,
+}
+
+impl<'a> DeltaCursor<'a> {
+    fn new(text: &'a str) -> Self {
+        let mut chars = text.char_indices();
+        let next = chars.next();
+        Self {
+            ascii: text.is_ascii(),
+            chars,
+            next,
+            cur_byte: 0,
+            cur16: 0,
+            row: 0,
+            column: 0,
+        }
+    }
+
+    fn advance_to(&mut self, text: &str, target16: usize) -> ScodeResult<usize> {
+        if self.ascii {
+            if target16 > text.len() {
+                return Err(ScodeError::out_of_bounds(format!(
+                    "utf16 offset {target16} exceeds string utf16 length {}",
+                    text.len()
+                )));
+            }
+            let seg = &text.as_bytes()[self.cur_byte..target16];
+            let nls = memchr::memchr_iter(b'\n', seg).count();
+            if nls > 0 {
+                self.row += nls;
+                let last = memchr::memrchr(b'\n', seg).unwrap_or(seg.len().saturating_sub(1));
+                self.column = seg.len() - (last + 1);
+            } else {
+                self.column += seg.len();
+            }
+            self.cur_byte = target16;
+            self.cur16 = target16;
+            return Ok(target16);
+        }
+        while self.cur16 < target16 {
+            let Some((idx, ch)) = self.next else {
+                return Err(ScodeError::out_of_bounds(format!(
+                    "utf16 offset {target16} exceeds string utf16 length {}",
+                    text.encode_utf16().count()
+                )));
+            };
+            let width = ch.len_utf16();
+            if self.cur16 + width > target16 {
+                return Err(ScodeError::invalid_range(format!(
+                    "utf16 offset {target16} splits a surrogate pair"
+                )));
+            }
+            if ch == '\n' {
+                self.row += 1;
+                self.column = 0;
+            } else {
+                self.column += ch.len_utf8();
+            }
+            self.cur16 += width;
+            self.cur_byte = idx + ch.len_utf8();
+            self.next = self.chars.next();
+        }
+        Ok(self.cur_byte)
+    }
+}
+
+fn input_edits_for_delta_evolving(
     pre_text: &str,
     edits: &[TextEdit],
 ) -> ScodeResult<Vec<scode_syntax::InputEdit>> {
@@ -66,6 +131,96 @@ pub(crate) fn input_edits_for_delta(
         let new16 = i64::try_from(edit.new_text.encode_utf16().count()).unwrap_or(i64::MAX);
         let old16 = i64::from(edit.end_utf16) - i64::from(edit.start_utf16);
         shift_utf16 = shift_utf16.saturating_add(new16.saturating_sub(old16));
+    }
+    Ok(out)
+}
+
+/// Converts a `DocDelta`'s UTF-16 edits (pre-edit coordinates,
+/// ascending) into sequential byte-based `InputEdit`s for
+/// `Document::edited` in one forward pass over the pre-edit
+/// text (no evolving clone): a UTF-16 cursor maps offsets to
+/// bytes while a running row/column tracks tree-sitter points,
+/// and a cumulative byte shift maps pre-edit bytes into the
+/// evolving text each edit sees. Non-ascending input falls
+/// back to the evolving-text conversion. Insertions have
+/// `start_byte == old_end_byte`.
+pub(crate) fn input_edits_for_delta(
+    pre_text: &str,
+    edits: &[TextEdit],
+) -> ScodeResult<Vec<scode_syntax::InputEdit>> {
+    let mut prev_end: Option<u32> = None;
+    let mut ascending = true;
+    for edit in edits {
+        if edit.is_noop() {
+            continue;
+        }
+        if edit.end_utf16 < edit.start_utf16 || prev_end.is_some_and(|p| edit.start_utf16 < p) {
+            ascending = false;
+            break;
+        }
+        prev_end = Some(edit.end_utf16);
+    }
+    if !ascending {
+        return input_edits_for_delta_evolving(pre_text, edits);
+    }
+    // why: scode-syntax does not re-export tree_sitter::Point, so points are mutated on a blank InputEdit template.
+    let blank = scode_syntax::input_edit("", ByteRange { start: 0, end: 0 }, "")?;
+    let mut cursor = DeltaCursor::new(pre_text);
+    let mut byte_shift: i64 = 0;
+    let mut out: Vec<scode_syntax::InputEdit> = Vec::with_capacity(edits.len());
+    for edit in edits {
+        if edit.is_noop() {
+            continue;
+        }
+        let pre_start = cursor.advance_to(pre_text, edit.start_utf16 as usize)?;
+        let start_row = cursor.row;
+        let start_column = cursor.column;
+        let pre_end = cursor.advance_to(pre_text, edit.end_utf16 as usize)?;
+        let old_end_row = cursor.row;
+        let old_end_column = cursor.column;
+        let mut new_row = start_row;
+        let mut new_column = start_column;
+        for ch in edit.new_text.chars() {
+            if ch == '\n' {
+                new_row += 1;
+                new_column = 0;
+            } else {
+                new_column += ch.len_utf8();
+            }
+        }
+        let ev_start_s = i64::try_from(pre_start)
+            .unwrap_or(i64::MAX)
+            .saturating_add(byte_shift);
+        let ev_end_s = i64::try_from(pre_end)
+            .unwrap_or(i64::MAX)
+            .saturating_add(byte_shift);
+        let ev_start = u32::try_from(ev_start_s)
+            .map_err(|_| ScodeError::new(ErrorCode::Parse, "syntax edit byte offset overflow"))?
+            as usize;
+        let ev_end = u32::try_from(ev_end_s)
+            .map_err(|_| ScodeError::new(ErrorCode::Parse, "syntax edit byte offset overflow"))?
+            as usize;
+        let new_end = ev_start
+            .checked_add(edit.new_text.len())
+            .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "syntax edit byte offset overflow"))?;
+        u32::try_from(new_end)
+            .map_err(|_| ScodeError::new(ErrorCode::Parse, "syntax edit byte offset overflow"))?;
+        let mut ie = blank;
+        ie.start_byte = ev_start;
+        ie.old_end_byte = ev_end;
+        ie.new_end_byte = new_end;
+        ie.start_position.row = start_row;
+        ie.start_position.column = start_column;
+        ie.old_end_position.row = old_end_row;
+        ie.old_end_position.column = old_end_column;
+        ie.new_end_position.row = new_row;
+        ie.new_end_position.column = new_column;
+        out.push(ie);
+        let added = i64::try_from(edit.new_text.len()).unwrap_or(i64::MAX);
+        let removed = i64::try_from(pre_end - pre_start).unwrap_or(i64::MAX);
+        byte_shift = byte_shift.saturating_add(added.saturating_sub(removed));
+        cursor.row = new_row;
+        cursor.column = new_column;
     }
     Ok(out)
 }
@@ -648,7 +803,9 @@ impl App {
         Ok(syntax.highlight(range, budget))
     }
 
-    /// Fold ranges for a document (empty for plain text).
+    /// Fold ranges for a document (empty for plain text),
+    /// computed once per revision and cached until the mirror
+    /// revision moves (edit, resync, reload, or revert).
     pub fn folds(&self, doc: DocHandle) -> ScodeResult<Vec<ByteRange>> {
         let mut state = self.state.lock();
         let registry = state.registry.clone();
@@ -657,11 +814,33 @@ impl App {
             return Ok(Vec::new());
         }
         ensure_syntax(entry, &registry)?;
-        entry
+        let rev = entry.shadow.rev;
+        if let Some((cached_rev, ranges)) = &entry.folds_cache
+            && *cached_rev == rev
+        {
+            return Ok((**ranges).clone());
+        }
+        let computed = entry
             .syntax
             .as_ref()
             .ok_or_else(|| not_found("syntax document"))?
-            .folds()
+            .folds()?;
+        entry.folds_cache = Some((rev, Arc::new(computed.clone())));
+        Ok(computed)
+    }
+
+    /// Whole fold ranges intersecting `range`, taken from the
+    /// same per-revision cache as `folds` (empty for plain
+    /// text or an empty range).
+    pub fn folds_in(&self, doc: DocHandle, range: ByteRange) -> ScodeResult<Vec<ByteRange>> {
+        if range.start >= range.end {
+            return Ok(Vec::new());
+        }
+        let full = self.folds(doc)?;
+        Ok(full
+            .into_iter()
+            .filter(|r| r.start < range.end && range.start < r.end)
+            .collect())
     }
 
     /// Matching bracket pair at a byte offset, if any.
@@ -2300,5 +2479,147 @@ mod w20_tests {
         }
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod w31_o1_tests {
+    use super::*;
+
+    fn oracle_evolving(
+        pre_text: &str,
+        edits: &[TextEdit],
+    ) -> ScodeResult<Vec<scode_syntax::InputEdit>> {
+        let mut evolving = pre_text.to_string();
+        let mut shift_utf16: i64 = 0;
+        let mut out: Vec<scode_syntax::InputEdit> = Vec::new();
+        for edit in edits {
+            if edit.is_noop() {
+                continue;
+            }
+            let start16 = i64::from(edit.start_utf16)
+                .checked_add(shift_utf16)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "syntax edit offset overflow"))?;
+            let end16 = i64::from(edit.end_utf16)
+                .checked_add(shift_utf16)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "syntax edit offset overflow"))?;
+            let start_byte = scode_doc::utf16_to_byte_in_str(&evolving, start16)?;
+            let end_byte = scode_doc::utf16_to_byte_in_str(&evolving, end16)?;
+            let range = ByteRange {
+                start: u32::try_from(start_byte).map_err(|_| {
+                    ScodeError::new(ErrorCode::Parse, "syntax edit byte offset overflow")
+                })?,
+                end: u32::try_from(end_byte).map_err(|_| {
+                    ScodeError::new(ErrorCode::Parse, "syntax edit byte offset overflow")
+                })?,
+            };
+            out.push(scode_syntax::input_edit(&evolving, range, &edit.new_text)?);
+            evolving.replace_range(start_byte..end_byte, &edit.new_text);
+            let new16 = i64::try_from(edit.new_text.encode_utf16().count()).unwrap_or(i64::MAX);
+            let old16 = i64::from(edit.end_utf16) - i64::from(edit.start_utf16);
+            shift_utf16 = shift_utf16.saturating_add(new16.saturating_sub(old16));
+        }
+        Ok(out)
+    }
+
+    fn lcg(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    fn build_case(seed: &[u8]) -> (String, Vec<TextEdit>) {
+        let mut st: u64 = 0x0123_4567_89ab_cdef;
+        for b in seed {
+            st = st
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(u64::from(*b).wrapping_add(1));
+        }
+        if seed.is_empty() {
+            st ^= 0xa5a5_5a5a_1234_5678;
+        }
+        let pieces = [
+            "alpha ",
+            "beta\n",
+            "fn x() { return 1; }\n",
+            "\u{3bb}\u{3b1}\u{3bc}\u{3b2}\u{3b3} ",
+            "\u{1f600}\n",
+            "value = 42;\n",
+            "no_newline_tail",
+            "tab\tcol\n",
+            "\u{65e5}\u{672c}\u{8a9e}\n",
+            "\r\nline\r\n",
+        ];
+        let new_pool = [
+            "x",
+            "\n",
+            "x\ny\n",
+            "",
+            "zz",
+            "  ",
+            "line\nline\n",
+            "end",
+            "\u{1f600}\u{65e5}",
+            "\r\n",
+        ];
+        let mut text = String::new();
+        let nlines = 1 + (lcg(&mut st) % 30) as usize;
+        for _ in 0..nlines {
+            text.push_str(pieces[(lcg(&mut st) as usize) % pieces.len()]);
+        }
+        let mut positions: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        positions.push(text.len());
+        positions.sort_unstable();
+        positions.dedup();
+        let nedits = 1 + (lcg(&mut st) % 4) as usize;
+        let mut chosen: Vec<usize> = Vec::new();
+        for _ in 0..nedits * 2 {
+            chosen.push(positions[(lcg(&mut st) as usize) % positions.len()]);
+        }
+        chosen.sort_unstable();
+        chosen.dedup();
+        if chosen.len() < 2 {
+            chosen = vec![0, text.len()];
+        }
+        let utf16_of = |b: usize| text[..b].encode_utf16().count() as u32;
+        let mut edits: Vec<TextEdit> = Vec::new();
+        let mut i = 0usize;
+        while i + 1 < chosen.len() {
+            let nt = new_pool[(lcg(&mut st) as usize) % new_pool.len()];
+            edits.push(TextEdit {
+                start_utf16: utf16_of(chosen[i]),
+                end_utf16: utf16_of(chosen[i + 1]),
+                new_text: nt.into(),
+            });
+            i += 2;
+        }
+        if edits.is_empty() {
+            let mid = positions[positions.len() / 2];
+            edits.push(TextEdit {
+                start_utf16: utf16_of(mid),
+                end_utf16: utf16_of(mid),
+                new_text: "ins\n".into(),
+            });
+        }
+        (text, edits)
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn w31_input_edits_matches_evolving_oracle(
+            seed in proptest::collection::vec(0u8..=255, 0..48)
+        ) {
+            let (text, edits) = build_case(&seed);
+            let got = input_edits_for_delta(&text, &edits);
+            let want = oracle_evolving(&text, &edits);
+            assert_eq!(
+                format!("{:?}", got),
+                format!("{:?}", want),
+                "text={text:?} edits={edits:?}"
+            );
+        }
     }
 }

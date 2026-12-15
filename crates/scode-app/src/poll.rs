@@ -598,9 +598,21 @@ impl App {
     /// one coalesced batch. LSP results older than their
     /// document's current revision (or cancelled) surface as
     /// `StaleDropped`, never as completions.
+    ///
+    /// `timeout == Duration::ZERO` is non-blocking (the bridge
+    /// frame loop polls this way). With `timeout > 0` the call
+    /// blocks on a condition variable until a completion or
+    /// lifecycle event is notified or the deadline passes (the
+    /// bridge awaits a Promise otherwise); watcher, index-scan
+    /// and LSP-store sources have no wake hook and are sampled
+    /// on each wake and at the deadline.
     pub fn poll_events(&self, timeout: Duration) -> Vec<AppEvent> {
-        let deadline = Instant::now() + timeout;
+        let started = Instant::now();
+        let deadline = started
+            .checked_add(timeout)
+            .unwrap_or_else(|| started + Duration::from_secs(3600));
         loop {
+            let generation = self.hub.poll_generation();
             let mut out: Vec<AppEvent> = Vec::new();
             {
                 let mut state = self.state.lock();
@@ -674,6 +686,13 @@ impl App {
                 // Per-project sources.
                 let project_handles: Vec<ProjectHandle> = state.projects.keys().copied().collect();
                 for handle in project_handles {
+                    if state.projects.get(&handle).is_some_and(|p| {
+                        p.session_dirty
+                            && p.session_last_write
+                                .is_some_and(|t| t.elapsed() >= crate::SESSION_WRITE_INTERVAL)
+                    }) {
+                        crate::write_session_locked(&mut state, handle);
+                    }
                     // Index readiness + watch batches.
                     let (stats_opt, watch_batch) = {
                         let proj = state.projects.get(&handle);
@@ -879,7 +898,7 @@ impl App {
                 return out;
             }
             let remaining = deadline - now;
-            std::thread::sleep(remaining.min(Duration::from_millis(3)));
+            self.hub.wait_poll_change(generation, remaining);
         }
     }
 }
@@ -890,7 +909,7 @@ mod w26_tests {
     use crate::{App, AppConfig, TrustDecision};
     use std::path::PathBuf;
 
-    fn w26_fixture() -> (App, PathBuf, ProjectHandle) {
+    pub(crate) fn w26_fixture() -> (App, PathBuf, ProjectHandle) {
         let base = std::env::var_os("TMPDIR")
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
@@ -1099,6 +1118,54 @@ mod w26_tests {
             app.document(doc7).expect("info").path,
             root.join("g7/dest.rs"),
             "W26-M1 regression (lone Removed file): doc stranded at the old path after overwrite rename emitted only Removed(dest)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod w31_poll_tests {
+    use super::*;
+    use crate::types::{CompletedResult, RawCompleted};
+    use scode_proto::{RequestId, Revision, ScodeError};
+
+    #[test]
+    fn w31_poll_events_wakes_on_hub_push() {
+        let (app, _root, _project) = super::w26_tests::w26_fixture();
+        let drain_deadline = Instant::now() + Duration::from_secs(10);
+        let mut saw_complete = false;
+        while Instant::now() < drain_deadline && !saw_complete {
+            let batch = app.poll_events(Duration::from_millis(50));
+            saw_complete = batch
+                .iter()
+                .any(|ev| matches!(ev, AppEvent::IndexReady { complete: true, .. }));
+        }
+        while !app.poll_events(Duration::ZERO).is_empty() {}
+        let hub = app.hub.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            hub.push(RawCompleted {
+                request: RequestId::new(1),
+                doc: crate::types::DocHandle::new(999_999),
+                rev: Revision::ZERO,
+                effective_rev: Revision::ZERO,
+                cancelled: false,
+                applied: false,
+                result: CompletedResult::Error(ScodeError::cancelled()),
+            });
+        });
+        let started = Instant::now();
+        let batch = app.poll_events(Duration::from_secs(5));
+        let elapsed = started.elapsed();
+        handle.join().expect("pusher thread");
+        assert!(
+            batch
+                .iter()
+                .any(|ev| matches!(ev, AppEvent::StaleDropped { .. })),
+            "w31 poll wake: hub push did not surface in poll batch: {batch:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "w31 poll wake: poll_events took {elapsed:?} after hub push at 50ms (condvar notify lost)"
         );
     }
 }

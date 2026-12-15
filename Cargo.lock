@@ -1721,7 +1721,9 @@ name = "scode-app"
 version = "0.1.0"
 dependencies = [
  "divan",
+ "memchr",
  "parking_lot 0.13.0",
+ "proptest",
  "regex",
  "scode-doc",
  "scode-index",
