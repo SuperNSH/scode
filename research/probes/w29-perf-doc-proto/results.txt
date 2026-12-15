@@ -1,0 +1,93 @@
+LOADAVG_BEFORE 7.44 6.65 10.51 12/585 2076205
+SIZES TextEdit=24 ByteEdit=24 DocDelta=88 EditList=56 SmallVec4TextEdit=104
+CHECK utf16_to_byte_cand cases=12722 mismatches=0
+CHECK proto_utf16_cand cases=208 mismatches=0
+CHECK split_hash mismatches=0
+CHECK hand_json_doc_delta mismatches=0
+RESULT oracle_memcpy_10mb p50_ns=583476 min_ns=423793 p95_ns=1725318 allocs_per_op=0.0333 bytes_alloc_per_op=8.0
+RESULT oracle_memchr2_oneshot_count_10mb p50_ns=1589492 min_ns=1523822 p95_ns=4594662 allocs_per_op=0.0333 bytes_alloc_per_op=8.0
+RESULT oracle_memchr2_iter_count_10mb p50_ns=1524514 min_ns=1480386 p95_ns=5574308 allocs_per_op=0.0333 bytes_alloc_per_op=8.0
+RESULT oracle_memcmp_full_eq_10mb p50_ns=495913 min_ns=338533 p95_ns=4904422 allocs_per_op=0.0333 bytes_alloc_per_op=8.0
+RESULT hash_bytes_10mb p50_ns=797570 min_ns=735617 p95_ns=2793849 allocs_per_op=0.0333 bytes_alloc_per_op=8.0
+RESULT hash_rope_10mb p50_ns=1529822 min_ns=945926 p95_ns=2226669 allocs_per_op=1.0333 bytes_alloc_per_op=72.0
+RESULT line_starts_for_rope_10mb p50_ns=2702371 min_ns=2332391 p95_ns=6076531 allocs_per_op=2.0333 bytes_alloc_per_op=1048648.0
+RESULT line_starts_for_str_10mb p50_ns=1801424 min_ns=1733881 p95_ns=2629701 allocs_per_op=1.0333 bytes_alloc_per_op=1048584.0
+RESULT rope_equals_str_10mb p50_ns=781085 min_ns=631338 p95_ns=1236106 allocs_per_op=1.0333 bytes_alloc_per_op=72.0
+RESULT blockhash_build_str_10mb_16k p50_ns=3462255 min_ns=3241349 p95_ns=4241306 allocs_per_op=3.0500 bytes_alloc_per_op=5259272.0
+RESULT exotic_count_iter_replica_10mb p50_ns=255077 min_ns=230119 p95_ns=633241 allocs_per_op=0.0333 bytes_alloc_per_op=8.0
+RESULT exotic_count_public_oneshot_10mb p50_ns=290440 min_ns=247896 p95_ns=357573 allocs_per_op=0.0333 bytes_alloc_per_op=8.0
+CHECK diff_256k_reconstruct true
+RESULT diff_scattered_256k p50_ns=384945 min_ns=344393 p95_ns=2954543 allocs_per_op=17.0333 bytes_alloc_per_op=1152.0
+CHECK diff_1m_reconstruct true
+RESULT diff_scattered_1m p50_ns=170329 min_ns=164920 p95_ns=231712 allocs_per_op=30.0333 bytes_alloc_per_op=2272.0
+CHECK diff_10mb_reconstruct true
+RESULT diff_scattered_10mb p50_ns=3770201 min_ns=2949297 p95_ns=8104909 allocs_per_op=30.0333 bytes_alloc_per_op=10804.0
+RESULT observe_single_256k p50_ns=10226 min_ns=9735 p95_ns=12200 allocs_per_op=4.0333 bytes_alloc_per_op=360.0
+RESULT observe_single_10mb p50_ns=819103 min_ns=637136 p95_ns=4121785 allocs_per_op=4.0333 bytes_alloc_per_op=360.0
+RESULT observe_scattered_256k p50_ns=330111 min_ns=309859 p95_ns=519799 allocs_per_op=23.0333 bytes_alloc_per_op=34640.0
+RESULT observe_scattered_10mb p50_ns=5387757 min_ns=4491145 p95_ns=11699073 allocs_per_op=37.0333 bytes_alloc_per_op=1060164.0
+RESULT manual_diff_apply_noprescan_256k p50_ns=316320 min_ns=299455 p95_ns=350992 allocs_per_op=18.0333 bytes_alloc_per_op=1312.0
+RESULT manual_diff_apply_noprescan_10mb p50_ns=2586385 min_ns=2200128 p95_ns=8606511 allocs_per_op=31.0333 bytes_alloc_per_op=10964.0
+RESULT apply_local_echo_256k p50_ns=9434 min_ns=8723 p95_ns=11166 allocs_per_op=5.0200 bytes_alloc_per_op=277.6
+RESULT apply_edits_rope_single_unicode_256k p50_ns=1287 min_ns=1176 p95_ns=1535 allocs_per_op=6.0002 bytes_alloc_per_op=4152.0
+RESULT apply_edits_rope_single_ascii_10mb p50_ns=1145 min_ns=1112 p95_ns=1335 allocs_per_op=8.0002 bytes_alloc_per_op=6200.0
+RESULT oracle_rope_try_insert_raw_unicode_256k p50_ns=470 min_ns=465 p95_ns=552 allocs_per_op=3.0002 bytes_alloc_per_op=3072.0
+RESULT coords_batch_5k_ascii_256k p50_ns=17106 min_ns=17086 p95_ns=18898 allocs_per_op=0.0200 bytes_alloc_per_op=8.0
+RESULT coords_batch_5k_unicode_256k p50_ns=69896 min_ns=68544 p95_ns=83387 allocs_per_op=1.0200 bytes_alloc_per_op=72.0
+RESULT coords_byte_to_utf16_unicode_warm p50_ns=44 min_ns=44 p95_ns=82 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT coords_utf16_to_byte_unicode_warm p50_ns=49 min_ns=48 p95_ns=97 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT coords_byte_to_line_col_unicode_warm p50_ns=220 min_ns=214 p95_ns=244 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT shadowdoc_new_unicode_256k p50_ns=105196 min_ns=98748 p95_ns=202186 allocs_per_op=290.0007 bytes_alloc_per_op=296000.2
+RESULT snapshot_10mb p50_ns=11 min_ns=11 p95_ns=11 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT doc_text_copy_10mb p50_ns=2770985 min_ns=2526824 p95_ns=6984640 allocs_per_op=2.0333 bytes_alloc_per_op=16253000.0
+RESULT doc_text_presized_cand_10mb p50_ns=1283118 min_ns=695556 p95_ns=6089021 allocs_per_op=2.0333 bytes_alloc_per_op=10485792.0
+CHECK text_presized_equal true
+RESULT line_text_all_lines_256k p50_ns=3464337 min_ns=2225959 p95_ns=10769033 allocs_per_op=11909.0333 bytes_alloc_per_op=537727.0
+RESULT oracle_chunks_iter_256k p50_ns=2283 min_ns=2183 p95_ns=2745 allocs_per_op=1.0333 bytes_alloc_per_op=72.0
+CHECK line_text_cand mismatches=0
+RESULT line_text_all_cand_256k p50_ns=2420994 min_ns=2330457 p95_ns=2722913 allocs_per_op=6078.0333 bytes_alloc_per_op=272500.0
+RESULT slice_byte_64k_256k_baseline p50_ns=3190 min_ns=2826 p95_ns=4846 allocs_per_op=2.0002 bytes_alloc_per_op=75840.0
+RESULT slice_byte_64k_256k_cand p50_ns=2101 min_ns=1978 p95_ns=3274 allocs_per_op=2.0002 bytes_alloc_per_op=64064.0
+CHECK slice_cand_equal true
+RESULT hash_bytes_both_middles_8mib_x2 p50_ns=1240824 min_ns=1158889 p95_ns=3346329 allocs_per_op=0.0333 bytes_alloc_per_op=8.0
+RESULT cdc_fold_rate_both_middles_8mib_x2 p50_ns=834436 min_ns=722907 p95_ns=3155479 allocs_per_op=0.0333 bytes_alloc_per_op=8.0
+RESULT tier2_split_hash_iter_256k p50_ns=67201 min_ns=66942 p95_ns=114094 allocs_per_op=0.0200 bytes_alloc_per_op=8.0
+RESULT tier2_split_hash_oneshot_256k p50_ns=67654 min_ns=66310 p95_ns=105581 allocs_per_op=0.0200 bytes_alloc_per_op=8.0
+RESULT tier2_split_hash_oneshot_lanes_256k p50_ns=65960 min_ns=65370 p95_ns=88414 allocs_per_op=0.0200 bytes_alloc_per_op=8.0
+CHECK rope_chunks_256k 265
+CHECK rope_chunks_10mb 10571
+RESULT tier3_intern_default_siphash_2400 p50_ns=25308 min_ns=24958 p95_ns=38459 allocs_per_op=0.0200 bytes_alloc_per_op=8.0
+RESULT tier3_intern_fx_replica_2400 p50_ns=10906 min_ns=10326 p95_ns=25870 allocs_per_op=0.0200 bytes_alloc_per_op=8.0
+CHECK tier3_intern_tokens_equal true
+RESULT utf16_to_byte_in_str_unicode_at_end_256k p50_ns=182039 min_ns=159831 p95_ns=268619 allocs_per_op=0.0002 bytes_alloc_per_op=0.0
+RESULT utf16_to_byte_cand_unicode_at_end_256k p50_ns=64335 min_ns=57284 p95_ns=90808 allocs_per_op=0.0002 bytes_alloc_per_op=0.0
+RESULT utf16_to_byte_in_str_ascii_near_end_256k p50_ns=180840 min_ns=172382 p95_ns=256894 allocs_per_op=0.0002 bytes_alloc_per_op=0.0
+RESULT utf16_to_byte_cand_ascii_near_end_256k p50_ns=2994 min_ns=2822 p95_ns=3614 allocs_per_op=0.0002 bytes_alloc_per_op=0.0
+RESULT proto_new_len_utf16_ascii_4k p50_ns=45 min_ns=40 p95_ns=56 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_utf16_cand_cjk_4k p50_ns=481 min_ns=463 p95_ns=679 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_new_len_utf16_cjk_4k p50_ns=624 min_ns=603 p95_ns=1560 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_new_len_utf16_emoji_4k p50_ns=617 min_ns=589 p95_ns=714 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_utf16_cand_emoji_4k p50_ns=465 min_ns=439 p95_ns=512 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_new_len_utf16_mixed_23b p50_ns=9 min_ns=9 p95_ns=11 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_validate_edits_1edit p50_ns=1 min_ns=1 p95_ns=1 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_validate_edits_4edit p50_ns=2 min_ns=2 p95_ns=3 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_docdelta_clone_1edit p50_ns=12 min_ns=12 p95_ns=13 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_coalesce_adjacent_k2 p50_ns=81 min_ns=80 p95_ns=91 allocs_per_op=4.0200 bytes_alloc_per_op=82.0
+RESULT proto_coalesce_adjacent_k10 p50_ns=210 min_ns=200 p95_ns=221 allocs_per_op=13.0200 bytes_alloc_per_op=674.0
+RESULT proto_coalesce_adjacent_k100 p50_ns=1712 min_ns=1592 p95_ns=2295 allocs_per_op=103.0200 bytes_alloc_per_op=5700.0
+RESULT proto_coalesce_disjoint_k100 p50_ns=70 min_ns=69 p95_ns=80 allocs_per_op=101.0200 bytes_alloc_per_op=5480.0
+RESULT proto_serde_ser_only_1edit p50_ns=192 min_ns=186 p95_ns=207 allocs_per_op=1.0000 bytes_alloc_per_op=256.0
+RESULT proto_serde_parse_only_1edit p50_ns=321 min_ns=307 p95_ns=389 allocs_per_op=2.0000 bytes_alloc_per_op=29.0
+RESULT proto_hand_ser_only_1edit p50_ns=191 min_ns=177 p95_ns=232 allocs_per_op=7.0000 bytes_alloc_per_op=264.0
+CHECK hand_json_4edit_string_equal true
+RESULT proto_serde_ser_only_4edit p50_ns=368 min_ns=352 p95_ns=413 allocs_per_op=1.0000 bytes_alloc_per_op=512.0
+RESULT proto_hand_ser_only_4edit p50_ns=366 min_ns=333 p95_ns=422 allocs_per_op=13.0000 bytes_alloc_per_op=532.0
+RESULT proto_editlist_collect_k1 p50_ns=12 min_ns=11 p95_ns=19 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_editlist_collect_k2 p50_ns=15 min_ns=15 p95_ns=30 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_editlist_collect_k3 p50_ns=43 min_ns=42 p95_ns=48 allocs_per_op=1.0000 bytes_alloc_per_op=96.0
+RESULT proto_editlist_collect_k4 p50_ns=46 min_ns=45 p95_ns=54 allocs_per_op=1.0000 bytes_alloc_per_op=96.0
+RESULT proto_editlist_collect_k8 p50_ns=62 min_ns=62 p95_ns=76 allocs_per_op=1.0000 bytes_alloc_per_op=192.0
+RESULT proto_smallvec4_collect_k3 p50_ns=20 min_ns=20 p95_ns=25 allocs_per_op=0.0000 bytes_alloc_per_op=0.0
+RESULT proto_docdelta_build_clone_k3 p50_ns=131 min_ns=124 p95_ns=147 allocs_per_op=2.0000 bytes_alloc_per_op=192.0
+LOADAVG_AFTER 7.48 6.67 10.50 8/554 2076903
+DONE

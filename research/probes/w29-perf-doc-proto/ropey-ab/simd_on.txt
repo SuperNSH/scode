@@ -1,0 +1,9 @@
+INFO chunks=267 bytes=262116 chars=196587 utf16=203868
+RESULT ropey_len_utf16_cu_unicode_256k p50_ns=7 min_ns=7
+RESULT ropey_try_byte_to_char_mid p50_ns=36 min_ns=31
+RESULT ropey_try_char_to_byte_mid p50_ns=42 min_ns=33
+RESULT ropey_try_line_to_byte_mid p50_ns=72 min_ns=56
+RESULT ropey_chunks_iter_256k p50_ns=1728 min_ns=1600
+RESULT ropey_from_str_unicode_256k p50_ns=193201 min_ns=177754
+RESULT ropey_clone_insert_char_mid p50_ns=712 min_ns=693
+DONE
