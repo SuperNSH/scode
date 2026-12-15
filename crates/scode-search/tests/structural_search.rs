@@ -29,8 +29,8 @@ impl StructuralSink for Collect {
         self.files.push(path.to_path_buf());
         true
     }
-    fn on_match(&mut self, m: StructuralMatch) -> bool {
-        self.matches.push(m);
+    fn on_match(&mut self, m: &StructuralMatch) -> bool {
+        self.matches.push(m.clone());
         true
     }
     fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
@@ -387,7 +387,7 @@ fn structural_cancel_via_sink() {
         fn on_file(&mut self, _p: &Path) -> bool {
             true
         }
-        fn on_match(&mut self, _m: StructuralMatch) -> bool {
+        fn on_match(&mut self, _m: &StructuralMatch) -> bool {
             if self.token.is_cancelled() {
                 self.after += 1;
             }
@@ -710,7 +710,7 @@ impl StructuralSink for DoneLenStructuralSink {
     fn on_file(&mut self, _path: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: StructuralMatch) -> bool {
+    fn on_match(&mut self, _m: &StructuralMatch) -> bool {
         self.seen += 1;
         !self.false_on_first
     }

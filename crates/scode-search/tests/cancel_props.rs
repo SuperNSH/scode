@@ -27,7 +27,7 @@ impl MatchSink for CancelSink {
     fn on_file(&mut self, _p: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: FileMatch) -> bool {
+    fn on_match(&mut self, _m: &FileMatch) -> bool {
         if self.token.is_cancelled() {
             self.after_cancel += 1;
         }

@@ -375,7 +375,7 @@ pub trait StructuralSink {
     /// `false` stops the search.
     fn on_file(&mut self, path: &Path) -> bool;
     /// Called per match. `false` stops the search.
-    fn on_match(&mut self, m: StructuralMatch) -> bool;
+    fn on_match(&mut self, m: &StructuralMatch) -> bool;
     /// Called after a file's emitted matches, with exactly the
     /// matches delivered via `on_match` for this file. Not
     /// called after `on_match` returns `false` or on cancel.
@@ -1072,7 +1072,7 @@ impl EmitState<'_> {
                 }
                 counters.emitted += 1;
             }
-            if !self.sink.on_match(m.clone()) {
+            if !self.sink.on_match(m) {
                 return false;
             }
         }
@@ -1123,9 +1123,9 @@ impl LangFileFilter {
             || self
                 .files
                 .contains(p.file_name().and_then(|n| n.to_str()).unwrap_or(""))
-            || p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| self.exts.contains(&e.to_ascii_lowercase()))
+            || p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                self.exts.contains(e) || self.exts.iter().any(|key| key.eq_ignore_ascii_case(e))
+            })
     }
 }
 
@@ -1420,5 +1420,22 @@ mod tests {
         };
         let err = build_apply_plan(path, source, &[mk(0, 5), mk(3, 8)]).expect_err("overlapping");
         assert_eq!(err.code, ErrorCode::Conflict);
+    }
+
+    #[test]
+    fn lang_filter_extension_matches_case_insensitively() {
+        let filter = LangFileFilter {
+            lang: SupportLang::Json,
+            exts: Arc::new(HashSet::from(["rs".to_string(), "json".to_string()])),
+            files: Arc::new(HashSet::from(["exact.txt".to_string()])),
+        };
+        assert!(filter.allows(Path::new("a.rs")));
+        assert!(filter.allows(Path::new("a.RS")));
+        assert!(filter.allows(Path::new("a.Rs")));
+        assert!(filter.allows(Path::new("a.JSON")));
+        assert!(filter.allows(Path::new("exact.txt")));
+        assert!(!filter.allows(Path::new("a.txt")));
+        assert!(!filter.allows(Path::new("a.rs.bak")));
+        assert!(!filter.allows(Path::new("noext")));
     }
 }

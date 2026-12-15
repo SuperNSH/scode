@@ -70,8 +70,8 @@ impl MatchSink for ScriptSink {
         }
         true
     }
-    fn on_match(&mut self, m: FileMatch) -> bool {
-        self.delivered.push(m);
+    fn on_match(&mut self, m: &FileMatch) -> bool {
+        self.delivered.push(m.clone());
         let n = self.delivered.len();
         if self.cancel_on == Some(n) {
             self.token.cancel();

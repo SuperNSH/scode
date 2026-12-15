@@ -93,8 +93,8 @@ impl StructuralSink for Collect {
     fn on_file(&mut self, _path: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, m: StructuralMatch) -> bool {
-        self.matches.push(m);
+    fn on_match(&mut self, m: &StructuralMatch) -> bool {
+        self.matches.push(m.clone());
         true
     }
     fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}

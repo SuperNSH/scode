@@ -167,7 +167,7 @@ impl MatchSink for CountingSink {
         self.files += 1;
         true
     }
-    fn on_match(&mut self, _m: FileMatch) -> bool {
+    fn on_match(&mut self, _m: &FileMatch) -> bool {
         self.matches += 1;
         true
     }
@@ -183,7 +183,7 @@ impl MatchSink for FirstSink {
     fn on_file(&mut self, _p: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: FileMatch) -> bool {
+    fn on_match(&mut self, _m: &FileMatch) -> bool {
         if self.first.is_none() {
             self.first = Some(self.started.elapsed());
         }
@@ -201,7 +201,7 @@ impl StructuralSink for CountingStructuralSink {
     fn on_file(&mut self, _p: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: StructuralMatch) -> bool {
+    fn on_match(&mut self, _m: &StructuralMatch) -> bool {
         self.matches += 1;
         true
     }
@@ -217,7 +217,7 @@ impl StructuralSink for FirstStructuralSink {
     fn on_file(&mut self, _p: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: StructuralMatch) -> bool {
+    fn on_match(&mut self, _m: &StructuralMatch) -> bool {
         if self.first.is_none() {
             self.first = Some(self.started.elapsed());
         }
@@ -509,7 +509,7 @@ impl MatchSink for StartedSink {
         self.flag.store(true, Ordering::Release);
         true
     }
-    fn on_match(&mut self, _m: FileMatch) -> bool {
+    fn on_match(&mut self, _m: &FileMatch) -> bool {
         true
     }
     fn on_file_done(&mut self, _p: &Path, _m: &[FileMatch]) {}

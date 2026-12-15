@@ -57,6 +57,8 @@ use crate::pool;
 use crate::{SearchReport, TextRange};
 use scode_index::FileIndex;
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -125,6 +127,32 @@ impl Default for TextQuery {
     }
 }
 
+/// A validated text query with its matcher and range regex compiled once.
+#[derive(Debug, Clone)]
+pub struct CompiledTextQuery {
+    matcher: Arc<grep_regex::RegexMatcher>,
+    range_regex: Arc<regex::Regex>,
+    case_insensitive: bool,
+}
+
+impl CompiledTextQuery {
+    /// Whether the compiled query resolves to case-insensitive matching.
+    #[must_use]
+    pub fn case_insensitive(&self) -> bool {
+        self.case_insensitive
+    }
+    /// The compiled grep matcher for this query.
+    #[must_use]
+    pub fn matcher(&self) -> &grep_regex::RegexMatcher {
+        &self.matcher
+    }
+    /// The compiled range regex mirroring the matcher.
+    #[must_use]
+    pub fn range_regex(&self) -> &regex::Regex {
+        &self.range_regex
+    }
+}
+
 fn parse_err(message: String) -> ScodeError {
     ScodeError::new(ErrorCode::Parse, message)
 }
@@ -188,7 +216,7 @@ impl TextQuery {
     /// the audit size cap, compilable regex/literal matcher, and
     /// compilable include/exclude globs. All failures are
     /// `E_PARSE` with the offending text included; nothing panics.
-    pub fn validate(&self) -> ScodeResult<()> {
+    pub fn validate(&self) -> ScodeResult<CompiledTextQuery> {
         if self.pattern.is_empty() {
             return Err(parse_err("search pattern must not be empty".to_string()));
         }
@@ -204,19 +232,15 @@ impl TextQuery {
                 self.pattern
             )));
         }
-        self.build_matcher()?;
-        if self.is_regex {
-            regex::RegexBuilder::new(&self.pattern)
-                .case_insensitive(self.case_insensitive_resolved())
-                .build()
-                .map_err(|e| {
-                    parse_err(format!("invalid search pattern {:?}: {e}", self.pattern))
-                })?;
-        }
-        // Glob validation through the same overrides builder the
-        // walk uses (root is irrelevant for syntax checking).
+        let matcher = self.build_matcher()?;
+        let resolved = self.case_insensitive_resolved();
+        let range_regex = range_regex_for_resolved(self, resolved)?;
         build_overrides(Path::new("."), self)?;
-        Ok(())
+        Ok(CompiledTextQuery {
+            matcher: Arc::new(matcher),
+            range_regex,
+            case_insensitive: resolved,
+        })
     }
 }
 
@@ -738,7 +762,7 @@ pub trait MatchSink {
     fn on_file(&mut self, path: &Path) -> bool;
     /// Called per matching line, in file order within a file.
     /// `false` stops the search.
-    fn on_match(&mut self, m: FileMatch) -> bool;
+    fn on_match(&mut self, m: &FileMatch) -> bool;
     /// Called after a file's emitted matches, with exactly the
     /// matches delivered via `on_match` for this file (a prefix
     /// of the worker's matches when the result cap fired).
@@ -783,8 +807,8 @@ impl MatchSink for CollectSink {
         true
     }
 
-    fn on_match(&mut self, m: FileMatch) -> bool {
-        self.matches.push(m);
+    fn on_match(&mut self, m: &FileMatch) -> bool {
+        self.matches.push(m.clone());
         true
     }
 
@@ -1180,7 +1204,7 @@ impl EmitState<'_> {
                 self.emitted_atomic
                     .store(counters.emitted, AtomicOrdering::Relaxed);
             }
-            if !self.sink.on_match(m.clone()) {
+            if !self.sink.on_match(m) {
                 // No further sink calls after false (W9 L2).
                 return false;
             }
@@ -1194,7 +1218,7 @@ impl EmitState<'_> {
 /// patterns are escaped, regex patterns used as-is, both with
 /// the resolved case mode and — for whole-word queries —
 /// unicode word-half boundaries (grep-regex `into_word`).
-fn range_regex_for(q: &TextQuery) -> ScodeResult<Arc<regex::Regex>> {
+fn range_regex_for_resolved(q: &TextQuery, resolved: bool) -> ScodeResult<Arc<regex::Regex>> {
     let range_source = if q.is_regex {
         q.pattern.clone()
     } else {
@@ -1207,7 +1231,7 @@ fn range_regex_for(q: &TextQuery) -> ScodeResult<Arc<regex::Regex>> {
     };
     Ok(Arc::new(
         regex::RegexBuilder::new(&range_pattern)
-            .case_insensitive(q.case_insensitive_resolved())
+            .case_insensitive(resolved)
             .build()
             .map_err(|e| parse_err(format!("invalid search pattern {:?}: {e}", q.pattern)))?,
     ))
@@ -1228,7 +1252,7 @@ pub fn search_text(
     workers: usize,
 ) -> ScodeResult<SearchReport> {
     let started = Instant::now();
-    q.validate()?;
+    let compiled = q.validate()?;
     if !root.exists() {
         return Err(ScodeError::new(
             ErrorCode::NotFound,
@@ -1261,8 +1285,8 @@ pub fn search_text(
             elapsed: started.elapsed(),
         });
     }
-    let matcher = Arc::new(q.build_matcher()?);
-    let range_regex: Arc<regex::Regex> = range_regex_for(q)?;
+    let matcher = Arc::clone(&compiled.matcher);
+    let range_regex: Arc<regex::Regex> = Arc::clone(&compiled.range_regex);
     let cap = q.max_results;
 
     // Pre-enumerate index paths (no walk) or prepare the walker.
@@ -1419,49 +1443,52 @@ pub fn search_text(
     })
 }
 
-/// Monotonic byte-to-UTF-16 mapper for one file (W9 H1/H2).
-/// Line starts are precomputed once; offsets then advance a
-/// cursor instead of rescanning from the file start per match.
-/// Offsets before the cursor fall back to the owning line start
-/// plus a within-line scan. Lenient: clamped and adjusted down
-/// to a char boundary.
 pub(crate) struct Utf16Mapper<'a> {
     source: &'a str,
-    line_starts: Vec<(usize, u32)>,
-    total_utf16: u32,
+    starts: Option<Vec<usize>>,
     cursor_byte: usize,
     cursor_utf16: u32,
 }
 
 impl<'a> Utf16Mapper<'a> {
     pub(crate) fn new(source: &'a str) -> Self {
-        let mut line_starts: Vec<(usize, u32)> = vec![(0, 0)];
-        let mut utf16: u32 = 0;
-        for (byte, ch) in source.char_indices() {
-            if ch == '\n' {
-                line_starts.push((byte + 1, utf16 + 1));
-            }
-            utf16 = utf16.saturating_add(ch.len_utf16() as u32);
-        }
         Self {
             source,
-            line_starts,
-            total_utf16: utf16,
+            starts: None,
             cursor_byte: 0,
             cursor_utf16: 0,
         }
     }
 
     fn utf16_len(s: &str) -> u32 {
-        s.encode_utf16().count() as u32
+        if s.is_ascii() {
+            return s.len() as u32;
+        }
+        let mut units: u32 = 0;
+        for &b in s.as_bytes() {
+            if b & 0xC0 != 0x80 {
+                units = units.saturating_add(1);
+                if b >= 0xF0 {
+                    units = units.saturating_add(1);
+                }
+            }
+        }
+        units
     }
 
-    /// (byte start, UTF-16 start) of 0-based line.
-    pub(crate) fn line_start(&self, line: usize) -> (usize, u32) {
-        self.line_starts
-            .get(line)
-            .copied()
-            .unwrap_or((self.source.len(), self.total_utf16))
+    pub(crate) fn line_start(&mut self, line: usize) -> (usize, u32) {
+        let byte = {
+            let starts = self.starts.get_or_insert_with(|| {
+                let mut starts = vec![0usize];
+                for pos in memchr::memchr_iter(b'\n', self.source.as_bytes()) {
+                    starts.push(pos + 1);
+                }
+                starts
+            });
+            starts.get(line).copied().unwrap_or(self.source.len())
+        };
+        let utf16 = self.utf16_at(byte);
+        (byte, utf16)
     }
 
     pub(crate) fn utf16_at(&mut self, byte_offset: usize) -> u32 {
@@ -1473,20 +1500,13 @@ impl<'a> Utf16Mapper<'a> {
             self.cursor_utf16 = self
                 .cursor_utf16
                 .saturating_add(Self::utf16_len(&self.source[self.cursor_byte..clamped]));
-            self.cursor_byte = clamped;
-            self.cursor_utf16
         } else {
-            let idx = self
-                .line_starts
-                .partition_point(|(b, _)| *b <= clamped)
-                .saturating_sub(1);
-            let (line_byte, line_utf16) = self.line_starts[idx];
-            let result =
-                line_utf16.saturating_add(Self::utf16_len(&self.source[line_byte..clamped]));
-            self.cursor_byte = clamped;
-            self.cursor_utf16 = result;
-            result
+            self.cursor_utf16 = self
+                .cursor_utf16
+                .saturating_sub(Self::utf16_len(&self.source[clamped..self.cursor_byte]));
         }
+        self.cursor_byte = clamped;
+        self.cursor_utf16
     }
 }
 
@@ -1520,56 +1540,62 @@ where
     }
     let finder = memchr::memmem::Finder::new(needle.as_bytes());
     let nthreads = workers.clamp(1, 64).min(paths.len());
-    let chunk_size = paths.len().div_ceil(nthreads);
-    let chunks: Vec<&[PathBuf]> = paths.chunks(chunk_size).collect();
-    std::thread::scope(|scope| {
-        let mut handles: Vec<(&[PathBuf], std::thread::ScopedJoinHandle<'_, Vec<PathBuf>>)> =
-            Vec::with_capacity(chunks.len());
-        for chunk in &chunks {
-            let finder = finder.clone();
-            handles.push((
-                chunk,
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .filter(|p| {
-                            cancel.is_current(generation)
-                                && !stop()
-                                && read_capped(p, crate::MAX_TEXT_FILE_BYTES)
-                                    .is_some_and(|bytes| finder.find(&bytes).is_some())
-                        })
-                        .cloned()
-                        .collect::<Vec<PathBuf>>()
-                }),
-            ));
-        }
-        let mut stopped = false;
-        for (chunk, handle) in handles {
-            if stopped {
-                let _ = handle.join();
-                continue;
+    const SUBCHUNK: usize = 128;
+    for batch in paths.chunks(SUBCHUNK * nthreads) {
+        let chunks: Vec<&[PathBuf]> = batch.chunks(SUBCHUNK).collect();
+        let stopped = std::thread::scope(|scope| {
+            let mut handles: Vec<(&[PathBuf], std::thread::ScopedJoinHandle<'_, Vec<PathBuf>>)> =
+                Vec::with_capacity(chunks.len());
+            for chunk in &chunks {
+                let finder = finder.clone();
+                handles.push((
+                    chunk,
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .filter(|p| {
+                                cancel.is_current(generation)
+                                    && !stop()
+                                    && read_capped(p, crate::MAX_TEXT_FILE_BYTES, None)
+                                        .is_some_and(|bytes| finder.find(&bytes).is_some())
+                            })
+                            .cloned()
+                            .collect::<Vec<PathBuf>>()
+                    }),
+                ));
             }
-            match handle.join() {
-                Ok(candidates) => {
-                    for p in candidates {
-                        if !send(p) {
-                            stopped = true;
-                            break;
+            let mut stopped = false;
+            for (chunk, handle) in handles {
+                if stopped {
+                    let _ = handle.join();
+                    continue;
+                }
+                match handle.join() {
+                    Ok(candidates) => {
+                        for p in candidates {
+                            if !send(p) {
+                                stopped = true;
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        for p in chunk.iter().cloned() {
+                            if !send(p) {
+                                stopped = true;
+                                break;
+                            }
                         }
                     }
                 }
-                Err(_) => {
-                    for p in chunk.iter().cloned() {
-                        if !send(p) {
-                            stopped = true;
-                            break;
-                        }
-                    }
-                }
             }
+            stopped
+        });
+        if stopped || !cancel.is_current(generation) || stop() {
+            return true;
         }
-        true
-    })
+    }
+    true
 }
 /// Searches one in-memory text slice for `q`, delivering matches
 /// to `sink` attributed to `path` (W14 task 4). This is the
@@ -1588,8 +1614,21 @@ pub fn search_slice(
     sink: &mut dyn MatchSink,
     cancel: &CancelToken,
 ) -> ScodeResult<SearchReport> {
+    let compiled = q.validate()?;
+    search_slice_compiled(path, text, &compiled, q.max_results, sink, cancel)
+}
+
+/// Searches one in-memory slice with an already-validated compiled query; `max_results` is supplied per call.
+#[allow(clippy::too_many_arguments)]
+pub fn search_slice_compiled(
+    path: &Path,
+    text: &[u8],
+    compiled: &CompiledTextQuery,
+    max_results: usize,
+    sink: &mut dyn MatchSink,
+    cancel: &CancelToken,
+) -> ScodeResult<SearchReport> {
     let started = Instant::now();
-    q.validate()?;
     let generation = cancel.generation();
     if cancel.is_cancelled() {
         cancel.acknowledge();
@@ -1603,7 +1642,7 @@ pub fn search_slice(
             elapsed: started.elapsed(),
         });
     }
-    if q.max_results == 0 {
+    if max_results == 0 {
         return Ok(SearchReport {
             files: 0,
             matches: 0,
@@ -1614,8 +1653,6 @@ pub fn search_slice(
             elapsed: started.elapsed(),
         });
     }
-    let matcher = q.build_matcher()?;
-    let range_regex = range_regex_for(q)?;
     let emitted = AtomicUsize::new(0);
     let binary_skipped = AtomicUsize::new(0);
     // Collect before emitting, exactly as the disk worker +
@@ -1631,9 +1668,9 @@ pub fn search_slice(
         search_contents(
             path,
             text,
-            &matcher,
-            &range_regex,
-            q.max_results,
+            &compiled.matcher,
+            &compiled.range_regex,
+            max_results,
             &emitted,
             &binary_skipped,
             cancel,
@@ -1676,14 +1713,14 @@ pub fn search_slice(
             stopped = true;
             break;
         }
-        if delivered >= q.max_results {
+        if delivered >= max_results {
             truncated_by_cap = true;
             sink.on_file_done(path, &collected[..delivered]);
             stopped = true;
             break;
         }
         delivered += 1;
-        if !sink.on_match(m.clone()) {
+        if !sink.on_match(m) {
             stopped = true;
             break;
         }
@@ -1706,6 +1743,40 @@ pub fn search_slice(
     })
 }
 
+thread_local! {
+    static SEARCHER: RefCell<grep_searcher::Searcher> = RefCell::new(build_searcher());
+}
+
+fn build_searcher() -> grep_searcher::Searcher {
+    grep_searcher::SearcherBuilder::new()
+        .memory_map(grep_searcher::MmapChoice::never())
+        .binary_detection(grep_searcher::BinaryDetection::quit(0))
+        .line_number(true)
+        .multi_line(false)
+        .build()
+}
+
+struct FirstMatchSink<'a> {
+    found: bool,
+    cancel: &'a CancelToken,
+    generation: u64,
+}
+
+impl grep_searcher::Sink for FirstMatchSink<'_> {
+    type Error = std::io::Error;
+    fn matched(
+        &mut self,
+        _searcher: &grep_searcher::Searcher,
+        _mat: &grep_searcher::SinkMatch<'_>,
+    ) -> Result<bool, Self::Error> {
+        if !self.cancel.is_current(self.generation) {
+            return Ok(false);
+        }
+        self.found = true;
+        Ok(false)
+    }
+}
+
 /// Slice search over already-read `contents` (shared by the
 /// on-disk worker and `search_slice`): binary (NUL) contents are
 /// counted and skipped; everything else goes through the same
@@ -1726,7 +1797,22 @@ fn search_contents(
         binary_skipped.fetch_add(1, AtomicOrdering::Relaxed);
         return Vec::new();
     }
-    let source = String::from_utf8_lossy(contents);
+    let mut probe = FirstMatchSink {
+        found: false,
+        cancel,
+        generation,
+    };
+    SEARCHER.with(|cell| {
+        let mut searcher = cell.borrow_mut();
+        let _ = searcher.search_slice(matcher, contents, &mut probe);
+    });
+    if !probe.found {
+        return Vec::new();
+    }
+    let source: Cow<'_, str> = match std::str::from_utf8(contents) {
+        Ok(valid) => Cow::Borrowed(valid),
+        Err(_) => String::from_utf8_lossy(contents),
+    };
     let mapper = Utf16Mapper::new(&source);
     let mut collector = Collector {
         path: path.to_path_buf(),
@@ -1738,13 +1824,10 @@ fn search_contents(
         generation,
         out: Vec::new(),
     };
-    let mut searcher = grep_searcher::SearcherBuilder::new()
-        .memory_map(grep_searcher::MmapChoice::never())
-        .binary_detection(grep_searcher::BinaryDetection::quit(0))
-        .line_number(true)
-        .multi_line(false)
-        .build();
-    let _ = searcher.search_slice(matcher, contents, &mut collector);
+    SEARCHER.with(|cell| {
+        let mut searcher = cell.borrow_mut();
+        let _ = searcher.search_slice(matcher, contents, &mut collector);
+    });
     collector.out
 }
 /// Searches one file, returning its matches in line order.
@@ -1770,7 +1853,7 @@ fn search_one_file(
     if !meta.is_file() || meta.len() > crate::MAX_TEXT_FILE_BYTES {
         return Vec::new();
     }
-    let contents = match read_capped(path, crate::MAX_TEXT_FILE_BYTES) {
+    let contents = match read_capped(path, crate::MAX_TEXT_FILE_BYTES, Some(meta.len())) {
         Some(c) => c,
         None => return Vec::new(),
     };
@@ -1789,9 +1872,17 @@ fn search_one_file(
     )
 }
 
-fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
+fn read_capped(path: &Path, cap: u64, known_len: Option<u64>) -> Option<Vec<u8>> {
+    let len = match known_len {
+        Some(len) => len,
+        None => std::fs::metadata(path).ok()?.len(),
+    };
+    if len > cap {
+        return None;
+    }
+    let capacity = usize::try_from(len).ok()?;
     let mut file = std::fs::File::open(path).ok()?;
-    let mut buf = Vec::new();
+    let mut buf = Vec::with_capacity(capacity);
     let limit = cap.saturating_add(1);
     file.by_ref().take(limit).read_to_end(&mut buf).ok()?;
     if buf.len() as u64 > cap {
@@ -1868,5 +1959,110 @@ impl grep_searcher::Sink for Collector<'_> {
             line_text,
         });
         Ok(self.out.len() <= self.cap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_utf16(source: &str, mut byte: usize) -> u32 {
+        byte = byte.min(source.len());
+        while byte > 0 && !source.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        source[..byte].encode_utf16().count() as u32
+    }
+
+    fn reference_line_starts(source: &str) -> Vec<(usize, u32)> {
+        let mut starts = vec![(0, 0)];
+        let mut utf16: u32 = 0;
+        for (byte, ch) in source.char_indices() {
+            if ch == '\n' {
+                starts.push((byte + 1, utf16 + 1));
+            }
+            utf16 = utf16.saturating_add(ch.len_utf16() as u32);
+        }
+        starts
+    }
+
+    #[test]
+    fn utf16_mapper_offsets_match_reference_forward_and_backward() {
+        let sources = [
+            "",
+            "abc",
+            "a\nb\n",
+            "漢字🦀 abc\nplain 🦀\n",
+            "no newline 漢字",
+            "\n\n🦀",
+        ];
+        for source in sources {
+            let mut mapper = Utf16Mapper::new(source);
+            let mut offsets: Vec<usize> = (0..=source.len()).step_by(3).collect();
+            if offsets.last().copied() != Some(source.len()) {
+                offsets.push(source.len());
+            }
+            for offset in offsets.iter().copied().chain(offsets.iter().rev().copied()) {
+                assert_eq!(mapper.utf16_at(offset), reference_utf16(source, offset));
+            }
+            let starts = reference_line_starts(source);
+            for line in 0..starts.len() + 2 {
+                let expected = starts
+                    .get(line)
+                    .copied()
+                    .unwrap_or((source.len(), reference_utf16(source, source.len())));
+                assert_eq!(mapper.line_start(line), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn prefilter_first_send_waits_only_for_first_subchunk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let filler = "filler line alpha beta gamma delta epsilon zeta\n".repeat(700);
+        let mut paths = Vec::with_capacity(2000);
+        for i in 0..2000usize {
+            let path = dir.path().join(format!("f{i:04}.txt"));
+            let content = if i % 100 == 0 {
+                format!("{filler}needle_xyz here\n")
+            } else {
+                filler.clone()
+            };
+            std::fs::write(&path, content).expect("write fixture");
+            paths.push(path);
+        }
+        let token = CancelToken::new();
+        let generation = token.generation();
+        let started = Instant::now();
+        let mut first_send: Option<std::time::Duration> = None;
+        let mut sent: Vec<PathBuf> = Vec::new();
+        let handled = prefilter_dispatch(
+            &paths,
+            "needle_xyz",
+            &token,
+            generation,
+            1,
+            &|| false,
+            &mut |p| {
+                if first_send.is_none() {
+                    first_send = Some(started.elapsed());
+                }
+                sent.push(p);
+                true
+            },
+        );
+        assert!(handled);
+        let expected: Vec<PathBuf> = paths
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 100 == 0)
+            .map(|(_, p)| p.clone())
+            .collect();
+        assert_eq!(sent, expected);
+        let elapsed = first_send.expect("at least one candidate sent");
+        assert!(
+            elapsed < std::time::Duration::from_millis(80),
+            "O4 first prefilter send after {elapsed:?} (bound 80ms)"
+        );
     }
 }
