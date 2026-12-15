@@ -1,0 +1,25 @@
+# Brief W13-review — re-check scode-lsp after the W12 fix wave
+
+Worktree: `/home/thragg/nsh/scode-wt-w11-lsp` (branch `opt/w11-lsp`, off `feat/root-core` HEAD which includes the W12 fixes).
+Scope: **READ-ONLY on code.** Write ONLY `research/notes/W13-review-lsp.md`. Scratch under `$HOME/cache/w11-lsp` (never `/tmp`); delete afterwards. Commit only the report on your branch.
+
+## Environment
+- `export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"`; `export CARGO_TARGET_DIR=$HOME/cache/w11-lsp-target`; `export TMPDIR=$HOME/cache/tmp`.
+- Skills: /home/thragg/nsh/scode/references/hmziqrs-ai/coding/test-quality-audit/SKILL.md, /home/thragg/nsh/scode/references/hmziqrs-ai/languages/rust/rust-fast-path-equivalence/SKILL.md.
+
+## Your assignment: `crates/scode-lsp` (reports: `research/notes/W9-review-lsp.md`, `research/notes/W10-fix-lsp.md`); PRD 060, ADR-0004, `specs/tla/LspSync.tla`, PRD 110.
+
+## Standard
+The bar is `research/notes/W3-review.md` and the W7 reviews: every claim verified against code with `file:line`, every finding with a reproducer (probe or fuzz counts), a concrete fix, and severity. Run `cargo test -p <crates> --no-fail-fast` (+ `--ignored` where present) and `cargo clippy -p <crates> --all-targets -- -D warnings`; re-run the crates' Divan benches; run `cargo test --workspace --no-fail-fast`.
+
+## Tasks
+1. **Fix verification**: for every finding in the W11 review (`research/notes/W11-review-__ID__.md`) marked CLOSED or PARTIAL in the W12 fix report (`research/notes/W12-fix-__ID__.md`), verify the fix in the merged code (`file:line`), confirm its regression test exists and is meaningful (not tautological), and that the fix did not introduce a new bug. Table: finding -> VERIFIED / WEAK / REGRESSED. DEFERRED items: judge whether the deferral reason holds.
+2. **Fresh-eyes on the NEW code** the W12 fix wave introduced: panics on public input, races and deadlocks (run the suites 5x with `--test-threads=32`), resource leaks (threads/tasks/file handles/temp files/LMDB envs), TOCTOU, error-path behaviour, API changes documented, spec/code consistency for any TLA+ changes.
+3. **Differential fuzz** (scratch crate, >= 5 min total) focused on the fixed paths: multi-edit didChange with a sequential-apply text oracle under concurrent flushers (the F1 class: writer + 2 flushers), server range garbage (mirrored and unmirrored), header/preamble floods, concurrent start()/lazy spawn bursts, didOpen ordering across multi-server routing and restart, cancel races, debounce timer ordering, execute_plan on binary/existing targets. Report case counts and failures per category; every category that failed in W11 must be 0.
+4. **Benches**: re-run the crates' Divan benches and compare with the W12 before/after table; flag regressions > 20%.
+5. **Whole workspace**: `cargo test --workspace --no-fail-fast` must be green (542 tests at this HEAD); TLC all five specs green (`TLA2TOOLS_JAR=/home/thragg/nsh/scode/specs/tla/tla2tools.jar ./run.sh` from `specs/tla`).
+
+## Report (<= 80 lines) `research/notes/W13-review-lsp.md`
+Verdict PASS / CHANGES NEEDED (PASS means: no critical/high/medium findings; lows listed); claims table for anything you re-verified; findings by severity with `file:line` + reproducer + fix; fuzz numbers; bench table; ranked remaining optimizations (measured prototypes where cheap; estimates labelled); owner notes.
+Commit only the report: `git add research/notes/W13-review-lsp.md && git commit -m "docs(review): W13 lsp"`. Then `hc send t5g 'w11-lsp: DONE <verdict> <critical/high/medium/low counts>'`.
+Do NOT start subagents.
