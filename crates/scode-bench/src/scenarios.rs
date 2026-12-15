@@ -1100,7 +1100,7 @@ fn lsp_diagnostics_record(scale: &ScenarioScale) -> Result<BenchRecord, String> 
         let params = scode_lsp::features::parse_publish_diagnostics(json.as_bytes())
             .map_err(|e| format!("{scenario}: parse_publish_diagnostics failed: {e}"))?;
         let out = scode_lsp::features::convert_diagnostics(
-            &params,
+            params,
             Some(&coords),
             scode_lsp::PositionEncoding::Utf8,
         );

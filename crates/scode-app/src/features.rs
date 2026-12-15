@@ -6,7 +6,8 @@ use crate::App;
 use crate::project::{apply_edits_locked, doc_locked};
 use crate::state::{AppState, DocEntry};
 use crate::types::{
-    CompletedResult, DocHandle, EditOrigin, PendingRequest, RawCompleted, RenameReport,
+    CancelSignal, CompletedResult, DocHandle, EditOrigin, PendingRequest, RawCompleted,
+    RenameReport,
 };
 use scode_lsp::client::Client;
 use scode_lsp::features::{
@@ -20,7 +21,6 @@ use scode_proto::{
 use scode_syntax::TokenBatch;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -709,7 +709,7 @@ async fn wait_ready(
     recipes: &scode_lsp::router::Recipes,
     lang: &str,
     timeout: Duration,
-    cancel: &AtomicBool,
+    cancel: &CancelSignal,
 ) -> ScodeResult<()> {
     let servers = recipes.servers_for_language(lang, &[]);
     if servers.is_empty() {
@@ -724,7 +724,7 @@ async fn wait_ready(
         // flags via `cancel_for_docs`) while waiting, instead
         // of only after readiness — pre-fix a cancel during
         // slow init waited out the full readiness/timeout.
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.is_set() {
             return Err(ScodeError::cancelled());
         }
         let st = client.status();
@@ -744,19 +744,14 @@ async fn wait_ready(
     }
 }
 
-async fn cancel_wait(flag: Arc<AtomicBool>) {
-    loop {
-        if flag.load(Ordering::SeqCst) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
+async fn cancel_wait(flag: Arc<CancelSignal>) {
+    flag.wait().await;
 }
 
 struct Registration<T> {
     pending: PendingRequest<T>,
     tx: mpsc::Sender<ScodeResult<T>>,
-    flag: Arc<AtomicBool>,
+    flag: Arc<CancelSignal>,
 }
 
 impl App {
@@ -767,7 +762,7 @@ impl App {
             state.next_request = state.next_request.saturating_add(1);
             id
         };
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = Arc::new(CancelSignal::new());
         self.hub.register_cancel(id, doc, flag.clone());
         let (tx, rx) = mpsc::channel();
         Registration {
@@ -1233,7 +1228,7 @@ impl App {
                     _ = cancel_wait(flag.clone()) => return Err(ScodeError::cancelled()),
                     v = fut => v?,
                 };
-                if flag.load(Ordering::SeqCst) {
+                if flag.is_set() {
                     return Err(ScodeError::cancelled());
                 }
                 let mut state = state_arc.lock();
@@ -1343,7 +1338,7 @@ impl App {
                     _ = cancel_wait(flag.clone()) => return Err(ScodeError::cancelled()),
                     v = fut => v?,
                 };
-                if flag.load(Ordering::SeqCst) {
+                if flag.is_set() {
                     return Err(ScodeError::cancelled());
                 }
                 if incoming.is_empty() {
@@ -1480,7 +1475,7 @@ impl App {
                     _ = cancel_wait(flag.clone()) => return Err(ScodeError::cancelled()),
                     v = fut => v?,
                 };
-                if flag.load(Ordering::SeqCst) {
+                if flag.is_set() {
                     return Err(ScodeError::cancelled());
                 }
                 // W22-L3: do NOT store the offer here. The flag
@@ -1734,7 +1729,7 @@ impl App {
     pub fn cancel(&self, req: RequestId) -> bool {
         match self.hub.flag(req) {
             Some(flag) => {
-                flag.store(true, Ordering::SeqCst);
+                flag.set();
                 true
             }
             None => false,
@@ -2720,5 +2715,66 @@ mod w31_o1_tests {
                 "text={text:?} edits={edits:?}"
             );
         }
+    }
+}
+#[cfg(test)]
+mod w31b_tests {
+    use super::*;
+
+    fn w31b_voluntary_self() -> Option<u64> {
+        let link = std::fs::read_link("/proc/thread-self").ok()?;
+        let tid = link
+            .components()
+            .next_back()?
+            .as_os_str()
+            .to_string_lossy()
+            .parse::<u64>()
+            .ok()?;
+        let status = std::fs::read_to_string(format!("/proc/self/task/{tid}/status")).ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("voluntary_ctxt_switches:") {
+                return rest.trim().parse::<u64>().ok();
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn w31b_x12_cancel_wait_idle_wakeups() {
+        let flag = Arc::new(CancelSignal::new());
+        let setter = Arc::clone(&flag);
+        let worker_flag = Arc::clone(&flag);
+        let delta_slot = Arc::new(std::sync::Mutex::new(None::<u64>));
+        let worker_slot = Arc::clone(&delta_slot);
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            rt.block_on(async move {
+                let task = tokio::spawn(cancel_wait(worker_flag));
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let before = w31b_voluntary_self().expect("voluntary before");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let after = w31b_voluntary_self().expect("voluntary after");
+                *worker_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(after.saturating_sub(before));
+                setter.set();
+                let outcome = tokio::time::timeout(Duration::from_secs(1), task).await;
+                assert!(
+                    matches!(outcome, Ok(Ok(()))),
+                    "w31b X12 guard: cancel_wait must return promptly after flag set: {outcome:?}"
+                );
+            });
+        });
+        handle.join().expect("worker join");
+        let delta = delta_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .expect("measured delta");
+        assert!(
+            delta <= 20,
+            "w31b X12 regression: voluntary context switches on cancel_wait thread over 2s idle window: {delta} (bound 20; pre-fix 2ms poll ~1000)"
+        );
     }
 }

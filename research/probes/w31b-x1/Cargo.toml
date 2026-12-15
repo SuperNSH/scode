@@ -1,0 +1,14 @@
+[package]
+name = "probe-w31b-x1"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+scode-index = { path = "../../../crates/scode-index" }
+scode-proto = { path = "../../../crates/scode-proto" }
+fff-search = { version = "=0.12.0", default-features = false, features = ["ripgrep"] }
+
+[workspace]
+
+[profile.release]
+debug = false

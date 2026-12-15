@@ -12,8 +12,11 @@ use crate::{
 use fff_search::{
     ContentCacheBudget, FFFMode, FilePicker, FilePickerOptions, FrecencyTracker,
     FuzzySearchOptions, PaginationArgs, QueryParser, QueryTracker, SharedFilePicker,
-    SharedFrecency, SharedQueryTracker, WatchOptions,
+    SharedFrecency, SharedQueryTracker,
 };
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use notify::RecursiveMode;
+use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 use parking_lot::{Mutex, RwLock};
 use scode_proto::{ErrorCode, ScodeResult};
 use std::collections::{HashMap, HashSet};
@@ -257,7 +260,13 @@ pub struct FffIndex {
     picker_stats_cache: Mutex<Option<PickerStatsCache>>,
     frecency_flush_tx: Mutex<Option<mpsc::Sender<PathBuf>>>,
     frecency_flush_pending: Arc<AtomicUsize>,
+    watch_stop: Mutex<Option<WatchBridgeStop>>,
 }
+
+type WatchBridgeStop = (
+    mpsc::Sender<()>,
+    mpsc::Sender<notify_debouncer_full::DebounceEventResult>,
+);
 
 /// Cached picker fold for `FffIndex::stats` (W12 LOW-3).
 struct PickerStatsCache {
@@ -432,20 +441,6 @@ fn flush_frecency_batch(picker: &SharedFilePicker, frecency: &SharedFrecency, ba
     }
 }
 
-fn watch_failure(error: fff_search::Error) -> WatchFailure {
-    let retryable = matches!(
-        error,
-        fff_search::Error::WatcherNotReady
-            | fff_search::Error::IndexBusy
-            | fff_search::Error::WatchBaseChanged
-            | fff_search::Error::FileSystemWatch(_)
-    );
-    WatchFailure {
-        error: map_fff_error(error),
-        retryable,
-    }
-}
-
 fn map_fff_error(error: fff_search::Error) -> scode_proto::ScodeError {
     err(ErrorCode::Internal, format!("fff: {error}"))
 }
@@ -498,7 +493,8 @@ fn open_tracker_with_recovery<T>(
 
 impl FffIndex {
     /// Opens an fff-backed index on `root`, persisting LMDB state only
-    /// under `storage`. Starts fff's background scan and watcher.
+    /// under `storage`. Starts fff's background scan; the filesystem
+    /// watcher is scode-owned and starts on the first `watch()`.
     pub fn open(root: &Path, storage: &StoragePaths) -> ScodeResult<Self> {
         Self::open_with_cap(root, storage, crate::MAX_ENTRIES)
     }
@@ -540,6 +536,7 @@ impl FffIndex {
                 picker_stats_cache: Mutex::new(None),
                 frecency_flush_tx: Mutex::new(None),
                 frecency_flush_pending: Arc::new(AtomicUsize::new(0)),
+                watch_stop: Mutex::new(None),
             });
         }
         storage.ensure()?;
@@ -600,7 +597,8 @@ impl FffIndex {
             enable_content_indexing: false,
             mode: FFFMode::Neovim,
             cache_budget: Some(ContentCacheBudget::zero()),
-            watch: true,
+            // why: fff-search 0.12.0's forked debouncer sleeps on a 25ms tick even when idle (fff-notify-debouncer-full loop); the scode bridge in ensure_watch_subscription blocks on recv instead.
+            watch: false,
             follow_symlinks: false,
             enable_fs_root_scanning: false,
             enable_home_dir_scanning: false,
@@ -616,31 +614,34 @@ impl FffIndex {
         {
             let monitor_picker = picker.clone();
             let stop = Arc::clone(&shutdown);
-            std::thread::spawn(move || {
-                loop {
-                    if stop.load(Ordering::Acquire) {
-                        return;
+            std::thread::Builder::new()
+                .name("scode-idx-fmon".to_string())
+                .spawn(move || {
+                    loop {
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let (scanning, count) = match monitor_picker.read() {
+                            Ok(guard) => match guard.as_ref() {
+                                Some(p) => {
+                                    let progress = p.get_scan_progress();
+                                    (progress.is_scanning, progress.scanned_files_count)
+                                }
+                                None => return,
+                            },
+                            Err(_) => return,
+                        };
+                        if !scanning {
+                            return;
+                        }
+                        if count > cap {
+                            monitor_picker.cancel();
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
                     }
-                    let (scanning, count) = match monitor_picker.read() {
-                        Ok(guard) => match guard.as_ref() {
-                            Some(p) => {
-                                let progress = p.get_scan_progress();
-                                (progress.is_scanning, progress.scanned_files_count)
-                            }
-                            None => return,
-                        },
-                        Err(_) => return,
-                    };
-                    if !scanning {
-                        return;
-                    }
-                    if count > cap {
-                        monitor_picker.cancel();
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            });
+                })
+                .expect("spawn fff scan monitor thread");
         }
         // M2 supplement: already collected by the merged
         // pre-pass above (`supplement.complete` is set), so no
@@ -654,17 +655,37 @@ impl FffIndex {
             let worker_pending = Arc::clone(&frecency_flush_pending);
             let worker_counts = Arc::clone(&frecency_counts);
             let worker_root = canonical.clone();
-            std::thread::spawn(move || {
-                frecency_flush_loop(
-                    worker_picker,
-                    worker_frecency,
-                    worker_counts,
-                    worker_root,
-                    worker_pending,
-                    frecency_flush_rx,
-                );
-            });
+            std::thread::Builder::new()
+                .name("scode-idx-frec".to_string())
+                .spawn(move || {
+                    frecency_flush_loop(
+                        worker_picker,
+                        worker_frecency,
+                        worker_counts,
+                        worker_root,
+                        worker_pending,
+                        frecency_flush_rx,
+                    );
+                })
+                .expect("spawn fff frecency flush thread");
         }
+        let watch_registry = Arc::new(Mutex::new(Vec::new()));
+        let (watch_stop, watch_started) = match start_fff_watch_bridge(
+            canonical.clone(),
+            picker.clone(),
+            frecency.clone(),
+            Arc::clone(&watch_registry),
+            Arc::clone(&shutdown),
+        ) {
+            Ok(stop) => (Some(stop), true),
+            Err(failure) => {
+                warnings.lock().push(format!(
+                    "fff watch bridge start failed ({}); watcher starts on first watch()",
+                    failure.error
+                ));
+                (None, false)
+            }
+        };
         Ok(Self {
             root: canonical,
             storage: storage.clone(),
@@ -673,8 +694,8 @@ impl FffIndex {
             queries,
             cap,
             throttled: AtomicBool::new(false),
-            watch_started: AtomicBool::new(false),
-            watch_registry: Arc::new(Mutex::new(Vec::new())),
+            watch_started: AtomicBool::new(watch_started),
+            watch_registry,
             next_watch_token: AtomicU64::new(0),
             shutdown,
             shutdown_done: AtomicBool::new(false),
@@ -685,6 +706,7 @@ impl FffIndex {
             picker_stats_cache: Mutex::new(None),
             frecency_flush_tx: Mutex::new(Some(frecency_flush_tx)),
             frecency_flush_pending,
+            watch_stop: Mutex::new(watch_stop),
         })
     }
 
@@ -693,6 +715,9 @@ impl FffIndex {
             return;
         }
         self.shutdown.store(true, Ordering::Release);
+        if let Some(stop) = self.watch_stop.lock().take() {
+            stop_fff_watch_bridge(&stop);
+        }
         let _ = self.frecency_flush_tx.lock().take();
         self.watch_registry.lock().clear();
         self.picker.shutdown_watches();
@@ -791,7 +816,11 @@ impl FffIndex {
             let _ = std::fs::remove_dir_all(&base);
             Ok(())
         })();
-        let joined = std::thread::spawn(|| panic!("scode-index self-test controlled panic")).join();
+        let joined = std::thread::Builder::new()
+            .name("scode-idx-stest".to_string())
+            .spawn(|| panic!("scode-index self-test controlled panic"))
+            .expect("spawn self-test panic thread")
+            .join();
         let installed = std::panic::take_hook();
         drop(installed);
         std::panic::set_hook(Box::new(move |info| previous(info)));
@@ -836,59 +865,307 @@ impl FffIndex {
         if self.watch_started.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        // The fff callback must be 'static, so it owns a clone of the
-        // shared sender registry; `watch()` pushes raw-sender clones
-        // into that same registry before subscribing.
-        let subscription_registry = Arc::clone(&self.watch_registry);
+        let root = self.root.clone();
+        let picker = self.picker.clone();
+        let frecency = self.frecency.clone();
+        let registry = Arc::clone(&self.watch_registry);
+        let shutdown = Arc::clone(&self.shutdown);
         let registered = register_watch_staged(
             WATCH_READY_BUDGET,
             &self.shutdown,
-            |slice| self.picker.wait_for_watcher(slice),
+            |_| true,
             || {
-                let registry = Arc::clone(&subscription_registry);
-                let callback =
-                    move |_id: fff_search::WatchId, events: &[fff_search::WatchEvent]| {
-                        let mapped: Vec<IndexEvent> = events
-                            .iter()
-                            .map(|e| IndexEvent {
-                                kind: match e.kind {
-                                    fff_search::WatchEventKind::Created => IndexEventKind::Created,
-                                    fff_search::WatchEventKind::Modified => {
-                                        IndexEventKind::Modified
-                                    }
-                                    fff_search::WatchEventKind::Removed => IndexEventKind::Removed,
-                                    fff_search::WatchEventKind::Renamed => IndexEventKind::Renamed,
-                                    fff_search::WatchEventKind::Rescan => IndexEventKind::Rescan,
-                                },
-                                path: e.path.clone(),
-                                old_path: e.from.clone(),
-                            })
-                            .collect();
-                        let mut guard = registry.lock();
-                        guard.retain(|(_, tx)| {
-                            for ev in &mapped {
-                                if tx.send(RawWatchItem::Event(ev.clone())).is_err() {
-                                    return false;
-                                }
-                            }
-                            true
-                        });
-                    };
-                match self.picker.watch("", WatchOptions::default(), callback) {
-                    Ok(id) => Ok(id),
-                    Err(e) => Err(watch_failure(e)),
-                }
+                start_fff_watch_bridge(
+                    root.clone(),
+                    picker.clone(),
+                    frecency.clone(),
+                    Arc::clone(&registry),
+                    Arc::clone(&shutdown),
+                )
             },
-            |id| {
-                self.picker.unwatch(id);
-            },
+            |stop| stop_fff_watch_bridge(&stop),
         );
         match registered {
-            Ok(_id) => Ok(()),
+            Ok(stop) => {
+                *self.watch_stop.lock() = Some(stop);
+                Ok(())
+            }
             Err(e) => {
                 self.watch_started.store(false, Ordering::Release);
                 Err(e)
             }
+        }
+    }
+}
+
+fn stop_fff_watch_bridge(stop: &WatchBridgeStop) {
+    let _ = stop.0.send(());
+    // why: notify owns the event channel behind the debouncer, so an empty batch is the only wake that reaches a thread blocked in recv on it.
+    let _ = stop.1.send(Ok(Vec::new()));
+}
+
+fn start_fff_watch_bridge(
+    root: PathBuf,
+    picker: SharedFilePicker,
+    frecency: SharedFrecency,
+    registry: WatchRegistry,
+    shutdown: Arc<AtomicBool>,
+) -> Result<WatchBridgeStop, WatchFailure> {
+    let (event_tx, event_rx) = mpsc::channel::<DebounceEventResult>();
+    let wake_tx = event_tx.clone();
+    let mut debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache> =
+        new_debouncer(Duration::from_millis(75), None, event_tx).map_err(|e| WatchFailure {
+            error: err(
+                ErrorCode::Io,
+                format!("fff watch create debouncer for {}: {e}", root.display()),
+            ),
+            retryable: false,
+        })?;
+    debouncer
+        .watch(&root, RecursiveMode::Recursive)
+        .map_err(|e| WatchFailure {
+            error: err(
+                ErrorCode::Io,
+                format!("fff watch root {}: {e}", root.display()),
+            ),
+            retryable: false,
+        })?;
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("scode-idx-fffw".to_string())
+        .spawn(move || {
+            fff_watch_bridge_loop(FffWatchBridge {
+                root,
+                picker,
+                frecency,
+                registry,
+                shutdown,
+                debouncer,
+                event_rx,
+                stop_rx,
+            });
+        })
+        .map_err(|e| WatchFailure {
+            error: err(ErrorCode::Io, format!("fff watch spawn bridge thread: {e}")),
+            retryable: false,
+        })?;
+    Ok((stop_tx, wake_tx))
+}
+
+fn fff_is_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+fn fff_ignore_file_changed(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some(".gitignore" | ".ignore")
+    )
+}
+
+fn build_root_ignore_matcher(root: &Path) -> Gitignore {
+    let mut builder = GitignoreBuilder::new(root);
+    let _ = builder.add(root.join(".gitignore"));
+    let _ = builder.add(root.join(".ignore"));
+    let _ = builder.add(root.join(".git").join("info").join("exclude"));
+    builder.build().unwrap_or_else(|_| Gitignore::empty())
+}
+
+fn matcher_ignores(matcher: &Gitignore, path: &Path) -> bool {
+    matcher.matched(path, fff_is_dir(path)).is_ignore()
+}
+
+fn apply_events_to_picker(picker: &SharedFilePicker, events: &[IndexEvent]) -> bool {
+    let mut needs_rescan = false;
+    let Ok(mut guard) = picker.write() else {
+        return true;
+    };
+    let Some(picker_inner) = guard.as_mut() else {
+        return true;
+    };
+    for ev in events {
+        match ev.kind {
+            IndexEventKind::Created | IndexEventKind::Modified => {
+                if !fff_is_dir(&ev.path) && picker_inner.handle_create_or_modify(&ev.path).is_none()
+                {
+                    needs_rescan = true;
+                }
+            }
+            IndexEventKind::Removed => {
+                if !picker_inner.remove_file_by_path(&ev.path) {
+                    picker_inner.remove_all_files_in_dir(&ev.path);
+                }
+            }
+            IndexEventKind::Renamed => {
+                if let Some(old) = &ev.old_path
+                    && !picker_inner.remove_file_by_path(old)
+                {
+                    picker_inner.remove_all_files_in_dir(old);
+                }
+                if !fff_is_dir(&ev.path) && picker_inner.handle_create_or_modify(&ev.path).is_none()
+                {
+                    needs_rescan = true;
+                }
+            }
+            IndexEventKind::Rescan => needs_rescan = true,
+        }
+    }
+    needs_rescan
+}
+
+struct FffWatchBridge {
+    root: PathBuf,
+    picker: SharedFilePicker,
+    frecency: SharedFrecency,
+    registry: WatchRegistry,
+    shutdown: Arc<AtomicBool>,
+    debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+    event_rx: mpsc::Receiver<DebounceEventResult>,
+    stop_rx: mpsc::Receiver<()>,
+}
+
+fn fff_watch_bridge_loop(bridge: FffWatchBridge) {
+    let FffWatchBridge {
+        root,
+        picker,
+        frecency,
+        registry,
+        shutdown,
+        mut debouncer,
+        event_rx,
+        stop_rx,
+    } = bridge;
+    let mut matcher = build_root_ignore_matcher(&root);
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        let result = match event_rx.recv() {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let mut needs_rescan = false;
+        let mut dispatch: Vec<IndexEvent> = Vec::new();
+        match result {
+            Err(_) => needs_rescan = true,
+            Ok(batches) => {
+                if batches.iter().any(|b| b.event.need_rescan()) {
+                    needs_rescan = true;
+                }
+                let mut events: Vec<IndexEvent> = ignore_engine::translate(&batches)
+                    .into_iter()
+                    .filter(|ev| !ignore_engine::is_skipped_event(&root, ev))
+                    .collect();
+                if events.iter().any(|ev| fff_ignore_file_changed(&ev.path)) {
+                    matcher = build_root_ignore_matcher(&root);
+                    needs_rescan = true;
+                }
+                events.retain(|ev| {
+                    if matcher_ignores(&matcher, &ev.path) {
+                        return ev
+                            .old_path
+                            .as_deref()
+                            .is_some_and(|old| !matcher_ignores(&matcher, old));
+                    }
+                    true
+                });
+                let created_dirs: Vec<PathBuf> = events
+                    .iter()
+                    .filter(|e| e.kind == IndexEventKind::Created)
+                    .map(|e| e.path.clone())
+                    .filter(|p| fff_is_dir(p))
+                    .collect();
+                if !created_dirs.is_empty() {
+                    let mut present: HashSet<PathBuf> = events
+                        .iter()
+                        .flat_map(|e| {
+                            e.old_path
+                                .iter()
+                                .chain(std::iter::once(&e.path))
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    let mut synthesized: Vec<IndexEvent> = Vec::new();
+                    for dir in &created_dirs {
+                        let _ = debouncer.watch(dir, RecursiveMode::NonRecursive);
+                        let (found, truncated) =
+                            ignore_engine::scan_created_dir(&root, dir, &present);
+                        needs_rescan |= truncated;
+                        for ev in &found {
+                            present.insert(ev.path.clone());
+                        }
+                        synthesized.extend(found);
+                    }
+                    for ev in &synthesized {
+                        if fff_is_dir(&ev.path) {
+                            let _ = debouncer.watch(&ev.path, RecursiveMode::NonRecursive);
+                        }
+                    }
+                    events.extend(synthesized);
+                }
+                let renamed_dirs: Vec<PathBuf> = events
+                    .iter()
+                    .filter(|e| e.kind == IndexEventKind::Renamed && fff_is_dir(&e.path))
+                    .map(|e| e.path.clone())
+                    .collect();
+                let mut picker_only: Vec<PathBuf> = Vec::new();
+                for dir in &renamed_dirs {
+                    let _ = debouncer.watch(dir, RecursiveMode::NonRecursive);
+                    let (found, truncated) =
+                        ignore_engine::scan_created_dir(&root, dir, &HashSet::new());
+                    needs_rescan |= truncated;
+                    for ev in &found {
+                        if fff_is_dir(&ev.path) {
+                            let _ = debouncer.watch(&ev.path, RecursiveMode::NonRecursive);
+                        } else {
+                            picker_only.push(ev.path.clone());
+                        }
+                    }
+                }
+                if apply_events_to_picker(&picker, &events) {
+                    needs_rescan = true;
+                }
+                if !picker_only.is_empty() {
+                    let only_events: Vec<IndexEvent> = picker_only
+                        .iter()
+                        .map(|p| IndexEvent {
+                            kind: IndexEventKind::Created,
+                            path: p.clone(),
+                            old_path: None,
+                        })
+                        .collect();
+                    if apply_events_to_picker(&picker, &only_events) {
+                        needs_rescan = true;
+                    }
+                }
+                dispatch = events;
+            }
+        }
+        if needs_rescan {
+            let _ = picker.trigger_full_rescan_async(&frecency);
+            dispatch.push(IndexEvent {
+                kind: IndexEventKind::Rescan,
+                path: root.clone(),
+                old_path: None,
+            });
+        }
+        {
+            let mut guard = registry.lock();
+            guard.retain(|(_, tx)| {
+                for ev in &dispatch {
+                    if tx.send(RawWatchItem::Event(ev.clone())).is_err() {
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+        if matches!(
+            stop_rx.try_recv(),
+            Ok(()) | Err(mpsc::TryRecvError::Disconnected)
+        ) {
+            return;
         }
     }
 }
@@ -1355,10 +1632,13 @@ mod tests {
         let worker = {
             let index = Arc::clone(&index);
             let path = path.clone();
-            std::thread::spawn(move || {
-                index.record_open(&path);
-                let _ = done_tx.send(());
-            })
+            std::thread::Builder::new()
+                .name("scode-idx-stest".to_string())
+                .spawn(move || {
+                    index.record_open(&path);
+                    let _ = done_tx.send(());
+                })
+                .expect("spawn record_open test thread")
         };
         let completed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
         drop(read_guard);
@@ -1389,10 +1669,13 @@ mod tests {
         let worker = {
             let index = Arc::clone(&index);
             let lib_path = lib_path.clone();
-            std::thread::spawn(move || {
-                index.record_open(&lib_path);
-                let _ = done_tx.send(());
-            })
+            std::thread::Builder::new()
+                .name("scode-idx-stest".to_string())
+                .spawn(move || {
+                    index.record_open(&lib_path);
+                    let _ = done_tx.send(());
+                })
+                .expect("spawn record_open test thread")
         };
         let completed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
         drop(counts_guard);

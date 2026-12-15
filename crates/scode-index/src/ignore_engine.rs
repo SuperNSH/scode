@@ -7,7 +7,7 @@
 
 use crate::{
     EngineId, FileIndex, IndexEvent, IndexEventKind, IndexStats, MatchSource, PathMatch,
-    RawWatchItem, WatchHandle, current_rss_bytes, scorer, sort_matches, watch_channel,
+    RawWatchItem, WatchHandle, current_rss_bytes, err, scorer, sort_matches, watch_channel,
 };
 use ignore::{DirEntry, WalkBuilder, WalkState};
 use notify::event::{ModifyKind, RenameMode};
@@ -270,14 +270,22 @@ impl IgnoreIndex {
             root: canonical.clone(),
         });
         let thread_shared = Arc::clone(&shared);
-        let handle = std::thread::spawn(move || {
-            let walker = walker_builder(&thread_shared.root).build_parallel();
-            let mut builder = CollectorBuilder {
-                shared: Arc::clone(&thread_shared),
-            };
-            walker.visit(&mut builder);
-            thread_shared.complete.store(true, Ordering::Release);
-        });
+        let handle = std::thread::Builder::new()
+            .name("scode-idx-ignb".to_string())
+            .spawn(move || {
+                let walker = walker_builder(&thread_shared.root).build_parallel();
+                let mut builder = CollectorBuilder {
+                    shared: Arc::clone(&thread_shared),
+                };
+                walker.visit(&mut builder);
+                thread_shared.complete.store(true, Ordering::Release);
+            })
+            .map_err(|e| {
+                err(
+                    ErrorCode::Io,
+                    format!("spawn ignore build thread for {}: {e}", canonical.display()),
+                )
+            })?;
         Ok(Self {
             root: canonical,
             shared,
@@ -386,66 +394,82 @@ impl FileIndex for IgnoreIndex {
             // why: notify owns the event channel behind the debouncer, so an empty batch is the only wake that reaches a thread blocked in recv on it.
             let _ = wake_tx.send(Ok(Vec::new()));
         });
-        std::thread::spawn(move || {
-            let mut debouncer = debouncer;
-            loop {
-                if !alive.load(Ordering::Acquire) {
-                    return;
-                }
-                match event_rx.recv() {
-                    Ok(Ok(debounced)) => {
-                        let mut events: Vec<IndexEvent> = translate(&debounced)
-                            .into_iter()
-                            .filter(|ev| !is_skipped_event(&root, ev))
-                            .collect();
-                        // W14 MEDIUM-1: files created inside a
-                        // just-created directory before the
-                        // backend registered a watch on it are
-                        // lost. Register first, then scan
-                        // (bounded) and synthesize Created for
-                        // entries the batch does not mention;
-                        // an over-bound scan emits Rescan.
-                        let created_dirs: Vec<PathBuf> = events
-                            .iter()
-                            .filter(|e| e.kind == IndexEventKind::Created)
-                            .map(|e| e.path.clone())
-                            .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
-                            .collect();
-                        let mut scan_truncated = false;
-                        if !created_dirs.is_empty() {
-                            let mut present: HashSet<PathBuf> = events
-                                .iter()
-                                .flat_map(|e| {
-                                    e.old_path
-                                        .iter()
-                                        .chain(std::iter::once(&e.path))
-                                        .cloned()
-                                        .collect::<Vec<_>>()
-                                })
+        std::thread::Builder::new()
+            .name("scode-idx-ignw".to_string())
+            .spawn(move || {
+                let mut debouncer = debouncer;
+                loop {
+                    if !alive.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match event_rx.recv() {
+                        Ok(Ok(debounced)) => {
+                            let mut events: Vec<IndexEvent> = translate(&debounced)
+                                .into_iter()
+                                .filter(|ev| !is_skipped_event(&root, ev))
                                 .collect();
-                            let mut synthesized: Vec<IndexEvent> = Vec::new();
-                            for dir in &created_dirs {
-                                let _ = debouncer.watch(dir, RecursiveMode::NonRecursive);
-                                let (mut found, truncated) = scan_created_dir(&root, dir, &present);
-                                scan_truncated |= truncated;
-                                for ev in &found {
-                                    present.insert(ev.path.clone());
+                            // W14 MEDIUM-1: files created inside a
+                            // just-created directory before the
+                            // backend registered a watch on it are
+                            // lost. Register first, then scan
+                            // (bounded) and synthesize Created for
+                            // entries the batch does not mention;
+                            // an over-bound scan emits Rescan.
+                            let created_dirs: Vec<PathBuf> = events
+                                .iter()
+                                .filter(|e| e.kind == IndexEventKind::Created)
+                                .map(|e| e.path.clone())
+                                .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+                                .collect();
+                            let mut scan_truncated = false;
+                            if !created_dirs.is_empty() {
+                                let mut present: HashSet<PathBuf> = events
+                                    .iter()
+                                    .flat_map(|e| {
+                                        e.old_path
+                                            .iter()
+                                            .chain(std::iter::once(&e.path))
+                                            .cloned()
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .collect();
+                                let mut synthesized: Vec<IndexEvent> = Vec::new();
+                                for dir in &created_dirs {
+                                    let _ = debouncer.watch(dir, RecursiveMode::NonRecursive);
+                                    let (mut found, truncated) =
+                                        scan_created_dir(&root, dir, &present);
+                                    scan_truncated |= truncated;
+                                    for ev in &found {
+                                        present.insert(ev.path.clone());
+                                    }
+                                    synthesized.append(&mut found);
                                 }
-                                synthesized.append(&mut found);
+                                for ev in &synthesized {
+                                    if std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir())
+                                    {
+                                        let _ =
+                                            debouncer.watch(&ev.path, RecursiveMode::NonRecursive);
+                                    }
+                                }
+                                events.extend(synthesized);
                             }
-                            for ev in &synthesized {
-                                if std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir()) {
-                                    let _ = debouncer.watch(&ev.path, RecursiveMode::NonRecursive);
+                            for ev in events {
+                                if raw_tx.send(RawWatchItem::Event(ev)).is_err() {
+                                    return;
                                 }
                             }
-                            events.extend(synthesized);
-                        }
-                        for ev in events {
-                            if raw_tx.send(RawWatchItem::Event(ev)).is_err() {
-                                return;
+                            if scan_truncated {
+                                let rescan = IndexEvent {
+                                    kind: IndexEventKind::Rescan,
+                                    path: root.clone(),
+                                    old_path: None,
+                                };
+                                if raw_tx.send(RawWatchItem::Event(rescan)).is_err() {
+                                    return;
+                                }
                             }
                         }
-                        if scan_truncated {
+                        Ok(Err(_errors)) => {
                             let rescan = IndexEvent {
                                 kind: IndexEventKind::Rescan,
                                 path: root.clone(),
@@ -455,27 +479,17 @@ impl FileIndex for IgnoreIndex {
                                 return;
                             }
                         }
+                        Err(_) => return,
                     }
-                    Ok(Err(_errors)) => {
-                        let rescan = IndexEvent {
-                            kind: IndexEventKind::Rescan,
-                            path: root.clone(),
-                            old_path: None,
-                        };
-                        if raw_tx.send(RawWatchItem::Event(rescan)).is_err() {
-                            return;
-                        }
+                    if matches!(
+                        stop_rx.try_recv(),
+                        Ok(()) | Err(mpsc::TryRecvError::Disconnected)
+                    ) {
+                        return;
                     }
-                    Err(_) => return,
                 }
-                if matches!(
-                    stop_rx.try_recv(),
-                    Ok(()) | Err(mpsc::TryRecvError::Disconnected)
-                ) {
-                    return;
-                }
-            }
-        });
+            })
+            .expect("spawn ignore watch thread");
         Ok(handle)
     }
 
@@ -540,7 +554,7 @@ impl Drop for IgnoreIndex {
 /// (caller then emits Rescan). Skipped dirs are neither
 /// reported nor descended; symlinked dirs are reported but
 /// not descended.
-fn scan_created_dir(
+pub(crate) fn scan_created_dir(
     root: &Path,
     dir: &Path,
     present: &HashSet<PathBuf>,
@@ -593,7 +607,7 @@ fn scan_created_dir(
 
 /// Translates debounced notify events into index events (same mapping
 /// as the workspace watcher, so both crates agree on rename stitching).
-fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<IndexEvent> {
+pub(crate) fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<IndexEvent> {
     let mut out = Vec::new();
     for debounced in events {
         let event = &debounced.event;
@@ -665,7 +679,7 @@ fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<IndexEvent
 }
 
 /// True when the event (or its rename source) sits under a skipped dir.
-fn is_skipped_event(root: &Path, event: &IndexEvent) -> bool {
+pub(crate) fn is_skipped_event(root: &Path, event: &IndexEvent) -> bool {
     let skipped = |path: &Path| {
         path.strip_prefix(root)
             .ok()

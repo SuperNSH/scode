@@ -14,6 +14,7 @@ use scode_proto::{
 use scode_workspace::{ConflictView, Encoding, Eol};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::Duration;
@@ -612,7 +613,7 @@ pub(crate) struct CompletedHub {
     /// Cancel flags keyed by request, tagged with the owning
     /// doc so trust revocation can cancel a project's
     /// in-flight requests (W15 H1).
-    pub cancels: StdMutex<HashMap<RequestId, (Arc<std::sync::atomic::AtomicBool>, DocHandle)>>,
+    pub cancels: StdMutex<HashMap<RequestId, (Arc<CancelSignal>, DocHandle)>>,
     pub poll_notify: PollNotify,
 }
 
@@ -642,6 +643,46 @@ impl PollNotify {
         let guard = self.generation.lock().unwrap_or_else(|e| e.into_inner());
         if *guard == generation {
             let _ = self.condvar.wait_timeout(guard, timeout);
+        }
+    }
+}
+
+pub(crate) struct CancelSignal {
+    set: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl CancelSignal {
+    pub(crate) fn new() -> Self {
+        Self {
+            set: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    pub(crate) fn set(&self) {
+        self.set.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        self.set.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn wait(&self) {
+        loop {
+            if self.is_set() {
+                return;
+            }
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            if notified.as_mut().enable() {
+                continue;
+            }
+            if self.is_set() {
+                return;
+            }
+            notified.await;
         }
     }
 }
@@ -705,12 +746,7 @@ impl CompletedHub {
         );
         (items, overflow)
     }
-    pub(crate) fn register_cancel(
-        &self,
-        req: RequestId,
-        doc: DocHandle,
-        flag: Arc<std::sync::atomic::AtomicBool>,
-    ) {
+    pub(crate) fn register_cancel(&self, req: RequestId, doc: DocHandle, flag: Arc<CancelSignal>) {
         self.cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -722,11 +758,11 @@ impl CompletedHub {
         let guard = self.cancels.lock().unwrap_or_else(|e| e.into_inner());
         for (flag, doc) in guard.values() {
             if docs.contains(doc) {
-                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                flag.set();
             }
         }
     }
-    pub(crate) fn flag(&self, req: RequestId) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+    pub(crate) fn flag(&self, req: RequestId) -> Option<Arc<CancelSignal>> {
         self.cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -734,8 +770,7 @@ impl CompletedHub {
             .map(|(f, _)| f.clone())
     }
     pub(crate) fn is_cancelled(&self, req: RequestId) -> bool {
-        self.flag(req)
-            .is_some_and(|f| f.load(std::sync::atomic::Ordering::SeqCst))
+        self.flag(req).is_some_and(|f| f.is_set())
     }
     pub(crate) fn forget(&self, req: RequestId) {
         let _ = self
