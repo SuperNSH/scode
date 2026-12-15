@@ -307,9 +307,23 @@ fn fff_stats_bytes_refresh_after_ttl_w14l1() {
     let before = fff.stats();
     assert_eq!(before.bytes, 1, "{before:?}");
     std::fs::write(root.join("a.rs"), vec![b'y'; 5001]).unwrap();
-    // Let fff's watcher observe the resize and the stats TTL expire.
-    std::thread::sleep(Duration::from_millis(700));
-    let after = fff.stats();
+    // Poll until fff's watcher observes the resize and the
+    // stats TTL expires (W15 LOW-F1): a fixed sleep flaked
+    // under load when watcher latency exceeded it, even
+    // though the TTL logic itself refreshed at ~251 ms.
+    // The 10 s deadline keeps the exact before/after asserts.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let after = loop {
+        let stats = fff.stats();
+        if stats.bytes == 5001 {
+            break stats;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "stale bytes 10s after resize+TTL: {stats:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
     assert_eq!(after.bytes, 5001, "stale bytes after resize+TTL: {after:?}");
     fff.close().unwrap();
 }

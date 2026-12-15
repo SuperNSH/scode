@@ -832,6 +832,67 @@ fn is_canonical_root(root_canonical: Option<&Path>, path: &Path) -> bool {
     root_canonical.is_some_and(|root| std::fs::canonicalize(path).is_ok_and(|p| p == root))
 }
 
+/// Canonicalized parent directory of `path` (its spelled parent
+/// resolved, not the parent of its canonical target).
+fn canonical_parent(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent()?;
+    if parent.as_os_str().is_empty() {
+        std::fs::canonicalize(".").ok()
+    } else {
+        std::fs::canonicalize(parent).ok()
+    }
+}
+
+/// Whether `path` is the explicit root itself under a different
+/// spelling (W13 L1), not merely a same-name symlink elsewhere
+/// that happens to target the same file (W15 L3): canonical
+/// equality plus equality of the canonical spelled parents
+/// identifies the same directory entry (a legitimate variant
+/// spells the same parent via `..`, `.` or a directory alias,
+/// all of which canonicalize alike). Only called behind the
+/// callers' file-name gate.
+fn is_explicit_canonical_root(root: &Path, root_canonical: Option<&Path>, path: &Path) -> bool {
+    if !is_canonical_root(root_canonical, path) {
+        return false;
+    }
+    match (canonical_parent(root), canonical_parent(path)) {
+        (Some(root_parent), Some(path_parent)) => root_parent == path_parent,
+        _ => false,
+    }
+}
+
+/// The shallowest ancestor of `path` (including `path` itself)
+/// that canonicalizes to `root_canonical`, or `None` when the
+/// path is not under the root under any spelling. Shallowest
+/// (not deepest) so a descendant directory symlink that points
+/// back at the root is not mistaken for the root and its
+/// policy component is not stripped away. `cache` memoizes the
+/// canonical-equality verdict per distinct ancestor spelling
+/// (sorted listings repeat prefixes heavily), so canonicalize
+/// runs once per distinct ancestor, not once per file.
+fn root_listing_ancestor(
+    path: &Path,
+    root_canonical: &Path,
+    cache: &mut std::collections::HashMap<PathBuf, bool>,
+) -> Option<PathBuf> {
+    let mut chain: Vec<&Path> = path.ancestors().collect();
+    chain.reverse();
+    for ancestor in chain {
+        let is_root = match cache.get(ancestor) {
+            Some(b) => *b,
+            None => {
+                let b = std::fs::canonicalize(ancestor).is_ok_and(|c| c == root_canonical);
+                cache.insert(ancestor.to_path_buf(), b);
+                b
+            }
+        };
+        if is_root {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
 /// Index-enumeration policy shared with the walker (W9 M2/M6):
 /// plain files only, hidden components skipped, symlink
 /// components skipped unless `follow_symlinks`. One
@@ -846,18 +907,38 @@ fn is_canonical_root(root_canonical: Option<&Path>, path: &Path) -> bool {
 /// agrees with the walker. `root_canonical` is computed once per
 /// enumeration in `index_paths` and rescues a root spelled
 /// differently from the listed path (e.g. relative or `sub/../`
-/// forms).
+/// forms). The exception additionally requires the same
+/// canonical parent (W15 L3), so a same-name symlink in another
+/// directory targeting the same file is not admitted.
+///
+/// Per-path spelling fallback (W15 L2): when `path` does not
+/// textually strip under `root`, its ancestors are searched
+/// (cached) for the prefix canonicalizing to the root and the
+/// hidden/directory-symlink policy is applied relative to
+/// that prefix. A single enumeration-wide spelling cannot
+/// cover mixed-spelling listings, and a bounded scan misses
+/// when outside entries come first. Paths with no such
+/// ancestor are not under the root under any spelling and
+/// keep the pre-existing permissive fallback below. The
+/// common textual case pays no extra syscall.
 fn index_path_allowed(
     root: &Path,
     root_canonical: Option<&Path>,
     path: &Path,
     follow_symlinks: bool,
     dir_link_cache: &mut std::collections::HashMap<PathBuf, bool>,
+    root_ancestor_cache: &mut std::collections::HashMap<PathBuf, bool>,
 ) -> bool {
     if path == root {
         return path.is_file();
     }
-    if has_hidden_component(root, path) {
+    let resolved_root = if path.strip_prefix(root).is_err() {
+        root_canonical.and_then(|rc| root_listing_ancestor(path, rc, root_ancestor_cache))
+    } else {
+        None
+    };
+    let effective_root: &Path = resolved_root.as_deref().unwrap_or(root);
+    if has_hidden_component(effective_root, path) {
         // A hidden explicit root spelled differently from the
         // listed path (so the textual check above missed) still
         // gets the exception; the file-name gate keeps the
@@ -865,7 +946,9 @@ fn index_path_allowed(
         let same_name = path
             .file_name()
             .is_some_and(|name| Some(name) == root.file_name());
-        return same_name && is_canonical_root(root_canonical, path) && path.is_file();
+        return same_name
+            && is_explicit_canonical_root(root, root_canonical, path)
+            && path.is_file();
     }
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
@@ -881,7 +964,9 @@ fn index_path_allowed(
         let same_name = path
             .file_name()
             .is_some_and(|name| Some(name) == root.file_name());
-        return same_name && path.is_file() && is_canonical_root(root_canonical, path);
+        return same_name
+            && path.is_file()
+            && is_explicit_canonical_root(root, root_canonical, path);
     }
     if !file_type.is_file() {
         return false;
@@ -889,11 +974,11 @@ fn index_path_allowed(
     if follow_symlinks {
         return true;
     }
-    let Ok(rel) = path.strip_prefix(root) else {
+    let Ok(rel) = path.strip_prefix(effective_root) else {
         return true;
     };
     let components: Vec<_> = rel.components().collect();
-    let mut cur = root.to_path_buf();
+    let mut cur = effective_root.to_path_buf();
     for comp in components.iter().take(components.len().saturating_sub(1)) {
         cur.push(comp.as_os_str());
         let is_link = match dir_link_cache.get(&cur) {
@@ -923,7 +1008,17 @@ fn index_path_allowed(
 /// root and uses it as the effective root for filtering. The
 /// textual fast path keeps the common case free of extra
 /// syscalls: if any listed path already strips under `root`,
-/// the root spelling is used unchanged.
+/// the root spelling is used unchanged (mixed-spelling entries
+/// that do not strip are still handled per-path in
+/// `index_path_allowed`, W15 L2). Otherwise the scan is
+/// unbounded — a `take(64)` bound missed the root whenever
+/// outside entries came first (W15 L2) — with canonicalize
+/// verdicts cached per distinct ancestor spelling, so the
+/// syscalls stay proportional to distinct prefixes, not
+/// files. A candidate equal to the listed path itself for a
+/// file root must pass the same-parent explicit-root check
+/// (W15 L3), so a same-target symlink in another directory
+/// cannot become the effective root.
 fn listing_root_spelling(raw: &[PathBuf], root: &Path, root_canonical: Option<&Path>) -> PathBuf {
     if raw.iter().any(|p| p.strip_prefix(root).is_ok()) {
         return root.to_path_buf();
@@ -931,13 +1026,15 @@ fn listing_root_spelling(raw: &[PathBuf], root: &Path, root_canonical: Option<&P
     let Some(root_canonical) = root_canonical else {
         return root.to_path_buf();
     };
-    for path in raw.iter().take(64) {
-        let mut chain: Vec<&Path> = path.ancestors().collect();
-        chain.reverse();
-        for ancestor in chain {
-            if std::fs::canonicalize(ancestor).is_ok_and(|c| c == root_canonical) {
-                return ancestor.to_path_buf();
-            }
+    let root_is_file = root.is_file();
+    let mut cache: std::collections::HashMap<PathBuf, bool> = std::collections::HashMap::new();
+    for path in raw {
+        if let Some(ancestor) = root_listing_ancestor(path, root_canonical, &mut cache)
+            && (ancestor.as_path() != path.as_path()
+                || !root_is_file
+                || is_explicit_canonical_root(root, Some(root_canonical), path))
+        {
+            return ancestor;
         }
     }
     root.to_path_buf()
@@ -984,6 +1081,8 @@ pub(crate) fn index_paths(
                 handles.push(scope.spawn(move || {
                     let mut cache: std::collections::HashMap<PathBuf, bool> =
                         std::collections::HashMap::new();
+                    let mut root_ancestor_cache: std::collections::HashMap<PathBuf, bool> =
+                        std::collections::HashMap::new();
                     chunk
                         .iter()
                         .filter(|p| {
@@ -993,6 +1092,7 @@ pub(crate) fn index_paths(
                                 p,
                                 follow_symlinks,
                                 &mut cache,
+                                &mut root_ancestor_cache,
                             )
                         })
                         .cloned()
@@ -1011,6 +1111,8 @@ pub(crate) fn index_paths(
     } else {
         let mut dir_link_cache: std::collections::HashMap<PathBuf, bool> =
             std::collections::HashMap::new();
+        let mut root_ancestor_cache: std::collections::HashMap<PathBuf, bool> =
+            std::collections::HashMap::new();
         raw.into_iter()
             .filter(|p| {
                 index_path_allowed(
@@ -1019,6 +1121,7 @@ pub(crate) fn index_paths(
                     p,
                     follow_symlinks,
                     &mut dir_link_cache,
+                    &mut root_ancestor_cache,
                 )
             })
             .collect()
@@ -1511,51 +1614,76 @@ pub fn search_slice(
             elapsed: started.elapsed(),
         });
     }
-    if !sink.on_file(path) {
-        return Ok(SearchReport {
-            files: 1,
-            matches: 0,
-            truncated: sink.truncated(),
-            cancelled: false,
-            partial: false,
-            binary_skipped: 0,
-            elapsed: started.elapsed(),
-        });
-    }
-    if text.len() as u64 > crate::MAX_TEXT_FILE_BYTES {
-        sink.on_file_done(path, &[]);
-        return Ok(SearchReport {
-            files: 1,
-            matches: 0,
-            truncated: sink.truncated(),
-            cancelled: false,
-            partial: false,
-            binary_skipped: 0,
-            elapsed: started.elapsed(),
-        });
-    }
     let matcher = q.build_matcher()?;
     let range_regex = range_regex_for(q)?;
     let emitted = AtomicUsize::new(0);
     let binary_skipped = AtomicUsize::new(0);
-    let collected = search_contents(
-        path,
-        text,
-        &matcher,
-        &range_regex,
-        q.max_results,
-        &emitted,
-        &binary_skipped,
-        cancel,
-        generation,
-    );
-    let collected_len = collected.len();
+    // Collect before emitting, exactly as the disk worker +
+    // emitter pair does: `on_file` is an emission-time call,
+    // so a cancel raised inside it drops the
+    // already-collected matches at the first per-match check
+    // below (W15 M1, the k=0 cancel case) instead of
+    // aborting collection here. Oversized slices collect
+    // nothing, like an oversized disk file.
+    let collected = if text.len() as u64 > crate::MAX_TEXT_FILE_BYTES {
+        Vec::new()
+    } else {
+        search_contents(
+            path,
+            text,
+            &matcher,
+            &range_regex,
+            q.max_results,
+            &emitted,
+            &binary_skipped,
+            cancel,
+            generation,
+        )
+    };
+    if !sink.on_file(path) {
+        let cancelled = !cancel.is_current(generation);
+        if cancelled {
+            cancel.acknowledge();
+        }
+        return Ok(SearchReport {
+            files: 1,
+            matches: 0,
+            truncated: sink.truncated(),
+            cancelled,
+            partial: false,
+            binary_skipped: binary_skipped.load(AtomicOrdering::Relaxed),
+            elapsed: started.elapsed(),
+        });
+    }
+    // Delivery mirrors `EmitState::emit_file` on the disk path
+    // (W15 M1/L1): check cancellation before each match, count
+    // the match before `on_match` (so a false return still
+    // counts), stop at `max_results` (the collector's cap+1
+    // probe item is never delivered) with `on_file_done`
+    // carrying only the emitted prefix, and suppress
+    // `on_file_done` after cancel or a false return.
+    // Exactly-at-cap with no further collected item never
+    // reaches the cap check, so it is not truncated; the
+    // cap+1 probe (`collected_len > max_results` when the
+    // delivery completes) trips the check and truncates. The
+    // pool acknowledges cancellation on the disk path; do the
+    // same here.
     let mut delivered = 0usize;
+    let mut truncated_by_cap = false;
     let mut stopped = false;
     for m in &collected {
-        if sink.on_match(m.clone()) {
-            delivered += 1;
-        } else {
+        if !cancel.is_current(generation) {
+            stopped = true;
+            break;
+        }
+        if delivered >= q.max_results {
+            truncated_by_cap = true;
+            sink.on_file_done(path, &collected[..delivered]);
+            stopped = true;
+            break;
+        }
+        delivered += 1;
+        if !sink.on_match(m.clone()) {
             stopped = true;
             break;
         }
@@ -1563,11 +1691,15 @@ pub fn search_slice(
     if !stopped {
         sink.on_file_done(path, &collected[..delivered]);
     }
+    let cancelled = !cancel.is_current(generation);
+    if cancelled {
+        cancel.acknowledge();
+    }
     Ok(SearchReport {
         files: 1,
         matches: delivered,
-        truncated: sink.truncated() || (q.max_results > 0 && collected_len >= q.max_results),
-        cancelled: !cancel.is_current(generation),
+        truncated: sink.truncated() || truncated_by_cap,
+        cancelled,
         partial: false,
         binary_skipped: binary_skipped.load(AtomicOrdering::Relaxed),
         elapsed: started.elapsed(),
