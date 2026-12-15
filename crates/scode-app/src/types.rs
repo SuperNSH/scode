@@ -399,6 +399,14 @@ pub enum AppEvent {
     },
     /// An async feature request completed at the current revision.
     Completed(Completed),
+    /// Completed results were evicted past the hub's dropped
+    /// queue bound itself (W16-L5): `dropped` counts results
+    /// lost beyond per-item `StaleDropped` surfacing.
+    CompletedOverflow {
+        /// Number of completed results lost past the
+        /// dropped-queue bound since the previous drain.
+        dropped: u64,
+    },
     /// An async result was dropped as stale or cancelled.
     StaleDropped {
         /// Dropped request id.
@@ -587,6 +595,10 @@ pub(crate) struct CompletedHub {
     /// `poll_events` as `StaleDropped` instead of vanishing
     /// silently (pre-fix overflow was silent loss).
     pub dropped: StdMutex<VecDeque<RawCompleted>>,
+    /// W16-L5: items evicted from the dropped queue itself
+    /// (past its own bound), counted and surfaced on drain as
+    /// `AppEvent::CompletedOverflow` instead of vanishing.
+    pub dropped_overflow: StdMutex<u64>,
     /// Cancel flags keyed by request, tagged with the owning
     /// doc so trust revocation can cancel a project's
     /// in-flight requests (W15 H1).
@@ -600,6 +612,7 @@ impl CompletedHub {
         Self {
             queue: StdMutex::new(VecDeque::new()),
             dropped: StdMutex::new(VecDeque::new()),
+            dropped_overflow: StdMutex::new(0),
             cancels: StdMutex::new(HashMap::new()),
         }
     }
@@ -609,19 +622,35 @@ impl CompletedHub {
             if let Some(old) = q.pop_front() {
                 let mut d = self.dropped.lock().unwrap_or_else(|e| e.into_inner());
                 while d.len() >= MAX_QUEUED_COMPLETED {
-                    let _ = d.pop_front();
+                    if d.pop_front().is_some() {
+                        let mut overflow = self
+                            .dropped_overflow
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        *overflow = overflow.saturating_add(1);
+                    }
                 }
                 d.push_back(old);
             }
         }
         q.push_back(item);
     }
-    pub(crate) fn drain_dropped(&self) -> Vec<RawCompleted> {
-        self.dropped
+    /// Drains evicted items plus the count lost past the
+    /// dropped queue's own bound (W16-L5), resetting both.
+    pub(crate) fn drain_dropped_with_overflow(&self) -> (Vec<RawCompleted>, u64) {
+        let items: Vec<RawCompleted> = self
+            .dropped
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .drain(..)
-            .collect()
+            .collect();
+        let overflow = std::mem::take(
+            &mut *self
+                .dropped_overflow
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        (items, overflow)
     }
     pub(crate) fn register_cancel(
         &self,
@@ -687,7 +716,8 @@ mod w15_hub_tests {
         for n in 1..=(MAX_QUEUED_COMPLETED as u64 + 1) {
             hub.push(item(n));
         }
-        let dropped = hub.drain_dropped();
+        let (dropped, overflow) = hub.drain_dropped_with_overflow();
+        assert_eq!(overflow, 0, "no second-level overflow yet");
         assert_eq!(dropped.len(), 1, "exactly the oldest item must be evicted");
         assert_eq!(dropped[0].request, RequestId::new(1));
         assert_eq!(
@@ -695,6 +725,41 @@ mod w15_hub_tests {
             MAX_QUEUED_COMPLETED,
             "queue stays at the bound"
         );
-        assert!(hub.drain_dropped().is_empty(), "dropped queue drained");
+        let (again, overflow2) = hub.drain_dropped_with_overflow();
+        assert!(again.is_empty(), "dropped queue drained");
+        assert_eq!(overflow2, 0);
+    }
+
+    /// W16-L5 regression: evictions past the dropped queue's own
+    /// bound must be counted and surfaced, not silent. Pre-fix
+    /// the dropped queue popped silently (no counter existed).
+    #[test]
+    fn w16_l5_hub_second_level_overflow_counted() {
+        let hub = CompletedHub::new();
+        let item = |n: u64| RawCompleted {
+            request: RequestId::new(n),
+            doc: DocHandle::new(1),
+            rev: Revision::ZERO,
+            effective_rev: Revision::ZERO,
+            result: CompletedResult::Error(ScodeError::cancelled()),
+        };
+        let total = 2 * MAX_QUEUED_COMPLETED as u64 + 5;
+        for n in 1..=total {
+            hub.push(item(n));
+        }
+        let (dropped, overflow) = hub.drain_dropped_with_overflow();
+        assert_eq!(
+            overflow, 5,
+            "items lost past the dropped bound must be counted (W16-L5)"
+        );
+        assert_eq!(dropped.len(), MAX_QUEUED_COMPLETED);
+        assert_eq!(
+            dropped[0].request,
+            RequestId::new(6),
+            "oldest surviving dropped item must be #6 (1..=5 lost)"
+        );
+        assert_eq!(hub.queue.lock().unwrap().len(), MAX_QUEUED_COMPLETED);
+        let (again, overflow2) = hub.drain_dropped_with_overflow();
+        assert!(again.is_empty() && overflow2 == 0, "drain resets both");
     }
 }

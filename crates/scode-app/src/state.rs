@@ -105,6 +105,30 @@ pub(crate) struct ProjectState {
     pub pending_fs_events: std::collections::VecDeque<scode_workspace::FsEvent>,
 }
 
+impl AppState {
+    /// Live trust for an open project, straight from the trust
+    /// store (longest-prefix decision wins). The cached
+    /// `ProjectState::trusted` flag can go stale when a parent
+    /// grant is revoked above a nested project (W16-H1) or when
+    /// a revocation lands during client attach, so every
+    /// client-use site must consult this, never the cache.
+    pub(crate) fn project_live_trusted(&self, handle: ProjectHandle) -> bool {
+        self.projects
+            .get(&handle)
+            .is_some_and(|p| self.trust.is_trusted(&p.root))
+    }
+
+    /// The project's LSP client, but only while the project is
+    /// live-trusted. `None` for unknown or revoked projects.
+    pub(crate) fn live_client(&self, handle: ProjectHandle) -> Option<Arc<Client>> {
+        let proj = self.projects.get(&handle)?;
+        if !self.trust.is_trusted(&proj.root) {
+            return None;
+        }
+        proj.client.clone()
+    }
+}
+
 pub(crate) struct AppState {
     pub fs: Arc<dyn FileSystem>,
     pub paths: StoragePaths,

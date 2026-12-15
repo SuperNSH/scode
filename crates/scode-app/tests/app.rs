@@ -2172,3 +2172,546 @@ fn w15_m5_lossy_info_and_consent_save_regression() {
     );
     let _ = fx;
 }
+
+// ---- W16-fix regressions (red on pre-fix code; see
+// research/notes/W17-fix-app.md for the failing assertions) ----
+
+/// Test FS wrapper: delegates to `LocalFs`, counts reads of one
+/// target file name, can fail reads after a skip count, and can
+/// gate (block) a read until released. Used to widen the
+/// second-read window (W16-M2) and the apply-validation window
+/// (W16-M1) deterministically.
+struct ControlledFs {
+    inner: scode_workspace::LocalFs,
+    target_name: std::sync::Mutex<Option<String>>,
+    skip_reads: std::sync::Mutex<usize>,
+    fail_reads: std::sync::Mutex<usize>,
+    gate_armed: std::sync::Mutex<bool>,
+    gate_entered: std::sync::Mutex<bool>,
+    gate_released: std::sync::Mutex<bool>,
+    gate_cv: std::sync::Condvar,
+    target_reads: std::sync::Mutex<u64>,
+}
+
+impl ControlledFs {
+    fn new(inner: scode_workspace::LocalFs) -> Self {
+        Self {
+            inner,
+            target_name: std::sync::Mutex::new(None),
+            skip_reads: std::sync::Mutex::new(0),
+            fail_reads: std::sync::Mutex::new(0),
+            gate_armed: std::sync::Mutex::new(false),
+            gate_entered: std::sync::Mutex::new(false),
+            gate_released: std::sync::Mutex::new(false),
+            gate_cv: std::sync::Condvar::new(),
+            target_reads: std::sync::Mutex::new(0),
+        }
+    }
+    fn set_target(&self, name: &str) {
+        *self.target_name.lock().expect("target lock") = Some(name.to_string());
+    }
+    fn arm_fail(&self, skip: usize, fail: usize) {
+        *self.skip_reads.lock().expect("skip lock") = skip;
+        *self.fail_reads.lock().expect("fail lock") = fail;
+    }
+    fn arm_gate(&self) {
+        *self.gate_armed.lock().expect("armed lock") = true;
+        *self.gate_entered.lock().expect("entered lock") = false;
+        *self.gate_released.lock().expect("released lock") = false;
+    }
+    fn wait_gate_entered(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut entered = self.gate_entered.lock().expect("entered lock");
+        while !*entered {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (guard, _) = self
+                .gate_cv
+                .wait_timeout(entered, deadline - now)
+                .expect("gate wait");
+            entered = guard;
+        }
+        true
+    }
+    fn release_gate(&self) {
+        *self.gate_released.lock().expect("released lock") = true;
+        self.gate_cv.notify_all();
+    }
+    fn reads(&self) -> u64 {
+        *self.target_reads.lock().expect("reads lock")
+    }
+    fn is_target(&self, path: &Path) -> bool {
+        let target = self.target_name.lock().expect("target lock");
+        match (&*target, path.file_name()) {
+            (Some(name), Some(file)) => file.to_string_lossy() == *name,
+            _ => false,
+        }
+    }
+}
+
+impl scode_workspace::FileSystem for ControlledFs {
+    fn read(
+        &self,
+        path: &Path,
+        max: usize,
+    ) -> scode_proto::ScodeResult<scode_workspace::FileBytes> {
+        if self.is_target(path) {
+            *self.target_reads.lock().expect("reads lock") += 1;
+            if *self.gate_armed.lock().expect("armed lock")
+                && !*self.gate_released.lock().expect("released lock")
+            {
+                *self.gate_entered.lock().expect("entered lock") = true;
+                self.gate_cv.notify_all();
+                let mut released = self.gate_released.lock().expect("released lock");
+                while !*released {
+                    released = self.gate_cv.wait(released).expect("gate wait");
+                }
+            }
+            let mut skip = self.skip_reads.lock().expect("skip lock");
+            if *skip > 0 {
+                *skip -= 1;
+            } else {
+                let mut fail = self.fail_reads.lock().expect("fail lock");
+                if *fail > 0 {
+                    *fail -= 1;
+                    return Err(scode_proto::ScodeError::new(
+                        ErrorCode::Io,
+                        "injected read fault (W16 probe)",
+                    ));
+                }
+            }
+        }
+        self.inner.read(path, max)
+    }
+    fn write_atomic(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        opts: scode_workspace::WriteOptions,
+    ) -> scode_proto::ScodeResult<scode_workspace::WriteReport> {
+        self.inner.write_atomic(path, bytes, opts)
+    }
+    fn metadata(&self, path: &Path) -> scode_proto::ScodeResult<scode_workspace::Metadata> {
+        self.inner.metadata(path)
+    }
+    fn read_dir(&self, path: &Path) -> scode_proto::ScodeResult<Vec<scode_workspace::DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn create_dir_all(&self, path: &Path) -> scode_proto::ScodeResult<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> scode_proto::ScodeResult<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove(&self, path: &Path, trash: bool) -> scode_proto::ScodeResult<()> {
+        self.inner.remove(path, trash)
+    }
+}
+
+/// Polls until request `req` surfaces as Completed (returns its
+/// result) or StaleDropped.
+fn await_request(
+    app: &App,
+    req: scode_proto::RequestId,
+    timeout: Duration,
+) -> (Option<CompletedResult>, bool) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let batch = app.poll_events(Duration::from_millis(50));
+        for ev in &batch {
+            if let AppEvent::Completed(c) = ev
+                && c.request == req
+            {
+                return (Some(c.result.clone()), false);
+            }
+            if let AppEvent::StaleDropped { request, .. } = ev
+                && *request == req
+            {
+                return (None, true);
+            }
+        }
+        assert!(Instant::now() < deadline, "request {req} never surfaced");
+    }
+}
+
+/// H1: revoking the parent must stop a nested project opened via
+/// the parent grant. Pre-fix revoke matched the exact root only,
+/// so the nested project kept its client and served completions.
+#[test]
+fn w16_h1_nested_revoke_stops_child_lsp_regression() {
+    let (app, fx) = make_fixture(
+        "w16-h1-",
+        &[
+            ("main.rs", "fn main() {}\n"),
+            ("sub/main.rs", "fn sub() {}\n"),
+        ],
+        "default",
+    );
+    let sub = fx.root.join("sub");
+    let parent = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open parent");
+    let parent_doc = app
+        .open_document(parent, &fx.root.join("main.rs"))
+        .expect("open parent doc");
+    wait_diagnostics(&app, parent_doc, Duration::from_secs(10));
+    // Nested project inherits trust from the parent grant.
+    let nested = app
+        .open_project(&sub, TrustDecision::UseStored)
+        .expect("open nested via parent grant");
+    let nested_doc = app
+        .open_document(nested, &sub.join("main.rs"))
+        .expect("open nested doc");
+    wait_diagnostics(&app, nested_doc, Duration::from_secs(10));
+    assert!(app.capabilities(&sub).lsp, "control: nested lsp must be on");
+    let control = app
+        .completion(nested_doc, LineCol::new(0, 3))
+        .expect("control completion issue")
+        .wait(Duration::from_secs(10))
+        .expect("control completion result")
+        .expect("control completion must succeed before revoke");
+    assert!(!control.is_empty(), "control completion empty");
+    app.revoke_trust(&fx.root).expect("revoke parent");
+    assert!(!app.capabilities(&fx.root).lsp, "parent caps must be off");
+    assert!(
+        !app.capabilities(&sub).lsp,
+        "W16 H1 regression: nested capabilities still report lsp after parent revoke"
+    );
+    match app.completion(nested_doc, LineCol::new(0, 3)) {
+        Ok(_) => panic!("W16 H1 regression: nested completion() issued after parent revoke"),
+        Err(e) => assert_eq!(e.code, ErrorCode::Permission, "{e:?}"),
+    }
+    match app.completion(parent_doc, LineCol::new(0, 3)) {
+        Ok(_) => panic!("parent completion() issued after revoke"),
+        Err(e) => assert_eq!(e.code, ErrorCode::Permission, "{e:?}"),
+    }
+    let _ = fx;
+}
+
+/// M2: reload reads the file, then (pre-fix) closes and re-reads.
+/// A fault on the second read lost the buffer. Post-fix reload
+/// builds the replacement from the first-read bytes (one read).
+#[test]
+fn w16_m2_reload_second_read_fault_keeps_buffer_regression() {
+    use std::sync::Arc;
+    let dir = tempfile::Builder::new()
+        .prefix("w16-m2-")
+        .tempdir_in(tmp_base())
+        .expect("tempdir");
+    let root = dir.path().join("proj");
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::create_dir_all(&storage).expect("storage");
+    let path = write_file(&root, "a.rs", "v1\n");
+    let controlled = Arc::new(ControlledFs::new(
+        scode_workspace::LocalFs::with_trash_root(storage.join("trash")),
+    ));
+    controlled.set_target("a.rs");
+    let dyn_fs: Arc<dyn scode_workspace::FileSystem> = controlled.clone();
+    let config = AppConfig::with_storage_root(storage.clone()).with_fs(dyn_fs);
+    let app = App::new(config).expect("app");
+    let p = app
+        .open_project(&root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app.open_document(p, &path).expect("open doc");
+    // Disk moves to v2; reload must surface v2 from ONE read.
+    std::fs::write(&path, "v2\n").expect("write v2");
+    // Fail the SECOND read of a.rs from here (the pre-fix reload
+    // discarded read #1 and re-read inside open).
+    controlled.arm_fail(1, 1);
+    let reads_before = controlled.reads();
+    let new_doc = app
+        .reload_document(doc)
+        .expect("W16 M2 regression: reload failed on second-read fault (buffer lost pre-fix)");
+    assert_ne!(new_doc, doc, "reload must mint a new handle");
+    assert_eq!(
+        app.document_text(new_doc).expect("new text"),
+        "v2\n",
+        "reload must use the first-read bytes"
+    );
+    assert_eq!(
+        controlled.reads() - reads_before,
+        1,
+        "W16 M2 regression: reload must read the file exactly once"
+    );
+    let _ = dir;
+}
+
+/// M1 (rename): cancel landing after the pre-apply flag check,
+/// while apply validation is gated on a read, must NOT convert
+/// the applied rename to Err(Cancelled): the mirror (and closed
+/// file) are already mutated, so Ok must be delivered or the
+/// Editor diverges permanently. Pre-fix: Err(Cancelled) + mutated.
+#[test]
+fn w16_m1_cancel_during_rename_apply_delivers_ok_regression() {
+    use std::sync::Arc;
+    let dir = tempfile::Builder::new()
+        .prefix("w16-m1-")
+        .tempdir_in(tmp_base())
+        .expect("tempdir");
+    let root = dir.path().join("proj");
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::create_dir_all(&storage).expect("storage");
+    let main_path = write_file(&root, "main.rs", "fn main() {}\n");
+    let lib_path = write_file(&root, "lib.rs", "fn lib() {}\n");
+    let record = dir.path().join("mock-record.txt");
+    let controlled = Arc::new(ControlledFs::new(
+        scode_workspace::LocalFs::with_trash_root(storage.join("trash")),
+    ));
+    controlled.set_target("lib.rs");
+    let dyn_fs: Arc<dyn scode_workspace::FileSystem> = controlled.clone();
+    let config = AppConfig::with_storage_root(storage.clone())
+        .with_recipes(mock_recipes(&record, "rename_multi"))
+        .with_fs(dyn_fs);
+    let app = App::new(config).expect("app");
+    let p = app
+        .open_project(&root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app.open_document(p, &main_path).expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    // Gate the closed-file validation read inside apply: the
+    // rename task has passed its cancel check and holds the lock,
+    // blocked in fs.read(lib.rs), when we cancel.
+    controlled.arm_gate();
+    let pend = app
+        .rename_symbol(doc, LineCol::new(0, 0), "RENAMED")
+        .expect("rename issue");
+    assert!(
+        controlled.wait_gate_entered(Duration::from_secs(10)),
+        "rename apply never reached the gated validation read"
+    );
+    assert!(app.cancel(pend.id()), "cancel flag not registered");
+    controlled.release_gate();
+    let waited = pend.wait(Duration::from_secs(10)).expect("rename result");
+    let report = waited.expect(
+        "W16 M1 regression: cancel during apply converted the applied rename to Err(Cancelled) (mirror mutated, Editor never receives edits)",
+    );
+    assert_eq!(report.edits_applied, 1, "{report:?}");
+    assert_eq!(report.files_edited.len(), 1, "{report:?}");
+    assert!(
+        app.document_text(doc)
+            .expect("open text")
+            .starts_with("RENAMED"),
+        "rename must be applied to the open mirror"
+    );
+    assert!(
+        std::fs::read_to_string(&lib_path)
+            .expect("closed text")
+            .starts_with("RENAMED"),
+        "rename must be applied to the closed file"
+    );
+    let (completed, stale) = await_request(&app, pend.id(), Duration::from_secs(10));
+    assert!(
+        matches!(completed, Some(CompletedResult::Rename(_))) && !stale,
+        "W16 M1 regression: applied rename must surface Completed(Rename), got completed={completed:?} stale={stale}"
+    );
+    let _ = dir;
+}
+
+/// L1: a server-phase error (here: server-not-ready timeout with
+/// a slow-init mock) after an in-flight user edit is stale and
+/// must surface as StaleDropped, not Completed(Error). Pre-fix
+/// every non-Cancelled error was pinned to the current rev.
+#[test]
+fn w16_l1_stale_server_error_dropped_regression() {
+    let dir = tempfile::Builder::new()
+        .prefix("w16-l1-")
+        .tempdir_in(tmp_base())
+        .expect("tempdir");
+    let root = dir.path().join("proj");
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::create_dir_all(&storage).expect("storage");
+    let path = write_file(&root, "main.rs", "fn main() {}\n");
+    let record = dir.path().join("mock-record.txt");
+    let mut config = AppConfig::with_storage_root(storage.clone())
+        .with_recipes(mock_recipes(&record, "slow_init"));
+    config.request_timeout = Duration::from_millis(120);
+    let app = App::new(config).expect("app");
+    let p = app
+        .open_project(&root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app.open_document(p, &path).expect("open doc");
+    // Control (format): no edit -> Completed(Error).
+    let pend = app.format_document(doc).expect("format control");
+    let waited = pend
+        .wait(Duration::from_secs(5))
+        .expect("control result")
+        .expect_err("control must err (server not ready)");
+    assert_eq!(waited.code, ErrorCode::Lsp, "{waited:?}");
+    let (completed, stale) = await_request(&app, pend.id(), Duration::from_secs(5));
+    assert!(
+        matches!(completed, Some(CompletedResult::Error(_))) && !stale,
+        "L1 control: unedited server error must be Completed(Error), got {completed:?} stale={stale}"
+    );
+    // Edited in flight (format): StaleDropped, never Completed.
+    let pend = app.format_document(doc).expect("format edited");
+    let text = app.document_text(doc).expect("text");
+    app.document_edited(doc, &format!("{text}// in-flight edit\n"))
+        .expect("edit in flight");
+    let _ = pend
+        .wait(Duration::from_secs(5))
+        .expect("edited result")
+        .expect_err("edited format must err");
+    let (completed, stale) = await_request(&app, pend.id(), Duration::from_secs(5));
+    assert!(
+        completed.is_none() && stale,
+        "W16 L1 regression: stale server error (format) surfaced as Completed instead of StaleDropped (completed={completed:?} stale={stale})"
+    );
+    // Edited in flight (rename): same contract.
+    let pend = app
+        .rename_symbol(doc, LineCol::new(0, 0), "RENAMED")
+        .expect("rename edited");
+    let text = app.document_text(doc).expect("text2");
+    app.document_edited(doc, &format!("{text}// second edit\n"))
+        .expect("edit in flight 2");
+    let _ = pend
+        .wait(Duration::from_secs(5))
+        .expect("rename result")
+        .expect_err("edited rename must err");
+    let (completed, stale) = await_request(&app, pend.id(), Duration::from_secs(5));
+    assert!(
+        completed.is_none() && stale,
+        "W16 L1 regression: stale server error (rename) surfaced as Completed instead of StaleDropped (completed={completed:?} stale={stale})"
+    );
+    let _ = dir;
+}
+
+/// L2: a watcher-observed folder rename re-paths open docs but
+/// (pre-fix) never persisted the session, so a fresh App
+/// reopened with no tabs (the renamed path was lost).
+#[test]
+fn w16_l2_watcher_rename_persists_session_regression() {
+    let (app, fx) = make_fixture("w16-l2-", &[("sub/a.rs", "fn a() {}\n")], "default");
+    let sub = fx.root.join("sub");
+    let sub2 = fx.root.join("sub2");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app.open_document(p, &sub.join("a.rs")).expect("open doc");
+    wait_index_ready(&app, Duration::from_secs(15));
+    let _ = app.poll_events(Duration::from_millis(300));
+    std::fs::rename(&sub, &sub2).expect("external folder rename");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let _ = app.poll_events(Duration::from_millis(50));
+        if app.document(doc).expect("info").path == sub2.join("a.rs") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "watcher never re-pathed the doc");
+    }
+    drop(app);
+    let app2 = App::new(AppConfig::with_storage_root(fx.storage.clone())).expect("fresh app");
+    let _p2 = app2
+        .open_project(&fx.root, TrustDecision::UseStored)
+        .expect("reopen");
+    let events = collect_until(&app2, Duration::from_secs(10), "SessionRestored", |ev| {
+        matches!(ev, AppEvent::SessionRestored { .. })
+    });
+    let tabs: Vec<PathBuf> = events
+        .iter()
+        .find_map(|ev| match ev {
+            AppEvent::SessionRestored { tabs, .. } => Some(tabs.clone()),
+            _ => None,
+        })
+        .expect("SessionRestored event");
+    assert!(
+        tabs.iter().any(|t| t.ends_with("sub2/a.rs")),
+        "W16 L2 regression: session still holds the old path after watcher rename (tabs={tabs:?})"
+    );
+    let _ = fx;
+}
+
+/// L4: a workspace search that started before its project was
+/// closed must fail after close, not return Ok from the snapshot.
+#[test]
+fn w16_l4_search_after_close_fails_regression() {
+    let (app, fx) = make_fixture("w16-l4-", &[], "default");
+    let filler = "x".repeat(128 * 1024);
+    for i in 0..400 {
+        std::fs::write(
+            fx.root.join(format!("f{i}.txt")),
+            format!("{filler}\nneedle_w16l4\n"),
+        )
+        .expect("search fixture file");
+    }
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    wait_index_ready(&app, Duration::from_secs(15));
+    let app = std::sync::Arc::new(app);
+    let handle = {
+        let app2 = app.clone();
+        std::thread::spawn(move || {
+            let q = TextQuery {
+                pattern: "needle_w16l4".to_string(),
+                ..TextQuery::default()
+            };
+            app2.search_workspace(p, &q, CancelToken::new())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    let report = app
+        .close_project(p, DirtyPolicy::Discard)
+        .expect("close during search");
+    assert!(report.closed, "{report:?}");
+    let joined = handle.join().expect("search thread");
+    match joined {
+        Ok(outcome) => panic!(
+            "W16 L4 regression: search_workspace returned Ok({} matches) after its project was closed",
+            outcome.matches.len()
+        ),
+        Err(e) => assert_eq!(e.code, ErrorCode::NotFound, "{e:?}"),
+    }
+    let _ = fx;
+}
+
+/// L3: an external write landing at IndexReady-complete (after
+/// the index publishes, before the workspace watcher installs)
+/// must be reconciled at install time, not missed permanently.
+#[test]
+fn w16_l3_external_write_at_index_ready_reconciled_regression() {
+    let dir = tempfile::Builder::new()
+        .prefix("w16-l3-")
+        .tempdir_in(tmp_base())
+        .expect("tempdir");
+    let root = dir.path().join("proj");
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::create_dir_all(&storage).expect("storage");
+    for d in 0..120 {
+        let subdir = root.join(format!("pkg{d}"));
+        std::fs::create_dir_all(&subdir).expect("pkg dir");
+        for f in 0..100 {
+            std::fs::write(subdir.join(format!("m{f}.rs")), "fn f() {}\n").expect("file");
+        }
+    }
+    let target = write_file(&root, "a.rs", "v1\n");
+    let app = App::new(AppConfig::with_storage_root(storage.clone())).expect("app");
+    let p = app
+        .open_project(&root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app.open_document(p, &target).expect("open doc");
+    // Wait for the complete IndexReady, then write immediately:
+    // this is the reviewer probe P11 window (missed 10/10 pre-fix).
+    let _ = collect_until(&app, Duration::from_secs(20), "IndexReady complete", |ev| {
+        matches!(ev, AppEvent::IndexReady { complete: true, .. })
+    });
+    std::fs::write(&target, "v2\n").expect("external write at complete+0ms");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = app.poll_events(Duration::from_millis(50));
+        if app.document_text(doc).expect("text") == "v2\n" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "W16 L3 regression: external write at IndexReady-complete was missed permanently (text still {:?})",
+            app.document_text(doc).expect("text2")
+        );
+    }
+    let _ = dir;
+}

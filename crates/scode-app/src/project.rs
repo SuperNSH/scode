@@ -12,8 +12,8 @@ use scode_index::StoragePaths as IndexStorage;
 use scode_lsp::features::path_to_file_uri;
 use scode_proto::{DocDelta, ErrorCode, ScodeError, ScodeResult, TextEdit};
 use scode_workspace::{
-    BackupManager, Capabilities, Decoded, DocFileState, Session, Watcher, decode, encode_checked,
-    hash_bytes,
+    BackupManager, Capabilities, Decoded, DocFileState, FsEventKind, Session, Watcher, decode,
+    encode_checked, hash_bytes,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,6 +66,20 @@ pub(crate) fn open_document_locked(
     path: &Path,
     persist: bool,
 ) -> ScodeResult<DocHandle> {
+    open_document_locked_inner(state, project, path, persist, None)
+}
+
+/// `open_document_locked` with optionally prefetched bytes
+/// (W16-M2: reload builds its replacement from the bytes it
+/// already read, so a second-read failure cannot lose the
+/// buffer after the old entry was closed).
+fn open_document_locked_inner(
+    state: &mut AppState,
+    project: ProjectHandle,
+    path: &Path,
+    persist: bool,
+    prefetched: Option<Vec<u8>>,
+) -> ScodeResult<DocHandle> {
     let root = project_root(state, project)?;
     let resolved = resolve_inside(&root, path)?;
     if let Some(existing) = state
@@ -75,8 +89,10 @@ pub(crate) fn open_document_locked(
     {
         return Ok(existing.handle);
     }
-    let bytes = state.fs.read(&resolved, MAX_DOC_BYTES)?;
-    let raw = bytes.as_slice().to_vec();
+    let raw = match prefetched {
+        Some(bytes) => bytes,
+        None => state.fs.read(&resolved, MAX_DOC_BYTES)?.as_slice().to_vec(),
+    };
     let decoded = decode(&raw);
     let text = decoded.text.clone();
     let encoding = EncodingInfo::from_decoded(&decoded);
@@ -118,7 +134,9 @@ pub(crate) fn open_document_locked(
     // LSP open (trusted projects only; the client itself lazily
     // spawns per language and gates >20MB files in sync).
     if let Some(lang) = &language_name {
-        let client = state.projects.get(&project).and_then(|p| p.client.clone());
+        // W16-H1: live-trust gate (revoke may have landed while
+        // this project's client was being attached).
+        let client = state.live_client(project);
         if let Some(client) = client {
             let uri = path_to_file_uri(&resolved);
             let _ = client.open_document(doc_id, &uri, lang, &text);
@@ -144,9 +162,7 @@ fn close_document_locked(
         .docs
         .remove(&doc)
         .ok_or_else(|| not_found("document"))?;
-    if let Some(proj) = state.projects.get(&entry.project)
-        && let Some(client) = &proj.client
-    {
+    if let Some(client) = state.live_client(entry.project) {
         let _ = client.close_document(entry.doc_id);
     }
     let project = entry.project;
@@ -218,9 +234,7 @@ pub(crate) fn save_locked(
         let backups = BackupManager::new(state.paths.backups_dir());
         let _ = backups.mark_saved(&path, now_secs);
     }
-    if let Some(proj) = state.projects.get(&project)
-        && let Some(client) = &proj.client
-    {
+    if let Some(client) = state.live_client(project) {
         let _ = client.save_document(doc_id);
     }
     if let Some(proj) = state.projects.get(&project)
@@ -421,10 +435,33 @@ impl App {
                             });
                         }
                         if let Some(idx) = st.projects.get(&handle).and_then(|p| p.index.clone()) {
-                            for path in doc_paths {
-                                idx.record_open(&path);
+                            for path in &doc_paths {
+                                idx.record_open(path);
                             }
                         }
+                        // W16-L3: reconcile open docs against disk
+                        // now that the watcher is installed. Writes
+                        // between index publish (IndexReady may
+                        // already have fired) and watcher install
+                        // were permanently missed pre-fix (probe
+                        // P11: write at complete+0ms lost 10/10);
+                        // replaying each open path through the same
+                        // Modified handling as a watcher event
+                        // resyncs clean docs and surfaces conflicts
+                        // for dirty ones. Writes after Watcher::new
+                        // are captured by the watcher itself.
+                        let mut reconcile_events: Vec<crate::types::AppEvent> = Vec::new();
+                        for path in &doc_paths {
+                            crate::poll::process_fs_event(
+                                &mut st,
+                                handle,
+                                FsEventKind::Modified,
+                                path,
+                                None,
+                                &mut reconcile_events,
+                            );
+                        }
+                        st.events.extend(reconcile_events);
                     }
                     Err(_) => {
                         let mut st = state_arc.lock();
@@ -441,7 +478,7 @@ impl App {
         // small) then attach + open docs under the lock.
         let is_trusted = {
             let st = self.state.lock();
-            st.projects.get(&handle).map(|p| p.trusted).unwrap_or(false)
+            st.project_live_trusted(handle)
         };
         let client = if is_trusted {
             self.make_client(&root_for_session, &recipes).ok()
@@ -449,9 +486,29 @@ impl App {
             None
         };
         if let Some(client) = &client {
-            let mut state = self.state.lock();
-            if let Some(proj) = state.projects.get_mut(&handle) {
-                proj.client = Some(client.clone());
+            // W16-H1 attach race (probe: 8/40 trials sent
+            // didOpen/didChange after revoke): recheck live
+            // trust under the lock at attach time; a client
+            // built while a revocation landed in between must
+            // be shut down, never attached.
+            let attached = {
+                let mut state = self.state.lock();
+                let live = state.project_live_trusted(handle);
+                match state.projects.get_mut(&handle) {
+                    Some(proj) if live && proj.client.is_none() => {
+                        proj.client = Some(client.clone());
+                        proj.trusted = true;
+                        true
+                    }
+                    Some(proj) => {
+                        proj.trusted = live;
+                        false
+                    }
+                    None => false,
+                }
+            };
+            if !attached {
+                self.shutdown_client_blocking(client);
             }
         }
         // Session restore: load, reopen tabs that still exist.
@@ -628,12 +685,17 @@ impl App {
     }
 
     /// Grants trust at `root` (or at its parent when
-    /// `trust_parent`), persisted. An open project at `root` gains
-    /// an LSP client (docs are opened on it).
+    /// `trust_parent`), persisted. Every open project that is
+    /// live-trusted afterwards and has no client gains one
+    /// (docs are opened on it): the exact root, nested projects
+    /// covered by the grant, and any project left clientless by
+    /// an earlier failed attach. Attach rechecks live trust
+    /// under the lock (W16-H1); a client built while a
+    /// revocation landed in between is shut down, not attached
+    /// (pre-fix `trusted=true` was unconditional).
     pub fn trust(&self, root: &Path, trust_parent: bool) -> ScodeResult<()> {
         let target = canon(root);
-        let mut open_handle: Option<ProjectHandle> = None;
-        {
+        let candidates: Vec<(ProjectHandle, PathBuf, scode_lsp::router::Recipes)> = {
             let state = self.state.lock();
             if trust_parent {
                 let _ = state.trust.trust_parent_of(&target);
@@ -644,95 +706,112 @@ impl App {
             state
                 .trust
                 .save(state.fs.as_ref(), &state.paths.trust_file())?;
-            if let Some(proj) = state.projects.values().find(|p| p.root == target) {
-                open_handle = Some(proj.handle);
-            }
-        }
-        if let Some(handle) = open_handle {
-            let needs_client = {
-                let st = self.state.lock();
-                st.projects
-                    .get(&handle)
-                    .map(|p| p.client.is_none())
-                    .unwrap_or(false)
+            state
+                .projects
+                .values()
+                .filter(|p| p.client.is_none() && state.trust.is_trusted(&p.root))
+                .map(|p| (p.handle, p.root.clone(), p.recipes.clone()))
+                .collect()
+        };
+        for (handle, proj_root, recipes) in candidates {
+            let Ok(client) = self.make_client(&proj_root, &recipes) else {
+                continue;
             };
-            if needs_client && let Ok(client) = self.make_client(&target, &self.default_recipes()) {
+            let (attached, docs) = {
                 let mut state = self.state.lock();
-                if let Some(proj) = state.projects.get_mut(&handle) {
-                    proj.client = Some(client.clone());
-                    proj.trusted = true;
-                }
-                let docs: Vec<(scode_proto::DocId, PathBuf, String)> = state
-                    .docs
-                    .values()
-                    .filter(|d| d.project == handle)
-                    .filter_map(|d| {
-                        d.language_name
-                            .as_ref()
-                            .map(|l| (d.doc_id, d.path.clone(), l.clone()))
-                    })
-                    .collect();
-                for (doc_id, path, lang) in docs {
-                    let text = state
+                let live = state.project_live_trusted(handle);
+                let attached = match state.projects.get_mut(&handle) {
+                    Some(proj) if live && proj.client.is_none() => {
+                        proj.client = Some(client.clone());
+                        proj.trusted = true;
+                        true
+                    }
+                    Some(proj) => {
+                        proj.trusted = live;
+                        false
+                    }
+                    None => false,
+                };
+                let docs: Vec<(scode_proto::DocId, PathBuf, String, String)> = if attached {
+                    state
                         .docs
                         .values()
-                        .find(|d| d.doc_id == doc_id)
-                        .map(|d| d.shadow.text())
-                        .unwrap_or_default();
-                    let _ = client.open_document(doc_id, &path_to_file_uri(&path), &lang, &text);
-                }
+                        .filter(|d| d.project == handle)
+                        .filter_map(|d| {
+                            d.language_name
+                                .as_ref()
+                                .map(|l| (d.doc_id, d.path.clone(), l.clone(), d.shadow.text()))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (attached, docs)
+            };
+            if !attached {
+                self.shutdown_client_blocking(&client);
+                continue;
+            }
+            for (doc_id, path, lang, text) in docs {
+                let _ = client.open_document(doc_id, &path_to_file_uri(&path), &lang, &text);
             }
         }
         Ok(())
     }
 
     /// Revokes trust at `root`, effective immediately (PRD 090
-    /// section 11, W15 H1): any open project at `root` loses
-    /// its LSP client (pending requests for its documents are
-    /// cancelled, then the client is shut down), so
-    /// `completion()` etc. fail with `E_PERMISSION` from this
-    /// call on. Pre-fix only the store was updated and an open
-    /// project's server kept serving features.
+    /// section 11, W15 H1): every open project that is no
+    /// longer live-trusted afterwards loses its LSP client
+    /// (pending requests for its documents are cancelled, then
+    /// the client is shut down), so `completion()` etc. fail
+    /// with `E_PERMISSION` from this call on. W16-H1: the
+    /// cascade is by live trust, not exact root — a nested
+    /// project trusted only via a parent grant loses its
+    /// client when the parent is revoked (pre-fix it kept
+    /// serving), while a nested project with its own longer
+    /// trusted decision keeps working. All taken clients are
+    /// shut down (pre-fix only the last one was).
     pub fn revoke_trust(&self, root: &Path) -> ScodeResult<()> {
         let target = canon(root);
-        let (client, docs) = {
+        let (clients, docs) = {
             let mut state = self.state.lock();
             state.trust.revoke(&target);
             let _ = state.fs.create_dir_all(state.paths.root());
             state
                 .trust
                 .save(state.fs.as_ref(), &state.paths.trust_file())?;
-            let mut client = None;
-            for proj in state.projects.values_mut() {
-                if proj.root == target {
-                    proj.trusted = false;
-                    client = proj.client.take();
-                }
-            }
-            let handles: Vec<ProjectHandle> = state
+            let roots: Vec<(ProjectHandle, PathBuf)> = state
                 .projects
                 .values()
-                .filter(|p| p.root == target)
-                .map(|p| p.handle)
+                .map(|p| (p.handle, p.root.clone()))
                 .collect();
+            let mut clients: Vec<std::sync::Arc<scode_lsp::client::Client>> = Vec::new();
+            let mut affected: Vec<ProjectHandle> = Vec::new();
+            for (handle, proj_root) in &roots {
+                let live = state.trust.is_trusted(proj_root);
+                if let Some(proj) = state.projects.get_mut(handle) {
+                    proj.trusted = live;
+                    if !live {
+                        affected.push(*handle);
+                        if let Some(client) = proj.client.take() {
+                            clients.push(client);
+                        }
+                    }
+                }
+            }
             let docs: Vec<DocHandle> = state
                 .docs
                 .values()
-                .filter(|d| handles.contains(&d.project))
+                .filter(|d| affected.contains(&d.project))
                 .map(|d| d.handle)
                 .collect();
-            (client, docs)
+            (clients, docs)
         };
         if !docs.is_empty() {
             self.hub.cancel_for_docs(&docs);
         }
-        if let Some(client) = &client {
-            let runtime = self.runtime();
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                runtime.block_on(async move {
-                    let _ = tokio::time::timeout(Duration::from_secs(2), client.shutdown()).await;
-                });
-            }));
+        for client in &clients {
+            self.shutdown_client_blocking(client);
         }
         Ok(())
     }
@@ -749,8 +828,10 @@ impl App {
         let mut caps = state.trust.capabilities(root);
         let target = canon(root);
         if let Some(proj) = state.projects.values().find(|p| p.root == target) {
-            caps.lsp = proj.trusted && proj.client.is_some();
-            if !proj.trusted {
+            // W16-H1: live store trust, not the cached flag.
+            let live = state.trust.is_trusted(&proj.root);
+            caps.lsp = live && proj.client.is_some();
+            if !live {
                 caps = Capabilities::none();
             }
         }
@@ -782,7 +863,7 @@ impl App {
         // just-started server may miss this one event).
         {
             let state = self.state.lock();
-            if let Some(client) = state.projects.get(&p).and_then(|proj| proj.client.clone()) {
+            if let Some(client) = state.live_client(p) {
                 let _ = client.did_create_files(&[path_to_file_uri(&resolved).as_str()]);
             }
         }
@@ -799,7 +880,7 @@ impl App {
         self.state.lock().fs.create_dir_all(&resolved)?;
         // W15 L2: notify workspace servers of the creation.
         let state = self.state.lock();
-        if let Some(client) = state.projects.get(&p).and_then(|proj| proj.client.clone()) {
+        if let Some(client) = state.live_client(p) {
             let _ = client.did_create_files(&[path_to_file_uri(&resolved).as_str()]);
         }
         Ok(())
@@ -828,11 +909,8 @@ impl App {
         let mut will_report = RenameReport::default();
         {
             let state = self.state.lock();
-            let client_lang: Option<(Arc<scode_lsp::client::Client>, String)> = state
-                .projects
-                .get(&p)
-                .and_then(|proj| proj.client.clone())
-                .zip(
+            let client_lang: Option<(Arc<scode_lsp::client::Client>, String)> =
+                state.live_client(p).zip(
                     language_for(&state.registry, &target, "")
                         .map(|(_, n)| n)
                         .or_else(|| {
@@ -916,7 +994,7 @@ impl App {
                 (d.handle, d.path.clone(), new_path)
             })
             .collect();
-        let client = state.projects.get(&p).and_then(|proj| proj.client.clone());
+        let client = state.live_client(p);
         let mut notified = false;
         if affected.is_empty()
             && let Some(client) = &client
@@ -1020,7 +1098,7 @@ impl App {
             }
             close_document_locked(&mut state, doc, false)?;
         }
-        let client = state.projects.get(&p).and_then(|proj| proj.client.clone());
+        let client = state.live_client(p);
         state.fs.remove(&resolved, true)?;
         persist_session_locked(&mut state, p);
         if let Some(client) = &client {
@@ -1180,14 +1258,20 @@ impl App {
         // file returned Err AND destroyed the doc+buffer.
         // `Reload` on DeletedOnDisk therefore keeps the buffer
         // (PRD 090 section 6) instead of losing it.
+        //
+        // W16-M2: the replacement is built from those first-read
+        // bytes (exactly one read). Pre-fix the bytes were
+        // discarded and `open_document_locked` re-read after the
+        // close, so a second-read failure (delete/change between
+        // the reads) still lost the buffer.
         let mut state = self.state.lock();
         let (project, path) = {
             let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             (e.project, e.path.clone())
         };
-        state.fs.read(&path, MAX_DOC_BYTES)?;
+        let bytes = state.fs.read(&path, MAX_DOC_BYTES)?.as_slice().to_vec();
         close_document_locked(&mut state, doc, false)?;
-        open_document_locked(&mut state, project, &path, true)
+        open_document_locked_inner(&mut state, project, &path, true, Some(bytes))
     }
 
     /// Reverts to the on-disk text (same recreation as reload).
