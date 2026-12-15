@@ -1,0 +1,9 @@
+collision openA(space)=Ok(DidOpenOut { uri: "file:///my%20file.rs", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true }) openB(pct20)=Ok(DidOpenOut { uri: "file:///my%20file.rs", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true })
+collision uri_of A=Some("file:///my%20file.rs") B=Some("file:///my%20file.rs")
+collision B edit1 flush_due=[DidChangeOut { uri: "file:///my%20file.rs", version: 2, changes: [ContentChangeOut { range: Some(Range { start: Position { line: 1, character: 0 }, end: Position { line: 1, character: 0 } }), text: "x" }] }] pendingB=1
+collision after commit1 pendingB=0 pendingA=0
+collision closeA=Ok(DidCloseOut { uri: "file:///my%20file.rs" }) uri_ofB=Some("file:///my%20file.rs")
+collision B edit2 flush_due=[DidChangeOut { uri: "file:///my%20file.rs", version: 3, changes: [ContentChangeOut { range: Some(Range { start: Position { line: 1, character: 1 }, end: Position { line: 1, character: 1 } }), text: "y" }] }] pendingB=1
+collision after commit2 pendingB=1
+collision flush_due again (expect empty if commit landed)=[DidChangeOut { uri: "file:///my%20file.rs", version: 3, changes: [ContentChangeOut { range: Some(Range { start: Position { line: 1, character: 1 }, end: Position { line: 1, character: 1 } }), text: "y" }] }]
+collision rename B after closeA=Ok(()) uri_ofB=Some("file:///moved.rs")

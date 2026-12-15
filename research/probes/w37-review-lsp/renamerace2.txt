@@ -1,0 +1,7 @@
+renamerace2 edits=40814 flush_errs=0 renames_ok=20179 rename_errs=0
+renamerace2 VIOLATION line=130 didChange uri=file:///race1.rs expected-current=file:///race2.rs :: frame method=didChange version=79 changes=1 full=0 range=1 uri=file:///race1.rs
+renamerace2 VIOLATION line=154 didChange uri=file:///race1.rs expected-current=file:///race2.rs :: frame method=didChange version=95 changes=1 full=0 range=1 uri=file:///race1.rs
+renamerace2 VIOLATION line=160 didChange uri=file:///race1.rs expected-current=file:///race2.rs :: frame method=didChange version=99 changes=1 full=0 range=1 uri=file:///race1.rs
+renamerace2 VIOLATION line=463 didChange uri=file:///race1.rs expected-current=file:///race2.rs :: frame method=didChange version=304 changes=1 full=0 range=1 uri=file:///race1.rs
+renamerace2 VIOLATION line=1130 didChange uri=file:///race1.rs expected-current=file:///race2.rs :: frame method=didChange version=753 changes=1 full=0 range=1 uri=file:///race1.rs
+renamerace2 didChange=40814 didRenameFiles=20179 violations=367 final-current=file:///race2.rs

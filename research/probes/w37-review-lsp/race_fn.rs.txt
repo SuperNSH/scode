@@ -1,0 +1,83 @@
+pub fn scenario_rename_race() {
+    let (record, client, rt) = mock_setup("renamerace2");
+    let doc = DocId::new(9801);
+    client.open_document(doc, "file:///race1.rs", "rust", "fn main() {}\n").unwrap();
+    wait_ready(&client, "mock");
+    std::thread::sleep(Duration::from_millis(200));
+    let stop = Arc::new(AtomicBool::new(false));
+    let edits = Arc::new(AtomicU64::new(0));
+    let flush_errs = Arc::new(AtomicU64::new(0));
+    let renames = Arc::new(AtomicU64::new(0));
+    let rename_errs = Arc::new(AtomicU64::new(0));
+    let edit_client = Arc::clone(&client);
+    let stop_e = Arc::clone(&stop);
+    let edits_t = Arc::clone(&edits);
+    let ferr_t = Arc::clone(&flush_errs);
+    let edit_thread = std::thread::spawn(move || {
+        let mut len: u32 = 13;
+        let mut rev: u64 = 0;
+        let mut first = true;
+        while !stop_e.load(Ordering::Relaxed) {
+            let d = make_delta(doc, rev, vec![TextEdit::insert(len, "x")], len + 1);
+            match edit_client.did_change(&d) {
+                Ok(()) => { rev += 1; len += 1; }
+                Err(e) => { if first { println!("renamerace2 did_change err first: {e:?}"); first = false; } std::thread::sleep(Duration::from_millis(5)); continue; }
+            }
+            if edit_client.flush_documents(true).is_err() { ferr_t.fetch_add(1, Ordering::Relaxed); }
+            edits_t.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_micros(400));
+        }
+    });
+    let rename_client = Arc::clone(&client);
+    let stop_r = Arc::clone(&stop);
+    let renames_t = Arc::clone(&renames);
+    let rerr_t = Arc::clone(&rename_errs);
+    let rename_thread = std::thread::spawn(move || {
+        let mut cur = "file:///race1.rs";
+        let mut first_err = true;
+        while !stop_r.load(Ordering::Relaxed) {
+            let other = if cur == "file:///race1.rs" { "file:///race2.rs" } else { "file:///race1.rs" };
+            match rename_client.did_rename_files(cur, other) {
+                Ok(true) => { cur = other; renames_t.fetch_add(1, Ordering::Relaxed); }
+                Ok(false) => {}
+                Err(e) => {
+                    rerr_t.fetch_add(1, Ordering::Relaxed);
+                    if first_err { println!("renamerace2 rename err first: {e:?}"); first_err = false; }
+                }
+            }
+            std::thread::sleep(Duration::from_micros(900));
+        }
+    });
+    std::thread::sleep(Duration::from_secs(20));
+    stop.store(true, Ordering::Relaxed);
+    let _ = edit_thread.join();
+    let _ = rename_thread.join();
+    std::thread::sleep(Duration::from_millis(500));
+    println!("renamerace2 edits={} flush_errs={} renames_ok={} rename_errs={}", edits.load(Ordering::Relaxed), flush_errs.load(Ordering::Relaxed), renames.load(Ordering::Relaxed), rename_errs.load(Ordering::Relaxed));
+    let rec = std::fs::read_to_string(&record).unwrap_or_default();
+    let mut current = "file:///race1.rs".to_string();
+    let mut violations = 0usize;
+    let mut n_change = 0usize;
+    let mut n_rename = 0usize;
+    for (i, line) in rec.lines().enumerate() {
+        if line.contains("method=didRenameFiles") {
+            n_rename += 1;
+            current = if current == "file:///race1.rs" { "file:///race2.rs".into() } else { "file:///race1.rs".into() };
+        } else if line.contains("method=didChange") {
+            n_change += 1;
+            if let Some(pos) = line.rfind("uri=") {
+                let u = line[pos + 4..].trim();
+                if u != current {
+                    violations += 1;
+                    if violations <= 5 {
+                        println!("renamerace2 VIOLATION line={i} didChange uri={u} expected-current={current} :: {line}");
+                    }
+                }
+            }
+        }
+    }
+    println!("renamerace2 didChange={n_change} didRenameFiles={n_rename} violations={violations} final-current={current}");
+    drop(client);
+    rt.shutdown_timeout(Duration::from_secs(2));
+}
+

@@ -1,0 +1,23 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+    Checking predicates v3.1.4
+    Checking globwalk v0.9.1
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode/crates/scode-search)
+    Checking assert_fs v1.1.4
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode/crates/scode-workspace)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+    Checking scode-bench v0.1.0 (/home/thragg/nsh/scode/crates/scode-bench)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode/crates/scode-syntax)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode/crates/scode-languages)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode/crates/scode-index)
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode/crates/scode-doc)
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode/crates/scode-proto)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.44s

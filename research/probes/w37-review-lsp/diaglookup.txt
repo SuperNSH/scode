@@ -1,0 +1,3 @@
+diaglookup publish canonical accepted=true
+diaglookup snapshot(canonical)=1 snapshot(space-form)=0 snapshot(FILE-scheme)=0
+diaglookup uri_generation(canonical)=1 uri_generation(space)=0 has_entry(space)=false

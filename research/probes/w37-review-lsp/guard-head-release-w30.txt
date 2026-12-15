@@ -1,0 +1,35 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.37s
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/7c67e97c2950e945/out/w30_regressions-7c67e97c2950e945)
+
+running 19 tests
+test mock_server_entry ... ok
+test o11_diagnostics_debounced_switches ... ok
+test o11_generation_lookup_allocs_zero ... ok
+test o1_idle_client_switches ... ok
+test o2_did_change_allocs_on_1mb_doc ... ok
+test o3_completion_1000_allocs ... ok
+test o4_didchange_flush_200_allocs ... ok
+test o5_flush_peek_shares_change_text ... ok
+test o6_utf16_offset_to_lsp_unicode_fast ... ok
+test o7_large_frame_read_time_min ... ok
+test o9_frame_header_line_allocs ... ok
+test w34_client_invalid_uri_fails_at_open_and_untitled_flushes ... ok
+test w34_invalid_document_uri_fails_at_open ... ok
+test w34_watchdog_recovers_from_spawn_failure_degraded ... ok
+test w36_client_open_change_close_use_canonical_uri ... ok
+test w36_client_rename_to_held_uri_fails_and_both_docs_keep_syncing ... ok
+test w36_client_rename_to_invalid_uri_fails_before_notifying ... ok
+test w36_did_open_normalizes_parseable_uri ... ok
+test w36_rename_uri_rejects_invalid_and_normalizes ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.02s
+

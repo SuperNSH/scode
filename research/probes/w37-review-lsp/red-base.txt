@@ -1,0 +1,31 @@
+W37 red-proof: HEAD w30_regressions.rs on first parent c1f4b5d (worktree $HOME/cache/w37-lsp-base, --release, --test-threads=1)
+NOTE: first attempt ran cargo in main checkout (false green); rerun in worktree after touch of base sources (shared CARGO_TARGET_DIR mtime fingerprint). Valid run:
+
+running 19 tests
+test mock_server_entry ... ok
+... (14 pre-existing ok, incl. o7_large_frame_read_time_min ... ok on BOTH base and HEAD: ceiling-only post-W36)
+test w36_client_open_change_close_use_canonical_uri ... FAILED
+test w36_client_rename_to_held_uri_fails_and_both_docs_keep_syncing ... FAILED
+test w36_client_rename_to_invalid_uri_fails_before_notifying ... FAILED
+test w36_did_open_normalizes_parseable_uri ... FAILED
+test w36_rename_uri_rejects_invalid_and_normalizes ... FAILED
+
+failures:
+---- w36_client_open_change_close_use_canonical_uri stdout ----
+panicked at crates/scode-lsp/tests/w30_regressions.rs:819:5:
+assertion left == right failed: W36 R2 regression: open_document returned verbatim uri instead of canonical
+  left: "file:///my file.rs"  right: "file:///my%20file.rs"
+---- w36_client_rename_to_held_uri_fails_and_both_docs_keep_syncing stdout ----
+panicked at crates/scode-lsp/tests/w30_regressions.rs:975:23:
+W36 R1 regression: did_rename_files reported success renaming A onto held uri B: true
+---- w36_client_rename_to_invalid_uri_fails_before_notifying stdout ----
+panicked at crates/scode-lsp/tests/w30_regressions.rs:1039:23:
+W36 R3 regression: did_rename_files accepted an invalid new uri: true
+---- w36_did_open_normalizes_parseable_uri stdout ----
+panicked at crates/scode-lsp/tests/w30_regressions.rs:780:9:
+assertion left == right failed: W36 R2 regression: did_open returned verbatim uri "file:///my file.rs" instead of canonical "file:///my%20file.rs"
+---- w36_rename_uri_rejects_invalid_and_normalizes stdout ----
+panicked at crates/scode-lsp/tests/w30_regressions.rs:879:10:
+W36 R3 regression: rename_uri accepted an invalid new uri: ()
+
+test result: FAILED. 14 passed; 5 failed; 0 ignored; finished in 4.10s

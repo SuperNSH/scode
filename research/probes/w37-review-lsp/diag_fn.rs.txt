@@ -1,0 +1,19 @@
+
+pub fn scenario_diaglookup() {
+    use scode_lsp::features::DiagnosticOut;
+    use scode_lsp::server::DiagnosticsStore;
+    use scode_proto::{LineCol, LineColRange};
+    let store = DiagnosticsStore::new();
+    let canonical = "file:///my%20file.rs";
+    let diag = DiagnosticOut {
+        range: LineColRange { start: LineCol { line: 0, column_utf16: 0 }, end: LineCol { line: 0, column_utf16: 1 } },
+        severity: 1,
+        message: "boom".into(),
+        source: None,
+        code: None,
+    };
+    let accepted = store.publish("mock", canonical, None, vec![diag]);
+    println!("diaglookup publish canonical accepted={accepted}");
+    println!("diaglookup snapshot(canonical)={} snapshot(space-form)={} snapshot(FILE-scheme)={}", store.snapshot(canonical).len(), store.snapshot("file:///my file.rs").len(), store.snapshot("FILE:///my%20file.rs").len());
+    println!("diaglookup uri_generation(canonical)={} uri_generation(space)={} has_entry(space)={}", store.uri_generation(canonical), store.uri_generation("file:///my file.rs"), store.has_entry("file:///my file.rs"));
+}

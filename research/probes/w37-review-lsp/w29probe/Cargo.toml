@@ -1,0 +1,20 @@
+[package]
+name = "w29-perf-lsp-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+scode-lsp = { path = "/home/thragg/nsh/scode/crates/scode-lsp", features = ["mock-server"] }
+scode-doc = { path = "/home/thragg/nsh/scode/crates/scode-doc" }
+scode-proto = { path = "/home/thragg/nsh/scode/crates/scode-proto" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+lsp-types = "=0.95.1"
+tokio = { version = "1.54", features = ["rt-multi-thread", "io-util", "process", "sync", "time", "macros"] }
+memchr = "=2.8.4"
+ropey = "=1.6.1"
+
+[profile.release]
+debug = false
