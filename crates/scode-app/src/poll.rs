@@ -22,7 +22,7 @@ fn read_doc_bytes(state: &AppState, path: &std::path::Path) -> Option<Vec<u8>> {
     }
 }
 
-fn process_fs_event(
+pub(crate) fn process_fs_event(
     state: &mut AppState,
     project: ProjectHandle,
     kind: FsEventKind,
@@ -59,7 +59,7 @@ fn process_fs_event(
             for (doc, old_doc_path, new_doc_path) in affected {
                 let (client, lang, text, rev, doc_id) = {
                     let e = state.docs.get(&doc).expect("doc present");
-                    let client = state.projects.get(&project).and_then(|p| p.client.clone());
+                    let client = state.live_client(project);
                     (
                         client,
                         e.language_name.clone(),
@@ -94,6 +94,12 @@ fn process_fs_event(
                     project,
                     path: new_doc_path,
                 });
+            }
+            // W16-L2: persist the re-pathed tabs (pre-fix the
+            // session still held the old path, so a fresh App
+            // reopened the renamed folder with no tabs).
+            if had_docs {
+                crate::persist_session_locked(state, project);
             }
             if !had_docs {
                 out.push(AppEvent::FileChanged {
@@ -205,7 +211,8 @@ impl App {
                 }
                 // W15 L5: hub-overflow evictions surface as
                 // StaleDropped instead of vanishing silently.
-                for item in self.hub.drain_dropped() {
+                let (dropped_items, dropped_overflow) = self.hub.drain_dropped_with_overflow();
+                for item in dropped_items {
                     let current_rev = state
                         .docs
                         .get(&item.doc)
@@ -217,6 +224,12 @@ impl App {
                         doc: item.doc,
                         rev: item.rev,
                         current_rev,
+                    });
+                }
+                if dropped_overflow > 0 {
+                    // W16-L5: surface second-level hub loss.
+                    out.push(AppEvent::CompletedOverflow {
+                        dropped: dropped_overflow,
                     });
                 }
                 // Completed / stale LSP requests.
@@ -391,7 +404,7 @@ impl App {
                         }
                     }
                     // Diagnostics + LSP status diffs.
-                    let client = state.projects.get(&handle).and_then(|p| p.client.clone());
+                    let client = state.live_client(handle);
                     if let Some(client) = &client {
                         let status = client.status();
                         let changed = match state.projects.get(&handle) {

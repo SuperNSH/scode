@@ -202,6 +202,19 @@ impl App {
         Ok(Arc::new(client))
     }
 
+    /// Shuts a client down synchronously (bounded), for
+    /// clients that were built but must not be attached
+    /// (trust revoked during attach, W16-H1) and for revoked
+    /// projects whose clients were taken under the lock.
+    pub(crate) fn shutdown_client_blocking(&self, client: &Client) {
+        let runtime = self.runtime();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), client.shutdown()).await;
+            });
+        }));
+    }
+
     pub(crate) fn default_recipes(&self) -> Recipes {
         match &self.recipes {
             Some(r) => r.clone(),
@@ -308,10 +321,9 @@ pub(crate) fn persist_session_locked(state: &mut AppState, project: ProjectHandl
 /// document is closed/reopened at the current text and realigned
 /// with a synthetic empty delta (see module docs).
 pub(crate) fn lsp_forward_delta(state: &AppState, entry: &DocEntry, delta: &scode_proto::DocDelta) {
-    let Some(proj) = state.projects.get(&entry.project) else {
-        return;
-    };
-    let Some(client) = &proj.client else {
+    // W16-H1: never forward to a client whose project is no
+    // longer live-trusted, even if a handle somehow survives.
+    let Some(client) = state.live_client(entry.project) else {
         return;
     };
     let Some(lang) = &entry.language_name else {
@@ -336,4 +348,15 @@ pub(crate) fn lsp_forward_delta(state: &AppState, entry: &DocEntry, delta: &scod
         }
         Err(_) => {}
     }
+}
+
+/// Mock-server entry for `#[cfg(test)]` unit tests in this crate
+/// that spawn this test binary as a mock LSP (the recipe filter
+/// is the exact test name `mock_server_entry`, mirroring
+/// `crates/scode-app/tests/app.rs`). Returns immediately when
+/// `SCODE_MOCK_LSP` is absent (the normal `cargo test` path).
+#[cfg(test)]
+#[test]
+fn mock_server_entry() {
+    scode_lsp::mock_server::maybe_run_mock_server();
 }

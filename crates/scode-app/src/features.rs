@@ -552,10 +552,9 @@ impl App {
         let Some(entry) = state.docs.get(&doc) else {
             return false;
         };
-        let Some(proj) = state.projects.get(&entry.project) else {
-            return false;
-        };
-        match &proj.client {
+        // W16-H1: no client use (or cached truth) once the
+        // project is no longer live-trusted.
+        match state.live_client(entry.project) {
             Some(client) => {
                 client.has_diagnostics(&scode_lsp::features::path_to_file_uri(&entry.path))
             }
@@ -575,10 +574,15 @@ impl App {
         let Some(entry) = state.docs.get(&doc) else {
             return Vec::new();
         };
-        if let Some(proj) = state.projects.get(&entry.project)
-            && let Some(client) = &proj.client
-        {
+        if !state.projects.contains_key(&entry.project) {
+            return Vec::new();
+        }
+        if let Some(client) = state.live_client(entry.project) {
             return client.diagnostics(&scode_lsp::features::path_to_file_uri(&entry.path));
+        }
+        if !state.project_live_trusted(entry.project) {
+            // W16-H1: revoked projects report no diagnostics.
+            return Vec::new();
         }
         entry.last_diagnostics.clone()
     }
@@ -599,17 +603,19 @@ impl App {
             .projects
             .get(&entry.project)
             .ok_or_else(|| not_found("project"))?;
-        // W15 H1: live trust gate — a revoked project must
-        // never issue features even if a client handle
-        // somehow survives (revoke_trust also takes it).
-        if !proj.trusted {
+        // W15 H1 + W16-H1: live trust gate — a revoked project
+        // must never issue features even if a client handle
+        // somehow survives, and a nested project whose parent
+        // grant was revoked is untrusted by the store itself.
+        let live_trusted = state.trust.is_trusted(&proj.root);
+        if !live_trusted {
             return Err(ScodeError::new(
                 ErrorCode::Permission,
                 "LSP disabled (untrusted project)",
             ));
         }
         let client = proj.client.clone().ok_or_else(|| {
-            if proj.trusted {
+            if live_trusted {
                 ScodeError::new(ErrorCode::Unsupported, "no LSP client configured")
             } else {
                 ScodeError::new(ErrorCode::Permission, "LSP disabled (untrusted project)")
@@ -840,6 +846,13 @@ impl App {
         let state_arc = self.state.clone();
         let new_name = new_name.to_string();
         self.runtime().spawn(async move {
+            // W16-M1/L1 phase tracking: `in_apply` once the
+            // pre-apply cancel/rev checks have passed (errors from
+            // here surface at the current rev); `applied` once the
+            // mutation actually landed (late cancel must not
+            // convert Ok to Cancelled over a mutated mirror).
+            let mut applied = false;
+            let mut in_apply = false;
             let mut result: ScodeResult<RenameReport> = async {
                 wait_ready(&client, &recipes, &lang, timeout).await?;
                 let fut = client.rename(doc_id, pos, &new_name);
@@ -862,7 +875,13 @@ impl App {
                     }
                     entry.project
                 };
-                apply_plan_locked(&mut state, project, &plan, EditOrigin::Rename)
+                in_apply = true;
+                let applied_result =
+                    apply_plan_locked(&mut state, project, &plan, EditOrigin::Rename);
+                if applied_result.is_ok() {
+                    applied = true;
+                }
+                applied_result
             }
             .await;
             // W15 M2: a non-cancellation error (e.g. an apply
@@ -872,7 +891,12 @@ impl App {
             // the current rev for such errors delivers it;
             // cancelled/stale errors keep the issue rev and
             // stale-drop as before.
-            let surface_error = matches!(&result, Err(e) if e.code != ErrorCode::Cancelled);
+            // W16-L1: only APPLY-phase errors (post-check,
+            // post-rollback) pin to the current rev; server-phase
+            // errors keep the issue rev and stale-drop after an
+            // in-flight edit, per the CompletedResult contract.
+            let surface_error =
+                in_apply && matches!(&result, Err(e) if e.code != ErrorCode::Cancelled);
             let effective_rev = if result.is_ok() || surface_error {
                 state_arc
                     .lock()
@@ -883,7 +907,15 @@ impl App {
             } else {
                 rev
             };
-            if result.is_ok() {
+            if result.is_ok() && applied {
+                // W16-M1: cancel/revoke only gates PRE-apply. The
+                // mutation has landed (mirror and, for rename,
+                // closed files on disk), so deliver Ok and forget
+                // the cancel flag so poll surfaces Completed
+                // instead of StaleDropped. Converting to
+                // Err(Cancelled) here left mirror/Editor diverged.
+                hub.forget(req_id);
+            } else if result.is_ok() {
                 let cur = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev);
                 if hub.is_cancelled(req_id) || cur != Some(effective_rev) {
                     result = Err(ScodeError::cancelled());
@@ -917,6 +949,9 @@ impl App {
         let hub = self.hub.clone();
         let state_arc = self.state.clone();
         self.runtime().spawn(async move {
+            // W16-M1/L1 phase tracking (see rename_symbol).
+            let mut applied = false;
+            let mut in_apply = false;
             let mut result: ScodeResult<Vec<TextEdit>> = async {
                 wait_ready(&client, &recipes, &lang, timeout).await?;
                 let fut = client.formatting(doc_id);
@@ -947,6 +982,7 @@ impl App {
                     if entry.shadow.rev != rev {
                         return Err(ScodeError::cancelled());
                     }
+                    in_apply = true;
                     for (range, new_text) in &pairs {
                         edits.push(TextEdit {
                             start_utf16: entry.shadow.line_col_to_utf16(range.start)?,
@@ -955,7 +991,12 @@ impl App {
                         });
                     }
                 }
-                apply_edits_locked(&mut state, doc, &edits, EditOrigin::Format)
+                let applied_result =
+                    apply_edits_locked(&mut state, doc, &edits, EditOrigin::Format);
+                if applied_result.is_ok() {
+                    applied = true;
+                }
+                applied_result
             }
             .await;
             // W15 M2: a non-cancellation error (e.g. an apply
@@ -965,7 +1006,12 @@ impl App {
             // the current rev for such errors delivers it;
             // cancelled/stale errors keep the issue rev and
             // stale-drop as before.
-            let surface_error = matches!(&result, Err(e) if e.code != ErrorCode::Cancelled);
+            // W16-L1: only APPLY-phase errors (post-check,
+            // post-rollback) pin to the current rev; server-phase
+            // errors keep the issue rev and stale-drop after an
+            // in-flight edit, per the CompletedResult contract.
+            let surface_error =
+                in_apply && matches!(&result, Err(e) if e.code != ErrorCode::Cancelled);
             let effective_rev = if result.is_ok() || surface_error {
                 state_arc
                     .lock()
@@ -976,7 +1022,15 @@ impl App {
             } else {
                 rev
             };
-            if result.is_ok() {
+            if result.is_ok() && applied {
+                // W16-M1: cancel/revoke only gates PRE-apply. The
+                // mutation has landed (mirror and, for rename,
+                // closed files on disk), so deliver Ok and forget
+                // the cancel flag so poll surfaces Completed
+                // instead of StaleDropped. Converting to
+                // Err(Cancelled) here left mirror/Editor diverged.
+                hub.forget(req_id);
+            } else if result.is_ok() {
                 let cur = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev);
                 if hub.is_cancelled(req_id) || cur != Some(effective_rev) {
                     result = Err(ScodeError::cancelled());
@@ -1136,16 +1190,17 @@ impl App {
     ) -> Vec<scode_lsp::server::ServerStatus> {
         let state = self.state.lock();
         match state.projects.get(&p) {
-            Some(proj) => match &proj.client {
-                Some(c) => c.status(),
-                None => {
-                    if proj.trusted {
-                        Vec::new()
-                    } else {
-                        vec![scode_lsp::client::Client::restricted_status()]
+            Some(proj) => {
+                if !state.trust.is_trusted(&proj.root) {
+                    // W16-H1: live trust, not the cached flag.
+                    vec![scode_lsp::client::Client::restricted_status()]
+                } else {
+                    match &proj.client {
+                        Some(c) => c.status(),
+                        None => Vec::new(),
                     }
                 }
-            },
+            }
             None => Vec::new(),
         }
     }
@@ -1225,6 +1280,141 @@ mod w14_tests {
                 .pending_edit_count()
         };
         assert_eq!(pending_after, 0, "reparse must consume pending edits");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod w16_tests {
+    use super::*;
+    use crate::types::{AppEvent, CompletedResult, TrustDecision};
+    use scode_lsp::mock_server::{mock_args, mock_exe, wait_for_record};
+    use scode_lsp::router::{Recipe, Recipes};
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    fn w16_fixture(script: &str) -> (crate::App, PathBuf, PathBuf, PathBuf) {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("cache/tmp"))
+                    .unwrap_or_else(|| PathBuf::from("target/w16-unit-tests"))
+            });
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = base.join(format!("w16-unit-{}-{stamp}", std::process::id()));
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&storage).expect("storage");
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").expect("fixture");
+        let record = dir.join("record.txt");
+        let mut recipe = Recipe::new("mock", &mock_exe().to_string_lossy(), &["rust"]);
+        recipe.args = mock_args();
+        recipe.env.insert("SCODE_MOCK_LSP".into(), script.into());
+        recipe.env.insert(
+            "SCODE_MOCK_RECORD".into(),
+            record.to_string_lossy().into_owned().into_boxed_str(),
+        );
+        let mut recipes = Recipes::empty();
+        recipes.upsert(recipe);
+        let app =
+            crate::App::new(crate::AppConfig::with_storage_root(storage).with_recipes(recipes))
+                .expect("app");
+        (app, dir, root, record)
+    }
+
+    fn wait_ready(app: &crate::App, doc: DocHandle) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.diagnostics(doc).is_empty() {
+            assert!(Instant::now() < deadline, "diagnostics never arrived");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// W16-M1 (format): cancel landing while the format task is
+    /// blocked on the state lock inside apply (its pre-apply
+    /// flag check has already passed) must deliver Ok once
+    /// applied, never Err(Cancelled) over a mutated mirror.
+    /// Pre-fix converted Ok->Err(Cancelled) after applying.
+    #[test]
+    fn w16_m1_cancel_during_format_apply_delivers_ok() {
+        let (app, dir, root, record) = w16_fixture("default");
+        let project = app
+            .open_project(&root, TrustDecision::Trusted)
+            .expect("open");
+        let doc = app
+            .open_document(project, &root.join("main.rs"))
+            .expect("doc");
+        wait_ready(&app, doc);
+        let mut gated = false;
+        for _attempt in 0..20 {
+            let pend = app.format_document(doc).expect("format issue");
+            assert!(
+                wait_for_record(&record, "method=formatting", Duration::from_secs(10)),
+                "mock never saw formatting"
+            );
+            // Hold the state lock: the task (server reply already
+            // sent) can only be at its apply lock acquisition.
+            let guard = app.state.lock();
+            std::thread::sleep(Duration::from_millis(500));
+            if pend.try_result().is_some() {
+                // Task applied before we took the lock (won the
+                // race); retry with a fresh request.
+                drop(guard);
+                continue;
+            }
+            assert!(app.cancel(pend.id()), "cancel flag not registered");
+            drop(guard);
+            let res = pend.wait(Duration::from_secs(10)).expect("format result");
+            let edits = res.expect(
+                "W16 M1 regression: cancel during format apply converted the applied format to Err(Cancelled) (mirror mutated, Editor never receives edits)",
+            );
+            assert!(!edits.is_empty(), "format edits must be delivered");
+            assert!(
+                app.document_text(doc)
+                    .expect("text")
+                    .starts_with("formatted\n"),
+                "format must be applied to the mirror"
+            );
+            // Poll must surface Completed(Format), not StaleDropped.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let batch = app.poll_events(Duration::from_millis(50));
+                let mut done = false;
+                for ev in &batch {
+                    if let AppEvent::Completed(c) = ev
+                        && c.request == pend.id()
+                    {
+                        assert!(
+                            matches!(c.result, CompletedResult::Format(_)),
+                            "W16 M1 regression: expected Completed(Format), got {:?}",
+                            c.result
+                        );
+                        done = true;
+                    }
+                    if let AppEvent::StaleDropped { request, .. } = ev
+                        && *request == pend.id()
+                    {
+                        panic!("W16 M1 regression: applied format stale-dropped in poll");
+                    }
+                }
+                if done {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "format completion never surfaced"
+                );
+            }
+            gated = true;
+            break;
+        }
+        assert!(gated, "never reached the gated apply window in 20 attempts");
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -261,6 +261,14 @@ impl App {
             }
         }
         report.matches = matches.len();
+        // W16-L4: the snapshot outlived a close during the scan;
+        // a closed project must not return Ok results.
+        {
+            let state = self.state.lock();
+            if !state.projects.contains_key(&p) {
+                return Err(ScodeError::new(ErrorCode::NotFound, "project not found"));
+            }
+        }
         Ok(WorkspaceSearchOutcome { report, matches })
     }
 
@@ -292,6 +300,13 @@ impl App {
             Some(idx) => search_structural(Some(idx), &root, &registry, q, &mut sink, &cancel, 0)?,
             None => search_structural(None, &root, &registry, q, &mut sink, &cancel, 0)?,
         };
+        // W16-L4: same close-during-scan recheck as text search.
+        {
+            let state = self.state.lock();
+            if !state.projects.contains_key(&p) {
+                return Err(ScodeError::new(ErrorCode::NotFound, "project not found"));
+            }
+        }
         Ok(StructuralSearchOutcome {
             report,
             matches: sink.matches,
@@ -313,10 +328,18 @@ impl App {
                 .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
             proj.index.clone()
         };
-        match index.as_deref() {
+        let result = match index.as_deref() {
             Some(idx) => idx.search_paths(query, limit),
             None => Ok(Vec::new()),
+        };
+        // W16-L4: same close-during-search recheck.
+        {
+            let state = self.state.lock();
+            if !state.projects.contains_key(&p) {
+                return Err(ScodeError::new(ErrorCode::NotFound, "project not found"));
+            }
         }
+        result
     }
 
     /// Fuzzy palette scoring over `commands` (indices + scores,
