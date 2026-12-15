@@ -26,7 +26,7 @@ use scode_proto::{
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Status text for untrusted workspaces (060 section 10).
@@ -118,6 +118,11 @@ struct ClientInner {
     /// Drop shutdown M7).
     runtime: tokio::runtime::Handle,
     flush_timer_active: AtomicBool,
+    /// Bumped by every successful did_change (W13 M1): the
+    /// flush timer snapshots it at each attempt so a deadline
+    /// exit can tell new work (re-arm) from stale unflushable
+    /// pending (stop; did_change/on_ready re-arm later).
+    did_change_seq: AtomicU64,
     shutting_down: AtomicBool,
     /// Serializes did_change / flush / didOpen-ensure across
     /// threads (F1): a flush's peek+enqueue+commit and a
@@ -276,6 +281,17 @@ impl ServerHooks for ClientInner {
                 let _ = self.ensure_open_locked(doc, server_id);
             }
         }
+        // W13 M1: a fresh Ready server may make pending edits
+        // flushable that a stopped debounce timer gave up on,
+        // so kick a flush under the same lock and re-arm the
+        // timer for anything not yet due (re-arm path: this
+        // kick replaces the old timer's any_pending re-arm).
+        // The weak upgrade is None in hand-built test inners;
+        // the locked flush alone covers already-due pending.
+        let _ = self.flush_inner_locked(false);
+        if let Some(arc) = self.self_weak.lock().clone().and_then(|w| w.upgrade()) {
+            Client::schedule_flush_timer(&arc);
+        }
     }
 
     fn on_disconnect(&self, server_id: &str) {
@@ -430,6 +446,17 @@ impl ClientInner {
                 }
             }
         }
+    }
+
+    /// Total queued didChange entries across open docs (W13
+    /// M1 timer progress detection: a flush that committed
+    /// anything, including an Err-partial flush, reduces it).
+    fn total_pending(&self) -> usize {
+        self.sync
+            .open_docs()
+            .iter()
+            .map(|d| self.sync.pending_count(*d))
+            .sum()
     }
 
     /// Whether any owed didOpen targets a Ready server (the
@@ -660,6 +687,52 @@ impl ClientInner {
     }
 }
 
+/// Sleep before the next flush-timer attempt (W13 M1).
+///
+/// Before any failed attempt the exact next-due delay stands,
+/// except an overdue/None result floors at the debounce
+/// (never the old 1 ms spin on unflushable pending). After
+/// failed attempts the sleep is debounce * 2^n, capped at
+/// 16x debounce (at least 250 ms, at most 5 s, never below
+/// the debounce itself).
+fn flush_timer_sleep(
+    debounce: Duration,
+    next_due: Option<Duration>,
+    failed_attempts: u32,
+) -> Duration {
+    let floor = debounce.max(Duration::from_millis(1));
+    let base = match next_due {
+        Some(d) if !d.is_zero() => d,
+        _ => floor,
+    };
+    if failed_attempts == 0 {
+        return base;
+    }
+    let mult = 1u32
+        .checked_shl(failed_attempts.min(30))
+        .unwrap_or(u32::MAX);
+    let backoff = floor.saturating_mul(mult);
+    let cap = floor
+        .saturating_mul(16)
+        .max(Duration::from_millis(250))
+        .min(Duration::from_secs(5))
+        .max(floor);
+    base.max(backoff.min(cap))
+}
+
+/// Whether the flush timer re-arms after its deadline (W13 M1).
+/// Re-arm only with progress this run or new work since the
+/// last flush attempt; unflushable pending alone stops the
+/// timer (re-arm then comes from did_change, and on_ready
+/// kicks a flush when a server becomes Ready).
+fn flush_timer_should_rearm(
+    made_progress: bool,
+    new_work_since_last_flush: bool,
+    more_pending: bool,
+) -> bool {
+    more_pending && (made_progress || new_work_since_last_flush)
+}
+
 /// LSP client. Construct with Client::start; feature calls are
 /// async (or pending+finish for explicit cancellation).
 pub struct Client {
@@ -800,6 +873,7 @@ impl Client {
             policy,
             runtime: runtime.clone(),
             flush_timer_active: AtomicBool::new(false),
+            did_change_seq: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             flush_lock: Mutex::new(()),
             opened_on: Mutex::new(HashMap::new()),
@@ -992,6 +1066,9 @@ impl Client {
         // against other flushers and didOpen-ensure.
         let _guard = self.inner.flush_lock.lock();
         self.inner.sync.did_change(delta)?;
+        // W13 M1: record new work for the flush timer's
+        // deadline re-arm decision (see schedule_flush_timer).
+        self.inner.did_change_seq.fetch_add(1, Ordering::SeqCst);
         let _ = self.inner.flush_inner_locked(false);
         // L8: the debounce must fire even if nobody polls again
         // (typing stops): arm the flush timer.
@@ -999,39 +1076,76 @@ impl Client {
         Ok(())
     }
 
-    /// Arms the single debounce flush timer (L8): sleeps one
-    /// debounce window, flushes (which itself re-checks the
+    /// Arms the single debounce flush timer (L8): sleeps until
+    /// the next due time, flushes (which itself re-checks the
     /// window from the last edit), and repeats until nothing is
-    /// pending or a 30 s cap elapses (next edit re-arms).
+    /// pending or a 30 s cap elapses.
+    ///
+    /// W13 M1 no-progress handling: consecutive flushes that
+    /// commit nothing (pending with no Ready server) back off
+    /// exponentially (see flush_timer_sleep) instead of
+    /// spinning at 1 ms, and at the deadline the timer stops
+    /// instead of re-arming on any_pending alone. Re-arm then
+    /// comes from did_change (new work bumps did_change_seq,
+    /// or work due within one debounce window) and from the
+    /// on_ready flush kick when a server becomes Ready.
     fn schedule_flush_timer(inner: &Arc<ClientInner>) {
         if inner.flush_timer_active.swap(true, Ordering::SeqCst) {
             return;
         }
         let inner2 = Arc::clone(inner);
         inner.runtime.spawn(async move {
+            let debounce = inner2.config.sync_config.debounce;
             let deadline = Instant::now() + Duration::from_secs(30);
+            let mut failed_attempts: u32 = 0;
+            let mut made_progress = false;
+            // Assigned at the start of every attempt below,
+            // before any exit path reads it.
+            let mut seq_at_last_attempt: u64;
             loop {
                 // Opt #5: sleep until the next flush deadline
                 // (debounce from the last edit / full interval)
                 // instead of a fixed polling interval, which
                 // could add a whole extra window of latency.
-                let delay = match inner2.sync.next_flush_delay(Instant::now()) {
-                    Some(d) => d.max(Duration::from_millis(1)),
-                    None => inner2
-                        .config
-                        .sync_config
-                        .debounce
-                        .max(Duration::from_millis(1)),
-                };
+                // W13 M1: overdue/no-progress sleeps floor at
+                // the debounce and then back off exponentially.
+                let delay = flush_timer_sleep(
+                    debounce,
+                    inner2.sync.next_flush_delay(Instant::now()),
+                    failed_attempts,
+                );
                 tokio::time::sleep(delay).await;
-                let _ = inner2.flush_documents_inner(false);
+                seq_at_last_attempt = inner2.did_change_seq.load(Ordering::SeqCst);
+                let pending_before = inner2.total_pending();
+                let sent = inner2.flush_documents_inner(false).unwrap_or(0);
+                let progress = sent > 0 || inner2.total_pending() < pending_before;
+                if progress {
+                    made_progress = true;
+                    failed_attempts = 0;
+                }
                 let more = inner2.sync.any_pending() || inner2.has_pending_open_ready();
+                if !progress && more {
+                    failed_attempts = failed_attempts.saturating_add(1);
+                }
                 if !more || Instant::now() >= deadline {
                     break;
                 }
             }
             inner2.flush_timer_active.store(false, Ordering::SeqCst);
-            if inner2.sync.any_pending() || inner2.has_pending_open_ready() {
+            let more = inner2.sync.any_pending() || inner2.has_pending_open_ready();
+            // New work since the last attempt started, or work
+            // due inside one debounce window (an edit that
+            // landed just before the final attempt and was not
+            // due at its peek): both must keep a timer alive.
+            // Overdue unflushable pending reports exactly the
+            // debounce, so a strict less-than distinguishes it.
+            let due_within_window = matches!(
+                inner2.sync.next_flush_delay(Instant::now()),
+                Some(d) if !d.is_zero() && d < debounce
+            );
+            let new_work = due_within_window
+                || inner2.did_change_seq.load(Ordering::SeqCst) != seq_at_last_attempt;
+            if flush_timer_should_rearm(made_progress, new_work, more) {
                 Client::schedule_flush_timer(&inner2);
             }
         });
@@ -2379,6 +2493,7 @@ mod tests {
             policy: PathPolicy::new(vec![PathBuf::from(".")], vec![]),
             runtime: m3_runtime_handle(),
             flush_timer_active: AtomicBool::new(false),
+            did_change_seq: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             flush_lock: Mutex::new(()),
             opened_on: Mutex::new(HashMap::new()),
@@ -2393,5 +2508,59 @@ mod tests {
             "non-primary server ready must not clobber doc params/pending"
         );
         assert_eq!(sync.pending_count(doc), 1);
+    }
+
+    /// M1 (W13 MED): the flush-timer sleep must floor overdue
+    /// pending at the debounce and back off exponentially on
+    /// consecutive no-progress flushes (pre-fix: raw delay
+    /// floored at 1 ms spun peek-cloning unflushable pending).
+    #[test]
+    fn w14_m1_flush_timer_sleep_floors_overdue_and_backs_off() {
+        let d = Duration::from_millis(75);
+        assert_eq!(
+            flush_timer_sleep(d, Some(Duration::ZERO), 0),
+            d,
+            "overdue pending must sleep a full debounce, not 1 ms"
+        );
+        assert_eq!(
+            flush_timer_sleep(d, Some(Duration::from_millis(10)), 0),
+            Duration::from_millis(10),
+            "not-yet-due delay must stay exact before any failure"
+        );
+        assert_eq!(flush_timer_sleep(d, None, 0), d);
+        assert_eq!(
+            flush_timer_sleep(d, Some(Duration::ZERO), 1),
+            Duration::from_millis(150),
+            "one failed flush must double the retry sleep"
+        );
+        assert_eq!(
+            flush_timer_sleep(d, Some(Duration::ZERO), 2),
+            Duration::from_millis(300)
+        );
+        assert_eq!(
+            flush_timer_sleep(d, Some(Duration::ZERO), 20),
+            Duration::from_millis(1200),
+            "backoff must cap at 16x debounce"
+        );
+        assert_eq!(
+            flush_timer_sleep(Duration::ZERO, Some(Duration::ZERO), 0),
+            Duration::from_millis(1),
+            "zero debounce still floors at 1 ms"
+        );
+    }
+
+    /// M1 (W13 MED): after the 30 s deadline the timer must not
+    /// re-arm on any_pending alone without progress; re-arm
+    /// comes from did_change (new work) or a later flush that
+    /// made progress, plus the on_ready flush kick.
+    #[test]
+    fn w14_m1_flush_timer_rearm_requires_progress_or_new_work() {
+        assert!(
+            !flush_timer_should_rearm(false, false, true),
+            "unflushable pending with no progress and no new work must not re-arm"
+        );
+        assert!(flush_timer_should_rearm(true, false, true));
+        assert!(flush_timer_should_rearm(false, true, true));
+        assert!(!flush_timer_should_rearm(true, true, false));
     }
 }
