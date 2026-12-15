@@ -1210,6 +1210,21 @@ impl App {
             .map(|d| d.handle)
             .collect();
         affected.sort_by_key(|h| state.docs.get(h).map(|d| d.open_seq).unwrap_or(u64::MAX));
+        // W26-L2: pre-scan for Prompt+dirty before closing any
+        // doc (mirroring close_project). Pre-fix the loop closed
+        // each clean doc in open order and only refused when it
+        // reached a dirty one, so a refused delete still mutated
+        // the tab list.
+        if dirty == DirtyPolicy::Prompt
+            && affected
+                .iter()
+                .any(|doc| state.docs.get(doc).is_some_and(is_dirty_entry))
+        {
+            return Err(ScodeError::conflict(format!(
+                "delete_file {}: document is dirty (Prompt policy)",
+                resolved.display()
+            )));
+        }
         let mut uris_to_notify: Vec<String> = vec![path_to_file_uri(&resolved)];
         for doc in affected {
             let is_dirty = state.docs.get(&doc).map(is_dirty_entry).unwrap_or(false);
