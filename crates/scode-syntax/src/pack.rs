@@ -152,10 +152,11 @@ pub struct PackSpec {
     pub lsp_recipe: Option<String>,
 }
 
-/// A compiled language pack: grammar plus queries, compiled once
-/// at registration. A broken folds or brackets query disables only
-/// that aspect (`None` here) and is reported as a [`PackWarning`];
-/// a broken highlights query refuses the pack with `E_PARSE`
+/// A compiled language pack: grammar plus the highlights query,
+/// compiled at registration. Folds and brackets queries compile
+/// lazily on first use; a broken one disables only that aspect
+/// and is reported as a PackWarning via Pack::drain_warnings.
+/// A broken highlights query refuses the pack with E_PARSE
 /// (plain text must be a visible fallback, never silent).
 #[derive(Debug)]
 pub struct Pack {
@@ -173,10 +174,11 @@ pub struct Pack {
     pub grammar: Language,
     /// Compiled highlights query.
     pub highlights: Query,
-    /// Compiled folds query, or None when absent or broken.
-    pub folds: Option<Query>,
-    /// Compiled brackets query, or None when absent or broken.
-    pub brackets: Option<Query>,
+    folds_source: Option<String>,
+    brackets_source: Option<String>,
+    folds_cell: std::sync::OnceLock<Option<Query>>,
+    brackets_cell: std::sync::OnceLock<Option<Query>>,
+    lazy_warnings: std::sync::Mutex<Vec<PackWarning>>,
     /// LSP recipe id, if the pack declares one.
     pub lsp_recipe: Option<String>,
     /// Per-capture-index token-kind mapping, computed once from
@@ -185,10 +187,10 @@ pub struct Pack {
 }
 
 impl Pack {
-    /// Compiles a [`PackSpec`]: the highlights query must compile
-    /// and be non-empty (else `E_PARSE`); broken folds/brackets
-    /// queries yield `None` plus a [`PackWarning`] each. Capture
-    /// names are pre-mapped to [`TokenKind`]s here so highlighting
+    /// Compiles a PackSpec: the highlights query must compile
+    /// and be non-empty (else E_PARSE); folds/brackets query
+    /// sources are stored and compiled on first use. Capture
+    /// names are pre-mapped to TokenKinds here so highlighting
     /// does no string work per token.
     pub fn compile(spec: PackSpec) -> ScodeResult<(Self, Vec<PackWarning>)> {
         if spec.id.trim().is_empty() {
@@ -200,47 +202,15 @@ impl Pack {
                 spec.id
             )));
         }
-        // Compile through tree-sitter-highlight's
-        // HighlightConfiguration (ADR-0011 pin): this validates
-        // the source as a highlight query, and the resulting
-        // Query is the one Document's cursor runs over the
-        // incremental tree. (Highlighter's event iterator is not
-        // used per-slice: it re-parses source internally and
-        // cannot honour slice budgets; see lib.rs.)
-        let highlight_config = tree_sitter_highlight::HighlightConfiguration::new(
-            spec.grammar.clone(),
-            spec.id.clone(),
-            &spec.highlights_query,
-            "",
-            "",
-        )
-        .map_err(|e| query_err("highlights", &spec.id, &e))?;
-        let tree_sitter_highlight::HighlightConfiguration {
-            query: highlights, ..
-        } = highlight_config;
+        let highlights = Query::new(&spec.grammar, &spec.highlights_query)
+            .map_err(|e| query_err("highlights", &spec.id, &e))?;
         if highlights.pattern_count() == 0 {
             return Err(invalid_pack_err(format!(
                 "highlights query for pack {:?} defines no patterns",
                 spec.id
             )));
         }
-        let mut warnings = Vec::new();
-        let folds = compile_optional_query(
-            &spec.grammar,
-            spec.folds_query.as_deref(),
-            PackAspect::Folds,
-            "folds",
-            &spec.id,
-            &mut warnings,
-        );
-        let brackets = compile_optional_query(
-            &spec.grammar,
-            spec.brackets_query.as_deref(),
-            PackAspect::Brackets,
-            "brackets",
-            &spec.id,
-            &mut warnings,
-        );
+        let warnings = Vec::new();
         let capture_kinds = highlights
             .capture_names()
             .iter()
@@ -255,8 +225,11 @@ impl Pack {
                 block_comment: spec.block_comment,
                 grammar: spec.grammar,
                 highlights,
-                folds,
-                brackets,
+                folds_source: spec.folds_query,
+                brackets_source: spec.brackets_query,
+                folds_cell: std::sync::OnceLock::new(),
+                brackets_cell: std::sync::OnceLock::new(),
+                lazy_warnings: std::sync::Mutex::new(Vec::new()),
                 lsp_recipe: spec.lsp_recipe,
                 capture_kinds,
             },
@@ -275,35 +248,87 @@ impl Pack {
             .copied()
             .unwrap_or_default()
     }
+
+    /// The compiled folds query, compiled on first use. None
+    /// when the pack declares no folds query or it is broken
+    /// (the aspect stays disabled; see drain_warnings).
+    #[must_use]
+    pub fn folds(&self) -> Option<&Query> {
+        self.folds_cell
+            .get_or_init(|| self.compile_lazy(PackAspect::Folds, "folds", &self.folds_source))
+            .as_ref()
+    }
+
+    /// The compiled brackets query, compiled on first use. None
+    /// when the pack declares no brackets query or it is broken
+    /// (the aspect stays disabled; see drain_warnings).
+    #[must_use]
+    pub fn brackets(&self) -> Option<&Query> {
+        self.brackets_cell
+            .get_or_init(|| {
+                self.compile_lazy(PackAspect::Brackets, "brackets", &self.brackets_source)
+            })
+            .as_ref()
+    }
+
+    fn compile_lazy(
+        &self,
+        aspect: PackAspect,
+        aspect_name: &str,
+        source: &Option<String>,
+    ) -> Option<Query> {
+        let (query, warning) = compile_lazy_query(
+            &self.grammar,
+            source.as_deref(),
+            aspect,
+            aspect_name,
+            &self.id,
+        );
+        if let Some(warning) = warning
+            && let Ok(mut guard) = self.lazy_warnings.lock()
+        {
+            guard.push(warning);
+        }
+        query
+    }
+
+    /// Warnings from lazy folds/brackets compiles, drained so
+    /// each is reported once. Broken aspects surface here at
+    /// first use instead of at registration.
+    #[must_use]
+    pub fn drain_warnings(&self) -> Vec<PackWarning> {
+        self.lazy_warnings
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default()
+    }
 }
 
-/// Compiles an optional folds/brackets query: absent source is
-/// `None` silently; present-but-broken is `None` plus a warning.
-fn compile_optional_query(
+fn compile_lazy_query(
     grammar: &Language,
     source: Option<&str>,
     aspect: PackAspect,
     aspect_name: &str,
     pack_id: &str,
-    warnings: &mut Vec<PackWarning>,
-) -> Option<Query> {
-    let source = source?;
+) -> (Option<Query>, Option<PackWarning>) {
+    let Some(source) = source else {
+        return (None, None);
+    };
     match Query::new(grammar, source) {
-        Ok(query) if query.pattern_count() > 0 => Some(query),
-        Ok(_) => {
-            warnings.push(PackWarning::new(
+        Ok(query) if query.pattern_count() > 0 => (Some(query), None),
+        Ok(_) => (
+            None,
+            Some(PackWarning::new(
                 pack_id,
                 aspect,
                 format!(
                     "{aspect_name} query for pack {pack_id} defines no patterns; aspect disabled"
                 ),
-            ));
-            None
-        }
+            )),
+        ),
         Err(error) => {
             let err = query_err(aspect_name, pack_id, &error);
-            warnings.push(PackWarning::new(pack_id, aspect, err.message));
-            None
+            (None, Some(PackWarning::new(pack_id, aspect, err.message)))
         }
     }
 }

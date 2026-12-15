@@ -9,11 +9,11 @@
 //!
 //! Design notes (the reviewer should check these first):
 //!
-//! - Highlight queries are compiled through
-//!   `tree_sitter_highlight::HighlightConfiguration` at pack
-//!   registration (so the query is validated as a highlight
-//!   query), but highlighting itself runs a `QueryCursor` over
-//!   the document's own incremental tree, not the
+//! - Highlight queries are compiled with a direct
+//!   `tree_sitter::Query::new` at pack registration (folds and
+//!   brackets queries compile lazily on first use), and
+//!   highlighting runs a `QueryCursor` over the document's own
+//!   incremental tree, not the
 //!   `tree_sitter_highlight::Highlighter` event iterator: that
 //!   iterator re-parses the supplied source internally
 //!   (tree-sitter-highlight 0.27.3, src/highlight.rs layer

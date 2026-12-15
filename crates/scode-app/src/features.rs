@@ -71,12 +71,13 @@ pub(crate) fn input_edits_for_delta(
 }
 
 /// Ensures the syntax tree matches the mirror. Since W14 the
-/// edit paths feed `Document::edited` (record-only), so this
-/// reparses once incrementally against the edited tree. If the
-/// reparsed tree contains ERROR/MISSING (seeded error recovery
-/// can diverge from a fresh parse — see `scode-syntax` reparse
-/// docs) or the reparse desyncs, the document is reopened fresh:
-/// incremental == fresh by construction on that path.
+/// edit paths feed Document::edited (record-only), so this
+/// reparses once incrementally against the edited tree,
+/// skipping changed ranges nobody consumes. Document::reparse
+/// already guarantees the result equals a fresh parse
+/// (including its error-tree redo), so an error result alone
+/// never reopens; only a failed reparse falls back to a fresh
+/// open.
 fn ensure_syntax(entry: &mut DocEntry, registry: &scode_syntax::Registry) -> ScodeResult<()> {
     if !entry.syntax_stale {
         return Ok(());
@@ -88,10 +89,7 @@ fn ensure_syntax(entry: &mut DocEntry, registry: &scode_syntax::Registry) -> Sco
     let text = entry.shadow.text();
     let lang_id = entry.syntax_language_id;
     let needs_fresh = match entry.syntax.as_mut() {
-        Some(doc) => match doc.reparse(&text) {
-            Ok(_) => doc.has_error(),
-            Err(_) => true,
-        },
+        Some(doc) => doc.reparse_skip_changed_ranges(&text).is_err(),
         None => false,
     };
     if needs_fresh {
@@ -1663,6 +1661,97 @@ mod w14_tests {
                 .pending_edit_count()
         };
         assert_eq!(pending_after, 0, "reparse must consume pending edits");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod w30_tests {
+    use super::*;
+    use crate::types::TrustDecision;
+    use std::path::PathBuf;
+
+    #[test]
+    fn w30_error_edit_highlight_does_not_reopen_syntax() {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("cache/tmp"))
+                    .unwrap_or_else(|| PathBuf::from("target/w30-unit-tests"))
+            });
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = base.join(format!("w30-unit-{}-{stamp}", std::process::id()));
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&storage).expect("storage");
+        let mut text = String::new();
+        for i in 0..3 {
+            text.push_str(&format!(
+                "fn function_{i:04}() -> i32 {{\n    let value_{i} = {i};\n    let text = \"generated bench source {i}\";\n    // comment {i}\n    value_{i}\n}}\n"
+            ));
+        }
+        assert_eq!(text.len(), 369, "fixture is three bench-template functions");
+        let path = root.join("main.rs");
+        std::fs::write(&path, &text).expect("fixture");
+        let app = crate::App::new(crate::AppConfig::with_storage_root(storage)).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open untrusted");
+        let doc = app.open_document(project, &path).expect("open doc");
+        let mut model = text.clone();
+        model.insert_str(109, "/*");
+        app.document_edited(doc, &model)
+            .expect("edit")
+            .expect("delta");
+        let batch = app
+            .highlight(
+                doc,
+                ByteRange {
+                    start: 0,
+                    end: u32::try_from(model.len()).expect("len"),
+                },
+                Duration::from_secs(2),
+            )
+            .expect("highlight");
+        assert!(batch.complete, "highlight after error edit must complete");
+        let (parse_count, has_error, sexp, lang_id) = {
+            let state = app.state.lock();
+            let entry = state.docs.get(&doc).expect("entry");
+            let syntax = entry.syntax.as_ref().expect("syntax doc");
+            (
+                syntax.parse_count(),
+                syntax.has_error(),
+                syntax.sexp(),
+                entry.syntax_language_id.expect("lang id"),
+            )
+        };
+        assert!(has_error, "error edit must land on an error tree");
+        let registry = app.state.lock().registry.clone();
+        let oracle = scode_syntax::Document::open(&registry, lang_id, &model).expect("oracle open");
+        assert!(
+            oracle.sexp().contains("ERROR"),
+            "fixture must land on an error tree, got {}",
+            oracle.sexp()
+        );
+        assert_eq!(sexp, oracle.sexp(), "incremental sexp must equal fresh");
+        let oracle_batch = oracle.highlight(
+            ByteRange {
+                start: 0,
+                end: u32::try_from(model.len()).expect("len"),
+            },
+            Duration::from_secs(2),
+        );
+        assert_eq!(batch.tokens, oracle_batch.tokens, "tokens must equal fresh");
+        assert_eq!(
+            parse_count, 2,
+            "w30_o1 error-edit highlight must not reopen (reparse increments to 2; reopen resets to 1)"
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

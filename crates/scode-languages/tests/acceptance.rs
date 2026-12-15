@@ -274,12 +274,21 @@ fn broken_query_disables_only_that_aspect() {
         lsp_recipe: None,
     };
     let (pack, warnings) = Pack::compile(spec).unwrap();
-    assert!(pack.folds.is_none());
-    assert!(pack.brackets.is_none());
-    let aspects: HashSet<PackAspect> = warnings.iter().map(|w| w.aspect).collect();
-    assert!(aspects.contains(&PackAspect::Folds), "{warnings:?}");
-    assert!(aspects.contains(&PackAspect::Brackets), "{warnings:?}");
-    assert!(warnings.iter().all(|w| w.pack_id == "broken-test"));
+    assert!(
+        warnings.is_empty(),
+        "lazy aspects must not warn at compile: {warnings:?}"
+    );
+    assert!(pack.folds().is_none());
+    assert!(pack.brackets().is_none());
+    let lazy_warnings = pack.drain_warnings();
+    let aspects: HashSet<PackAspect> = lazy_warnings.iter().map(|w| w.aspect).collect();
+    assert!(aspects.contains(&PackAspect::Folds), "{lazy_warnings:?}");
+    assert!(aspects.contains(&PackAspect::Brackets), "{lazy_warnings:?}");
+    assert!(lazy_warnings.iter().all(|w| w.pack_id == "broken-test"));
+    assert!(
+        pack.drain_warnings().is_empty(),
+        "drained warnings must not repeat"
+    );
 
     let mut broken_registry = Registry::new();
     broken_registry.register(pack).unwrap();
@@ -366,7 +375,7 @@ fn folds_normalised_rust_and_json_folds_only() {
     assert!(!rust_folds.is_empty(), "expected rust folds");
     assert_folds_normalised(rust_source, &rust_folds);
 
-    assert!(registry.get(json).unwrap().brackets.is_none());
+    assert!(registry.get(json).unwrap().brackets().is_none());
     let json_source = "{\n  \"a\": {\n    \"b\": [\n      1,\n      {\"c\": 2}\n    ]\n  },\n  \"d\": [3, 4]\n}\n";
     let json_doc = Document::open(&registry, json, json_source).unwrap();
     let json_folds = json_doc.folds().unwrap();
@@ -1518,4 +1527,251 @@ fn incremental_p95_probe() {
         p95 <= Duration::from_millis(8),
         "p95 {p95:?} exceeds 8ms budget"
     );
+}
+
+fn w30_dense_1000() -> String {
+    let mut source = String::new();
+    for i in 0..1000 {
+        source.push_str(&format!(
+            "fn function_{i:04}() {{ let value_{i} = {i}; let text = \"generated {i}\"; }}\n"
+        ));
+    }
+    source
+}
+
+fn w30_compile_samples(spec: &PackSpec, reps: usize) -> (f64, f64) {
+    let mut samples = Vec::new();
+    for _ in 0..reps {
+        let cloned = spec.clone();
+        let started = std::time::Instant::now();
+        let (pack, warnings) = Pack::compile(cloned).unwrap();
+        samples.push(started.elapsed());
+        std::hint::black_box((pack.id.len(), warnings.len()));
+    }
+    samples.sort();
+    (
+        samples[0].as_secs_f64() * 1000.0,
+        samples[samples.len() / 2].as_secs_f64() * 1000.0,
+    )
+}
+
+fn w30_rust_spec() -> PackSpec {
+    scode_languages::builtin_packs()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "rust")
+        .unwrap()
+}
+
+#[test]
+fn w30_o3_highlights_only_compile_fast() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let mut spec = w30_rust_spec();
+    spec.folds_query = None;
+    spec.brackets_query = None;
+    for _ in 0..2 {
+        let _ = Pack::compile(spec.clone()).unwrap();
+    }
+    let (min_ms, median_ms) = w30_compile_samples(&spec, 9);
+    eprintln!("w30_o3 min={min_ms:.3}ms median={median_ms:.3}ms");
+    assert!(
+        min_ms < 19.0,
+        "w30_o3 highlights-only compile min={min_ms:.3}ms median={median_ms:.3}ms bound=19.0ms (pre-fix HighlightConfiguration path)"
+    );
+}
+
+#[test]
+fn w30_o4_full_compile_fast() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let spec = w30_rust_spec();
+    for _ in 0..2 {
+        let _ = Pack::compile(spec.clone()).unwrap();
+    }
+    let (min_ms, median_ms) = w30_compile_samples(&spec, 9);
+    eprintln!("w30_o4 min={min_ms:.3}ms median={median_ms:.3}ms");
+    assert!(
+        min_ms < 19.0,
+        "w30_o4 full compile min={min_ms:.3}ms median={median_ms:.3}ms bound=19.0ms (pre-fix folds+brackets compiled eagerly)"
+    );
+}
+
+#[test]
+fn w30_o5_clean_reparse_discarding_ranges_fast() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let (registry, rust, _) = builtin_registry();
+    let source = w30_dense_1000();
+    let at = source.find("value_500").expect("edit pos") as u32;
+    let mut with_x = source.clone();
+    with_x.insert(at as usize, 'x');
+    let mut doc = Document::open(&registry, rust, &source).unwrap();
+    assert!(!doc.has_error(), "fixture must parse clean");
+    let mut current = source.clone();
+    let mut samples = Vec::new();
+    for rep in 0..31 {
+        let (range, insert) = if rep % 2 == 0 {
+            (ByteRange { start: at, end: at }, "x")
+        } else {
+            (
+                ByteRange {
+                    start: at,
+                    end: at + 1,
+                },
+                "",
+            )
+        };
+        let edit = input_edit(&current, range, insert).unwrap();
+        doc.edited(&[edit]);
+        current = if rep % 2 == 0 {
+            with_x.clone()
+        } else {
+            source.clone()
+        };
+        let started = std::time::Instant::now();
+        doc.reparse_skip_changed_ranges(&current).unwrap();
+        samples.push(started.elapsed());
+        std::hint::black_box(doc.parse_count());
+        assert!(!doc.has_error(), "clean edit must stay clean");
+    }
+    samples.sort();
+    let min_ms = samples[0].as_secs_f64() * 1000.0;
+    let median_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
+    assert!(
+        min_ms < 0.80,
+        "w30_o5 clean reparse discarding ranges min={min_ms:.3}ms median={median_ms:.3}ms bound=0.80ms (pre-fix always computes changed_ranges)"
+    );
+}
+
+#[test]
+fn w30_o2_changed_block_highlight_equals_clipped_full_and_fast() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let (registry, rust, _) = builtin_registry();
+    let source = w30_dense_1000();
+    let at = source.find("value_500").expect("edit pos") as u32;
+    let block_start = (at / 4096) * 4096;
+    let mut model = source.clone();
+    model.insert(at as usize, 'x');
+    let edit = input_edit(&source, ByteRange { start: at, end: at }, "x").unwrap();
+    {
+        let mut doc = Document::open(&registry, rust, &source).unwrap();
+        doc.edited(&[edit]);
+        doc.reparse(&model).unwrap();
+        let block_end = (block_start + 4096).min(doc.len_bytes());
+        let batch = doc.highlight(
+            ByteRange {
+                start: block_start,
+                end: block_end,
+            },
+            Duration::from_secs(60),
+        );
+        assert!(batch.complete, "block highlight must complete");
+        let expected = w30_clip_merge(&full_tokens(&doc), block_start, block_end);
+        assert_eq!(
+            batch.tokens, expected,
+            "changed-block highlight must equal clipped full highlight"
+        );
+    }
+    let mut samples = Vec::new();
+    for _ in 0..7 {
+        let mut doc = Document::open(&registry, rust, &source).unwrap();
+        doc.edited(&[edit]);
+        doc.reparse(&model).unwrap();
+        let block_end = (block_start + 4096).min(doc.len_bytes());
+        let started = std::time::Instant::now();
+        let batch = doc.highlight(
+            ByteRange {
+                start: block_start,
+                end: block_end,
+            },
+            Duration::from_secs(60),
+        );
+        samples.push(started.elapsed());
+        assert!(batch.complete, "block highlight must complete");
+        std::hint::black_box(batch.tokens.len());
+    }
+    samples.sort();
+    let median_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
+    let min_ms = samples[0].as_secs_f64() * 1000.0;
+    eprintln!("w30_o2 block median={median_ms:.3}ms min={min_ms:.3}ms");
+    assert!(
+        median_ms < 1.5,
+        "w30_o2 changed-block highlight after 1-char edit median={median_ms:.3}ms min={min_ms:.3}ms bound=1.5ms (full highlight measured 5.623ms pre-fix)"
+    );
+}
+
+#[test]
+fn w30_o5_skip_changed_ranges_matches_requested_tree() {
+    let (registry, rust, _) = builtin_registry();
+    let source = w30_dense_1000();
+    let at = source.find("value_500").expect("edit pos") as u32;
+    let mut model = source.clone();
+    model.insert(at as usize, 'x');
+    let edit = input_edit(&source, ByteRange { start: at, end: at }, "x").unwrap();
+    let mut skipped = Document::open(&registry, rust, &source).unwrap();
+    skipped.edited(&[edit]);
+    skipped.reparse_skip_changed_ranges(&model).unwrap();
+    let mut requested = Document::open(&registry, rust, &source).unwrap();
+    requested.edited(&[edit]);
+    let changed = requested.reparse(&model).unwrap();
+    assert!(
+        !changed.is_empty(),
+        "requested reparse must still report changed ranges"
+    );
+    assert_eq!(
+        skipped.sexp(),
+        requested.sexp(),
+        "skip variant tree must equal requested variant tree"
+    );
+    assert_eq!(skipped.parse_count(), requested.parse_count());
+    assert_eq!(
+        full_tokens(&skipped),
+        full_tokens(&requested),
+        "skip variant tokens must equal requested variant tokens"
+    );
+}
+
+fn w30_clip_merge(tokens: &[EditorToken], lo: u32, hi: u32) -> Vec<EditorToken> {
+    let mut v: Vec<_> = tokens
+        .iter()
+        .filter_map(|t| {
+            let start = t.range.start.max(lo);
+            let end = t.range.end.min(hi);
+            (start < end).then_some(EditorToken {
+                range: ByteRange::from_unordered(start, end),
+                kind: t.kind,
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| {
+        a.range
+            .start
+            .cmp(&b.range.start)
+            .then_with(|| b.range.end.cmp(&a.range.end))
+    });
+    let mut out: Vec<EditorToken> = Vec::with_capacity(v.len());
+    for mut token in v {
+        let mut action = 0u8;
+        if let Some(last) = out.last_mut() {
+            if token.range.start < last.range.end {
+                token.range.start = last.range.end;
+            }
+            if token.range.start >= token.range.end {
+                action = 2;
+            } else if last.kind == token.kind && last.range.end == token.range.start {
+                last.range.end = token.range.end;
+                action = 1;
+            }
+        }
+        if action == 0 {
+            out.push(token);
+        }
+    }
+    out
 }
