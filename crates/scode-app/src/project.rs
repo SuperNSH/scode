@@ -4,10 +4,11 @@
 use crate::state::{AppState, DocEntry, EncodingInfo, ProjectState};
 use crate::types::{
     CloseReport, ConflictResolution, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin,
-    ProjectHandle, RenameReport, SaveAllReport, SaveReport, TrustDecision,
+    ProjectHandle, RenameReport, SaveAllReport, SaveReport, TabState, TrustDecision,
 };
 use crate::{
-    App, canon, flush_session_locked, lsp_forward_delta, persist_session_locked, resolve_inside,
+    App, canon, flush_session_locked, lsp_forward_delta, persist_session_locked,
+    record_recent_locked, resolve_inside,
 };
 use scode_doc::ShadowDoc;
 use scode_index::StoragePaths as IndexStorage;
@@ -68,7 +69,17 @@ pub(crate) fn open_document_locked(
     path: &Path,
     persist: bool,
 ) -> ScodeResult<DocHandle> {
-    open_document_locked_inner(state, project, path, persist, None)
+    open_document_locked_inner(state, project, path, persist, None, false)
+}
+
+pub(crate) fn open_document_locked_opts(
+    state: &mut AppState,
+    project: ProjectHandle,
+    path: &Path,
+    persist: bool,
+    allow_binary: bool,
+) -> ScodeResult<DocHandle> {
+    open_document_locked_inner(state, project, path, persist, None, allow_binary)
 }
 
 /// `open_document_locked` with optionally prefetched bytes
@@ -81,6 +92,7 @@ fn open_document_locked_inner(
     path: &Path,
     persist: bool,
     prefetched: Option<Vec<u8>>,
+    allow_binary: bool,
 ) -> ScodeResult<DocHandle> {
     let root = project_root(state, project)?;
     let resolved = resolve_inside(&root, path)?;
@@ -96,8 +108,28 @@ fn open_document_locked_inner(
         None => state.fs.read(&resolved, MAX_DOC_BYTES)?.as_slice().to_vec(),
     };
     let decoded = decode(&raw);
-    let text = decoded.text.clone();
-    let encoding = EncodingInfo::from_decoded(&decoded);
+    let binary = crate::gaps::is_binary_bytes(&raw);
+    if binary && !allow_binary {
+        return Err(ScodeError::new(
+            ErrorCode::Unsupported,
+            format!("{} is a binary file", resolved.display()),
+        ));
+    }
+    let (text, encoding) = if binary {
+        (
+            String::from_utf8_lossy(&raw).into_owned(),
+            EncodingInfo {
+                encoding: scode_workspace::Encoding::Utf8,
+                bom: false,
+                lossy: std::str::from_utf8(&raw).is_err(),
+                eol: decoded.eol,
+                dominant_eol: decoded.dominant_eol,
+                guessed_label: None,
+            },
+        )
+    } else {
+        (decoded.text.clone(), EncodingInfo::from_decoded(&decoded))
+    };
     let meta = state.fs.metadata(&resolved).ok();
     let mtime = meta.and_then(|m| m.modified);
     let file_identity = meta.and_then(|m| crate::state::FileIdentity::from_metadata(&m));
@@ -138,6 +170,9 @@ fn open_document_locked_inner(
         last_code_actions_consumed: Vec::new(),
         last_code_actions_path: None,
         file_identity,
+        binary,
+        tab_state: TabState::default(),
+        backup: None,
     };
     state.docs.insert(handle, entry);
     // LSP open (trusted projects only; the client itself lazily
@@ -324,6 +359,8 @@ fn document_info(e: &DocEntry) -> DocumentInfo {
         len_bytes: e.shadow.len_bytes(),
         len_utf16: e.shadow.len_utf16(),
         conflict: e.file_state.conflict(),
+        binary: e.binary,
+        tab_state: e.tab_state.clone(),
     }
 }
 
@@ -400,6 +437,10 @@ impl App {
                 pending_fs_events: std::collections::VecDeque::new(),
                 session_last_write: None,
                 session_dirty: false,
+                window_layout: state
+                    .ext_projects
+                    .get(&root_c)
+                    .and_then(|ext| ext.window_layout.clone()),
             };
             state.projects.insert(handle, proj);
             (handle, root_c, index_storage)
@@ -656,6 +697,7 @@ impl App {
         // Session restore: load, reopen tabs that still exist.
         let recovered: bool;
         let mut tabs: Vec<PathBuf> = Vec::new();
+        let mut tab_states: Vec<TabState> = Vec::new();
         let mut notice: Option<String> = None;
         {
             let mut state = self.state.lock();
@@ -668,10 +710,38 @@ impl App {
                     notice = loaded.notice.clone();
                     recovered = loaded.notice.is_none();
                     for tab in &loaded.session.window.open_tabs {
-                        if let Ok(h) = open_document_locked(&mut state, handle, &tab.path, false)
-                            && let Some(e) = state.docs.get(&h)
+                        if let Ok(h) =
+                            open_document_locked_opts(&mut state, handle, &tab.path, false, true)
                         {
-                            tabs.push(e.path.clone());
+                            let restored = state
+                                .ext_projects
+                                .get(&root_for_session)
+                                .and_then(|ext| {
+                                    ext.tabs
+                                        .iter()
+                                        .find(|(path, _)| canon(path) == canon(&tab.path))
+                                        .map(|(_, tab_state)| tab_state.clone())
+                                })
+                                .unwrap_or_else(|| TabState {
+                                    cursor: (tab.cursor_line > 0 || tab.cursor_col > 0).then(
+                                        || {
+                                            scode_proto::LineCol::new(
+                                                tab.cursor_line,
+                                                tab.cursor_col,
+                                            )
+                                        },
+                                    ),
+                                    anchor: None,
+                                    scroll_top: (tab.scroll_line > 0)
+                                        .then_some(tab.scroll_line as f32),
+                                    language_override: tab.language_override.clone(),
+                                    preview: tab.preview,
+                                });
+                            if let Some(e) = state.docs.get_mut(&h) {
+                                e.tab_state = restored.clone();
+                                tabs.push(e.path.clone());
+                            }
+                            tab_states.push(restored);
                         }
                     }
                 }
@@ -690,12 +760,20 @@ impl App {
                     recovered,
                     tabs: tabs.clone(),
                     notice: notice.clone(),
+                    tab_states: tab_states.clone(),
                 });
             // Offer crash backups newer than their documents.
             let backups = BackupManager::new(state.paths.backups_dir());
             if let Ok(infos) = backups.find_newer_backups() {
                 for info in infos {
                     if info.doc_path.starts_with(&root_for_session) {
+                        if let Some(entry) = state
+                            .docs
+                            .values_mut()
+                            .find(|d| d.project == handle && d.path == info.doc_path)
+                        {
+                            entry.backup = Some(info.backup_path.clone());
+                        }
                         state
                             .events
                             .push_back(crate::types::AppEvent::BackupOffered {
@@ -707,6 +785,7 @@ impl App {
             }
         }
         self.hub.notify_poll();
+        record_recent_locked(&mut self.state.lock(), &root_for_session);
         let _ = recovered;
         Ok(handle)
     }
@@ -1223,6 +1302,7 @@ impl App {
                 // (mirroring revoke) so apply cannot edit a
                 // sentinel recreated at the old location.
                 entry.clear_code_actions();
+                entry.backup = None;
             }
             crate::state::refresh_file_identity(&mut state, doc);
             if !doc_notified && let Some(client) = &client {
@@ -1476,13 +1556,19 @@ impl App {
         // close, so a second-read failure (delete/change between
         // the reads) still lost the buffer.
         let mut state = self.state.lock();
-        let (project, path) = {
+        let (project, path, allow_binary) = {
             let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-            (e.project, e.path.clone())
+            (e.project, e.path.clone(), e.binary)
         };
         let bytes = state.fs.read(&path, MAX_DOC_BYTES)?.as_slice().to_vec();
+        if crate::gaps::is_binary_bytes(&bytes) && !allow_binary {
+            return Err(ScodeError::new(
+                ErrorCode::Unsupported,
+                format!("{} is a binary file", path.display()),
+            ));
+        }
         close_document_locked(&mut state, doc, false)?;
-        open_document_locked_inner(&mut state, project, &path, true, Some(bytes))
+        open_document_locked_inner(&mut state, project, &path, true, Some(bytes), allow_binary)
     }
 
     /// Reverts to the on-disk text (same recreation as reload).

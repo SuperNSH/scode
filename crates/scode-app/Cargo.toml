@@ -20,6 +20,8 @@ parking_lot.workspace = true
 # scode-search); used only for find-in-document / $1 expansion.
 regex.workspace = true
 memchr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 scode-lsp = { workspace = true, features = ["mock-server"] }

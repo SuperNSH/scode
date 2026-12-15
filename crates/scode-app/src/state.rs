@@ -3,7 +3,7 @@
 //! owns document text beyond the `scode-doc` mirror: the Editor
 //! owns the buffer and undo (030 section 4, 040 section 9).
 
-use crate::types::{AppEvent, DocHandle, ProjectHandle};
+use crate::types::{AppEvent, DocHandle, ProjectHandle, RecentProject, TabState};
 use scode_doc::ShadowDoc;
 use scode_index::{EngineId, FileIndex, WatchHandle};
 use scode_lsp::client::Client;
@@ -165,6 +165,13 @@ pub(crate) struct DocEntry {
     /// refuses a destination whose identity provably differs.
     /// `None` = never observed / unsupported fs.
     pub file_identity: Option<FileIdentity>,
+    /// Binary-guard verdict at open (F-34).
+    pub binary: bool,
+    /// Persisted per-tab UI state for this document.
+    pub tab_state: TabState,
+    /// Backup file currently offered for this document
+    /// (`BackupOffered`), when any.
+    pub backup: Option<PathBuf>,
 }
 
 impl DocEntry {
@@ -178,6 +185,11 @@ impl DocEntry {
         self.last_code_actions_consumed.clear();
         self.last_code_actions_path = None;
     }
+}
+
+pub(crate) struct ProjectExt {
+    pub window_layout: Option<String>,
+    pub tabs: Vec<(PathBuf, TabState)>,
 }
 
 pub(crate) struct ProjectState {
@@ -203,6 +215,7 @@ pub(crate) struct ProjectState {
     pub pending_fs_events: std::collections::VecDeque<scode_workspace::FsEvent>,
     pub session_last_write: Option<std::time::Instant>,
     pub session_dirty: bool,
+    pub window_layout: Option<String>,
 }
 
 impl AppState {
@@ -243,4 +256,6 @@ pub(crate) struct AppState {
     pub next_request: u64,
     pub next_open_seq: u64,
     pub request_timeout: std::time::Duration,
+    pub recents: Vec<RecentProject>,
+    pub ext_projects: HashMap<PathBuf, ProjectExt>,
 }
