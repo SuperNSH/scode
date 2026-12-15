@@ -1414,7 +1414,8 @@ impl ServerSupervisor {
         let coords = (self.coords_hook)(&uri);
         let enc = self.inner.lock().caps.encoding;
         let total = params.diagnostics.len();
-        let converted = convert_diagnostics(&params, coords.as_deref(), enc);
+        let version = params.version;
+        let converted = convert_diagnostics(params, coords.as_deref(), enc);
         // M1 drop-with-count: diagnostics whose ranges could not
         // be converted for a mirrored doc were dropped inside
         // convert_diagnostics; record how many.
@@ -1427,7 +1428,7 @@ impl ServerSupervisor {
         // last-sent server_version for this uri (when mirrored).
         let floor = self.version_hook.lock().clone().and_then(|hook| hook(&uri));
         self.diagnostics
-            .publish_with_floor(&self.id, &uri, params.version, floor, converted);
+            .publish_with_floor(&self.id, &uri, version, floor, converted);
     }
 
     fn reply_to_server_request(&self, conn: &Arc<ServerConn>, wire_id: &RpcIdValue, method: &str) {

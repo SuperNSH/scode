@@ -96,12 +96,12 @@ pub fn diagnostics_accepted(params_version: Option<i32>, server_version: i32) ->
 /// document diagnostics are dropped (F7: no bound exists to
 /// validate a server range against).
 pub fn convert_diagnostics(
-    params: &lsp_types::PublishDiagnosticsParams,
+    params: lsp_types::PublishDiagnosticsParams,
     coords: Option<&DocCoords>,
     enc: PositionEncoding,
 ) -> Vec<DiagnosticOut> {
     let mut out = Vec::with_capacity(params.diagnostics.len());
-    for d in &params.diagnostics {
+    for d in params.diagnostics {
         // M1/F7: an unconvertible (out-of-bounds or inverted)
         // server range drops the diagnostic instead of
         // fabricating an unchecked range. Without a mirrored
@@ -123,15 +123,15 @@ pub fn convert_diagnostics(
             lsp_types::DiagnosticSeverity::HINT => 4,
             _ => 1,
         });
-        let code = d.code.as_ref().map(|c| match c {
+        let code = d.code.map(|c| match c {
             lsp_types::NumberOrString::Number(n) => n.to_string().into_boxed_str(),
-            lsp_types::NumberOrString::String(s) => s.clone().into_boxed_str(),
+            lsp_types::NumberOrString::String(s) => s.into_boxed_str(),
         });
         out.push(DiagnosticOut {
             range,
             severity,
-            message: d.message.clone().into_boxed_str(),
-            source: d.source.clone().map(|s| s.into_boxed_str()),
+            message: d.message.into_boxed_str(),
+            source: d.source.map(|s| s.into_boxed_str()),
             code,
         });
     }
@@ -1260,7 +1260,7 @@ mod tests {
                 {"range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 1}}, "severity": 1, "message": "inverted"}
             ]
         })).unwrap();
-        let out = convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf16);
+        let out = convert_diagnostics(params, Some(&coords), PositionEncoding::Utf16);
         assert!(
             out.is_empty(),
             "oob/inverted diagnostics must be dropped for mirrored docs, got {out:?}"
@@ -1748,7 +1748,7 @@ mod tests {
                 {"range": {"start": {"line": m, "character": m}, "end": {"line": m, "character": m}}, "severity": 1, "message": "garbage"}
             ]
         })).unwrap();
-        let out = convert_diagnostics(&params, None, PositionEncoding::Utf16);
+        let out = convert_diagnostics(params, None, PositionEncoding::Utf16);
         assert!(
             out.is_empty(),
             "unmirrored u32::MAX diagnostics must be dropped, kept {out:?}"

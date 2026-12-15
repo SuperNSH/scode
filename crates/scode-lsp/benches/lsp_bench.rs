@@ -72,7 +72,7 @@ fn diagnostics_batch_5k(bencher: divan::Bencher) {
     let coords = DocCoords::new(&diag_text);
     bencher.bench_local(|| {
         let params = parse_publish_diagnostics(json).unwrap();
-        convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8).len()
+        convert_diagnostics(params, Some(&coords), PositionEncoding::Utf8).len()
     });
 }
 
@@ -101,7 +101,7 @@ fn diagnostics_value_route_5k(bencher: divan::Bencher) {
         let params_value = value.get("params").cloned().unwrap();
         let params: lsp_types::PublishDiagnosticsParams =
             serde_json::from_value(params_value).unwrap();
-        convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8).len()
+        convert_diagnostics(params, Some(&coords), PositionEncoding::Utf8).len()
     });
 }
 
@@ -113,7 +113,7 @@ fn diagnostics_typed_route_5k(bencher: divan::Bencher) {
     let coords = DocCoords::new(&diag_text);
     bencher.bench_local(|| {
         let params = parse_publish_diagnostics_envelope(json).unwrap().unwrap();
-        convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8).len()
+        convert_diagnostics(params, Some(&coords), PositionEncoding::Utf8).len()
     });
 }
 
@@ -130,7 +130,7 @@ fn diagnostics_snapshot_deep_clone_5k(bencher: divan::Bencher) {
         "bench",
         "file:///fixture.rs",
         params.version,
-        convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8),
+        convert_diagnostics(params, Some(&coords), PositionEncoding::Utf8),
     );
     bencher.bench_local(|| store.snapshot("file:///fixture.rs").len());
 }
@@ -146,7 +146,7 @@ fn diagnostics_snapshot_shared_5k(bencher: divan::Bencher) {
         "bench",
         "file:///fixture.rs",
         params.version,
-        convert_diagnostics(&params, Some(&coords), PositionEncoding::Utf8),
+        convert_diagnostics(params, Some(&coords), PositionEncoding::Utf8),
     );
     bencher.bench_local(|| store.snapshot_shared("file:///fixture.rs").len());
 }
