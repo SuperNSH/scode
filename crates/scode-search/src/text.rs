@@ -15,8 +15,9 @@
 //! Index-supplied enumeration applies the same hidden-file and
 //! symlink policy as the walker (W9 M2/M6): hidden components are
 //! skipped, and symlink components are skipped unless
-//! `follow_symlinks` is set (an explicitly-passed symlink file as
-//! the root is still searched, as `rg` does).
+//! `follow_symlinks` is set. An explicitly-passed symlink file
+//! as the root is still searched on both paths, as `rg` does
+//! (W13 L1).
 //!
 //! Index enumeration limitation (W11 N4): with
 //! `follow_symlinks` set, the walker follows directory symlinks,
@@ -103,7 +104,9 @@ pub struct TextQuery {
     pub max_results: usize,
     /// Follow symlinked directories during the walk. With an
     /// index supplied, directory-symlink descendants are still
-    /// unreachable (W11 N4; see the module docs).
+    /// unreachable (W11 N4; see the module docs). An explicitly
+    /// passed symlink file as the root is searched even when
+    /// this is false, on both the walker and index paths (W13 L1).
     pub follow_symlinks: bool,
 }
 
@@ -821,27 +824,64 @@ fn has_hidden_component(root: &Path, path: &Path) -> bool {
     }
 }
 
+/// Whether `path` canonicalizes to the (already canonicalized)
+/// search root. Only called behind a file-name gate on the
+/// symlink and hidden branches, so the extra syscall never
+/// lands on the common plain-file path.
+fn is_canonical_root(root_canonical: Option<&Path>, path: &Path) -> bool {
+    root_canonical.is_some_and(|root| std::fs::canonicalize(path).is_ok_and(|p| p == root))
+}
+
 /// Index-enumeration policy shared with the walker (W9 M2/M6):
 /// plain files only, hidden components skipped, symlink
 /// components skipped unless `follow_symlinks`. One
 /// `symlink_metadata` per path plus a cached check per distinct
 /// ancestor directory (paths are sorted, so directories repeat
 /// heavily) — no syscall-per-component-per-file blowup.
+///
+/// Explicit-root exception (W13 L1): the walker searches a
+/// symlinked file passed as the root even when
+/// `follow_symlinks` is false (depth 0, like `rg`); the index
+/// path applies the same exception so an index listing the root
+/// agrees with the walker. `root_canonical` is computed once per
+/// enumeration in `index_paths` and rescues a root spelled
+/// differently from the listed path (e.g. relative or `sub/../`
+/// forms).
 fn index_path_allowed(
     root: &Path,
+    root_canonical: Option<&Path>,
     path: &Path,
     follow_symlinks: bool,
     dir_link_cache: &mut std::collections::HashMap<PathBuf, bool>,
 ) -> bool {
+    if path == root {
+        return path.is_file();
+    }
     if has_hidden_component(root, path) {
-        return false;
+        // A hidden explicit root spelled differently from the
+        // listed path (so the textual check above missed) still
+        // gets the exception; the file-name gate keeps the
+        // canonicalize off unrelated hidden paths.
+        let same_name = path
+            .file_name()
+            .is_some_and(|name| Some(name) == root.file_name());
+        return same_name && is_canonical_root(root_canonical, path) && path.is_file();
     }
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
     let file_type = meta.file_type();
     if file_type.is_symlink() {
-        return follow_symlinks && path.is_file();
+        if follow_symlinks {
+            return path.is_file();
+        }
+        // Only a same-named symlink can be the explicit root
+        // under a different spelling, so the canonicalize stays
+        // off unrelated symlinks (the follow=false fast path).
+        let same_name = path
+            .file_name()
+            .is_some_and(|name| Some(name) == root.file_name());
+        return same_name && path.is_file() && is_canonical_root(root_canonical, path);
     }
     if !file_type.is_file() {
         return false;
@@ -871,6 +911,38 @@ fn index_path_allowed(
     true
 }
 
+/// The spelling of the root as used by the index's listed paths.
+///
+/// Listed paths normally share the root's spelling and
+/// `strip_prefix` just works. When they do not (a relative or
+/// `spacer/../`-spelled root against absolute listings), every
+/// prefix-based policy check in `index_path_allowed` would miss
+/// and fall back to permitting the path, so hidden and
+/// directory-symlink descendants leak in. This finds, once per
+/// enumeration, the listed prefix that canonicalizes to the
+/// root and uses it as the effective root for filtering. The
+/// textual fast path keeps the common case free of extra
+/// syscalls: if any listed path already strips under `root`,
+/// the root spelling is used unchanged.
+fn listing_root_spelling(raw: &[PathBuf], root: &Path, root_canonical: Option<&Path>) -> PathBuf {
+    if raw.iter().any(|p| p.strip_prefix(root).is_ok()) {
+        return root.to_path_buf();
+    }
+    let Some(root_canonical) = root_canonical else {
+        return root.to_path_buf();
+    };
+    for path in raw.iter().take(64) {
+        let mut chain: Vec<&Path> = path.ancestors().collect();
+        chain.reverse();
+        for ancestor in chain {
+            if std::fs::canonicalize(ancestor).is_ok_and(|c| c == root_canonical) {
+                return ancestor.to_path_buf();
+            }
+        }
+    }
+    root.to_path_buf()
+}
+
 pub(crate) fn index_paths(
     index: &dyn FileIndex,
     root: &Path,
@@ -887,6 +959,15 @@ pub(crate) fn index_paths(
     // exceeded, or enumeration returned fewer paths than the
     // index holds (the MAX_ENTRIES search limit truncated it).
     let partial = !stats.complete || stats.capped || raw.len() < stats.files;
+    // Canonical root for the W13 L1 explicit-root exception,
+    // computed once per enumeration (see `index_path_allowed`).
+    let root_canonical = std::fs::canonicalize(root).ok();
+    let root_canonical_ref = root_canonical.as_deref();
+    // Spelling of the root in the listing (see
+    // `listing_root_spelling`); filtering uses it in place of
+    // `root` so prefix policies apply under any root spelling.
+    let effective_root = listing_root_spelling(&raw, root, root_canonical_ref);
+    let effective_root_ref = effective_root.as_path();
     // Policy filtering is one metadata syscall per path; run it
     // in parallel chunks for large enumerations (each chunk owns
     // its ancestor cache). Small lists stay sequential.
@@ -905,7 +986,15 @@ pub(crate) fn index_paths(
                         std::collections::HashMap::new();
                     chunk
                         .iter()
-                        .filter(|p| index_path_allowed(root, p, follow_symlinks, &mut cache))
+                        .filter(|p| {
+                            index_path_allowed(
+                                effective_root_ref,
+                                root_canonical_ref,
+                                p,
+                                follow_symlinks,
+                                &mut cache,
+                            )
+                        })
                         .cloned()
                         .collect::<Vec<PathBuf>>()
                 }));
@@ -923,7 +1012,15 @@ pub(crate) fn index_paths(
         let mut dir_link_cache: std::collections::HashMap<PathBuf, bool> =
             std::collections::HashMap::new();
         raw.into_iter()
-            .filter(|p| index_path_allowed(root, p, follow_symlinks, &mut dir_link_cache))
+            .filter(|p| {
+                index_path_allowed(
+                    effective_root_ref,
+                    root_canonical_ref,
+                    p,
+                    follow_symlinks,
+                    &mut dir_link_cache,
+                )
+            })
             .collect()
     };
     paths.sort();

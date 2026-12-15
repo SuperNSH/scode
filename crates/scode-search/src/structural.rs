@@ -283,7 +283,8 @@ pub struct StructuralQuery {
     /// in index enumeration (default false, PRD 090 \u00a75). With an
     /// index supplied, files under a directory symlink are never
     /// enumerated by `scode-index` and are missed even when set
-    /// (W11 N4).
+    /// (W11 N4). An explicitly passed symlink file as the root
+    /// is searched even when this is false, on both paths (W13 L1).
     pub follow_symlinks: bool,
 }
 
