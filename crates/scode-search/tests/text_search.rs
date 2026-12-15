@@ -3,7 +3,8 @@
 use scode_index::{FileIndex, IgnoreIndex};
 use scode_proto::ErrorCode;
 use scode_search::{
-    CancelToken, Case, CollectSink, FileMatch, MatchSink, PaletteMatcher, TextQuery, search_text,
+    CancelToken, Case, CollectSink, FileMatch, MatchSink, PaletteMatcher, TextQuery, search_slice,
+    search_text,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -842,4 +843,35 @@ fn h1_literal_metachars_are_fixed_strings() {
     let (m, _) = run(dir.path(), &literal("a+b"));
     assert_eq!(m.len(), 1, "literal a+b matches only the a+b line: {m:?}");
     assert!(m[0].line_text.starts_with("a+b"));
+}
+/// W14 task 4: search_slice over in-memory bytes must produce
+/// the same matches as search_text over the same bytes on disk.
+#[test]
+fn w14_search_slice_matches_on_disk_search() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let content = "fn main() {}\n\u{4e2d}\u{6587} needle here\nnothing needle\n";
+    let path = write(dir.path(), "a.txt", content);
+    let q = literal("needle");
+    let (disk_matches, _) = run(dir.path(), &q);
+    let mut sink = CollectSink::new();
+    let report = search_slice(
+        &path,
+        content.as_bytes(),
+        &q,
+        &mut sink,
+        &CancelToken::new(),
+    )
+    .expect("slice search");
+    assert_eq!(report.matches, 2, "{report:?}");
+    assert_eq!(
+        sink.matches, disk_matches,
+        "slice must equal on-disk search"
+    );
+    // Binary slice: counted, no matches, no panic.
+    let mut bsink = CollectSink::new();
+    let breport = search_slice(&path, b"a\0needle\n", &q, &mut bsink, &CancelToken::new())
+        .expect("binary slice");
+    assert_eq!(breport.matches, 0);
+    assert_eq!(breport.binary_skipped, 1);
+    assert!(bsink.matches.is_empty());
 }

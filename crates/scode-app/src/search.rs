@@ -8,9 +8,9 @@ use crate::types::{DocHandle, FindCase, FindMatch, FindQuery, ProjectHandle, Rep
 use scode_proto::{ErrorCode, LineColRange, ScodeError, ScodeResult, TextEdit, Utf16Range};
 use scode_search::{
     CancelToken, CollectSink, FileMatch, PaletteMatcher, SearchReport, StructuralMatch,
-    StructuralQuery, StructuralSink, TextQuery, search_structural, search_text,
+    StructuralQuery, StructuralSink, TextQuery, search_slice, search_structural, search_text,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_FIND_MATCHES: usize = 10_000;
 
@@ -197,8 +197,13 @@ impl App {
 
     /// Workspace text search over the project (index-backed when
     /// ready; `report.partial` surfaces incomplete index scans).
-    /// Searches on-disk content (open dirty buffers are searched
-    /// as saved — save first for mirror-accurate results).
+    /// Open dirty documents are searched from their mirror text
+    /// (W14 task 4, VS Code parity: a dirty buffer is the file's
+    /// current content) via `search_slice`; their on-disk hits
+    /// are dropped so each file reports mirror content only.
+    /// Include/exclude globs select on-disk files; dirty buffers
+    /// are explicit open files and are slice-searched regardless
+    /// (pattern/case/whole-word/max-results still apply).
     pub fn search_workspace(
         &self,
         p: ProjectHandle,
@@ -211,15 +216,47 @@ impl App {
             .get(&p)
             .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
         let root = proj.root.clone();
+        // Snapshot dirty mirrors (path-sorted for determinism).
+        let mut dirty: Vec<(PathBuf, String)> = state
+            .docs
+            .values()
+            .filter(|d| d.project == p && d.shadow.is_dirty())
+            .map(|d| (d.path.clone(), d.shadow.text()))
+            .collect();
+        dirty.sort_by(|a, b| a.0.cmp(&b.0));
+        let dirty_paths: Vec<PathBuf> = dirty.iter().map(|(path, _)| path.clone()).collect();
         let mut sink = CollectSink::new();
-        let report = match &proj.index {
+        let mut report = match &proj.index {
             Some(index) => search_text(Some(index.as_ref()), &root, q, &mut sink, &cancel, 0)?,
             None => search_text(None, &root, q, &mut sink, &cancel, 0)?,
         };
-        Ok(WorkspaceSearchOutcome {
-            report,
-            matches: sink.matches,
-        })
+        let disk_seen = sink.files.clone();
+        let mut matches = sink.matches;
+        matches.retain(|m| !dirty_paths.contains(&m.path));
+        if q.max_results > 0 {
+            for (path, text) in &dirty {
+                if matches.len() >= q.max_results {
+                    report.truncated = true;
+                    break;
+                }
+                let mut slice_q = q.clone();
+                slice_q.max_results = q.max_results - matches.len();
+                let mut slice_sink = CollectSink::new();
+                let slice_report =
+                    search_slice(path, text.as_bytes(), &slice_q, &mut slice_sink, &cancel)?;
+                if !disk_seen.contains(path) {
+                    report.files = report.files.saturating_add(1);
+                }
+                report.binary_skipped = report
+                    .binary_skipped
+                    .saturating_add(slice_report.binary_skipped);
+                report.cancelled = report.cancelled || slice_report.cancelled;
+                report.truncated = report.truncated || slice_report.truncated;
+                matches.extend(slice_sink.matches);
+            }
+        }
+        report.matches = matches.len();
+        Ok(WorkspaceSearchOutcome { report, matches })
     }
 
     /// ast-grep structural search over the project.

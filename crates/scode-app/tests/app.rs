@@ -4,8 +4,8 @@
 //! `$TMPDIR` (`$HOME/cache/tmp`, never `/tmp`).
 
 use scode_app::{
-    App, AppConfig, AppEvent, CompletedResult, ConflictResolution, DirtyPolicy, DocHandle,
-    EditOrigin, FindCase, FindQuery, ProjectHandle, ReplaceScope, TrustDecision,
+    App, AppConfig, AppEvent, ApplyCodeAction, CompletedResult, ConflictResolution, DirtyPolicy,
+    DocHandle, EditOrigin, FindCase, FindQuery, ProjectHandle, ReplaceScope, TrustDecision,
 };
 use scode_lsp::mock_server::{mock_args, mock_exe, read_record, wait_for_record};
 use scode_lsp::router::{Recipe, Recipes};
@@ -201,9 +201,10 @@ fn d1_headless_script() {
     assert!(delta.to.as_u64() > delta.from.as_u64());
 
     // diagnostics arrive (mock publishes on didChange): the mock
-    // republishes identical content, which the app dedups (no
-    // DiagnosticsUpdated for a byte-identical snapshot), so prove
-    // the didChange round-trip via the mock record + snapshot.
+    // republishes identical content; since W14 that arrives as a
+    // DiagnosticsUpdated with changed=false (see the dedicated
+    // regression test), so prove the round-trip via the mock
+    // record + snapshot here.
     assert!(
         wait_for_record(&fx.record, "method=didChange", Duration::from_secs(10)),
         "mock never saw didChange: {}",
@@ -765,11 +766,13 @@ fn cursor_capabilities_round_trip_mock() {
         }
         other => panic!("expected CodeActions, got {other:?}"),
     }
-    assert!(
-        app.apply_code_action(doc, 0)
-            .expect("apply action")
-            .is_empty()
-    );
+    // Title-only mock action: no edit/command payload, empty edits.
+    match app.apply_code_action(doc, 0).expect("apply action") {
+        ApplyCodeAction::Edits(edits) => {
+            assert!(edits.is_empty(), "title-only action edits {edits:?}")
+        }
+        other => panic!("expected Edits, got {other:?}"),
+    }
     assert_eq!(
         app.apply_code_action(doc, 99).unwrap_err().code,
         ErrorCode::Parse
@@ -1119,4 +1122,479 @@ fn encoding_and_eol_preserved_on_save() {
         saved.windows(4).any(|w| w == [0x0D, 0x00, 0x0A, 0x00]),
         "CRLF not preserved"
     );
+}
+
+/// W14 task 1 regression (red on pre-fix code): an edit-bearing
+/// code action must apply its TextEdit (pre-fix apply_code_action
+/// returned an empty list for a valid edit-bearing action).
+#[test]
+fn w14_code_action_edit_applies_regression() {
+    let (app, fx) = make_fixture(
+        "w14-ca-",
+        &[("main.rs", "hello world\nfn main() {}\n")],
+        "code_actions",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let range = LineColRange {
+        start: LineCol::new(0, 0),
+        end: LineCol::new(0, 5),
+    };
+    let pend = app.code_actions(doc, range).expect("code_actions issue");
+    let actions = match wait_completed(&app, pend.id(), Duration::from_secs(15)) {
+        CompletedResult::CodeActions(actions) => actions,
+        other => panic!("expected CodeActions, got {other:?}"),
+    };
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    // Payloads are carried (W14 task 1): edit on the quick fix,
+    // command (no edit) on the second action.
+    assert!(actions[0].edit.is_some(), "{actions:?}");
+    assert!(actions[0].command.is_none(), "{actions:?}");
+    assert!(actions[1].edit.is_none(), "{actions:?}");
+    assert!(actions[1].command.is_some(), "{actions:?}");
+    let applied = app.apply_code_action(doc, 0).expect("apply edit action");
+    let edits = match applied {
+        ApplyCodeAction::Edits(edits) => edits,
+        other => panic!("expected Edits, got {other:?}"),
+    };
+    assert!(
+        !edits.is_empty(),
+        "W14 regression: edit-bearing code action applied no edits (pre-fix returns empty)"
+    );
+    assert_eq!(edits.len(), 1);
+    let text = app.document_text(doc).expect("text after fix");
+    assert!(text.starts_with("FIXEDello world"), "{text}");
+    // Command-only action: no text change, command handed over.
+    let applied = app.apply_code_action(doc, 1).expect("apply command action");
+    match applied {
+        ApplyCodeAction::Command(cmd) => {
+            assert_eq!(cmd.title.as_ref(), "run command");
+            assert_eq!(cmd.command.as_ref(), "mock.run");
+            assert_eq!(cmd.arguments.len(), 3, "{cmd:?}");
+            assert_eq!(cmd.arguments[0].as_i64(), Some(1));
+            assert_eq!(cmd.arguments[1].as_str(), Some("x"));
+            assert_eq!(cmd.arguments[2].as_bool(), Some(true));
+        }
+        other => panic!("expected Command, got {other:?}"),
+    }
+    assert_eq!(
+        app.document_text(doc).expect("text unchanged by command"),
+        text
+    );
+    let _ = fx;
+}
+/// W14 task 2 regression (red on pre-fix code): a didChange
+/// republish of identical diagnostics must still produce a
+/// DiagnosticsUpdated arrival event (pre-fix it produced none).
+#[test]
+fn w14_diagnostics_identical_republish_still_arrives_regression() {
+    let (app, fx) = make_fixture("w14-diag-", &[("main.rs", "fn main() {}\n")], "default");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    // First arrival (didOpen publish).
+    let first = collect_until(
+        &app,
+        Duration::from_secs(10),
+        "first DiagnosticsUpdated",
+        |ev| matches!(ev, AppEvent::DiagnosticsUpdated { doc: d, .. } if *d == doc),
+    );
+    let first_diags = first.iter().find_map(|ev| match ev {
+        AppEvent::DiagnosticsUpdated {
+            diagnostics,
+            changed,
+            generation,
+            ..
+        } => {
+            assert!(
+                *changed,
+                "first publish must report changed=true: {first:?}"
+            );
+            assert!(*generation >= 1, "first generation must be >= 1: {first:?}");
+            Some((diagnostics.clone(), *generation))
+        }
+        _ => None,
+    });
+    assert!(
+        first_diags.as_ref().is_some_and(|(d, _)| !d.is_empty()),
+        "first DiagnosticsUpdated missing diagnostics: {first:?}"
+    );
+    // Typing makes the mock republish byte-identical diagnostics.
+    let typed = format!("{}// typed\n", app.document_text(doc).expect("text"));
+    app.document_edited(doc, &typed).expect("edit");
+    let second = collect_until(
+        &app,
+        Duration::from_secs(5),
+        "second DiagnosticsUpdated (identical republish)",
+        |ev| matches!(ev, AppEvent::DiagnosticsUpdated { doc: d, .. } if *d == doc),
+    );
+    let second_diags = second.iter().find_map(|ev| match ev {
+        AppEvent::DiagnosticsUpdated {
+            diagnostics,
+            changed,
+            generation,
+            ..
+        } => {
+            assert!(
+                !*changed,
+                "identical republish must report changed=false: {second:?}"
+            );
+            Some((diagnostics.clone(), *generation))
+        }
+        _ => None,
+    });
+    let (second_snapshot, second_gen) = second_diags.expect("second event fields");
+    let (first_snapshot, first_gen) = first_diags.expect("first event fields");
+    assert_eq!(
+        second_snapshot, first_snapshot,
+        "republished diagnostics should be identical to the first batch"
+    );
+    assert!(
+        second_gen > first_gen,
+        "W14 regression: generation must increase on identical republish ({first_gen} -> {second_gen})"
+    );
+    let _ = fx;
+}
+/// W14 task 3 equivalence fuzz (>= 200 random edit sequences):
+/// after every edit, the app's incremental highlight tokens and
+/// folds must equal a fresh Document::open oracle on the same
+/// text (rust-fast-path-equivalence standard: the slow path is
+/// the oracle, forced on the same fixture). Corpus covers
+/// insert/delete/replace, multi-byte UTF-8 and CRLF. Pre-fix the
+/// app full-reparsed (oracle-equal by construction); the
+/// discriminating pre-fix evidence is the pending-edit unit test
+/// in src/features.rs plus the bench before/after.
+#[test]
+fn w14_incremental_syntax_matches_fresh_open_200_sequences() {
+    let (app, fx) = make_fixture("w14-incr-", &[("main.rs", "fn main() {}\n")], "default");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open untrusted (syntax only)");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    let mut oracle_registry = scode_syntax::Registry::new();
+    scode_languages::register_all(&mut oracle_registry).expect("register packs");
+    let rust_id = oracle_registry.by_path(Path::new("x.rs")).expect("rust id");
+    let bases: [&str; 4] = [
+        "fn main() {\n    let alpha = 1;\n    let beta = \"text\";\n}\nfn helper() { alpha(); }\n",
+        "// \u{4e2d}\u{6587}\u{6ce8}\u{91ca}\nfn caf\u{e9}() { let s = \"\u{df}\u{1f680}\"; }\n",
+        "fn a() {\r\n    let x = 1;\r\n}\r\n",
+        "struct S { f: i32 }\nimpl S { fn get(&self) -> i32 { self.f } }\n",
+    ];
+    let snippets: [&str; 12] = [
+        "x",
+        "\u{e9}",
+        "\u{4e2d}\u{6587}",
+        "\u{1f680}",
+        " ",
+        "\r\n",
+        "\n",
+        "fn zz() {}\n",
+        "}",
+        "{",
+        "//c\n",
+        "let q = 2;",
+    ];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040881693407);
+        (state >> 33) as usize
+    };
+    let mut sequences = 0usize;
+    for seq in 0..200usize {
+        let mut current = bases[seq % bases.len()].to_string();
+        app.document_edited(doc, &current).expect("reset edit");
+        for _step in 0..6 {
+            let bounds: Vec<usize> = current
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(current.len()))
+                .collect();
+            let pick = |next: &mut dyn FnMut() -> usize| bounds[next() % bounds.len()];
+            let op = next() % 3;
+            let snippet = snippets[next() % snippets.len()];
+            match op {
+                0 => {
+                    let at = pick(&mut next);
+                    current.insert_str(at, snippet);
+                }
+                1 => {
+                    let a = pick(&mut next);
+                    let b = pick(&mut next);
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    if lo < hi {
+                        current.replace_range(lo..hi, "");
+                    } else {
+                        current.insert_str(lo, snippet);
+                    }
+                }
+                _ => {
+                    let a = pick(&mut next);
+                    let b = pick(&mut next);
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    current.replace_range(lo..hi, snippet);
+                }
+            }
+            app.document_edited(doc, &current).expect("fuzz edit");
+            let full = scode_proto::ByteRange {
+                start: 0,
+                end: u32::try_from(current.len()).expect("len"),
+            };
+            let batch = app
+                .highlight(doc, full, Duration::from_secs(2))
+                .expect("app highlight");
+            assert!(
+                batch.complete,
+                "seq {seq}: incomplete app highlight for {current:?}"
+            );
+            let oracle = scode_syntax::Document::open(&oracle_registry, rust_id, &current)
+                .expect("oracle open");
+            let oracle_batch = oracle.highlight(full, Duration::from_secs(2));
+            assert!(
+                oracle_batch.complete,
+                "seq {seq}: incomplete oracle highlight for {current:?}"
+            );
+            assert_eq!(
+                batch.tokens, oracle_batch.tokens,
+                "seq {seq}: incremental tokens diverge from fresh open on {current:?}"
+            );
+            assert_eq!(
+                app.folds(doc).expect("app folds"),
+                oracle.folds().expect("oracle folds"),
+                "seq {seq}: incremental folds diverge from fresh open on {current:?}"
+            );
+        }
+        sequences += 1;
+    }
+    assert_eq!(sequences, 200);
+    let _ = fx;
+}
+/// W14 task 4 regression (red on pre-fix code): workspace search
+/// must search the mirror text of open dirty documents, not the
+/// on-disk content. After discard (revert), the in-memory-only
+/// needle must no longer be found.
+#[test]
+fn w14_dirty_buffer_workspace_search_regression() {
+    let (app, fx) = make_fixture("w14-dirty-", &[("main.rs", "fn main() {}\n")], "default");
+    let path = fx.root.join("main.rs");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    wait_index_ready(&app, Duration::from_secs(10));
+    let doc = app.open_document(p, &path).expect("open doc");
+    let edited = format!(
+        "{}// w14needleinmemory\n",
+        app.document_text(doc).expect("text")
+    );
+    app.document_edited(doc, &edited).expect("make dirty");
+    assert!(
+        !std::fs::read_to_string(&path)
+            .expect("disk")
+            .contains("w14needleinmemory"),
+        "precondition: needle must exist only in memory"
+    );
+    let q = TextQuery {
+        pattern: "w14needleinmemory".to_string(),
+        ..TextQuery::default()
+    };
+    let outcome = app
+        .search_workspace(p, &q, CancelToken::new())
+        .expect("search dirty");
+    assert!(
+        outcome.matches.iter().any(|m| m.path == path),
+        "W14 regression: dirty-buffer needle not found by workspace search: {:?}",
+        outcome.matches
+    );
+    assert!(
+        outcome
+            .matches
+            .iter()
+            .any(|m| m.line_text.contains("w14needleinmemory")),
+        "dirty match line text wrong: {:?}",
+        outcome.matches
+    );
+    // Discard the buffer (revert to disk): needle is gone again.
+    let doc2 = app.revert_document(doc).expect("revert/discard");
+    assert!(
+        !app.document_text(doc2)
+            .expect("reverted text")
+            .contains("w14needleinmemory")
+    );
+    let outcome2 = app
+        .search_workspace(p, &q, CancelToken::new())
+        .expect("search after discard");
+    assert!(
+        !outcome2.matches.iter().any(|m| m.path == path),
+        "needle still found after discard: {:?}",
+        outcome2.matches
+    );
+    let _ = fx;
+}
+/// W14 task 5 regression (red on pre-fix code): a failing
+/// `willRenameFiles` plan application was swallowed (best-effort),
+/// so the rename proceeded and the server edits were silently
+/// lost. Post-fix the rename fails before anything moves.
+#[test]
+fn w14_will_rename_bad_plan_fails_without_moving_regression() {
+    let (app, fx) = make_fixture(
+        "w14-wrbad-",
+        &[("main.rs", "fn main() {}\n"), ("lib.rs", "fn lib() {}\n")],
+        "will_rename_bad",
+    );
+    let main_path = fx.root.join("main.rs");
+    let lib_path = fx.root.join("lib.rs");
+    let moved = fx.root.join("moved.rs");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app.open_document(p, &main_path).expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let result = app.rename_file(p, &main_path, &moved);
+    assert!(
+        result.is_err(),
+        "W14 regression: willRenameFiles plan failure was swallowed and the rename proceeded: {result:?}"
+    );
+    assert!(
+        main_path.exists(),
+        "source file must not move on plan failure"
+    );
+    assert!(
+        !moved.exists(),
+        "target must not be created on plan failure"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&main_path).expect("main intact"),
+        "fn main() {}\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&lib_path).expect("lib intact"),
+        "fn lib() {}\n"
+    );
+    assert_eq!(app.document(doc).expect("info").path, main_path);
+    let _ = fx;
+}
+
+/// W14 task 5 (good plan): willRename edits apply before the move,
+/// including the renamed file itself (edited content travels to
+/// the new path).
+#[test]
+fn w14_will_rename_edit_applies_before_move() {
+    let (app, fx) = make_fixture(
+        "w14-wredit-",
+        &[("main.rs", "fn main() {}\n"), ("lib.rs", "fn lib() {}\n")],
+        "will_rename_edit",
+    );
+    let main_path = fx.root.join("main.rs");
+    let lib_path = fx.root.join("lib.rs");
+    let moved = fx.root.join("moved.rs");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app.open_document(p, &main_path).expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let rep = app
+        .rename_file(p, &main_path, &moved)
+        .expect("rename with good willRename plan");
+    assert!(rep.will_rename_ops >= 1, "plan edits not counted: {rep:?}");
+    assert!(
+        rep.open_edits
+            .iter()
+            .any(|(h, e)| *h == doc && !e.is_empty()),
+        "renamed file's plan edits must surface in open_edits for the Editor: {rep:?}"
+    );
+    assert!(!main_path.exists() && moved.exists());
+    // The renamed file was open: its plan edit went to the mirror
+    // (Editor-owned text, dirty until save) — the moved on-disk
+    // bytes still carry the saved content until save_document.
+    let moved_before_save = std::fs::read_to_string(&moved).expect("moved content");
+    assert_eq!(moved_before_save, "fn main() {}\n");
+    assert!(
+        app.document_text(doc)
+            .expect("mirror")
+            .starts_with("renamed-edit\nfn main"),
+        "mirror lost the renamed file's own plan edit"
+    );
+    assert!(
+        app.document(doc).expect("info").dirty,
+        "plan edit must leave the renamed doc dirty until save"
+    );
+    app.save_document(doc).expect("save renamed doc");
+    let moved_text = std::fs::read_to_string(&moved).expect("moved content after save");
+    assert!(
+        moved_text.starts_with("renamed-edit\nfn main"),
+        "renamed file's own plan edit lost after save: {moved_text:?}"
+    );
+    let sibling = std::fs::read_to_string(&lib_path).expect("sibling content");
+    assert!(sibling.starts_with("sibling-edit\nfn lib"), "{sibling:?}");
+    assert_eq!(app.document(doc).expect("info").path, moved);
+    let _ = fx;
+}
+
+/// W14 task 5 (fallback path): without didRenameFiles support the
+/// app falls back to didClose/didOpen plus a synthetic realign
+/// delta. Characterizes that path end to end (W13 noted it was
+/// exercised only via the supported path).
+#[test]
+fn w14_fallback_rename_realign_without_did_rename_support() {
+    let (app, fx) = make_fixture(
+        "w14-fallback-",
+        &[("main.rs", "fn main() {}\n")],
+        "no_did_rename",
+    );
+    let main_path = fx.root.join("main.rs");
+    let moved = fx.root.join("moved.rs");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app.open_document(p, &main_path).expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let rep = app
+        .rename_file(p, &main_path, &moved)
+        .expect("fallback rename");
+    assert!(
+        !rep.did_rename_notified,
+        "mock advertises no didRenameFiles: {rep:?}"
+    );
+    assert_eq!(app.document(doc).expect("info").path, moved);
+    // The fallback didOpen (new uri) is a notification; wait
+    // until the mock has actually processed a frame naming the
+    // moved path (the initial didOpen names main.rs only).
+    assert!(
+        wait_for_record(&fx.record, "moved.rs", Duration::from_secs(10)),
+        "fallback reopen at new uri never reached the mock: {}",
+        read_record(&fx.record)
+    );
+    let record = read_record(&fx.record);
+    assert!(
+        record
+            .lines()
+            .any(|l| l.contains("method=didOpen") && l.contains("moved.rs")),
+        "fallback didOpen must target the new uri: {record}"
+    );
+    assert!(
+        !record.contains("method=didRenameFiles"),
+        "didRenameFiles must not be sent without support: {record}"
+    );
+    // Mirror continuity: edits after the fallback rename save to
+    // the new path.
+    let edited = format!("{}// after fallback\n", app.document_text(doc).expect("t"));
+    app.document_edited(doc, &edited)
+        .expect("edit after rename");
+    app.save_document(doc).expect("save after fallback rename");
+    assert_eq!(
+        std::fs::read_to_string(&moved).expect("moved content"),
+        edited
+    );
+    let _ = fx;
 }

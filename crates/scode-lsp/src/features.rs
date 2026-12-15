@@ -3,8 +3,9 @@
 //! Typed P0 feature wrappers' data conversions, the TLA Apply
 //! guard (apply_response), and workspace-edit planning
 //! (060 sections 6-7). Server responses arrive as lsp-types and
-//! leave as the small typed structs here; serde_json::Value never
-//! appears in this API. apply_response enforces
+//! leave as the small typed structs here; serde_json::Value
+//! appears only in CommandOut::arguments (opaque by spec).
+//! apply_response enforces
 //! responded_at == client_rev && !cancelled, else E_CANCELLED.
 
 use crate::positions::{PositionEncoding, lsp_range_to_line_col_range};
@@ -273,13 +274,32 @@ pub struct LocationOut {
     pub range: LineColRange,
 }
 
+/// One LSP command payload (060 section 6: commands are executed
+/// only when the server declares them; the bridge executes, never
+/// a shell). Arguments are opaque JSON by the LSP specification —
+/// the one place `serde_json::Value` appears in this API.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandOut {
+    /// Menu title.
+    pub title: Box<str>,
+    /// Command identifier the bridge dispatches on.
+    pub command: Box<str>,
+    /// Opaque JSON arguments.
+    pub arguments: Vec<serde_json::Value>,
+}
+
 /// One code action offered by the server.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CodeActionOut {
     /// Menu title.
     pub title: Box<str>,
     /// Action kind (quickfix, source.*, or custom).
     pub kind: Option<Box<str>>,
+    /// Validated workspace-edit plan the action carries, when it
+    /// carries one (W14 task 1; `None` for command-only actions).
+    pub edit: Option<ApplyPlan>,
+    /// Command the action invokes, when it carries one.
+    pub command: Option<CommandOut>,
 }
 
 /// One text edit inside a workspace edit, editor coordinates.

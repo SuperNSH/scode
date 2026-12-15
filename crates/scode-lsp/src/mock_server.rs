@@ -230,7 +230,15 @@ pub fn maybe_run_mock_server() {
                         serde_json::json!(true),
                     );
                     obj.insert("codeActionProvider".to_string(), serde_json::json!({}));
-                    if script != "nocaps" {
+                    if script == "no_did_rename" {
+                        // W14 task 5: willRename advertised, didRename
+                        // absent, so the app must use its
+                        // didClose/didOpen fallback path.
+                        obj.insert(
+                            "workspace".to_string(),
+                            serde_json::json!({"fileOperations": {"willRename": true}}),
+                        );
+                    } else if script != "nocaps" {
                         obj.insert(
                             "workspace".to_string(),
                             serde_json::json!({"fileOperations": {"didCreate": true, "willRename": true, "didRename": true, "willDelete": true, "didDelete": true}}),
@@ -375,7 +383,51 @@ pub fn maybe_run_mock_server() {
             }
             "workspace/willRenameFiles" => {
                 record_line(&record, "frame method=willRenameFiles");
-                reply(serde_json::Value::Null);
+                if script == "will_rename_edit" || script == "will_rename_bad" {
+                    // W14 task 5: pre-rename workspace edit. The
+                    // "bad" script targets an out-of-bounds range
+                    // in the sibling file, so applying the plan
+                    // must fail (and, post-fix, fail the rename
+                    // before anything moves) instead of being
+                    // silently swallowed.
+                    let old_uri = params
+                        .pointer("/files/0/oldUri")
+                        .and_then(|u| u.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let sibling = {
+                        let base = old_uri.rsplit('/').next().unwrap_or("");
+                        let dir = old_uri.strip_suffix(base).unwrap_or("");
+                        let other = match base {
+                            "main.rs" => "lib.rs",
+                            "lib.rs" => "main.rs",
+                            _ => "other.rs",
+                        };
+                        format!("{dir}{other}")
+                    };
+                    let mk_edit = |u: &str, line: u32, c0: u32, c1: u32, text: &str| {
+                        serde_json::json!({
+                            "textDocument": {"uri": u},
+                            "edits": [{ "range": {"start": {"line": line, "character": c0}, "end": {"line": line, "character": c1}}, "newText": text }]
+                        })
+                    };
+                    if script == "will_rename_edit" {
+                        reply(serde_json::json!({
+                            "documentChanges": [
+                                mk_edit(&old_uri, 0, 0, 0, "renamed-edit\n"),
+                                mk_edit(&sibling, 0, 0, 0, "sibling-edit\n")
+                            ]
+                        }));
+                    } else {
+                        reply(serde_json::json!({
+                            "documentChanges": [
+                                mk_edit(&sibling, 999, 0, 1, "x")
+                            ]
+                        }));
+                    }
+                } else {
+                    reply(serde_json::Value::Null);
+                }
             }
             "workspace/didRenameFiles" => {
                 record_line(&record, "frame method=didRenameFiles");
@@ -497,7 +549,25 @@ pub fn maybe_run_mock_server() {
             }
             "textDocument/codeAction" => {
                 record_line(&record, "frame method=codeAction");
-                reply(serde_json::json!([{ "title": "quick fix", "kind": "quickfix" }]));
+                if script == "code_actions" {
+                    // W14 task 1: an edit-bearing quick fix plus a
+                    // command-only action (bare Command shape).
+                    let uri = params
+                        .pointer("/textDocument/uri")
+                        .and_then(|u| u.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    reply(serde_json::json!([
+                        {
+                            "title": "quick fix",
+                            "kind": "quickfix",
+                            "edit": { "changes": { uri: [{ "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "newText": "FIXED" }] } }
+                        },
+                        { "title": "run command", "command": "mock.run", "arguments": [1, "x", true] }
+                    ]));
+                } else {
+                    reply(serde_json::json!([{ "title": "quick fix", "kind": "quickfix" }]));
+                }
             }
             "textDocument/prepareRename" => {
                 record_line(&record, "frame method=prepareRename");

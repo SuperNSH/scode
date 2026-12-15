@@ -990,6 +990,28 @@ impl EmitState<'_> {
     }
 }
 
+/// Span regex mirroring the grep matcher (W9 H1): literal
+/// patterns are escaped, regex patterns used as-is, both with
+/// the resolved case mode and — for whole-word queries —
+/// unicode word-half boundaries (grep-regex `into_word`).
+fn range_regex_for(q: &TextQuery) -> ScodeResult<Arc<regex::Regex>> {
+    let range_source = if q.is_regex {
+        q.pattern.clone()
+    } else {
+        regex::escape(&q.pattern)
+    };
+    let range_pattern = if q.whole_word {
+        format!(r"\b{{start-half}}(?:{range_source})\b{{end-half}}")
+    } else {
+        range_source
+    };
+    Ok(Arc::new(
+        regex::RegexBuilder::new(&range_pattern)
+            .case_insensitive(q.case_insensitive_resolved())
+            .build()
+            .map_err(|e| parse_err(format!("invalid search pattern {:?}: {e}", q.pattern)))?,
+    ))
+}
 /// Searches `root` (a file or directory tree) for `q`, delivering
 /// matches to `sink` in walk order. See the module docs for file
 /// selection, skipping and coordinate semantics - including the
@@ -1040,26 +1062,7 @@ pub fn search_text(
         });
     }
     let matcher = Arc::new(q.build_matcher()?);
-    // Span regex mirroring the grep matcher (W9 H1): literal
-    // patterns are escaped, regex patterns used as-is, both with
-    // the resolved case mode and — for whole-word queries —
-    // unicode word-half boundaries (grep-regex `into_word`).
-    let range_source = if q.is_regex {
-        q.pattern.clone()
-    } else {
-        regex::escape(&q.pattern)
-    };
-    let range_pattern = if q.whole_word {
-        format!(r"\b{{start-half}}(?:{range_source})\b{{end-half}}")
-    } else {
-        range_source
-    };
-    let range_regex: Arc<regex::Regex> = Arc::new(
-        regex::RegexBuilder::new(&range_pattern)
-            .case_insensitive(q.case_insensitive_resolved())
-            .build()
-            .map_err(|e| parse_err(format!("invalid search pattern {:?}: {e}", q.pattern)))?,
-    );
+    let range_regex: Arc<regex::Regex> = range_regex_for(q)?;
     let cap = q.max_results;
 
     // Pre-enumerate index paths (no walk) or prepare the walker.
@@ -1368,6 +1371,153 @@ where
         true
     })
 }
+/// Searches one in-memory text slice for `q`, delivering matches
+/// to `sink` attributed to `path` (W14 task 4). This is the
+/// slice counterpart of [`search_text`] for content that does
+/// not live on disk (open dirty buffers): the same matcher,
+/// span regex, binary/oversized policy and `grep-searcher`
+/// slice search produce identical `FileMatch` values as the
+/// on-disk path would for the same bytes. `path` is a label
+/// only (never read). Include/exclude globs are the caller's
+/// file-selection concern and are not applied here; the pattern
+/// is validated exactly as in `search_text` (`E_PARSE`).
+pub fn search_slice(
+    path: &Path,
+    text: &[u8],
+    q: &TextQuery,
+    sink: &mut dyn MatchSink,
+    cancel: &CancelToken,
+) -> ScodeResult<SearchReport> {
+    let started = Instant::now();
+    q.validate()?;
+    let generation = cancel.generation();
+    if cancel.is_cancelled() {
+        cancel.acknowledge();
+        return Ok(SearchReport {
+            files: 0,
+            matches: 0,
+            truncated: false,
+            cancelled: true,
+            partial: false,
+            binary_skipped: 0,
+            elapsed: started.elapsed(),
+        });
+    }
+    if q.max_results == 0 {
+        return Ok(SearchReport {
+            files: 0,
+            matches: 0,
+            truncated: true,
+            cancelled: false,
+            partial: false,
+            binary_skipped: 0,
+            elapsed: started.elapsed(),
+        });
+    }
+    if !sink.on_file(path) {
+        return Ok(SearchReport {
+            files: 1,
+            matches: 0,
+            truncated: sink.truncated(),
+            cancelled: false,
+            partial: false,
+            binary_skipped: 0,
+            elapsed: started.elapsed(),
+        });
+    }
+    if text.len() as u64 > crate::MAX_TEXT_FILE_BYTES {
+        sink.on_file_done(path, &[]);
+        return Ok(SearchReport {
+            files: 1,
+            matches: 0,
+            truncated: sink.truncated(),
+            cancelled: false,
+            partial: false,
+            binary_skipped: 0,
+            elapsed: started.elapsed(),
+        });
+    }
+    let matcher = q.build_matcher()?;
+    let range_regex = range_regex_for(q)?;
+    let emitted = AtomicUsize::new(0);
+    let binary_skipped = AtomicUsize::new(0);
+    let collected = search_contents(
+        path,
+        text,
+        &matcher,
+        &range_regex,
+        q.max_results,
+        &emitted,
+        &binary_skipped,
+        cancel,
+        generation,
+    );
+    let collected_len = collected.len();
+    let mut delivered = 0usize;
+    let mut stopped = false;
+    for m in &collected {
+        if sink.on_match(m.clone()) {
+            delivered += 1;
+        } else {
+            stopped = true;
+            break;
+        }
+    }
+    if !stopped {
+        sink.on_file_done(path, &collected[..delivered]);
+    }
+    Ok(SearchReport {
+        files: 1,
+        matches: delivered,
+        truncated: sink.truncated() || (q.max_results > 0 && collected_len >= q.max_results),
+        cancelled: !cancel.is_current(generation),
+        partial: false,
+        binary_skipped: binary_skipped.load(AtomicOrdering::Relaxed),
+        elapsed: started.elapsed(),
+    })
+}
+
+/// Slice search over already-read `contents` (shared by the
+/// on-disk worker and `search_slice`): binary (NUL) contents are
+/// counted and skipped; everything else goes through the same
+/// grep-searcher `search_slice` collector.
+#[allow(clippy::too_many_arguments)]
+fn search_contents(
+    path: &Path,
+    contents: &[u8],
+    matcher: &grep_regex::RegexMatcher,
+    range_regex: &regex::Regex,
+    cap: usize,
+    emitted_global: &AtomicUsize,
+    binary_skipped: &AtomicUsize,
+    cancel: &CancelToken,
+    generation: u64,
+) -> Vec<FileMatch> {
+    if contents.contains(&0) {
+        binary_skipped.fetch_add(1, AtomicOrdering::Relaxed);
+        return Vec::new();
+    }
+    let source = String::from_utf8_lossy(contents);
+    let mapper = Utf16Mapper::new(&source);
+    let mut collector = Collector {
+        path: path.to_path_buf(),
+        range_regex,
+        mapper,
+        cap,
+        emitted_global,
+        cancel,
+        generation,
+        out: Vec::new(),
+    };
+    let mut searcher = grep_searcher::SearcherBuilder::new()
+        .memory_map(grep_searcher::MmapChoice::never())
+        .binary_detection(grep_searcher::BinaryDetection::quit(0))
+        .line_number(true)
+        .multi_line(false)
+        .build();
+    let _ = searcher.search_slice(matcher, contents, &mut collector);
+    collector.out
+}
 /// Searches one file, returning its matches in line order.
 /// Unreadable, vanishing, oversized and binary files yield an
 /// empty vec (skipped, not an error).
@@ -1395,33 +1545,19 @@ fn search_one_file(
         Some(c) => c,
         None => return Vec::new(),
     };
-    // Binary policy (W9 L8): a NUL byte anywhere skips the file
-    // (the slice searcher's quit(0) detection discards the whole
-    // file likewise), counted in the report.
-    if contents.contains(&0) {
-        binary_skipped.fetch_add(1, AtomicOrdering::Relaxed);
-        return Vec::new();
-    }
-    let source = String::from_utf8_lossy(&contents);
-    let mapper = Utf16Mapper::new(&source);
-    let mut collector = Collector {
-        path: path.to_path_buf(),
+    // Binary policy (W9 L8) and the slice search itself live in
+    // `search_contents` (shared with `search_slice`).
+    search_contents(
+        path,
+        &contents,
+        matcher,
         range_regex,
-        mapper,
         cap,
         emitted_global,
+        binary_skipped,
         cancel,
         generation,
-        out: Vec::new(),
-    };
-    let mut searcher = grep_searcher::SearcherBuilder::new()
-        .memory_map(grep_searcher::MmapChoice::never())
-        .binary_detection(grep_searcher::BinaryDetection::quit(0))
-        .line_number(true)
-        .multi_line(false)
-        .build();
-    let _ = searcher.search_slice(matcher, &contents, &mut collector);
-    collector.out
+    )
 }
 
 fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {

@@ -24,17 +24,79 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Ensures the syntax tree matches the mirror (lazy reparse).
-fn ensure_syntax(entry: &mut DocEntry) -> ScodeResult<()> {
+/// Converts a `DocDelta`'s UTF-16 edits (pre-edit coordinates,
+/// ascending) into sequential byte-based `InputEdit`s for
+/// `Document::edited` (W14 task 3). Each edit's UTF-16 offsets
+/// are shifted by the cumulative length delta of the edits
+/// before it, mapped to bytes on the evolving text via
+/// `scode_doc::coords` (`utf16_to_byte_in_str`), and validated
+/// by `scode_syntax::input_edit` (points + boundaries).
+/// Insertions have `start_byte == old_end_byte`.
+pub(crate) fn input_edits_for_delta(
+    pre_text: &str,
+    edits: &[TextEdit],
+) -> ScodeResult<Vec<scode_syntax::InputEdit>> {
+    let mut evolving = pre_text.to_string();
+    let mut shift_utf16: i64 = 0;
+    let mut out: Vec<scode_syntax::InputEdit> = Vec::new();
+    for edit in edits {
+        if edit.is_noop() {
+            continue;
+        }
+        let start16 = i64::from(edit.start_utf16)
+            .checked_add(shift_utf16)
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "syntax edit offset overflow"))?;
+        let end16 = i64::from(edit.end_utf16)
+            .checked_add(shift_utf16)
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "syntax edit offset overflow"))?;
+        let start_byte = scode_doc::utf16_to_byte_in_str(&evolving, start16)?;
+        let end_byte = scode_doc::utf16_to_byte_in_str(&evolving, end16)?;
+        let range = ByteRange {
+            start: u32::try_from(start_byte).map_err(|_| {
+                ScodeError::new(ErrorCode::Parse, "syntax edit byte offset overflow")
+            })?,
+            end: u32::try_from(end_byte).map_err(|_| {
+                ScodeError::new(ErrorCode::Parse, "syntax edit byte offset overflow")
+            })?,
+        };
+        out.push(scode_syntax::input_edit(&evolving, range, &edit.new_text)?);
+        evolving.replace_range(start_byte..end_byte, &edit.new_text);
+        let new16 = i64::try_from(edit.new_text.encode_utf16().count()).unwrap_or(i64::MAX);
+        let old16 = i64::from(edit.end_utf16) - i64::from(edit.start_utf16);
+        shift_utf16 = shift_utf16.saturating_add(new16.saturating_sub(old16));
+    }
+    Ok(out)
+}
+
+/// Ensures the syntax tree matches the mirror. Since W14 the
+/// edit paths feed `Document::edited` (record-only), so this
+/// reparses once incrementally against the edited tree. If the
+/// reparsed tree contains ERROR/MISSING (seeded error recovery
+/// can diverge from a fresh parse — see `scode-syntax` reparse
+/// docs) or the reparse desyncs, the document is reopened fresh:
+/// incremental == fresh by construction on that path.
+fn ensure_syntax(entry: &mut DocEntry, registry: &scode_syntax::Registry) -> ScodeResult<()> {
     if !entry.syntax_stale {
         return Ok(());
     }
     entry.syntax_stale = false;
-    if let Some(doc) = &mut entry.syntax {
-        let text = entry.shadow.text();
-        if doc.reparse(&text).is_err() {
-            entry.syntax = None;
-        }
+    if entry.syntax.is_none() {
+        return Ok(());
+    }
+    let text = entry.shadow.text();
+    let lang_id = entry.syntax_language_id;
+    let needs_fresh = match entry.syntax.as_mut() {
+        Some(doc) => match doc.reparse(&text) {
+            Ok(_) => doc.has_error(),
+            Err(_) => true,
+        },
+        None => false,
+    };
+    if needs_fresh {
+        entry.syntax =
+            lang_id.and_then(|id| scode_syntax::Document::open(registry, id, &text).ok());
     }
     Ok(())
 }
@@ -358,6 +420,7 @@ impl App {
         budget: Duration,
     ) -> ScodeResult<TokenBatch> {
         let mut state = self.state.lock();
+        let registry = state.registry.clone();
         let entry = doc_locked(&mut state, doc)?;
         if entry.syntax.is_none() {
             return Ok(TokenBatch {
@@ -366,7 +429,7 @@ impl App {
                 next_from: range.end,
             });
         }
-        ensure_syntax(entry)?;
+        ensure_syntax(entry, &registry)?;
         let syntax = entry
             .syntax
             .as_ref()
@@ -377,11 +440,12 @@ impl App {
     /// Fold ranges for a document (empty for plain text).
     pub fn folds(&self, doc: DocHandle) -> ScodeResult<Vec<ByteRange>> {
         let mut state = self.state.lock();
+        let registry = state.registry.clone();
         let entry = doc_locked(&mut state, doc)?;
         if entry.syntax.is_none() {
             return Ok(Vec::new());
         }
-        ensure_syntax(entry)?;
+        ensure_syntax(entry, &registry)?;
         entry
             .syntax
             .as_ref()
@@ -396,11 +460,12 @@ impl App {
         offset: u32,
     ) -> ScodeResult<Option<(ByteRange, ByteRange)>> {
         let mut state = self.state.lock();
+        let registry = state.registry.clone();
         let entry = doc_locked(&mut state, doc)?;
         if entry.syntax.is_none() {
             return Ok(None);
         }
-        ensure_syntax(entry)?;
+        ensure_syntax(entry, &registry)?;
         entry
             .syntax
             .as_ref()
@@ -870,23 +935,58 @@ impl App {
         Ok(pending)
     }
 
-    /// Applies a previously offered code action by index.
+    /// Applies a previously offered code action by index (W14
+    /// task 1, PRD 060 section 6).
     ///
-    /// Limitation (honest): `scode-lsp`'s P0 `CodeActionOut`
-    /// carries only title/kind — server edit/command payloads
-    /// are dropped by that type, so there is no edit for the app
-    /// to apply. A valid index therefore returns an empty edit
-    /// list (the bridge executes command actions); an
-    /// out-of-range index is `E_PARSE`.
-    pub fn apply_code_action(&self, doc: DocHandle, index: usize) -> ScodeResult<Vec<TextEdit>> {
-        let state = self.state.lock();
-        let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-        match entry.last_code_actions.get(index) {
-            Some(_) => Ok(Vec::new()),
-            None => Err(ScodeError::invalid_range(format!(
-                "code action index {index} out of range ({} offered)",
-                entry.last_code_actions.len()
-            ))),
+    /// An edit-bearing action is applied atomically through the
+    /// same plan path as rename (`apply_plan_locked`, which applies
+    /// open documents via `apply_edits` and returns their Editor
+    /// edits); the returned `Edits` are the target document's.
+    /// Edits to other open documents in the same plan are applied
+    /// to their mirrors — the bridge for those documents sees them
+    /// via `document_text` / the next echo reconcile. A
+    /// command-only action touches no text and returns
+    /// `ApplyCodeAction::Command` so the bridge dispatches it (no
+    /// shell). An out-of-range index is `E_PARSE`.
+    pub fn apply_code_action(
+        &self,
+        doc: DocHandle,
+        index: usize,
+    ) -> ScodeResult<crate::types::ApplyCodeAction> {
+        let action = {
+            let state = self.state.lock();
+            let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+            entry.last_code_actions.get(index).cloned().ok_or_else(|| {
+                ScodeError::invalid_range(format!(
+                    "code action index {index} out of range ({} offered)",
+                    entry.last_code_actions.len()
+                ))
+            })?
+        };
+        let target_edits = |report: &RenameReport| -> Vec<TextEdit> {
+            report
+                .open_edits
+                .iter()
+                .find(|(h, _)| *h == doc)
+                .map(|(_, e)| e.clone())
+                .unwrap_or_default()
+        };
+        match (action.edit, action.command) {
+            (Some(plan), Some(command)) => {
+                let mut state = self.state.lock();
+                let report = apply_plan_locked(&mut state, &plan, EditOrigin::Lsp)?;
+                Ok(crate::types::ApplyCodeAction::EditAndCommand {
+                    edits: target_edits(&report),
+                    command,
+                })
+            }
+            (Some(plan), None) => {
+                let mut state = self.state.lock();
+                let report = apply_plan_locked(&mut state, &plan, EditOrigin::Lsp)?;
+                Ok(crate::types::ApplyCodeAction::Edits(target_edits(&report)))
+            }
+            (None, Some(command)) => Ok(crate::types::ApplyCodeAction::Command(command)),
+            (None, None) => Ok(crate::types::ApplyCodeAction::Edits(Vec::new())),
         }
     }
 
@@ -925,5 +1025,84 @@ impl App {
             },
             None => Vec::new(),
         }
+    }
+}
+#[cfg(test)]
+mod w14_tests {
+    use super::*;
+    use crate::types::TrustDecision;
+    use std::path::PathBuf;
+
+    /// W14 task 3 regression (red on pre-fix code): `document_edited`
+    /// must record pending tree-sitter edits via `edited()` (O(edit),
+    /// record-only) instead of leaving the syntax tree untouched so
+    /// the next highlight pays a full reparse.
+    #[test]
+    fn w14_document_edited_records_syntax_pending_edit() {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("cache/tmp"))
+                    .unwrap_or_else(|| PathBuf::from("target/w14-unit-tests"))
+            });
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = base.join(format!("w14-unit-{}-{stamp}", std::process::id()));
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&storage).expect("storage");
+        let path = root.join("main.rs");
+        std::fs::write(&path, "fn main() { let x = 1; }\n").expect("fixture");
+        let app = crate::App::new(crate::AppConfig::with_storage_root(storage)).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open untrusted");
+        let doc = app.open_document(project, &path).expect("open doc");
+        app.document_edited(doc, "fn main() { let x = 2; }\n")
+            .expect("edit")
+            .expect("delta");
+        let pending = {
+            let state = app.state.lock();
+            let entry = state.docs.get(&doc).expect("entry");
+            entry
+                .syntax
+                .as_ref()
+                .expect("syntax doc")
+                .pending_edit_count()
+        };
+        assert!(
+            pending >= 1,
+            "W14 regression: document_edited recorded no syntax pending edits (pre-fix pending=0; next highlight full-reparses)"
+        );
+        // The next highlight reparses once (incremental) and clears.
+        let batch = app
+            .highlight(
+                doc,
+                ByteRange {
+                    start: 0,
+                    end: u32::try_from("fn main() { let x = 2; }\n".len()).expect("len"),
+                },
+                Duration::from_secs(2),
+            )
+            .expect("highlight");
+        assert!(!batch.tokens.is_empty(), "highlight after edit empty");
+        let pending_after = {
+            let state = app.state.lock();
+            state
+                .docs
+                .get(&doc)
+                .expect("entry2")
+                .syntax
+                .as_ref()
+                .expect("syntax2")
+                .pending_edit_count()
+        };
+        assert_eq!(pending_after, 0, "reparse must consume pending edits");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -28,9 +28,11 @@
 //! - Trust: untrusted projects get no LSP spawn and no
 //!   auto-save outside the workspace (`scode-workspace` trust
 //!   capabilities + `scode-lsp` `WorkspaceTrust`).
-//! - Syntax documents resync lazily (see `features`): edits mark
-//!   the tree stale and the next highlight/fold/bracket query
-//!   reparses once — the edit echo stays diff-only.
+//! - Syntax documents resync incrementally (W14 task 3, PRD 050
+//!   section 4): every edit path feeds record-only
+//!   `Document::edited` calls derived from the delta, and the
+//!   next highlight/fold/bracket query reparses once against
+//!   the edited tree (fresh reopen on error trees/desync).
 
 mod features;
 mod poll;
@@ -41,9 +43,10 @@ mod types;
 
 pub use search::{StructuralSearchOutcome, WorkspaceSearchOutcome};
 pub use types::{
-    AppEvent, CloseReport, Completed, CompletedResult, ConflictResolution, DirtyPolicy, DocHandle,
-    DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery, HighlightRange, PendingRequest,
-    ProjectHandle, RenameReport, ReplaceScope, SaveAllReport, SaveReport, TrustDecision,
+    AppEvent, ApplyCodeAction, CloseReport, Completed, CompletedResult, ConflictResolution,
+    DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery,
+    HighlightRange, PendingRequest, ProjectHandle, RenameReport, ReplaceScope, SaveAllReport,
+    SaveReport, TrustDecision,
 };
 
 use scode_lsp::client::{Client, ClientConfig, WorkspaceTrust};

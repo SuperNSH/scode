@@ -83,6 +83,7 @@ pub(crate) fn open_document_locked(
     let mtime = state.fs.metadata(&resolved).ok().and_then(|m| m.modified);
     let lang_found = language_for(&state.registry, &resolved, &text);
     let language_name = lang_found.as_ref().map(|(_, n)| n.clone());
+    let syntax_language_id = lang_found.as_ref().map(|(id, _)| *id);
     let syntax = match lang_found {
         Some((id, _)) => scode_syntax::Document::open(&state.registry, id, &text).ok(),
         None => None,
@@ -106,9 +107,11 @@ pub(crate) fn open_document_locked(
         encoding,
         language_name: language_name.clone(),
         syntax,
+        syntax_language_id,
         syntax_stale: false,
         open_seq,
         last_diagnostics: Vec::new(),
+        last_diagnostics_generation: 0,
         last_code_actions: Vec::new(),
     };
     state.docs.insert(handle, entry);
@@ -233,10 +236,24 @@ pub(crate) fn apply_edits_locked(
     _origin: EditOrigin,
 ) -> ScodeResult<Vec<TextEdit>> {
     let entry = doc_locked(state, doc)?;
+    // W14 task 3: byte edits for the syntax tree are derived
+    // from the pre-edit mirror text (apply_local validates the
+    // same UTF-16 edits against it).
+    let pre_text = if entry.syntax.is_some() {
+        entry.shadow.text()
+    } else {
+        String::new()
+    };
     let delta = entry.shadow.apply_local(edits)?;
     let applied: Vec<TextEdit> = delta.edits_slice().to_vec();
     if delta.to != delta.from {
         entry.file_state.type_edit();
+        if entry.syntax.is_some()
+            && let Ok(ies) = crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
+            && let Some(syntax) = &mut entry.syntax
+        {
+            syntax.edited(&ies);
+        }
         entry.syntax_stale = true;
     }
     let entry_ref = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
@@ -627,8 +644,14 @@ impl App {
         let root = project_root(&self.state.lock(), p)?;
         let from_resolved = resolve_inside(&root, from)?;
         let target = scode_workspace::validate_rename_target(&root, &from_resolved, to)?;
-        // willRename (best-effort: unsupported/not-ready falls back).
+        // willRename: an unsupported/not-ready/timeout request
+        // falls back to a plain rename, but a returned plan that
+        // fails validation/application is a hard error (W14 task
+        // 5: silently losing server edits was the W13 gap). The
+        // applied report is surfaced on the returned RenameReport
+        // so the bridge receives open-document Editor edits.
         let mut will_ops = 0usize;
+        let mut will_report = RenameReport::default();
         {
             let state = self.state.lock();
             let client_lang: Option<(Arc<scode_lsp::client::Client>, String)> = state
@@ -664,15 +687,16 @@ impl App {
                         // Apply pre-rename edits (e.g. import updates
                         // in other files) before moving.
                         let mut state2 = self.state.lock();
-                        match crate::features::apply_plan_locked(
+                        let rep = crate::features::apply_plan_locked(
                             &mut state2,
                             &plan,
                             EditOrigin::Rename,
-                        ) {
-                            Ok(rep) => rep.edits_applied,
-                            Err(_) => 0,
-                        }
+                        )?;
+                        let applied = rep.edits_applied;
+                        will_report = rep;
+                        applied
                     }
+                    Ok(Ok(Err(e))) if e.code != ErrorCode::Unsupported => return Err(e),
                     _ => 0,
                 };
             }
@@ -685,6 +709,9 @@ impl App {
             from: Some(from_resolved.clone()),
             to: Some(moved_to.clone()),
             will_rename_ops: will_ops,
+            files_edited: will_report.files_edited.clone(),
+            open_edits: will_report.open_edits.clone(),
+            edits_applied: will_report.edits_applied,
             ..RenameReport::default()
         };
         // Re-path open docs + LSP notification.
@@ -827,8 +854,23 @@ impl App {
     pub fn document_edited(&self, doc: DocHandle, value: &str) -> ScodeResult<Option<DocDelta>> {
         let mut state = self.state.lock();
         let entry = doc_locked(&mut state, doc)?;
+        // W14 task 3: capture the pre-edit text so the delta
+        // can be converted to record-only syntax `edited()`
+        // calls (O(edit)); the reparse happens on the next
+        // highlight/folds/bracket query.
+        let pre_text = if entry.syntax.is_some() {
+            entry.shadow.text()
+        } else {
+            String::new()
+        };
         let delta = entry.shadow.observe(value)?;
-        if delta.is_some() {
+        if let Some(d) = &delta {
+            if entry.syntax.is_some()
+                && let Ok(ies) = crate::features::input_edits_for_delta(&pre_text, d.edits_slice())
+                && let Some(syntax) = &mut entry.syntax
+            {
+                syntax.edited(&ies);
+            }
             entry.file_state.type_edit();
             entry.syntax_stale = true;
         }

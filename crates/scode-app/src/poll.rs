@@ -129,7 +129,22 @@ fn process_fs_event(
                 let decoded = decode(&bytes);
                 let e = state.docs.get_mut(&doc).expect("doc present");
                 e.encoding = EncodingInfo::from_decoded(&decoded);
+                // W14 task 3: same incremental path as typing —
+                // record the resync delta (a full replace) via
+                // `edited()`; the next query reparses once.
+                let pre_text = if e.syntax.is_some() {
+                    e.shadow.text()
+                } else {
+                    String::new()
+                };
                 let delta = e.shadow.resync(&decoded.text, ChangeOrigin::ExternalReload);
+                if e.syntax.is_some()
+                    && let Ok(ies) =
+                        crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
+                    && let Some(syntax) = &mut e.syntax
+                {
+                    syntax.edited(&ies);
+                }
                 e.syntax_stale = true;
                 e.file_state.external_write_observed(hash, mtime);
                 e.shadow.mark_saved(e.shadow.rev);
@@ -327,27 +342,30 @@ impl App {
                             .map(|d| d.handle)
                             .collect();
                         for doc in docs {
-                            let (uri, path) = {
+                            let uri = {
                                 let e = state.docs.get(&doc).expect("doc present");
-                                (
-                                    scode_lsp::features::path_to_file_uri(&e.path),
-                                    e.path.clone(),
-                                )
+                                scode_lsp::features::path_to_file_uri(&e.path)
                             };
-                            let _ = path;
                             let diags = client.diagnostics(&uri);
-                            let changed = state
-                                .docs
-                                .get(&doc)
-                                .map(|e| e.last_diagnostics != diags)
-                                .unwrap_or(false);
-                            if changed {
-                                if let Some(e) = state.docs.get_mut(&doc) {
-                                    e.last_diagnostics = diags.clone();
-                                }
+                            let generation = client.diagnostics_generation(&uri);
+                            // W14 task 2: emit on every arrival
+                            // (generation moved), dedup only the
+                            // `changed` flag (snapshot compare).
+                            let mut emit: Option<bool> = None;
+                            if let Some(e) = state.docs.get_mut(&doc)
+                                && generation != e.last_diagnostics_generation
+                            {
+                                let changed = e.last_diagnostics != diags;
+                                e.last_diagnostics = diags.clone();
+                                e.last_diagnostics_generation = generation;
+                                emit = Some(changed);
+                            }
+                            if let Some(changed) = emit {
                                 out.push(AppEvent::DiagnosticsUpdated {
                                     doc,
                                     diagnostics: diags,
+                                    changed,
+                                    generation,
                                 });
                             }
                         }
