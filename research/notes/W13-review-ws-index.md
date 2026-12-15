@@ -1,0 +1,73 @@
+# W13-review — re-check scode-workspace + scode-index after the W12 fix wave
+| Status | Done — **CHANGES NEEDED** (0 critical / 0 high / 2 medium / 11 low) | Owner | W13 agent | Last updated | 2026-12-15 | Depends on | `W11-review-ws-index.md`, `W12-fix-ws-index.md`, PRD 090, ADR-0008/0010, `specs/tla/SaveWatch.tla` |
+Method: read W12 diff (`c9a1c42`) and all changed files at `ac3d103` (ws-index + SaveWatch.tla byte-identical to W12 commit: `git diff c9a1c42 HEAD` empty there); `cargo test -p` both crates (ws 99, ix 25+1+1+16, rss `--ignored` PASS), clippy `-D warnings` default + index `--no-default-features` clean, suites 5x `--test-threads=32` green, `cargo test --workspace` 542 passed / 0 failed / 3 ignored, TLC all five specs green (SaveWatch 1202 states); release differential fuzz scratch under `$HOME/cache/w11-ws-index` (deleted after; timed categories 405 s + probes ~144 s), index coalescer fuzzed via the actual `crates/scode-index/src/watch.rs` copied verbatim into scratch, encoding A/B vs pre-fix `c9a1c42^1` extracted to scratch; Divan reruns x2 (run1 loadavg 6.7 polluted, run2 load ~2 reported).
+## Fix verification (W11 finding -> W12 fix -> merged code)
+| Finding | Verdict | Evidence (`file:line`, test meaningful?) |
+|---|---|---|
+| MEDIUM-1 trust recency | VERIFIED* | `trust.rs:128` StoredDecision{trusted,seq}, `:220` fresh_seq under lock, `:301-304` seq-desc then fail-closed tie; test `:486` both orders exact; fuzz 0/146,725 queries vs recency oracle, fail-open 0 — *legacy-file residual LOW-6 |
+| MEDIUM-2 SJIS vs UTF-16 | VERIFIED | `encoding.rs:490` sjis_blocks_utf16 on full untruncated sample, applied `:623/:672/:775/:786`; test `:1270` vs encoding_rs oracle; A/B same gen: mixed10 claims 12,554/60,000 -> 0, mixed40 23,203 -> 2, long8k 0/39,615 |
+| MEDIUM-3 Latin-1 vs UTF-16 | VERIFIED* | `encoding.rs:522` single_byte_score, `:541` utf16_beats_single, gated `:583/:776/:787`; test `:1292` exact string; A/B same gen claims 7,273/200,000 (3.64%) -> 559 (0.28%) — *residual LOW-4 |
+| MEDIUM-4 coalescer prepopulated | VERIFIED | ws `watch.rs:603` destroyed-all-dests, `:617` dest-alias fresh-push, `:360` repair_existence; ix `watch.rs:356/:362/:105` twins; tests ws:1161 ix:583 exact; fuzz empty/full/random 0 divergences (ws 5,434,204 seqs, ix 4,552,160), self-renames 0 |
+| LOW-3 fff stats cache | WEAK | `fff_engine.rs:261,902-930` fingerprint cache kills the O(n) fold but bytes go stale on size-only edits (LOW-1); test `index_integration.rs:225` asserts only s1==s2 (tautological for exactness) |
+| LOW-4 pre-count skipped names | VERIFIED | `fff_engine.rs:147-156` counts non-dirs under skipped names before Continue; test `index_integration.rs:174` cap=2 -> Ignore+capped; probe cap2 engine=Ignore, warning present |
+| LOW-5 metadata symlink loop | VERIFIED | `fs.rs:856-868` ELOOP(raw 40, unix)+NotFound fallback gated on symlink_metadata is_symlink; test `:1311` (pre-fix Err ELOOP) meaningful |
+| LOW-6 SaveWatch spec lag | VERIFIED | `SaveWatch.tla:83-88` Deleted action, guards `:45/:91/:99`; `save.rs:443,493` Model Deleted + proptest `:565` per-step full-state compare `:527`; TLC 1202 states; literal-TLA-oracle fuzz 0 (below) |
+| LOW-7 strip_jsonc idempotent | VERIFIED* | `settings.rs:28-44` fixpoint loop; test `:651` (`,,}`->`}`); fuzz 23,699,540 mutations 0 non-idempotent — *quadratic side-effect LOW-3 |
+| LOW-8 fff skipped-dir hits | PARTIAL stands | `fff_engine.rs:760-818` post-filter paging; test `index_integration.rs:193`; probes targetonly=0 hits, limit1=src hit — search VERIFIED, stats still counts target files (LOW-8); also-open_best doc `lib.rs:339` now states over-cap delegation |
+| LOW-9 rollback replacement | VERIFIED* | `ops.rs:89` created_identity (dev,ino,len), `:112` replaced_error, `:197` checked before remove; tests `:643/:658`; probes file/dir/same-len all refused+intact — *check-then-remove race LOW-9 |
+| DEFERRED W11 LOW-1/2/10 | stands | LOW-1: `backup.rs:180` mark_saved records only saved_secs, `:258` superseded=saved_secs.is_some() — needs pre-write intent record; LOW-2: starvation reproduced (LOW-10); LOW-10: short-U16 rates ~W11 (LOW-5). Deferral reasons hold. |
+## Findings
+### MEDIUM
+MEDIUM-1 (new, pre-existing delivery) Files created inside a just-created directory are lost: bridges `scode-index/ignore_engine.rs:356-418` and `scode-workspace/watch.rs:817-839` neither scan Created(dir) nor emit Rescan, and notify registers the new dir watch too late. Repro (scratch OS-watcher probes): mkdir+immediate file delivered 3/10 (index) and 0/5 (workspace Watcher), delayed-1s 5/5; mechanism: Created(newdir) arrives, immediate e.txt never arrives (4 s), modify 3 s later and second create do. Bulk creation (git checkout/codegen/unzip) leaves index/explorer silently stale. Fix: on Created(dir) scan it (bounded) in both bridges and synthesize Created for files not in the batch, or emit Rescan; add mkdir+immediate-file regression trial.
+MEDIUM-2 (new, W12 paging) Fff search paging costs O(skipped-hits/limit) fff calls: `fff_engine.rs:768` page_size=limit.clamp(1,1024), `:772` want=min(page_size,remaining). Repro (2000 target/needle.rs ranked ahead of 1 src hit): limit1=849ms, limit10=79ms, limit100=9.4ms (~0.42ms/call); 20k skipped at limit1 ~8s (est.). Breaches the ≤50ms quick-open budget in target-heavy workspaces. Fix: constant page_size=1024, want=1024 (inner limit break at `:792` already handles over-fetch).
+### LOW
+LOW-1 (W11 LOW-3 fix WEAK) `FffIndex::stats()` bytes stale after in-place resize: cache key `fff_engine.rs:902-908` has no size epoch. Probe: resize file +5000B -> bytes stayed 100 for 8s; after an unrelated delete forced refold, bytes jumped to exact 5090. Fix: TTL refold (e.g. 250ms) or cache dirs only; document any lag in the `stats()` doc.
+LOW-2 (W12 coalescer cost) Rename-heavy batches 3.1-3.3x slower, A/B same box: 10k rename chain ws 3.47->11.56ms, ix 3.98->12.52ms; pairs ix 1.84->2.50ms (+36%), ws 1.64->1.80ms. Still <16ms at 10k (pairs PASS) but headroom vs PRD 090 frame budget is gone by ~20k. Causes: per-rename slot clones + destroyed set + repair passes (`watch.rs:603-657,360-464` ws, ix twins) and ~2x output events. Fix: borrow-based checks (no slot clones), skip repair unless alias/vacation flag set (est. chain ->~5ms, unmeasured).
+LOW-3 (W12 LOW-7 side-effect) `strip_jsonc` fixpoint is quadratic on comma bombs (`settings.rs:28-45`): 100->0.05ms, 1k->2.3ms, 5k->113ms, 20k->899ms measured; settings reads cap at 4MiB (`settings.rs:299`), so a crafted workspace settings file hangs loading. Fix: trailing-comma lookahead skips consecutive commas, converging in <=2 passes for commas (est. 20k bomb <5ms).
+LOW-4 (MEDIUM-3 residual) Latin-1 UTF-16 claims 0.28% on accent-dense fragments (A/B 3.64%->0.28%), concentrated 16-25B at ~25% accent bytes, bypassing via `encoding.rs:541-543` hi_frac>=0.35 exemption / non-gated strong paths `:584-618`; realistic prose density (W12 gen: 0.006% mid) is far lower. Fix needs Han A/B (gating all paths cost genuine Han in W12): e.g. beats_single also when units<32 (est., unmeasured).
+LOW-5 (W11 LOW-10 deferred stands) Short no-BOM UTF-16 residual: 8-16ch 808/79,230 (~1.0%; kana 1.9%, mixed 2.3%, han 0.39%, hangul 0.46%, emoji 0.04%), 4-7ch info 5,357/39,615 (13.5%), long han 5/15,729 (0.03%) and 1/63,501 other long. Rates ~W11 (1.3% short); largely information-theoretic below 17 chars.
+LOW-6 (MEDIUM-1 legacy residual) Pre-W12 trust.json collisions (no seq field) resolve by file order, not fail-closed: load synthesizes seq=idx+1 (`trust.rs:177-193`). Probe: same grant/revoke pair in opposite file orders -> is_trusted true vs false after the future link appears; explicit equal-seq ties correctly fail closed. Fix: keep legacy seq=0 sentinel so query ties fail closed; prefer untrusted on load-time equal-seq collapse.
+LOW-7 (pre-existing) Short-input Guessed windows-125x mojibake, display-only (byte round-trip preserved, rt_eq=true in examples): Latin-1 exact-text failures short 4,547/39,615 non-UTF16 (11.5%), mid 1,533 (3.9%) e.g. cp1250 ê->ę; SJIS mixed40 exact 25.8% as cp1252 (adversarial 40% ASCII/char; pure/mixed10 exact <=3/39,615). Owner policy: consider Latin1 preference for short windows-125x guesses.
+LOW-8 (W11 LOW-8 residual stands) `FffIndex::stats()` counts skipped-dir files (probe tree files=65 incl. 2 under target/; search results correctly exclude them): `fff_engine.rs:760-767` notes fff 0.12 FileItem.path is pub(crate), blocking wrapper subtraction. Fix needs fff API exposure or wrapper-side counting.
+LOW-9 (W11 LOW-9 residual) Rollback check-then-remove TOCTOU remains (`ops.rs:110-111,197`): a replacement swapped in between replaced_error and fs.remove is still deleted; freed-inode-reuse corner documented `:104-107`. The simultaneous-existence repro from W11 is fixed (probe-verified).
+LOW-10 (W11 LOW-2 deferred stands) Dotfile supplement starvation reproduced: `match` limit3/limit10 over 100 matchNNN.rs + .match.rs returns no dotfile (limit200 does); merge sorts raw incommensurate scores (`fff_engine.rs:823-827`). Owner rank-normalisation/reserve-slots policy still needed.
+LOW-11 (W11 LOW-1 deferred stands) Backup same-tick offer after crash-before-`mark_saved` (`backup.rs:180,258`): needs a pre-write intent record (protocol change); restore stays user-confirmed and saved_secs suppression is otherwise correct.
+## Fuzz (release scratch, 0 panics; enc run2 90s unless noted)
+| Category (oracle) | Cases | Failures |
+|---|---|---|
+| UTF-16 no-BOM long >=17ch (detect+text+roundtrip exact) | 79,230 | 6 (han 5, kana-le 1; ~0.01%) — LOW-5 tail |
+| UTF-16 no-BOM short 8-16ch / 4-7ch info | 79,230 / 39,615 | 808 (1.0%) / 5,357 (13.5%) — LOW-5 |
+| UTF-16+BOM both endian / UTF-8 any / UTF16 ASCII-mixed | 79,230 / 39,615 / 39,614 | 0 / 0 / 0 |
+| Latin-1 prose: UTF16-claims short/mid/long/dense (exact-text in parens) | 39,615 ea | 105 / 105 / 0 / 10 claims (exact 4,652 / 1,638 / 0 / 12,430) — LOW-4/LOW-7 |
+| SJIS: UTF16-claims pure/mixed10/mixed40/long8k (exact in parens) | 39,615 ea (+60k probe ea) | 0 / 0 / 4 / 0 claims (exact 2 / 3 / 10,206 / 0) — MEDIUM-2 closed |
+| SaveWatch vs literal TLA+Deleted oracle (clean-deleted consent, reload-when-clean; 45,956,051 clean-Deleted steps) | 20,823,199 scen / 624,695,970 steps | 0 divergences, 0 invariant fails |
+| Coalescers vs FS simulation empty/full/random (existence-exact, self-renames) | ws 5,434,204 + ix 4,552,160 seqs | 0 / 0 divergences (was 64% full-start in W11) |
+| Trust recency oracle (future/retargeted links, grant/revoke/remove) | 23,346 scen / 146,725 queries (+3 targeted) | 0 mismatches, 0 fail-open |
+| JSONC mutations (strip idempotence) + comma bombs | 23,699,540 | 0 non-idempotent; bombs LOW-3 |
+| Index queries x fff (determinism/dup/limit/exists/no-skipped/sorted) + cap delegation | 24 queries + probes | 0 violations; cap2 -> Ignore+capped; targetonly 0 hits |
+| OS-watcher delivery (IgnoreIndex + workspace Watcher, new-dir race) | 10 immediate + 5 delayed + 5 ws trials | delivered 3/10, 5/5 delayed, ws 0/5 — MEDIUM-1 |
+| Bursts (10k create+delete pairs; 10k rename chain; Created-at-source) | 15 runs ea, medians | pairs ws 1.80ms ix 2.50ms (<16ms PASS); chains 11.56/12.52ms — LOW-2 |
+## Benches (Divan medians run2, W12-after -> W13; >20% flagged)
+| Bench | W12 after | W13 | Verdict |
+|---|---|---|---|
+| detect_encoding_1mb_utf8 / _utf16le | 40.03µs / 1.687µs | 26.2µs / 1.632µs | fav / PASS ≤2ms |
+| decode_1mb_utf8 / save_1mb_ack | 2.433ms / 4.708ms | 2.388ms / 4.299ms | PASS |
+| settings_load_jsonc / watcher_coalesce_batch | 2.979µs / 106.9µs | 3.053µs / 108.9µs | PASS |
+| watcher_coalesce_create_delete_all (5k-pair bench) | 2.26ms | 1.727ms | fav, ≤16ms PASS |
+| index_100k_warm open+wait | 235ms | 227.1ms | PASS ≤2s |
+| quick_open fff / ignore p50/p95 (100k) | 4.124/6.372ms / 3.288/4.339ms | 3.995/7.639 / 3.674/4.706ms | PASS ≤50/<150ms; fff p95 +20% borderline* |
+| rss_200k bench-delta / watch_subscribe_ignore_100k | 23.9MiB / 71.21ms | 31.7MiB / 74.79ms | rss +33% flagged* but ≤80MB PASS; watch PASS |
+*Run1 at loadavg 6.7 (fff quick-open p50 16.8ms) vs run2 load ~2 normal; ws/index/spec code is byte-identical to the W12 commit, so deltas are box variance (rss delta is VmRSS-of-process), not code regressions.
+## Ranked optimizations (estimates labelled)
+1. Fff paging: constant 1024 page (MEDIUM-2 fix) — per-call cost measured 0.42ms on the probe tree, so limit1 case 849ms -> ~1 call (est.).
+2. Watcher scan-on-Created(dir) (MEDIUM-1 fix) — cost only on new directories; bounded scan beats a full Rescan per mkdir.
+3. Stats cache TTL/dirs-only (LOW-1) — W11 measured the fold at 180µs/call@200k; a 250ms TTL amortizes repeated stats() calls ~1000x (est.).
+4. Coalescer clone-elimination + repair gating (LOW-2) — A/B delta attribution suggests chain cost ->~5ms (est., no prototype built).
+5. strip_jsonc comma-skip lookahead (LOW-3) — est. 20k-comma bomb 899ms -> <5ms (linear).
+6. Encoding hi_frac exemption scoping for small units (LOW-4) + supplement rank policy (LOW-10) — both need owner A/B/policy decisions first.
+## Owner notes
+- Brief "every W11-failed category must be 0": met for SJIS claims (0 pure/mixed10; 4/39,615 mixed40), trust (0), coalescers (0), SaveWatch (0), JSONC idempotence (0); not met for Latin-1 claims (0.27% on accent-dense stress gen) and short UTF-16 (1.0%) — both LOW residuals, realistic-density rates lower.
+- The 2 MEDIUMs are the blockers: watcher new-dir delivery loss (pre-existing, security-adjacent only via stale-index confusion) and fff paging latency (W12-introduced, one-line fix). Everything W12 claimed closed for correctness re-verifies (encoding A/B above is the strongest evidence).
+- Still-unapplied doc proposals from W12 (ADR-0008 trust fail-closed carve-out + seq note, ADR-0010 cap/dotfile/post-filter wording, PRD 090 §3 adversarial coalesce budget + §7 byte-statistics wording): not edited here (scope); add stats()-staleness and watcher new-dir contract wording whichever fixes land.
+- Claims re-verified: 542 workspace tests, clippy clean (default + --no-default-features), TLC 5/5 green, dependency surface depth-1 unchanged (cargo tree), `#![forbid(unsafe_code)]`+`deny(missing_docs)` kept, no new non-test unwrap/expect/panic in the W12 diff, suites 5x --test-threads=32 green (no deadlock/leak observed; new code adds no threads/handles/envs — trust seq is one AtomicU64, stats cache one bounded entry, coalescer sets are per-batch).
+- Brief named worktree `scode-wt-w11-ws-index` (absent); executed in `scode-wt-w13-ws-index` at the same HEAD `ac3d103`, scratch under `$HOME/cache/w11-ws-index` per brief env, deleted after.
