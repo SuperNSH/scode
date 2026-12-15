@@ -429,6 +429,12 @@ impl DocumentSync {
     /// unless force; Full sends wait for the full interval unless
     /// force. More than max_changes pending changes collapse to
     /// one full-text change.
+    ///
+    /// Serialization contract (W13 owner note): callers must
+    /// serialize peek + send + commit_flush against concurrent
+    /// flushers — two unserialized peekers would both send the
+    /// same flattened batch. The client serializes under its
+    /// flush_lock; direct users must do the same.
     pub fn flush_due(&self, now: Instant, force: bool) -> ScodeResult<Vec<DidChangeOut>> {
         let mut out = Vec::new();
         let guard = self.docs.lock();
@@ -552,7 +558,11 @@ impl DocumentSync {
     /// debounce/full-interval rules (None when nothing is
     /// pending). Used by the client flush timer to sleep until
     /// the deadline instead of polling a fixed interval
-    /// (W9 opt #5).
+    /// (W9 opt #5). An overdue pending entry reports the
+    /// debounce as a retry floor instead of zero (W13 M1): the
+    /// timer would otherwise floor-at-1ms-spin on pending that
+    /// no flush can commit (no Ready server), peek-cloning it
+    /// every iteration. A positive not-yet-due delay stays exact.
     #[must_use]
     pub fn next_flush_delay(&self, now: Instant) -> Option<Duration> {
         let mut best: Option<Duration> = None;
@@ -575,7 +585,12 @@ impl DocumentSync {
                     ready = full_ready;
                 }
             }
-            let delay = ready.saturating_duration_since(now);
+            let mut delay = ready.saturating_duration_since(now);
+            if delay.is_zero() {
+                // Overdue (W13 M1): report the debounce retry
+                // floor, never zero, so the timer cannot spin.
+                delay = self.config.debounce;
+            }
             match best {
                 Some(b) if b <= delay => {}
                 _ => {
@@ -1286,6 +1301,38 @@ mod tests {
         let out = sync.flush_due(Instant::now(), true).unwrap();
         sync.commit_flush(&out, Instant::now());
         assert!(!sync.any_pending(), "Full pending must clear after commit");
+    }
+
+    /// M1 (W13 MED): overdue-but-unflushable pending must not
+    /// yield a zero next_flush_delay (the client timer floored
+    /// that to a 1 ms spin, peek-cloning pending each iteration
+    /// forever). Overdue returns the debounce as the retry
+    /// floor; a not-yet-due delay stays exact and positive.
+    #[test]
+    fn w14_m1_overdue_pending_reports_debounce_not_zero() {
+        let cfg = SyncConfig {
+            debounce: Duration::from_millis(30),
+            ..SyncConfig::default()
+        };
+        let sync = DocumentSync::new(cfg);
+        let doc = DocId::new(34);
+        sync.did_open(doc, "file:///w14m1.rs", "rust", "abc\n")
+            .unwrap();
+        sync.did_change(&delta(doc, 0, vec![TextEdit::insert(3, "d")], 5))
+            .unwrap();
+        let soon = sync
+            .next_flush_delay(Instant::now())
+            .expect("pending must have a delay");
+        assert!(
+            soon > Duration::ZERO && soon <= Duration::from_millis(30),
+            "not-yet-due delay must stay exact and positive, got {soon:?}"
+        );
+        let overdue = sync.next_flush_delay(Instant::now() + Duration::from_secs(10));
+        assert_eq!(
+            overdue,
+            Some(Duration::from_millis(30)),
+            "overdue pending must report the debounce floor, not zero"
+        );
     }
 
     /// M2 (W11 MED): adjacent edits at a CR boundary must not

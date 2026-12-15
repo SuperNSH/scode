@@ -11,7 +11,7 @@ use crate::positions::{PositionEncoding, lsp_range_to_line_col_range};
 use parking_lot::Mutex;
 use scode_doc::DocCoords;
 use scode_proto::{ErrorCode, LineColRange, RequestId, Revision, ScodeError, ScodeResult};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -703,36 +703,44 @@ impl ApplyPlan {
     }
 }
 
-/// Claims `uri` for one plan operation (L1): a second claim
-/// is E_CONFLICT. Rename claims both sides.
-fn claim_plan_uri<'a>(touched: &mut Vec<&'a str>, uri: &'a str) -> ScodeResult<()> {
-    if touched.contains(&uri) {
+/// Claims a canonical path for one plan operation (L1): a
+/// second claim is E_CONFLICT. Rename claims both sides.
+/// The claim key is the canonical PathBuf from
+/// policy.canonical_inside_uri (W13 L1), not the raw URI
+/// string: execution canonicalizes each URI (percent-decoding,
+/// localhost, dot segments, double slashes), so variant
+/// spellings of one file must collide here exactly as they do
+/// at execute time.
+fn claim_plan_path(touched: &mut HashSet<PathBuf>, path: &Path) -> ScodeResult<()> {
+    if !touched.insert(path.to_path_buf()) {
         return Err(ScodeError::conflict(format!(
-            "uri {uri} touched by multiple operations in one plan"
+            "path {} touched by multiple operations in one plan",
+            path.display()
         )));
     }
-    touched.push(uri);
     Ok(())
 }
 
 /// Validates every version and path, then builds the plan.
 /// Text edits are sorted descending per file so application
-/// cannot shift later ranges. Any uri touched by more than
-/// one operation (rename counts both sides) is E_CONFLICT
-/// (L1): phase-1 snapshots are pre-plan state, so cross-op
-/// reuse would silently diverge from sequential semantics.
+/// cannot shift later ranges. Any canonical path touched by
+/// more than one operation (rename counts both sides) is
+/// E_CONFLICT (L1): phase-1 snapshots are pre-plan state, so
+/// cross-op reuse would silently diverge from sequential
+/// semantics. Claims compare canonical paths (W13 L1), so URI
+/// spelling variants of one file collide as at execution.
 pub fn plan_workspace_edit(
     ops: &[IncomingEditOp],
     source: &dyn FileOps,
     policy: &PathPolicy,
 ) -> ScodeResult<ApplyPlan> {
     let mut planned = Vec::with_capacity(ops.len());
-    // F9/L1: at most one op may touch a uri per plan. Two ops
-    // for the same uri would each be computed from the same
-    // phase-1 snapshot at execute time and the first would be
-    // silently lost; overlapping ranges inside one op are
-    // likewise ambiguous and are rejected here instead.
-    let mut touched_uris: Vec<&str> = Vec::new();
+    // F9/L1: at most one op may touch a canonical path per
+    // plan. Two ops for the same path would each be computed
+    // from the same phase-1 snapshot at execute time and the
+    // first would be silently lost; overlapping ranges inside
+    // one op are likewise ambiguous and are rejected here.
+    let mut touched_paths: HashSet<PathBuf> = HashSet::new();
     for op in ops {
         match op {
             IncomingEditOp::Text {
@@ -740,7 +748,8 @@ pub fn plan_workspace_edit(
                 version,
                 edits,
             } => {
-                claim_plan_uri(&mut touched_uris, uri.as_ref())?;
+                let canon = policy.canonical_inside_uri(uri)?;
+                claim_plan_path(&mut touched_paths, &canon)?;
                 let mut ordered: Vec<&IncomingTextEdit> = edits.iter().collect();
                 ordered.sort_by(|a, b| {
                     a.range
@@ -758,7 +767,6 @@ pub fn plan_workspace_edit(
                         )));
                     }
                 }
-                policy.canonical_inside_uri(uri)?;
                 if let Some(expected) = version {
                     let current = source.version_of(uri)?;
                     match current {
@@ -792,23 +800,23 @@ pub fn plan_workspace_edit(
                 });
             }
             IncomingEditOp::Create { uri } => {
-                claim_plan_uri(&mut touched_uris, uri.as_ref())?;
-                policy.canonical_inside_uri(uri)?;
+                let canon = policy.canonical_inside_uri(uri)?;
+                claim_plan_path(&mut touched_paths, &canon)?;
                 planned.push(PlannedOp::Create { uri: uri.clone() });
             }
             IncomingEditOp::Rename { old_uri, new_uri } => {
-                claim_plan_uri(&mut touched_uris, old_uri.as_ref())?;
-                claim_plan_uri(&mut touched_uris, new_uri.as_ref())?;
-                policy.canonical_inside_uri(old_uri)?;
-                policy.canonical_inside_uri(new_uri)?;
+                let canon_old = policy.canonical_inside_uri(old_uri)?;
+                let canon_new = policy.canonical_inside_uri(new_uri)?;
+                claim_plan_path(&mut touched_paths, &canon_old)?;
+                claim_plan_path(&mut touched_paths, &canon_new)?;
                 planned.push(PlannedOp::Rename {
                     old_uri: old_uri.clone(),
                     new_uri: new_uri.clone(),
                 });
             }
             IncomingEditOp::Delete { uri } => {
-                claim_plan_uri(&mut touched_uris, uri.as_ref())?;
-                policy.canonical_inside_uri(uri)?;
+                let canon = policy.canonical_inside_uri(uri)?;
+                claim_plan_path(&mut touched_paths, &canon)?;
                 planned.push(PlannedOp::Delete { uri: uri.clone() });
             }
         }
@@ -1533,6 +1541,80 @@ mod tests {
                 "cross-op uri reuse ({name}) must be rejected at plan time: {r:?}"
             );
         }
+        assert_eq!(store.get(&uri_a).unwrap().1, "hello");
+    }
+
+    /// L1 (W13 LOW): the cross-op claim must compare canonical
+    /// paths, not raw URI strings. Execution canonicalizes each
+    /// URI (percent-decoding, localhost, dot segments, double
+    /// slashes), so variant spellings of an already-claimed file
+    /// used to plan and execute Ok where sequential semantics
+    /// is Err with the store unchanged.
+    #[test]
+    fn w14_l1_variant_uri_spellings_rejected_at_plan_time() {
+        let root = std::env::temp_dir();
+        let policy = PathPolicy::new(vec![root.clone()], vec![]);
+        let store = MemoryFileOps::new();
+        let uri_a = path_to_file_uri(&root.join("w14-l1-a.rs"));
+        let uri_b = path_to_file_uri(&root.join("w14-l1-b.rs"));
+        store.insert(&uri_a, 1, "hello");
+        let root_str = root.to_string_lossy().trim_end_matches('/').to_string();
+        let variants: Vec<(&str, String)> = vec![
+            ("percent-%61", uri_a.replace("w14-l1-a", "w14-l1-%61")),
+            ("dot-segment", format!("file://{root_str}/./w14-l1-a.rs")),
+            (
+                "localhost",
+                format!("file://localhost{root_str}/w14-l1-a.rs"),
+            ),
+            ("double-slash", format!("file://{root_str}//w14-l1-a.rs")),
+        ];
+        // version: None so the version check cannot mask the
+        // claim bug (variant keys are absent from the store).
+        let edit_on = |uri: &str| IncomingEditOp::Text {
+            uri: uri.to_string().into_boxed_str(),
+            version: None,
+            edits: vec![IncomingTextEdit {
+                range: LineColRange::new_unchecked_ordered(LineCol::new(0, 0), LineCol::new(0, 5)),
+                new_text: "HELLO".into(),
+            }],
+        };
+        for (name, variant) in &variants {
+            assert_ne!(variant, &uri_a, "variant spelling must differ ({name})");
+            let rename_then_edit = vec![
+                IncomingEditOp::Rename {
+                    old_uri: uri_a.clone().into_boxed_str(),
+                    new_uri: uri_b.clone().into_boxed_str(),
+                },
+                edit_on(variant),
+            ];
+            let r = plan_workspace_edit(&rename_then_edit, &store, &policy);
+            assert!(
+                r.is_err() && r.as_ref().unwrap_err().code == ErrorCode::Conflict,
+                "variant uri ({name}: {variant}) after rename must be rejected at plan time: {r:?}"
+            );
+            let delete_then_edit = vec![
+                IncomingEditOp::Delete {
+                    uri: uri_a.clone().into_boxed_str(),
+                },
+                edit_on(variant),
+            ];
+            let r2 = plan_workspace_edit(&delete_then_edit, &store, &policy);
+            assert!(
+                r2.is_err() && r2.as_ref().unwrap_err().code == ErrorCode::Conflict,
+                "variant uri ({name}: {variant}) after delete must be rejected at plan time: {r2:?}"
+            );
+        }
+        // Self-rename through a variant spelling is also a
+        // double claim on one canonical path.
+        let self_rename = vec![IncomingEditOp::Rename {
+            old_uri: uri_a.clone().into_boxed_str(),
+            new_uri: variants[0].1.clone().into_boxed_str(),
+        }];
+        let r3 = plan_workspace_edit(&self_rename, &store, &policy);
+        assert!(
+            r3.is_err() && r3.as_ref().unwrap_err().code == ErrorCode::Conflict,
+            "self-rename via variant spelling must be rejected at plan time: {r3:?}"
+        );
         assert_eq!(store.get(&uri_a).unwrap().1, "hello");
     }
 
