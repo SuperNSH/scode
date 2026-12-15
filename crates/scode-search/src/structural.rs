@@ -1076,6 +1076,9 @@ impl EmitState<'_> {
                 return false;
             }
         }
+        if !self.cancel.is_current(self.generation) {
+            return false;
+        }
         self.sink.on_file_done(path, &items);
         true
     }
@@ -1437,5 +1440,64 @@ mod tests {
         assert!(!filter.allows(Path::new("a.txt")));
         assert!(!filter.allows(Path::new("a.rs.bak")));
         assert!(!filter.allows(Path::new("noext")));
+    }
+
+    struct W34CancelStructuralSink {
+        token: CancelToken,
+        cancel_on: usize,
+        count: usize,
+        done_calls: usize,
+    }
+
+    impl StructuralSink for W34CancelStructuralSink {
+        fn on_file(&mut self, _path: &Path) -> bool {
+            true
+        }
+        fn on_match(&mut self, _m: &StructuralMatch) -> bool {
+            self.count += 1;
+            if self.count == self.cancel_on {
+                self.token.cancel();
+            }
+            true
+        }
+        fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {
+            self.done_calls += 1;
+        }
+    }
+
+    #[test]
+    fn w34_cancel_inside_final_on_match_suppresses_on_file_done() {
+        let token = CancelToken::new();
+        let mut sink = W34CancelStructuralSink {
+            token: token.clone(),
+            cancel_on: 2,
+            count: 0,
+            done_calls: 0,
+        };
+        let generation = token.generation();
+        let mut state = EmitState {
+            sink: &mut sink,
+            max_results: 100,
+            counters: Arc::new(std::sync::Mutex::new(EmitCounters::default())),
+            cancel: token.clone(),
+            generation,
+        };
+        let mk = |start: u32| StructuralMatch {
+            path: Path::new("a.rs").to_path_buf(),
+            range: TextRange {
+                start,
+                end: start + 1,
+            },
+            matched_text: "x".into(),
+            captures: Vec::new(),
+            fix_preview: None,
+        };
+        let continued = state.emit_file(Path::new("a.rs"), vec![mk(0), mk(1)]);
+        assert!(!continued);
+        assert_eq!(sink.count, 2);
+        assert_eq!(
+            sink.done_calls, 0,
+            "cancel inside the final on_match must suppress on_file_done"
+        );
     }
 }

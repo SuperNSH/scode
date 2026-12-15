@@ -1209,6 +1209,9 @@ impl EmitState<'_> {
                 return false;
             }
         }
+        if !self.cancel.is_current(self.generation) {
+            return false;
+        }
         self.sink.on_file_done(path, &items);
         true
     }
@@ -1725,7 +1728,7 @@ pub fn search_slice_compiled(
             break;
         }
     }
-    if !stopped {
+    if !stopped && cancel.is_current(generation) {
         sink.on_file_done(path, &collected[..delivered]);
     }
     let cancelled = !cancel.is_current(generation);
@@ -2063,6 +2066,87 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_millis(80),
             "O4 first prefilter send after {elapsed:?} (bound 80ms)"
+        );
+    }
+
+    struct W34CancelSink {
+        token: CancelToken,
+        cancel_on: usize,
+        count: usize,
+        done_calls: usize,
+    }
+
+    impl MatchSink for W34CancelSink {
+        fn on_file(&mut self, _path: &Path) -> bool {
+            true
+        }
+        fn on_match(&mut self, _m: &FileMatch) -> bool {
+            self.count += 1;
+            if self.count == self.cancel_on {
+                self.token.cancel();
+            }
+            true
+        }
+        fn on_file_done(&mut self, _path: &Path, _matches: &[FileMatch]) {
+            self.done_calls += 1;
+        }
+    }
+
+    #[test]
+    fn w34_cancel_inside_final_on_match_suppresses_on_file_done_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..5 {
+            std::fs::write(dir.path().join(format!("f{i}.txt")), "needle\n")
+                .expect("write fixture");
+        }
+        let query = TextQuery {
+            pattern: "needle".to_string(),
+            case: Case::Sensitive,
+            ..TextQuery::default()
+        };
+        let token = CancelToken::new();
+        let mut sink = W34CancelSink {
+            token: token.clone(),
+            cancel_on: 5,
+            count: 0,
+            done_calls: 0,
+        };
+        let report = search_text(None, dir.path(), &query, &mut sink, &token, 1).expect("search");
+        assert_eq!(sink.count, 5);
+        assert!(report.cancelled, "{report:?}");
+        assert_eq!(
+            sink.done_calls, 4,
+            "cancel inside the final on_match of a file must suppress that file's on_file_done on the disk path"
+        );
+    }
+
+    #[test]
+    fn w34_cancel_inside_final_on_match_suppresses_on_file_done_slice() {
+        let query = TextQuery {
+            pattern: "needle".to_string(),
+            case: Case::Sensitive,
+            ..TextQuery::default()
+        };
+        let token = CancelToken::new();
+        let mut sink = W34CancelSink {
+            token: token.clone(),
+            cancel_on: 5,
+            count: 0,
+            done_calls: 0,
+        };
+        let report = search_slice(
+            Path::new("x.txt"),
+            b"needle\nneedle\nneedle\nneedle\nneedle\n",
+            &query,
+            &mut sink,
+            &token,
+        )
+        .expect("slice search");
+        assert_eq!(sink.count, 5);
+        assert!(report.cancelled, "{report:?}");
+        assert_eq!(
+            sink.done_calls, 0,
+            "cancel inside the final on_match must suppress on_file_done on the slice path"
         );
     }
 }

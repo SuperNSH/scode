@@ -1758,6 +1758,105 @@ mod w30_tests {
 }
 
 #[cfg(test)]
+mod w34_tests {
+    use super::*;
+    use crate::types::TrustDecision;
+    use std::path::PathBuf;
+
+    #[test]
+    fn w34_highlight_after_one_char_edit_requests_viewport_only() {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("cache/tmp"))
+                    .unwrap_or_else(|| PathBuf::from("target/w34-unit-tests"))
+            });
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = base.join(format!("w34-unit-{}-{stamp}", std::process::id()));
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&storage).expect("storage");
+        let mut text = String::new();
+        for i in 0..1000 {
+            text.push_str(&format!(
+                "fn function_{i}() -> i32 {{ let value = {i}; value }}\n"
+            ));
+        }
+        let edit_byte = text.find("value = 500").expect("edit pos");
+        let mut model = text.clone();
+        model.replace_range(edit_byte + 8..edit_byte + 9, "6");
+        assert_eq!(
+            model.len(),
+            text.len(),
+            "one-char substitution keeps length"
+        );
+        let path = root.join("main.rs");
+        std::fs::write(&path, &text).expect("fixture");
+        let app = crate::App::new(crate::AppConfig::with_storage_root(storage)).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open untrusted");
+        let doc = app.open_document(project, &path).expect("open doc");
+        app.document_edited(doc, &model)
+            .expect("edit")
+            .expect("delta");
+        let viewport_half = 500u32;
+        let requested = ByteRange {
+            start: (edit_byte as u32).saturating_sub(viewport_half),
+            end: (edit_byte as u32) + viewport_half,
+        };
+        assert!(
+            requested.end - requested.start <= 2 * viewport_half,
+            "requested range {}..{} exceeds 2x viewport after a 1-char edit",
+            requested.start,
+            requested.end
+        );
+        let batch = app
+            .highlight(doc, requested, Duration::from_secs(2))
+            .expect("highlight");
+        assert!(
+            batch.complete,
+            "viewport highlight after edit must complete"
+        );
+        assert_eq!(batch.next_from, requested.end);
+        assert!(
+            batch
+                .tokens
+                .iter()
+                .all(|t| t.range.start >= requested.start && t.range.end <= requested.end),
+            "highlight tokens must stay inside the requested viewport range"
+        );
+        let (parse_count, lang_id) = {
+            let state = app.state.lock();
+            let entry = state.docs.get(&doc).expect("entry");
+            let syntax = entry.syntax.as_ref().expect("syntax doc");
+            (
+                syntax.parse_count(),
+                entry.syntax_language_id.expect("lang id"),
+            )
+        };
+        assert_eq!(
+            parse_count, 2,
+            "highlight after a 1-char edit must reparse incrementally once, not reopen"
+        );
+        let registry = app.state.lock().registry.clone();
+        let oracle = scode_syntax::Document::open(&registry, lang_id, &model).expect("oracle open");
+        let oracle_batch = oracle.highlight(requested, Duration::from_secs(2));
+        assert_eq!(
+            batch.tokens, oracle_batch.tokens,
+            "viewport highlight after edit must equal fresh highlight"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod w16_tests {
     use super::*;
     use crate::types::{AppEvent, CompletedResult, TrustDecision};

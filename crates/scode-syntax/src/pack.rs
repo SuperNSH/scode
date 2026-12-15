@@ -154,8 +154,9 @@ pub struct PackSpec {
 
 /// A compiled language pack: grammar plus the highlights query,
 /// compiled at registration. Folds and brackets queries compile
-/// lazily on first use; a broken one disables only that aspect
-/// and is reported as a PackWarning via Pack::drain_warnings.
+/// lazily on first use; a broken one disables only that aspect,
+/// is logged with tracing::warn!, and is reported as a
+/// PackWarning via Pack::drain_warnings.
 /// A broken highlights query refuses the pack with E_PARSE
 /// (plain text must be a visible fallback, never silent).
 #[derive(Debug)]
@@ -284,17 +285,24 @@ impl Pack {
             aspect_name,
             &self.id,
         );
-        if let Some(warning) = warning
-            && let Ok(mut guard) = self.lazy_warnings.lock()
-        {
-            guard.push(warning);
+        if let Some(warning) = warning {
+            tracing::warn!(
+                pack_id = %warning.pack_id,
+                aspect = ?warning.aspect,
+                "{}",
+                warning.message
+            );
+            if let Ok(mut guard) = self.lazy_warnings.lock() {
+                guard.push(warning);
+            }
         }
         query
     }
 
     /// Warnings from lazy folds/brackets compiles, drained so
     /// each is reported once. Broken aspects surface here at
-    /// first use instead of at registration.
+    /// first use instead of at registration; each is also
+    /// logged with tracing::warn! at first use.
     #[must_use]
     pub fn drain_warnings(&self) -> Vec<PackWarning> {
         self.lazy_warnings
@@ -602,6 +610,83 @@ mod tests {
         assert_eq!(basename("/"), "");
         assert_eq!(LanguageId::new(3).as_u32(), 3);
         assert_eq!(LanguageId::from(3).to_string(), "lang:3");
+    }
+
+    struct W34Capture {
+        events: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    struct W34Visit {
+        fields: Vec<String>,
+    }
+
+    impl tracing::field::Visit for W34Visit {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.fields.push(format!("{}={value:?}", field.name()));
+        }
+    }
+
+    impl tracing::Subscriber for W34Capture {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut visitor = W34Visit { fields: Vec::new() };
+            event.record(&mut visitor);
+            self.events
+                .lock()
+                .expect("capture lock")
+                .push(visitor.fields.join(" "));
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn w34_lazy_folds_warning_is_logged_at_first_use() {
+        let foreign = scode_languages::builtin_packs()
+            .expect("builtin packs")
+            .into_iter()
+            .find(|s| s.id == "rust")
+            .expect("rust spec");
+        let spec = PackSpec {
+            id: "broken-w34".to_string(),
+            extensions: foreign.extensions.clone(),
+            filenames: foreign.filenames.clone(),
+            line_comment: foreign.line_comment.clone(),
+            block_comment: foreign.block_comment.clone(),
+            grammar: foreign.grammar.clone(),
+            highlights_query: foreign.highlights_query.clone(),
+            folds_query: Some("(function_item @fold".to_string()),
+            brackets_query: Some("(((".to_string()),
+            lsp_recipe: None,
+        };
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dispatch = tracing::Dispatch::new(W34Capture {
+            events: Arc::clone(&captured),
+        });
+        let pack = tracing::dispatcher::with_default(&dispatch, || {
+            let (pack, warnings) = Pack::compile(spec).expect("compile");
+            assert!(
+                warnings.is_empty(),
+                "lazy aspects warn at first use: {warnings:?}"
+            );
+            assert!(pack.folds().is_none());
+            assert!(pack.folds().is_none());
+            pack
+        });
+        assert_eq!(pack.drain_warnings().len(), 1);
+        let events = captured.lock().expect("capture lock");
+        assert_eq!(
+            events.iter().filter(|e| e.contains("broken-w34")).count(),
+            1,
+            "broken folds warning must be logged exactly once at first use: {events:?}"
+        );
     }
 
     #[test]
