@@ -116,9 +116,11 @@ struct TrustEntry {
     path: String,
     trusted: bool,
     /// W12 MEDIUM-1: decision sequence number (missing in older
-    /// files = 0; load falls back to file order). Stored keys
-    /// that re-canonicalise to the same path at query time
-    /// resolve by highest sequence, never by spelling order.
+    /// files = 0, the legacy sentinel: W14 LOW-6 keeps 0 as 0 so
+    /// legacy collisions tie and fail closed at query time).
+    /// Stored keys that re-canonicalise to the same path at
+    /// query time resolve by highest sequence, never by
+    /// spelling order.
     #[serde(default)]
     seq: u64,
 }
@@ -169,16 +171,15 @@ impl TrustStore {
         })?;
         let mut decisions: BTreeMap<PathBuf, StoredDecision> = BTreeMap::new();
         let mut max_seq = 0u64;
-        for (idx, entry) in file.decisions.into_iter().enumerate() {
+        for entry in file.decisions {
             // W9 LOW-6: re-canonicalise loaded keys so symlink
             // spellings / moved workspaces match query-time keys.
-            // W12 MEDIUM-1: old files have seq 0; fall back to
-            // file order so later entries win key collisions.
-            let seq = if entry.seq > 0 {
-                entry.seq
-            } else {
-                idx as u64 + 1
-            };
+            // W14 LOW-6: legacy entries keep seq 0 (no file-order
+            // synthesis): two legacy decisions for one key tie
+            // and fail closed, both at load-time collapse here
+            // (prefer untrusted on an equal-seq tie) and at query
+            // time (see is_trusted).
+            let seq = entry.seq;
             max_seq = max_seq.max(seq);
             let key = canonical_ish(Path::new(&entry.path));
             let decision = StoredDecision {
@@ -187,6 +188,7 @@ impl TrustStore {
             };
             match decisions.get(&key) {
                 Some(existing) if existing.seq > seq => {}
+                Some(existing) if existing.seq == seq && !existing.trusted => {}
                 _ => {
                     decisions.insert(key, decision);
                 }
@@ -536,5 +538,45 @@ mod tests {
             "loaded symlink key not canonicalised"
         );
         assert!(loaded.is_trusted(&link));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_trust_collisions_fail_closed_w14l6() {
+        // W13 LOW-6: pre-W12 trust.json entries (no seq field)
+        // that collide after a future symlink appears must
+        // resolve fail-closed (untrusted) in BOTH file orders,
+        // not by synthesized file-order sequence.
+        let dir = TestDir::new("trust-legacy-collision");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("inner")).unwrap();
+        let fs = LocalFs::with_trash_root(dir.path().join("trash"));
+        let future = dir.path().join("futurelink");
+        let grant_first = serde_json::json!({"decisions": [
+            {"path": future.join("inner").to_string_lossy(), "trusted": true},
+            {"path": real.join("inner").to_string_lossy(), "trusted": false}
+        ]})
+        .to_string();
+        let revoke_first = serde_json::json!({"decisions": [
+            {"path": real.join("inner").to_string_lossy(), "trusted": false},
+            {"path": future.join("inner").to_string_lossy(), "trusted": true}
+        ]})
+        .to_string();
+        for (label, json) in [
+            ("grant-first", &grant_first),
+            ("revoke-first", &revoke_first),
+        ] {
+            let path = dir.path().join(format!("trust-{label}.json"));
+            std::fs::write(&path, json).unwrap();
+            let loaded = TrustStore::load(&fs, &path).unwrap();
+            if !future.exists() {
+                std::os::unix::fs::symlink(&real, &future).unwrap();
+            }
+            assert!(
+                !loaded.is_trusted(&real.join("inner")),
+                "legacy collision ({label}) resolved trusted (fail-open)"
+            );
+            assert!(!loaded.is_trusted(&future.join("inner")), "{label}");
+        }
     }
 }

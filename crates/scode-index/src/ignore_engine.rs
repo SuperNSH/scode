@@ -16,7 +16,7 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 use parking_lot::{Mutex, RwLock};
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use std::cmp::Ordering as CmpOrdering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -101,6 +101,11 @@ pub struct IgnoreIndex {
 
 pub(crate) const SKIP_DIR_NAMES: [&str; 6] =
     [".git", ".hg", ".svn", "node_modules", "target", ".nsh"];
+
+/// Bound on entries examined when scanning one just-created
+/// directory for missed immediate creations (W14 MEDIUM-1);
+/// exceeding it emits a Rescan instead of scanning unboundedly.
+const MAX_CREATED_DIR_SCAN: usize = 1000;
 
 pub(crate) fn walker_builder(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
@@ -379,16 +384,71 @@ impl FileIndex for IgnoreIndex {
             let _ = stop_tx.send(());
         });
         std::thread::spawn(move || {
-            let _debouncer = debouncer;
+            let mut debouncer = debouncer;
             loop {
                 if !alive.load(Ordering::Acquire) {
                     return;
                 }
                 match event_rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(Ok(debounced)) => {
-                        let events = translate(&debounced);
+                        let mut events: Vec<IndexEvent> = translate(&debounced)
+                            .into_iter()
+                            .filter(|ev| !is_skipped_event(&root, ev))
+                            .collect();
+                        // W14 MEDIUM-1: files created inside a
+                        // just-created directory before the
+                        // backend registered a watch on it are
+                        // lost. Register first, then scan
+                        // (bounded) and synthesize Created for
+                        // entries the batch does not mention;
+                        // an over-bound scan emits Rescan.
+                        let created_dirs: Vec<PathBuf> = events
+                            .iter()
+                            .filter(|e| e.kind == IndexEventKind::Created)
+                            .map(|e| e.path.clone())
+                            .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+                            .collect();
+                        let mut scan_truncated = false;
+                        if !created_dirs.is_empty() {
+                            let mut present: HashSet<PathBuf> = events
+                                .iter()
+                                .flat_map(|e| {
+                                    e.old_path
+                                        .iter()
+                                        .chain(std::iter::once(&e.path))
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                })
+                                .collect();
+                            let mut synthesized: Vec<IndexEvent> = Vec::new();
+                            for dir in &created_dirs {
+                                let _ = debouncer.watch(dir, RecursiveMode::NonRecursive);
+                                let (mut found, truncated) = scan_created_dir(&root, dir, &present);
+                                scan_truncated |= truncated;
+                                for ev in &found {
+                                    present.insert(ev.path.clone());
+                                }
+                                synthesized.append(&mut found);
+                            }
+                            for ev in &synthesized {
+                                if std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir()) {
+                                    let _ = debouncer.watch(&ev.path, RecursiveMode::NonRecursive);
+                                }
+                            }
+                            events.extend(synthesized);
+                        }
                         for ev in events {
-                            if !is_skipped_event(&root, &ev) && raw_tx.send(ev).is_err() {
+                            if raw_tx.send(ev).is_err() {
+                                return;
+                            }
+                        }
+                        if scan_truncated {
+                            let rescan = IndexEvent {
+                                kind: IndexEventKind::Rescan,
+                                path: root.clone(),
+                                old_path: None,
+                            };
+                            if raw_tx.send(rescan).is_err() {
                                 return;
                             }
                         }
@@ -470,6 +530,63 @@ impl Drop for IgnoreIndex {
     fn drop(&mut self) {
         self.shared.cancelled.store(true, Ordering::Release);
     }
+}
+
+/// Bounded recursive listing of a just-created directory
+/// (W14 MEDIUM-1): returns Created events for every entry not
+/// already in `present`, plus whether the bound was exceeded
+/// (caller then emits Rescan). Skipped dirs are neither
+/// reported nor descended; symlinked dirs are reported but
+/// not descended.
+fn scan_created_dir(
+    root: &Path,
+    dir: &Path,
+    present: &HashSet<PathBuf>,
+) -> (Vec<IndexEvent>, bool) {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
+    let mut visited = 0usize;
+    let mut truncated = false;
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            visited += 1;
+            if visited > MAX_CREATED_DIR_SCAN {
+                truncated = true;
+                break;
+            }
+            let path = entry.path();
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            if is_dir && is_skipped_dir(rel) {
+                continue;
+            }
+            if is_dir {
+                stack.push(path.clone());
+            }
+            if !present.contains(&path) {
+                found.push(path);
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    found.sort();
+    found.dedup();
+    (
+        found
+            .into_iter()
+            .map(|path| IndexEvent {
+                kind: IndexEventKind::Created,
+                path,
+                old_path: None,
+            })
+            .collect(),
+        truncated,
+    )
 }
 
 /// Translates debounced notify events into index events (same mapping

@@ -117,16 +117,23 @@ fn strip_jsonc_once(input: &str) -> String {
             out.push(c);
             idx += 1;
         } else if c == ',' {
+            // W14 LOW-3: decide a whole comma/whitespace run in
+            // one lookahead (the previous per-comma scan made the
+            // fixpoint quadratic on comma bombs). The run is
+            // dropped iff the next real token closes a container;
+            // whitespace inside a dropped run is preserved, as
+            // before. Runs not before a closer are kept verbatim.
             let mut j = idx + 1;
-            while j < chars2.len() && chars2[j].is_whitespace() {
+            while j < chars2.len() && (chars2[j] == ',' || chars2[j].is_whitespace()) {
                 j += 1;
             }
-            if j < chars2.len() && (chars2[j] == '}' || chars2[j] == ']') {
-                idx += 1;
-            } else {
-                out.push(c);
-                idx += 1;
+            let drop_run = j < chars2.len() && (chars2[j] == '}' || chars2[j] == ']');
+            for ch in &chars2[idx..j] {
+                if !drop_run || *ch != ',' {
+                    out.push(*ch);
+                }
             }
+            idx = j;
         } else {
             out.push(c);
             idx += 1;
@@ -656,6 +663,25 @@ mod tests {
             let once = strip_jsonc(input);
             assert_eq!(strip_jsonc(&once), once, "not idempotent for {input:?}");
         }
+    }
+
+    #[test]
+    fn strip_jsonc_comma_bomb_is_linear_w14l3() {
+        // W13 LOW-3: the fixpoint loop was quadratic on comma
+        // bombs (20k commas measured ~899 ms release); a crafted
+        // workspace settings file must not hang loading.
+        let bomb = format!("{{\"a\":1{} }}", ",".repeat(20_000));
+        let start = std::time::Instant::now();
+        let stripped = strip_jsonc(&bomb);
+        let elapsed = start.elapsed();
+        assert_eq!(stripped, "{\"a\":1 }");
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "strip_jsonc comma bomb took {elapsed:?} (quadratic fixpoint)"
+        );
+        // Consecutive commas not before a closer are kept verbatim.
+        assert_eq!(strip_jsonc("[1,,2]"), "[1,,2]");
+        assert_eq!(strip_jsonc("{\"a\":1,,}"), "{\"a\":1}");
     }
 
     #[test]
