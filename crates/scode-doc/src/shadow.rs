@@ -277,6 +277,14 @@ fn slice_line_text(rope: &Rope, line_starts: &[u32], line: u32) -> ScodeResult<S
     Ok(content.to_owned())
 }
 
+fn rope_text(rope: &Rope) -> String {
+    let mut out = String::with_capacity(rope.len_bytes());
+    for chunk in rope.chunks() {
+        out.push_str(chunk);
+    }
+    out
+}
+
 fn slice_byte_range(rope: &Rope, start: u32, end: u32) -> ScodeResult<String> {
     if start > end {
         return Err(ScodeError::invalid_range(format!(
@@ -285,7 +293,11 @@ fn slice_byte_range(rope: &Rope, start: u32, end: u32) -> ScodeResult<String> {
     }
     coords::validate_byte(rope, start as usize)?;
     coords::validate_byte(rope, end as usize)?;
-    Ok(rope.byte_slice(start as usize..end as usize).to_string())
+    let mut out = String::with_capacity(end as usize - start as usize);
+    for chunk in rope.byte_slice(start as usize..end as usize).chunks() {
+        out.push_str(chunk);
+    }
+    Ok(out)
 }
 
 fn is_continuation_byte(b: u8) -> bool {
@@ -607,7 +619,7 @@ impl DocSnapshot {
     /// The whole mirrored text.
     #[must_use]
     pub fn text(&self) -> String {
-        self.rope.to_string()
+        rope_text(&self.rope)
     }
 
     /// The line-start table (`\n` / `\r\n` / `\r` semantics).
@@ -805,7 +817,7 @@ impl ShadowDoc {
     /// The whole mirrored text.
     #[must_use]
     pub fn text(&self) -> String {
-        self.rope.to_string()
+        rope_text(&self.rope)
     }
 
     /// Text of one mirrored line, without its line break.
@@ -959,7 +971,9 @@ impl ShadowDoc {
     /// passes, no line-start or hash scan, no redundant equality
     /// pre-pass) becomes one Tier 1 edit; anything larger falls back
     /// to the diff engine (with the caller's line table only when it
-    /// is already cached, otherwise a locally built one).
+    /// is already cached, otherwise a locally built one unless
+    /// either side exceeds the diff byte cap, where tier 2 cannot
+    /// run and tier 3 never reads the table).
     fn observe_diff_apply(&mut self, value: &str) -> ScodeResult<Option<DocDelta>> {
         let prefix = common_prefix_len(&self.rope, value);
         let suffix_start = suffix_start_after_prefix(&self.rope, value, prefix);
@@ -1054,6 +1068,16 @@ impl ShadowDoc {
                 &self.config,
                 &mut self.scratch,
                 &starts,
+            )
+        } else if self.rope.len_bytes() > self.config.diff_byte_cap
+            || value.len() > self.config.diff_byte_cap
+        {
+            diff::diff_ropes_with_line_starts(
+                &self.rope,
+                value,
+                &self.config,
+                &mut self.scratch,
+                &[],
             )
         } else {
             let starts = coords::line_starts_for_rope(&self.rope);

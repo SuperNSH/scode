@@ -262,26 +262,53 @@ pub fn byte_to_utf16_in_str(s: &str, byte_offset: usize) -> ScodeResult<usize> {
 /// `E_PARSE` when the offset is out of bounds or splits a surrogate
 /// pair.
 pub fn utf16_to_byte_in_str(s: &str, utf16_offset: usize) -> ScodeResult<usize> {
-    let mut units = 0usize;
-    for (byte_idx, ch) in s.char_indices() {
-        if units == utf16_offset {
-            return Ok(byte_idx);
+    let bytes = s.as_bytes();
+    if s.is_ascii() {
+        if utf16_offset <= bytes.len() {
+            return Ok(utf16_offset);
         }
-        let width = ch.len_utf16();
-        if units + width > utf16_offset {
-            return Err(err_invalid(format!(
-                "utf16 offset {utf16_offset} splits a surrogate pair"
+        return Err(err_out_of_bounds(format!(
+            "utf16 offset {utf16_offset} exceeds string utf16 length {}",
+            bytes.len()
+        )));
+    }
+    let mut units = 0usize;
+    let mut idx = 0usize;
+    while units < utf16_offset {
+        if idx >= bytes.len() {
+            return Err(err_out_of_bounds(format!(
+                "utf16 offset {utf16_offset} exceeds string utf16 length {}",
+                utf16_len_str(s)
             )));
         }
-        units += width;
+        let remaining = &bytes[idx..];
+        let mut block_len = remaining.len().min(32);
+        if block_len < remaining.len() {
+            while block_len > 0 && (bytes[idx + block_len] & 0xC0) == 0x80 {
+                block_len -= 1;
+            }
+        }
+        let block = &bytes[idx..idx + block_len];
+        let block_units = utf16_len_bytes(block);
+        if units + block_units <= utf16_offset {
+            units += block_units;
+            idx += block_len;
+            continue;
+        }
+        while units < utf16_offset {
+            let b = bytes[idx];
+            let char_len = utf8_len_from_lead(b);
+            let width = if char_len == 4 { 2 } else { 1 };
+            if units + width > utf16_offset {
+                return Err(err_invalid(format!(
+                    "utf16 offset {utf16_offset} splits a surrogate pair"
+                )));
+            }
+            units += width;
+            idx += char_len;
+        }
     }
-    if units == utf16_offset {
-        Ok(s.len())
-    } else {
-        Err(err_out_of_bounds(format!(
-            "utf16 offset {utf16_offset} exceeds string utf16 length {units}"
-        )))
-    }
+    Ok(idx)
 }
 
 /// Clamping form of [`utf16_to_byte_in_str`]: offsets past the end
