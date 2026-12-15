@@ -1,24 +1,22 @@
 use scode_lsp::features::path_to_file_uri;
 use scode_lsp::mock_server::{mock_args, mock_exe, wait_for_record};
-use scode_lsp::positions::{PositionEncoding, utf16_offset_to_lsp};
+use scode_lsp::positions::{PositionEncoding, line_col_to_lsp, utf16_offset_to_lsp};
 use scode_lsp::router::{Recipe, Recipes};
 use scode_lsp::server::{DiagnosticsStore, ServerState};
 use scode_lsp::sync::{DocumentSync, SyncConfig};
 use scode_lsp::transport::{CappedLspReader, encode_frame};
 use scode_lsp::{Client, ClientConfig, WorkspaceTrust};
-use scode_proto::{ChangeOrigin, DocDelta, DocId, EditList, LineCol, Revision, TextEdit};
+use scode_proto::{
+    ChangeOrigin, DocDelta, DocId, EditList, ErrorCode, LineCol, Revision, TextEdit,
+};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::io::BufReader;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
-// Thread-local counting allocator: counts only on the thread that holds the
-// `serial()` guard, so a tokio runtime winding down from a previous test
-// cannot leak allocations into the next test's measurement window (the
-// measured paths here all run on the calling thread; the pattern is the one
-// `scode-doc/tests/diff_edge_cases.rs` has used since W3).
+// why: thread-local counting only on the serial holder's thread keeps prior tests' tokio teardown out of the window; worker-thread allocations are excluded by design, so bounds here are thread-local counts.
 use std::cell::Cell;
 
 thread_local! {
@@ -294,9 +292,12 @@ fn o6_utf16_offset_to_lsp_unicode_fast() {
     for _ in 0..200 {
         let a = utf16_offset_to_lsp(start, &coords, PositionEncoding::Utf16).unwrap();
         let b = utf16_offset_to_lsp(end, &coords, PositionEncoding::Utf16).unwrap();
-        std::hint::black_box((a.line, b.line));
+        let lc = coords.utf16_to_line_col(start).unwrap();
+        let c = line_col_to_lsp(lc, &coords, PositionEncoding::Utf16).unwrap();
+        std::hint::black_box((a.line, b.line, c.line));
     }
-    let mut best = Duration::MAX;
+    let mut best_fast = Duration::MAX;
+    let mut best_checked = Duration::MAX;
     for _ in 0..20 {
         let started = Instant::now();
         for _ in 0..500 {
@@ -304,20 +305,33 @@ fn o6_utf16_offset_to_lsp_unicode_fast() {
             let b = utf16_offset_to_lsp(end, &coords, PositionEncoding::Utf16).unwrap();
             std::hint::black_box((a.line + a.character + b.line + b.character) as usize);
         }
-        let per_pair = started.elapsed() / 500;
-        if per_pair < best {
-            best = per_pair;
+        best_fast = best_fast.min(started.elapsed() / 500);
+        let started = Instant::now();
+        for _ in 0..500 {
+            let la = coords.utf16_to_line_col(start).unwrap();
+            let a = line_col_to_lsp(la, &coords, PositionEncoding::Utf16).unwrap();
+            let lb = coords.utf16_to_line_col(end).unwrap();
+            let b = line_col_to_lsp(lb, &coords, PositionEncoding::Utf16).unwrap();
+            std::hint::black_box((a.line + a.character + b.line + b.character) as usize);
         }
+        best_checked = best_checked.min(started.elapsed() / 500);
     }
-    let bound = if cfg!(debug_assertions) {
+    let ceiling = if cfg!(debug_assertions) {
         Duration::from_micros(18)
     } else {
-        Duration::from_nanos(900)
+        Duration::from_micros(3)
     };
-    eprintln!("o6 conversion best={best:?}/pair bound={bound:?}");
+    let ratio = best_checked.as_nanos() as f64 / best_fast.as_nanos() as f64;
+    eprintln!(
+        "o6 fast={best_fast:?}/pair checked={best_checked:?}/pair ratio={ratio:.2} ceiling={ceiling:?}"
+    );
     assert!(
-        best <= bound,
-        "O6 regression: unicode utf16 range conversion best {best:?}/pair (bound {bound:?}, pre-fix ~1.6us release)"
+        best_checked.as_nanos() * 2 >= best_fast.as_nanos() * 3,
+        "O6 regression: fast/checked ratio {ratio:.2} (fast {best_fast:?}/pair, checked {best_checked:?}/pair, bound >= 1.5 in-process; pre-fix fast was the checked chain)"
+    );
+    assert!(
+        best_fast <= ceiling,
+        "O6 regression: unicode utf16 range conversion best {best_fast:?}/pair (ceiling {ceiling:?}, HEAD ~429ns release)"
     );
 }
 
@@ -374,37 +388,75 @@ fn o7_large_frame_read_time_min() {
         .enable_all()
         .build()
         .unwrap();
-    let best = rt.block_on(async {
-        let mut best = Duration::MAX;
-        for _ in 0..100 {
-            let mut reader =
-                CappedLspReader::new(BufReader::new(std::io::Cursor::new(framed.clone())));
-            let mut body: Vec<u8> = Vec::with_capacity(envelope.len());
-            let started = Instant::now();
-            reader
-                .next_frame_with_body(&mut body)
-                .await
-                .unwrap()
-                .unwrap();
-            let elapsed = started.elapsed();
-            assert_eq!(body, envelope.as_bytes());
-            std::hint::black_box(body.len());
-            if elapsed < best {
-                best = elapsed;
-            }
+    let (best_fast, best_checked) = rt.block_on(async {
+        let mut stream = Vec::with_capacity(framed.len() * 40);
+        for _ in 0..40 {
+            stream.extend_from_slice(&framed);
         }
-        best
+        let mut best_fast = Duration::MAX;
+        let mut best_checked = Duration::MAX;
+        for _ in 0..3 {
+            let mut reader =
+                CappedLspReader::new(BufReader::new(std::io::Cursor::new(stream.clone())));
+            let mut cursor = BufReader::new(std::io::Cursor::new(stream.clone()));
+            let mut body: Vec<u8> = Vec::with_capacity(envelope.len());
+            let mut checked_body: Vec<u8> = Vec::with_capacity(envelope.len());
+            let mut fast_total = Duration::ZERO;
+            let mut checked_total = Duration::ZERO;
+            for _ in 0..40 {
+                let started = Instant::now();
+                reader
+                    .next_frame_with_body(&mut body)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                fast_total += started.elapsed();
+                assert_eq!(body, envelope.as_bytes());
+                std::hint::black_box(body.len());
+                let started = Instant::now();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let n = cursor.read_line(&mut line).await.unwrap();
+                    assert!(n > 0, "checked oracle hit EOF in frame header");
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("Content-Length:") {
+                        content_len = value.trim().parse().unwrap();
+                    }
+                }
+                checked_body.clear();
+                checked_body.resize(content_len, 0);
+                cursor.read_exact(&mut checked_body).await.unwrap();
+                checked_total += started.elapsed();
+                assert_eq!(checked_body, envelope.as_bytes());
+                std::hint::black_box(checked_body.len());
+            }
+            best_fast = best_fast.min(fast_total / 40);
+            best_checked = best_checked.min(checked_total / 40);
+        }
+        (best_fast, best_checked)
     });
-    let bound = if cfg!(debug_assertions) {
-        Duration::from_millis(1)
+    let ceiling = if cfg!(debug_assertions) {
+        Duration::from_millis(10)
     } else {
-        Duration::from_micros(24)
+        Duration::from_micros(250)
     };
-    eprintln!("o7 frame650k best={best:?} bound={bound:?}");
-    assert!(
-        best <= bound,
-        "O7 regression: 650KB frame read best {best:?} (bound {bound:?}, pre-fix ~27.7us resize+copy release)"
+    let ratio = best_checked.as_nanos() as f64 / best_fast.as_nanos() as f64;
+    eprintln!(
+        "o7 frame650k fast={best_fast:?} checked={best_checked:?} ratio={ratio:.2} ceiling={ceiling:?}"
     );
+    assert!(
+        best_fast <= ceiling,
+        "O7 regression: 650KB frame read avg {best_fast:?} (ceiling {ceiling:?}, HEAD reused-stream avg ~56us release at load 11)"
+    );
+    if !cfg!(debug_assertions) {
+        assert!(
+            best_checked.as_nanos() * 100 >= best_fast.as_nanos() * 105,
+            "O7 regression: fast/checked ratio {ratio:.2} (fast {best_fast:?}, checked {best_checked:?}, bound >= 1.05 in-process; hot-buffer reproduced gain ~1.1x alternating, pre-fix fast was the checked resize chain)"
+        );
+    }
 }
 
 #[test]
@@ -452,8 +504,8 @@ fn o3_completion_1000_allocs() {
     assert_eq!(items.len(), 1000);
     assert_eq!(items[0].label.as_ref(), "item_name_0");
     assert!(
-        allocs <= 6000,
-        "O3 regression: completion reply of 1000 items allocated {allocs} times (bound 6000, pre-fix ~21010)"
+        allocs <= 5000,
+        "O3 regression: completion reply of 1000 items allocated {allocs} times on the calling thread (bound 5000 thread-local, pre-fix 7086 thread-local / ~21010 global-era)"
     );
     teardown(h);
 }
@@ -565,6 +617,157 @@ fn o11_diagnostics_debounced_switches() {
     assert!(
         switches <= 60,
         "O11 regression: diagnostics_debounced voluntary switches {switches} while awaiting (bound 60, pre-fix 10ms poll ~90+)"
+    );
+    teardown(h);
+}
+
+#[test]
+fn w34_watchdog_recovers_from_spawn_failure_degraded() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("garbage-bin");
+    std::fs::write(&bin, "this is not an executable format\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let recipe = Recipe::new("garbage", &bin.to_string_lossy(), &["rust"]);
+    let mut recipes = Recipes::empty();
+    recipes.upsert(recipe);
+    let mut config = ClientConfig::new(dir.path().to_path_buf());
+    config.recipes = recipes;
+    config.supervisor_config.backoff_base = Duration::from_millis(20);
+    config.supervisor_config.init_timeout = Duration::from_secs(2);
+    config.supervisor_config.request_timeout = Duration::from_secs(2);
+    config.request_timeout = Duration::from_secs(2);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = Client::start(config, WorkspaceTrust::Trusted, rt.handle().clone()).unwrap();
+    let started = Instant::now();
+    client
+        .open_document(
+            DocId::new(9201),
+            "file:///w34-watchdog.rs",
+            "rust",
+            "fn main() {}\n",
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = client.status();
+        if status.iter().any(|s| s.state == ServerState::Failed) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "W34 R1 regression: watchdog never reached Failed after spawn-failure Degraded: status={status:?} after {:?}",
+            started.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    eprintln!(
+        "w34 watchdog reached Failed in {:?}: {:?}",
+        started.elapsed(),
+        client.status()
+    );
+    let restart = rt.block_on(client.restart_server("garbage"));
+    eprintln!(
+        "w34 manual restart -> {restart:?} status={:?}",
+        client.status()
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = client.status();
+        if status.iter().any(|s| s.state == ServerState::Failed) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "W34 R1 regression: watchdog never re-armed to Failed after manual restart: status={status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(client);
+    rt.shutdown_timeout(Duration::from_secs(2));
+}
+
+#[test]
+fn w34_invalid_document_uri_fails_at_open() {
+    let _serial = serial();
+    let sync = DocumentSync::new(SyncConfig::default());
+    let doc = DocId::new(9202);
+    let opened = sync.did_open(doc, "not a uri", "rust", "fn main() {}\n");
+    let err = opened.expect_err("W34 R2 regression: did_open accepted an invalid document uri");
+    assert_eq!(
+        err.code,
+        ErrorCode::Lsp,
+        "W34 R2 regression: invalid uri error must be E_LSP, got {err:?}"
+    );
+    let rendered = format!("{} {}", err.message, err.detail.clone().unwrap_or_default());
+    assert!(
+        rendered.contains("invalid document uri") && rendered.contains("not a uri"),
+        "W34 R2 regression: invalid uri error must name the uri, got {err:?}"
+    );
+    let delta = make_delta(doc, 0, vec![TextEdit::insert(13, "x")], 14);
+    assert!(
+        sync.did_change(&delta).is_err(),
+        "W34 R2 regression: failed open must not leave a live document state"
+    );
+    assert!(
+        sync.flush_due(Instant::now(), true).unwrap().is_empty(),
+        "W34 R2 regression: failed open must leave nothing pending to wedge"
+    );
+    sync.did_open(doc, "file:///w34-valid.rs", "rust", "fn main() {}\n")
+        .unwrap();
+}
+
+#[test]
+fn w34_client_invalid_uri_fails_at_open_and_untitled_flushes() {
+    let _serial = serial();
+    let h = mock_client("normal", &|config| {
+        config.sync_config.debounce = Duration::from_secs(3600);
+    });
+    let bad = h
+        .client
+        .open_document(DocId::new(9203), "not a uri", "rust", "fn main() {}\n");
+    let err = bad.expect_err("W34 R2 regression: open_document accepted an invalid document uri");
+    assert_eq!(
+        err.code,
+        ErrorCode::Lsp,
+        "W34 R2 regression: invalid uri error must be E_LSP, got {err:?}"
+    );
+    let doc = DocId::new(9204);
+    h.client
+        .open_document(doc, "untitled:Untitled-1", "rust", "fn main() {}\n")
+        .unwrap();
+    wait_ready(&h);
+    std::thread::sleep(Duration::from_millis(200));
+    h.client
+        .did_change(&make_delta(doc, 0, vec![TextEdit::insert(13, "x")], 14))
+        .unwrap();
+    let first = h.client.flush_documents(true);
+    let second = h.client.flush_documents(true);
+    assert_eq!(
+        first,
+        Ok(1),
+        "W34 R2 regression: untitled uri flush1 must send, got {first:?}"
+    );
+    assert_eq!(
+        second,
+        Ok(0),
+        "W34 R2 regression: untitled uri flush2 must be empty, got {second:?}"
+    );
+    assert!(
+        wait_for_record(
+            &h.record,
+            "frame method=didChange version=2 changes=1 full=0 range=1 uri=untitled:Untitled-1",
+            Duration::from_secs(5)
+        ),
+        "W34 R2 regression: didChange for untitled uri never reached the mock server"
     );
     teardown(h);
 }

@@ -592,35 +592,54 @@ impl ClientInner {
                     all_ok = false;
                     continue;
                 }
-                let uri: lsp_types::Url = match change.uri.parse() {
-                    Ok(uri) => uri,
+                let send_result = match change.uri.parse::<lsp_types::Url>() {
+                    Ok(uri) => {
+                        let params = lsp_types::DidChangeTextDocumentParams {
+                            text_document: lsp_types::VersionedTextDocumentIdentifier {
+                                uri,
+                                version: change.version,
+                            },
+                            content_changes: change
+                                .changes
+                                .iter()
+                                .map(|c| lsp_types::TextDocumentContentChangeEvent {
+                                    range: c.range,
+                                    range_length: None,
+                                    text: (*c.text).to_owned(),
+                                })
+                                .collect(),
+                        };
+                        conn.send_notification_typed("textDocument/didChange", &params)
+                    }
                     Err(_) => {
-                        all_ok = false;
-                        if first_err.is_none() {
-                            first_err = Some(ScodeError::new(
-                                ErrorCode::Lsp,
-                                format!("invalid document uri {}", change.uri),
-                            ));
+                        let mut content_changes = Vec::with_capacity(change.changes.len());
+                        for c in &change.changes {
+                            let mut entry = serde_json::Map::new();
+                            if let Some(range) = &c.range {
+                                entry.insert(
+                                    "range".to_string(),
+                                    serde_json::to_value(range).unwrap_or(serde_json::Value::Null),
+                                );
+                            }
+                            entry.insert(
+                                "text".to_string(),
+                                serde_json::Value::String((*c.text).to_owned()),
+                            );
+                            content_changes.push(serde_json::Value::Object(entry));
                         }
-                        continue;
+                        conn.send_notification(
+                            "textDocument/didChange",
+                            serde_json::json!({
+                                "textDocument": {
+                                    "uri": &*change.uri,
+                                    "version": change.version,
+                                },
+                                "contentChanges": content_changes,
+                            }),
+                        )
                     }
                 };
-                let params = lsp_types::DidChangeTextDocumentParams {
-                    text_document: lsp_types::VersionedTextDocumentIdentifier {
-                        uri,
-                        version: change.version,
-                    },
-                    content_changes: change
-                        .changes
-                        .iter()
-                        .map(|c| lsp_types::TextDocumentContentChangeEvent {
-                            range: c.range,
-                            range_length: None,
-                            text: (*c.text).to_owned(),
-                        })
-                        .collect(),
-                };
-                match conn.send_notification_typed("textDocument/didChange", &params) {
+                match send_result {
                     Ok(()) => {
                         self.set_opened_version(doc, sid, change.version);
                     }

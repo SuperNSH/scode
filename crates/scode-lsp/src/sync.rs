@@ -229,7 +229,8 @@ impl DocumentSync {
     }
 
     /// Opens a document at LSP version 1 (client revision zero).
-    /// Re-opening a live DocId is E_CONFLICT.
+    /// Re-opening a live DocId is E_CONFLICT. An invalid document
+    /// URI is E_LSP and leaves no document state behind.
     pub fn did_open(
         &self,
         doc: DocId,
@@ -237,6 +238,13 @@ impl DocumentSync {
         language_id: &str,
         text: &str,
     ) -> ScodeResult<DidOpenOut> {
+        if let Err(err) = uri.parse::<lsp_types::Url>() {
+            return Err(ScodeError::new(
+                ErrorCode::Lsp,
+                format!("invalid document uri {uri}: {err}"),
+            )
+            .with_detail(err.to_string()));
+        }
         let enabled = sync_enabled_for_size(text.len(), self.config.large_file_opt_in);
         let state = DocState {
             uri: uri.into(),
