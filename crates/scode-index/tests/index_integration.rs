@@ -228,6 +228,92 @@ fn fff_search_excludes_skipped_dir_hits_w12l8() {
     fff.close().unwrap();
 }
 
+#[test]
+fn ignore_watch_new_dir_immediate_file_w14m1() {
+    // W13 MEDIUM-1: files created inside a just-created directory
+    // (before the OS watcher registers it) must be delivered by
+    // scanning the created directory.
+    let dir = TestDir::new("ignore-watch-newdir-w14m1");
+    let root = dir.sub("root");
+    write(&root.join("seed.rs"), "seed");
+    let index = IgnoreIndex::open(&root).unwrap();
+    index.wait_ready(Duration::from_secs(10)).unwrap();
+    let handle = index.watch().unwrap();
+    let newdir = root.join("fresh");
+    std::fs::create_dir(&newdir).unwrap();
+    let inner = newdir.join("e.txt");
+    std::fs::write(&inner, "hi").unwrap();
+    let events = collect_until(
+        &handle,
+        Duration::from_secs(6),
+        "Created fresh/e.txt",
+        |b| has_event(b, IndexEventKind::Created, "fresh/e.txt"),
+    );
+    assert!(
+        has_event(&events, IndexEventKind::Created, "fresh/e.txt"),
+        "{events:?}"
+    );
+    drop(handle);
+    index.close().unwrap();
+}
+
+#[cfg(feature = "fff")]
+#[test]
+fn fff_paging_over_many_skipped_hits_is_fast_w14m2() {
+    // W13 MEDIUM-2: paging with page_size tied to the caller
+    // limit cost O(skipped/limit) fff calls (limit=1 over 2000
+    // skipped hits measured ~849 ms release). With a constant
+    // 1024 page the search is one fff call.
+    let dir = TestDir::new("fff-paging-w14m2");
+    let root = dir.sub("root");
+    for i in 0..2000 {
+        write(&root.join(format!("target/d{i:04}/zzneedle.rs")), "t");
+    }
+    write(&root.join("src/zzneedlework.rs"), "src");
+    let storage = StoragePaths::new(dir.sub("storage"));
+    let fff = FffIndex::open(&root, &storage).unwrap();
+    fff.wait_ready(Duration::from_secs(60)).unwrap();
+    // limit=10 still has to page past all 2000 skipped hits to
+    // learn the single src hit is the only keeper: pre-fix that
+    // is ~200 ten-hit fff calls; with a constant 1024 page it is
+    // two calls.
+    let start = Instant::now();
+    let top = fff.search_paths("zzneedle", 10).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(top.len(), 1, "{top:?}");
+    assert!(
+        top[0].path.ends_with("src/zzneedlework.rs"),
+        "search must skip target hits: {top:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(1000),
+        "paging over skipped hits took {elapsed:?} (page tied to caller limit)"
+    );
+    fff.close().unwrap();
+}
+
+#[cfg(feature = "fff")]
+#[test]
+fn fff_stats_bytes_refresh_after_ttl_w14l1() {
+    // W13 LOW-1: bytes stayed stale indefinitely after an
+    // in-place resize (cache key had no size epoch). After the
+    // 250 ms TTL the fold must refresh.
+    let dir = TestDir::new("fff-stats-ttl-w14l1");
+    let root = dir.sub("root");
+    write(&root.join("a.rs"), "x");
+    let storage = StoragePaths::new(dir.sub("storage"));
+    let fff = FffIndex::open(&root, &storage).unwrap();
+    fff.wait_ready(Duration::from_secs(30)).unwrap();
+    let before = fff.stats();
+    assert_eq!(before.bytes, 1, "{before:?}");
+    std::fs::write(root.join("a.rs"), vec![b'y'; 5001]).unwrap();
+    // Let fff's watcher observe the resize and the stats TTL expire.
+    std::thread::sleep(Duration::from_millis(700));
+    let after = fff.stats();
+    assert_eq!(after.bytes, 5001, "stale bytes after resize+TTL: {after:?}");
+    fff.close().unwrap();
+}
+
 #[cfg(feature = "fff")]
 #[test]
 fn garbage_lmdb_is_destroyed_and_reset_deletes_envs() {

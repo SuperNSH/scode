@@ -28,6 +28,11 @@ use std::time::Duration;
 /// Maximum events per emitted batch (090 §3: ≤ 1k per batch).
 pub const MAX_WATCH_BATCH: usize = 1000;
 
+/// Bound on entries examined when scanning one just-created
+/// directory for missed immediate creations (W14 MEDIUM-1);
+/// exceeding it flags a rescan instead of scanning unboundedly.
+const MAX_CREATED_DIR_SCAN: usize = 1000;
+
 /// Default debounce window: 75 ms from the first event.
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(75);
 
@@ -819,7 +824,7 @@ impl Watcher {
             Err(_errors) => WatchEvent::RescanNeeded,
             Ok(debounced) => {
                 let raw = translate(&debounced);
-                let filtered: Vec<FsEvent> = raw
+                let mut filtered: Vec<FsEvent> = raw
                     .into_iter()
                     .filter(|event| {
                         !self.ignore.is_ignored(&event.path)
@@ -829,8 +834,54 @@ impl Watcher {
                                 .is_some_and(|old| self.ignore.is_ignored(old))
                     })
                     .collect();
+                // W14 MEDIUM-1: files created inside a
+                // just-created directory before the backend
+                // registered a watch on it are lost by the OS
+                // watcher. Register the new dir watch first,
+                // then scan (bounded) and synthesize Created
+                // for entries the batch does not mention.
+                let created_dirs: Vec<PathBuf> = filtered
+                    .iter()
+                    .filter(|e| e.kind == FsEventKind::Created)
+                    .map(|e| e.path.clone())
+                    .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+                    .collect();
+                let mut scan_truncated = false;
+                if !created_dirs.is_empty() {
+                    let mut present: HashSet<PathBuf> = filtered
+                        .iter()
+                        .flat_map(|e| {
+                            e.old_path
+                                .iter()
+                                .chain(std::iter::once(&e.path))
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    for dir in &created_dirs {
+                        let _ = self.debouncer.watch(dir, RecursiveMode::NonRecursive);
+                        let (mut found, truncated) = scan_created_dir(dir, &present, &self.ignore);
+                        scan_truncated |= truncated;
+                        for ev in &found {
+                            present.insert(ev.path.clone());
+                        }
+                        filtered.append(&mut found);
+                    }
+                    // Watch subdirs discovered by the scan too,
+                    // so later creations inside them are seen.
+                    for ev in &filtered {
+                        if ev.kind == FsEventKind::Created && created_dirs.contains(&ev.path) {
+                            continue;
+                        }
+                        if ev.kind == FsEventKind::Created
+                            && std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir())
+                        {
+                            let _ = self.debouncer.watch(&ev.path, RecursiveMode::NonRecursive);
+                        }
+                    }
+                }
                 let outcome = coalesce_with_limit(&filtered, MAX_WATCH_BATCH);
-                if outcome.rescan_needed {
+                if outcome.rescan_needed || scan_truncated {
                     self.pending_rescan = true;
                 }
                 WatchEvent::Batch(outcome.events)
@@ -871,6 +922,51 @@ impl Watcher {
             )),
         }
     }
+}
+
+/// Bounded recursive listing of a just-created directory
+/// (W14 MEDIUM-1): returns Created events for every entry
+/// (files, dirs, symlinks) not already in `present`, plus
+/// whether the bound was exceeded (caller then demands a
+/// rescan). Symlinked dirs are reported but not descended;
+/// ignored paths are neither reported nor descended.
+fn scan_created_dir(
+    dir: &Path,
+    present: &HashSet<PathBuf>,
+    ignore: &IgnoreSet,
+) -> (Vec<FsEvent>, bool) {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
+    let mut visited = 0usize;
+    let mut truncated = false;
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            visited += 1;
+            if visited > MAX_CREATED_DIR_SCAN {
+                truncated = true;
+                break;
+            }
+            let path = entry.path();
+            if ignore.is_ignored(&path) {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(path.clone());
+            }
+            if !present.contains(&path) {
+                found.push(path);
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    found.sort();
+    found.dedup();
+    (found.into_iter().map(FsEvent::created).collect(), truncated)
 }
 
 /// Translates debounced backend events into our [`FsEvent`] stream
@@ -1173,6 +1269,35 @@ mod tests {
         assert_eq!(
             coalesce(&deleted),
             vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))]
+        );
+    }
+
+    #[test]
+    fn created_dir_immediate_files_are_synthesized_w14m1() {
+        // W13 MEDIUM-1: a file created inside a just-created
+        // directory (before the OS watcher registers the new
+        // dir) must still be delivered, synthesized by scanning
+        // the created directory.
+        let dir = TestDir::new("watch-newdir-w14m1");
+        let root = dir.path().to_path_buf();
+        let mut watcher = Watcher::new(&root, &[]).unwrap();
+        let newdir = root.join("fresh");
+        std::fs::create_dir(&newdir).unwrap();
+        let inner = newdir.join("e.txt");
+        std::fs::write(&inner, b"hi").unwrap();
+        let nested = newdir.join("sub");
+        std::fs::create_dir(&nested).unwrap();
+        let nested_file = nested.join("n.txt");
+        std::fs::write(&nested_file, b"n").unwrap();
+        let mut seen: Vec<FsEvent> = Vec::new();
+        wait_for(&mut watcher, &mut seen, "created e.txt in new dir", |e| {
+            e.path == inner && e.kind == FsEventKind::Created
+        });
+        wait_for(
+            &mut watcher,
+            &mut seen,
+            "created n.txt in nested dir",
+            |e| e.path == nested_file && e.kind == FsEventKind::Created,
         );
     }
 

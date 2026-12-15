@@ -264,7 +264,15 @@ struct PickerStatsCache {
     key: (usize, bool, usize, usize, usize),
     dirs: usize,
     bytes: u64,
+    /// When the fold was computed (W14 LOW-1): an in-place
+    /// size-only edit changes no fingerprint field, so entries
+    /// also expire after a short TTL and then refold.
+    at: Instant,
 }
+
+/// Max age of a cached picker stats fold (W14 LOW-1): bounds
+/// how long `dirs`/`bytes` can lag behind size-only edits.
+const PICKER_STATS_TTL: Duration = Duration::from_millis(250);
 
 fn map_fff_error(error: fff_search::Error) -> scode_proto::ScodeError {
     err(ErrorCode::Internal, format!("fff: {error}"))
@@ -765,11 +773,16 @@ impl FileIndex for FffIndex {
             // the caller's whole limit. (Stats still count those
             // files: fff 0.12 FileItem paths are pub(crate), so
             // they cannot be subtracted at the wrapper layer.)
-            let page_size = limit.clamp(1, 1024);
+            // W14 MEDIUM-2: page size is a constant 1024, NOT tied
+            // to the caller limit (the W12 clamp made limit=1 cost
+            // one fff call per skipped hit: 849 ms over 2000
+            // skipped hits). The inner-loop break at `limit`
+            // already handles over-fetching a page.
+            let page_size = 1024usize;
             let mut out: Vec<PathMatch> = Vec::with_capacity(limit.min(1024));
             let mut offset = 0usize;
             while out.len() < limit {
-                let want = page_size.min(limit - out.len()).max(1);
+                let want = page_size;
                 let result = picker.fuzzy_search(
                     &parsed,
                     qt_guard.as_ref(),
@@ -896,9 +909,12 @@ impl FileIndex for FffIndex {
             // them behind an O(1) fingerprint of scan progress
             // plus the picker slice lengths / live count. Any
             // scan or watcher add/remove changes the key and
-            // forces a refold; an in-place size-only change with
-            // no count change can lag until the next such event
-            // (fff 0.12 exposes no O(1) dirs/bytes counters).
+            // forces a refold. W14 LOW-1: an in-place size-only
+            // change with no count change is invisible to the
+            // fingerprint, so the entry also expires after
+            // PICKER_STATS_TTL (250 ms) and refolds; dirs/bytes
+            // may therefore lag a size-only edit by at most that
+            // TTL (fff 0.12 exposes no O(1) dirs/bytes counters).
             let key = (
                 progress.scanned_files_count,
                 progress.is_scanning,
@@ -910,7 +926,7 @@ impl FileIndex for FffIndex {
                 .picker_stats_cache
                 .lock()
                 .as_ref()
-                .filter(|c| c.key == key)
+                .filter(|c| c.key == key && c.at.elapsed() < PICKER_STATS_TTL)
                 .map(|c| (c.dirs, c.bytes));
             let (dirs, bytes) = match cached {
                 Some(pair) => pair,
@@ -924,7 +940,12 @@ impl FileIndex for FffIndex {
                         .iter()
                         .filter(|f| !f.is_deleted())
                         .fold(0u64, |acc, f| acc.saturating_add(f.size));
-                    *self.picker_stats_cache.lock() = Some(PickerStatsCache { key, dirs, bytes });
+                    *self.picker_stats_cache.lock() = Some(PickerStatsCache {
+                        key,
+                        dirs,
+                        bytes,
+                        at: Instant::now(),
+                    });
                     (dirs, bytes)
                 }
             };

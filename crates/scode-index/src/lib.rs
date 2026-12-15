@@ -319,7 +319,10 @@ pub trait FileIndex: Send + Sync {
     /// Records that `path` was opened (frecency). Never panics.
     fn record_open(&self, path: &Path);
 
-    /// Current counters (never blocks on the scan).
+    /// Current counters (never blocks on the scan). W14 LOW-1:
+    /// for the fff engine `dirs`/`bytes` are a cached fold that
+    /// may lag an in-place size-only edit by up to 250 ms; the
+    /// ignore engine counters are exact at flush time.
     fn stats(&self) -> IndexStats;
 
     /// Deletes persistent state (LMDB envs) and recreates it empty.
