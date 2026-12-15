@@ -1,0 +1,28 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/82b596e8fb80c24c/out/w30_regressions-82b596e8fb80c24c)
+
+running 1 test
+test o7_large_frame_read_time_min ... o7 frame650k fast=79.441µs checked=77.328µs ratio=0.97 ceiling=250µs
+
+thread 'o7_large_frame_read_time_min' (3265808) panicked at crates/scode-lsp/tests/w30_regressions.rs:455:9:
+O7 regression: fast/checked ratio 0.97 (fast 79.441µs, checked 77.328µs, bound >= 1.05 in-process; hot-buffer reproduced gain ~1.1x alternating, pre-fix fast was the checked resize chain)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    o7_large_frame_read_time_min
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.21s
+
+error: test failed, to rerun pass `-p scode-lsp --test w30_regressions`

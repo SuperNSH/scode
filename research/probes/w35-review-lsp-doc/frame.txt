@@ -1,0 +1,2 @@
+frame truncated-body -> Err(Io("EOF inside frame body")) body=[97, 98, 99]
+frame zero-length -> Ok(Some(())) body=[]

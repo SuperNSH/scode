@@ -1,0 +1,15 @@
+canonical uri="file:///my file.rs" open_ok=true
+canonical uri="file:///my file.rs" flush=Ok(1)
+canonical uri="file:///a/../b.rs" open_ok=true
+canonical uri="file:///a/../b.rs" flush=Ok(1)
+canonical uri="FILE:///UP.rs" open_ok=true
+canonical uri="FILE:///UP.rs" flush=Ok(1)
+record: frame method=didOpen version=1 textlen=13 uri=file:///my file.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///my%20file.rs
+record: frame method=didClose uri=file:///my file.rs
+record: frame method=didOpen version=1 textlen=13 uri=file:///a/../b.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///b.rs
+record: frame method=didClose uri=file:///a/../b.rs
+record: frame method=didOpen version=1 textlen=13 uri=FILE:///UP.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///UP.rs
+record: frame method=didClose uri=FILE:///UP.rs

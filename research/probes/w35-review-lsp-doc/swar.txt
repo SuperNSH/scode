@@ -1,0 +1,1 @@
+swar cases=26761 mismatches=0 first=
