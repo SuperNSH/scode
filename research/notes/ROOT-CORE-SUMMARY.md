@@ -141,3 +141,25 @@ Owner items added by W12 (full texts in `W12-fix-*.md`): encoding-detection resi
 W13 re-checked the W12 fixes: `scode-search` **PASS (0/0/0/1)**; the others 0/0/(1-2)/(1-11). W14 closed those (lsp: no-progress timer backoff, canonical URI claim; syntax: depth-linear ancestry 332 ms -> 3.9 ms, edit-introduces-error reparse guard; ws-index: scan-on-created-dir in both watcher bridges, fff paging decoupled from the caller limit, JSONC comma bomb bounded; search: symlink-file root on the index path). Workspace after W14 merges: **581 tests, 0 failed**, clippy/fmt clean, TLC 5/5.
 
 The first audit of `scode-app` (W14-review-app) found 0 critical / 3 high / 7 medium / 12 low — expected for the newest and most compositional crate: `revoke_trust` left an open project's LSP running; `reload_document` on a deleted file destroyed the buffer; folder rename left descendant docs at stale paths; `open_project` and `search_workspace` held the state lock for the whole operation (first-rows budget unobservable, UI stalls); `PendingRequest` was one-shot; rename rollback covered closed files only; lossy documents had no consent path. W15-fix-app is closing these; W15 re-checks of the four core pairs run alongside.
+
+## 11. Convergence (W15 -> W18): every core crate PASS; the app core closes its audit
+
+Re-check verdicts on the merged tree (PASS = no critical/high/medium):
+
+| Crate pair | W7 (first audit) | W9 | W11 | W13 | W15/W16 (final) |
+|---|---|---|---|---|---|
+| scode-lsp | 1C/4H/7M/8L | 0/2/4/3 | 0/0/2/2 | 0/0/1/1 | **PASS 0/0/0/2** |
+| scode-syntax + languages | 0/3/2/3 | 0/1/1/2 | 0/0/1/2 | 0/0/2/1 | **PASS 0/0/0/3** |
+| scode-workspace + index | 0/4/7/9 | 0/2/3/7 | 0/0/4/10 | 0/0/2/11 | **PASS 0/0/0/11** |
+| scode-search (first audit W9) | - | 0/2/6/8 | 0/0/2/3 | PASS 0/0/0/1 | 0/0/1/3 (slice path) -> **PASS 0/0/0/3** |
+| scode-app (first audit W14) | - | - | - | 0/3/7/12 | 0/1/2/6 (W16) -> W18 pending |
+
+Totals across the loop: 150+ findings, every one with a reproducer; every fix red-first (the failing pre-fix assertion quoted in the fix report); fuzz at every step (text-oracle didChange 14M episodes, encoding 127M cases, coalescer 32.9M sequences, SaveWatch 4.5B steps, rg differential 30k queries, bracket 23.9M offsets). The app crate's model fuzz (operation sequences over a tempdir workspace + mock LSP vs a naive disk/open/dirty/session/frame model) is at 0 violations for trusted and untrusted projects.
+
+Workspace at this HEAD: **625 tests, 0 failed**, clippy/fmt clean, TLC green on all five specs (SearchCancel multiset inflight, SaveWatch with the `Deleted` action), real rust-analyzer round-trips in `scode-lsp` and `scode-app` ignored tests.
+
+### What the UI binds to (`crates/scode-app`)
+Open/close/delete project with trust (revocation cascades across nested projects and is checked live at every LSP use site); new/create/rename/delete file (folder rename re-paths open descendants and persists the session); open/close/edit/`apply_edits`/save/save_all/reload/revert (Editor owns the buffer; the app mirrors and hands edits back; reload never loses the buffer, even on a second-read fault); every cursor capability (highlight, folds, brackets, completion, hover, definition, references, rename with inverse-edit rollback, format, code actions that apply their payloads, diagnostics with arrival generations); find/replace in file; workspace + structural search including dirty buffers; quick open; palette; one `poll_events` stream; session restore. Proven by the headless D1 script and the lifecycle/conflict/capability/find/session suites.
+
+### Owner decisions still open (texts in the fix notes)
+`docs/START-HERE.md` gate; ADR-0004 (async-lsp removed); 060 §3/§4/§5/§8/§10 amendments; `LspSync.tla` text invariant; `SaveWatch.tla` Deleted action (applied in code+spec, ADR note); ADR-0010 cap/dotfile/notify-rc pin; ADR-0008 trust.json fail-closed carve-out; PRD 050 register_pack budget for the Rust grammar (~24 ms on this VM, `Query::new` dominated) and the "always advances next_from" highlight contract; PRD 100 first-results budget must be measured on a worst-case fixture (needle in the last file) and the fresh-vs-warm index method defined (W17 L6: p50 77-133 ms fresh / 108-113 ms warm at 100k on this loaded VM vs the 100 ms budget; load-dominated).
