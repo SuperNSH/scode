@@ -499,7 +499,7 @@ fn fill_line_starts_bytes(bytes: &[u8], out: &mut Vec<u32>) {
     let mut iter = memchr::memchr2_iter(b'\n', b'\r', bytes).peekable();
     while let Some(pos) = iter.next() {
         if bytes[pos] == b'\r' {
-            if iter.peek() == Some(&(pos + 1)) {
+            if iter.peek() == Some(&(pos + 1)) && bytes[pos + 1] == b'\n' {
                 iter.next();
                 out.push(crate::hash::u32_saturating(pos + 2));
             } else {
@@ -697,7 +697,7 @@ fn intern_line_segments(
     let mut iter = memchr::memchr2_iter(b'\n', b'\r', bytes).peekable();
     while let Some(pos) = iter.next() {
         let end = if bytes[pos] == b'\r' {
-            if iter.peek() == Some(&(pos + 1)) {
+            if iter.peek() == Some(&(pos + 1)) && bytes[pos + 1] == b'\n' {
                 iter.next();
                 pos + 2
             } else {
@@ -2024,6 +2024,66 @@ mod tests {
         apply_byte_edits_to_rope(&mut rope, &result.byte_edits).unwrap();
         assert_eq!(rope.to_string(), new);
         result
+    }
+
+    #[test]
+    fn fill_line_starts_and_segments_match_coords_on_cr_cr() {
+        for text in [
+            "a\r\rb\r",
+            "\r\r",
+            "a\r\r\nb\n\rc\r\r\rd",
+            "x\r\n\r\ny\r\r",
+            "",
+            "abc",
+        ] {
+            let coords_starts = coords::line_starts_for_str(text);
+            let mut bytes_out = Vec::new();
+            fill_line_starts_bytes(text.as_bytes(), &mut bytes_out);
+            assert_eq!(
+                bytes_out, coords_starts,
+                "fill_line_starts_bytes mismatch for {text:?}"
+            );
+            let rope = Rope::from_str(text);
+            let mut rope_out = Vec::new();
+            fill_line_starts_rope(&rope, &mut rope_out);
+            assert_eq!(
+                rope_out,
+                coords::line_starts_for_rope(&rope),
+                "fill_line_starts_rope mismatch for {text:?}"
+            );
+            let mut offsets = Vec::new();
+            let mut tokens = Vec::new();
+            let mut table = Vec::new();
+            let mut distinct = 0usize;
+            intern_line_segments(
+                text.as_bytes(),
+                false,
+                text.as_bytes(),
+                text.as_bytes(),
+                &mut offsets,
+                &mut tokens,
+                &mut table,
+                1,
+                &mut distinct,
+            );
+            let mut expected_offsets: Vec<usize> =
+                coords_starts.iter().map(|&s| s as usize).collect();
+            if expected_offsets.last() != Some(&text.len()) {
+                expected_offsets.push(text.len());
+            }
+            if text.is_empty() {
+                expected_offsets = vec![0];
+            }
+            assert_eq!(
+                offsets, expected_offsets,
+                "intern_line_segments offsets mismatch for {text:?}"
+            );
+            assert_eq!(
+                tokens.len() + 1,
+                offsets.len(),
+                "segment count for {text:?}"
+            );
+        }
     }
 
     #[test]
