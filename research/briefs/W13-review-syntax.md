@@ -7,7 +7,7 @@ Scope: **READ-ONLY on code.** Write ONLY `research/notes/W13-review-syntax.md`. 
 - `export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"`; `export CARGO_TARGET_DIR=$HOME/cache/w11-syntax-target`; `export TMPDIR=$HOME/cache/tmp`.
 - Skills: /home/thragg/nsh/scode/references/hmziqrs-ai/coding/test-quality-audit/SKILL.md, /home/thragg/nsh/scode/references/hmziqrs-ai/languages/rust/rust-fast-path-equivalence/SKILL.md.
 
-## Your assignment: `crates/scode-syntax` + `crates/scode-languages` (reports: `research/notes/W9-review-syntax.md`, `research/notes/W10-fix-syntax.md`); PRD 050, ADR-0007/0011.
+## Your assignment: `crates/scode-syntax` + `crates/scode-languages` (reports: `research/notes/W11-review-syntax.md`, `research/notes/W12-fix-syntax.md`); PRD 050, ADR-0007/0011.
 
 ## Standard
 The bar is `research/notes/W3-review.md` and the W7 reviews: every claim verified against code with `file:line`, every finding with a reproducer (probe or fuzz counts), a concrete fix, and severity. Run `cargo test -p <crates> --no-fail-fast` (+ `--ignored` where present) and `cargo clippy -p <crates> --all-targets -- -D warnings`; re-run the crates' Divan benches; run `cargo test --workspace --no-fail-fast`.
