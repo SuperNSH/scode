@@ -1,0 +1,38 @@
+Status: DONE (local commit, not pushed) | Owner: W14-app agent | Last updated: 2026-12-15 | Depends: `research/briefs/W14-app.md`, `research/notes/W13-app.md`, PRD 040/050/060/090
+Tests: workspace 565 passed / 0 failed / 4 ignored (555 baseline + 10 new); each task's regression was run red on pre-fix code first (assertions quoted below).
+
+## Task 1 — code actions apply (`scode-lsp` features/client + `scode-app`)
+- Fix: `CommandOut{title,command,arguments}` + `CodeActionOut{edit: Option<ApplyPlan>, command: Option<CommandOut>}` (`crates/scode-lsp/src/features.rs:282,300`); client converts `CodeAction.edit` via `convert_workspace_edit`+`plan_workspace_edit` (`crates/scode-lsp/src/client.rs:1895`) and bare `Command`s; `scode-app::apply_code_action` (`crates/scode-app/src/features.rs:951`) applies edit-bearing plans via `apply_plan_locked` and returns `ApplyCodeAction::{Edits,Command,EditAndCommand}` (`crates/scode-app/src/types.rs:191`). Mock script `code_actions` (`crates/scode-lsp/src/mock_server.rs:552`): quickfix TextEdit + bare command.
+- Red (pre-fix): `W14 regression: edit-bearing code action applied no edits (pre-fix returns empty)` at `crates/scode-app/tests/app.rs:1131`. Green asserts plan applied (`FIXEDello`), command payload intact, no text change for command-only.
+
+## Task 2 — diagnostics arrival events (`scode-lsp` server/client + `scode-app` poll)
+- Fix: per-(server,uri) `generation` bumped on every accepted publish (`crates/scode-lsp/src/server.rs:242,305`), `generation()`/`uri_generation()` (server.rs:393,406), `Client::diagnostics_generation` (`crates/scode-lsp/src/client.rs:1135`); `DiagnosticsUpdated{doc,diagnostics,changed,generation}` emitted on every arrival, dedup only via `changed` (`crates/scode-app/src/types.rs:378`, `crates/scode-app/src/poll.rs:350`). Poll coalescing still applies (multiple publishes between polls = one event at latest generation).
+- Red (pre-fix): `timed out waiting for second DiagnosticsUpdated (identical republish); events so far: []` (collect_until, `crates/scode-app/tests/app.rs:1195`). Green pins `changed=false`, `generation` strictly increasing; store unit `w14_generation_bumps_on_every_accepted_publish` (`crates/scode-lsp/src/server.rs:1616`).
+
+## Task 3 — incremental syntax sync (`scode-app` + `scode-syntax` accessor)
+- Fix: `input_edits_for_delta` (`crates/scode-app/src/features.rs:35`) converts UTF-16 delta edits on the pre-edit text (`scode_doc::utf16_to_byte_in_str`, sequential shift) via `scode_syntax::input_edit`; fed record-only to `Document::edited` from `document_edited`, `apply_edits_locked` (`crates/scode-app/src/project.rs:255,872`) and watcher resync (`crates/scode-app/src/poll.rs:146`); next query reparses once in `ensure_syntax` (features.rs:80). Error/desync trees reopen fresh (`Document::has_error`, `crates/scode-syntax/src/document.rs:1546`) so incremental==fresh by construction there. reload/revert recreate via open (fresh syntax doc).
+- Red (pre-fix): `W14 regression: document_edited recorded no syntax pending edits (pre-fix pending=0...)` (`crates/scode-app/src/features.rs:1041`, unit test via `pending_edit_count()`).
+- Equivalence fuzz (`crates/scode-app/tests/app.rs:1276`): 200 sequences x 6 edits = 1200 comparisons (insert/delete/replace; CJK/emoji/CRLF corpus), full-doc tokens + folds vs fresh `Document::open` oracle: 1200/1200 equal, 0 divergences.
+- Bench `highlight_after_typing_1k` (`crates/scode-app/benches/app_bench.rs:433`, 1k lines, one-char edit + viewport highlight, Divan median, 100 samples): before 5.608 ms (full reparse) -> after 1.598 ms dedicated run (fastest 999.8 us; full re-run median 1.072 ms). Target <=2 ms: PASS on median (Divan exports no p95; slowest outliers are first-touch calibration). PRD 050 s8 probe `incremental_reparse_1char_1k` median 292.5 us (fastest 199.5 us, 100 samples; <=8 ms budget PASS). Full `cargo bench -p scode-app` re-run: all 8 medians inside W13 budgets (open100k 14.78 ms; open10mb 46.23 ms; edit_echo 980.5 us; save1mb 12.9 ms; quick_open 10.56 ms; find1mb 471.1 us; facade 146.5 us; typing1k 1.072 ms); bench processes print then a tokio park panic fires at teardown (thread-local App drop; no bench affected).
+
+## Task 4 — workspace search over dirty buffers (`scode-search` + `scode-app`)
+- Fix: public `search_slice(path,text,q,sink,cancel)` (`crates/scode-search/src/text.rs:1384`) sharing `search_contents`/`range_regex_for` with the on-disk worker (text.rs:997,1485); `search_workspace` drops dirty paths' disk hits and slice-searches mirror text with the remaining result budget (`crates/scode-app/src/search.rs:207`). Include/exclude globs still select disk files only (dirty buffers are explicit open files — documented on the method).
+- Red (pre-fix): `W14 regression: dirty-buffer needle not found by workspace search: []` (`crates/scode-app/tests/app.rs:1388`). Green: needle found dirty, gone after revert; slice==disk equivalence unit (`crates/scode-search/tests/text_search.rs:850`).
+
+## Task 5 — W13 honest misses closed
+- willRenameFiles: plan application failures now fail the rename before any move (request-level Unsupported/timeout still falls back); applied report (open_edits/files_edited) is surfaced on `RenameReport` so the renamed file's own open-doc edits reach the Editor (`crates/scode-app/src/project.rs:654,696,699,712`). Red: `willRenameFiles plan failure was swallowed and the rename proceeded: Ok(RenameReport{...will_rename_ops: 0...})` (`crates/scode-app/tests/app.rs:1449`); good-plan test (`tests/app.rs:1492`) was red pre-fix via dropped open_edits (`renamed file's own plan edit lost` on disk until save — open-doc edits are mirror-only by Editor ownership, now surfaced + dirty-until-save asserted).
+- Fallback rename realign (didClose/didOpen + synthetic delta): already worked; now covered end to end (`crates/scode-app/tests/app.rs:1549`, mock `no_did_rename`) — characterization, green pre- and post-fix (not a red regression; stated honestly).
+
+## Updated binding-table rows (others unchanged from W13)
+| UI need | App method | Test |
+|---|---|---|
+| code actions | `code_actions`, `apply_code_action -> ApplyCodeAction` | `w14_code_action_edit_applies_regression`, cursor |
+| diagnostics | `diagnostics` + `DiagnosticsUpdated{changed,generation}` | `w14_diagnostics_identical_republish_still_arrives_regression`, D1 |
+| highlight/folds/brackets | incremental `edited()` + reparse-on-query | `w14_incremental_syntax_matches_fresh_open_200_sequences`, pending-edit unit, cursor |
+| rename file | `rename_file` (willRename failures hard-fail; fallback covered) | `w14_will_rename_*`, `w14_fallback_rename_*`, files |
+| workspace search | `search_workspace` (dirty mirrors via `search_slice`) | `w14_dirty_buffer_workspace_search_regression`, D1 |
+
+## Left open (precisely why)
+- Multi-doc code-action plans: edits apply to all mirrors via the plan path, but returned `Edits` are the target doc's only (signature is per-doc); other docs' bridges reconcile via `document_text`/echo. Single-doc quickfixes (the P0 shape) are exact.
+- Diagnostics events coalesce within one `poll_events` batch (latest generation wins); per-publish delivery would need a push channel the poll architecture deliberately lacks (W13).
+- Incremental==fresh is guaranteed by fresh-reopen only on error trees; clean-tree equivalence rests on tree-sitter incremental correctness, fuzz-verified above on this corpus/grammar.

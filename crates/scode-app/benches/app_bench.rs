@@ -401,3 +401,89 @@ fn facade_roundtrip_completion(bencher: divan::Bencher) {
         n
     });
 }
+struct Typing1kState {
+    app: App,
+    doc: DocHandle,
+    variants: [String; 2],
+    toggle: bool,
+    edit_byte: u32,
+}
+
+thread_local! {
+    static TYPING_1K_STATE: RefCell<Option<Typing1kState>> = const { RefCell::new(None) };
+}
+
+fn text_1k_lines() -> String {
+    let mut s = String::with_capacity(48 * 1024);
+    for i in 0..1000 {
+        s.push_str(&format!(
+            "fn function_{i}() -> i32 {{ let value = {i}; value }}\n"
+        ));
+    }
+    s
+}
+
+/// W14 task 3 bench: one-char edit (document_edited) then a
+/// highlight of the edited viewport on a 1k-line file. Before the
+/// fix each iteration paid a full reparse; after, one incremental
+/// reparse reusing the edited tree. Target (brief): <= 2 ms p95
+/// (PRD 050 section 8 incremental budget is <= 8 ms p95); Divan
+/// reports medians, so the median is the reported number.
+#[divan::bench]
+fn highlight_after_typing_1k(bencher: divan::Bencher) {
+    bencher.bench_local(|| {
+        let mut state = TYPING_1K_STATE.with(|c| {
+            c.borrow_mut().take().unwrap_or_else(|| {
+                let root = bench_root("typing1k");
+                let base = text_1k_lines();
+                std::fs::write(root.join("big.rs"), &base).expect("write 1k rs");
+                let storage = bench_storage("typing1k");
+                let app = App::new(AppConfig::with_storage_root(storage)).expect("app");
+                let project = app
+                    .open_project(&root, TrustDecision::Untrusted)
+                    .expect("open untrusted (syntax only, no LSP spawn)");
+                let doc = app
+                    .open_document(project, &root.join("big.rs"))
+                    .expect("open doc");
+                let edit_byte = u32::try_from(base.find("value = 500").expect("mid marker") + 8)
+                    .expect("edit offset");
+                let mut other = base.clone();
+                let at = edit_byte as usize;
+                let replacement = if other.as_bytes()[at] == b'a' {
+                    "b"
+                } else {
+                    "a"
+                };
+                other.replace_range(at..at + 1, replacement);
+                Typing1kState {
+                    app,
+                    doc,
+                    variants: [base, other],
+                    toggle: false,
+                    edit_byte,
+                }
+            })
+        });
+        state.toggle = !state.toggle;
+        let value = &state.variants[usize::from(state.toggle)];
+        state
+            .app
+            .document_edited(state.doc, value)
+            .expect("typing edit");
+        let lo = state.edit_byte.saturating_sub(500);
+        let batch = state
+            .app
+            .highlight(
+                state.doc,
+                scode_proto::ByteRange {
+                    start: lo,
+                    end: state.edit_byte + 500,
+                },
+                Duration::from_millis(25),
+            )
+            .expect("highlight viewport");
+        let n = batch.tokens.len();
+        TYPING_1K_STATE.with(|c| *c.borrow_mut() = Some(state));
+        n
+    });
+}

@@ -8,7 +8,7 @@
 //! no work runs on a caller/UI thread beyond enqueue.
 
 use crate::features::{
-    ApplyPlan, CodeActionOut, CompletionItemOut, DiagnosticOut, FileOps, HoverOut,
+    ApplyPlan, CodeActionOut, CommandOut, CompletionItemOut, DiagnosticOut, FileOps, HoverOut,
     IncomingTextEdit, LocationOut, PathPolicy, convert_completion, convert_hover,
     convert_workspace_edit, plan_workspace_edit,
 };
@@ -1242,6 +1242,14 @@ impl Client {
         self.inner.diagnostics.has_entry(uri)
     }
 
+    /// Merged diagnostics generation for a uri (W14 task 2):
+    /// strictly increases on every accepted publish from any
+    /// server, even a byte-identical republish; 0 = never.
+    #[must_use]
+    pub fn diagnostics_generation(&self, uri: &str) -> u64 {
+        self.inner.diagnostics.uri_generation(uri)
+    }
+
     /// Diagnostics waited out over the 150 ms debounce: resolves
     /// once no new publish arrived for 150 ms (bounded wait).
     pub async fn diagnostics_debounced(&self, uri: &str) -> Vec<DiagnosticOut> {
@@ -1967,27 +1975,70 @@ impl Client {
                 self.inner.config.request_timeout,
             ),
             responded_at,
-            |v| {
-                if v.is_null() {
-                    return Ok(Vec::new());
+            {
+                let inner_ca = Arc::clone(&self.inner);
+                move |v| {
+                    if v.is_null() {
+                        return Ok(Vec::new());
+                    }
+                    let actions: Vec<lsp_types::CodeActionOrCommand> = serde_json::from_value(v)
+                        .map_err(|e| {
+                            ScodeError::new(ErrorCode::Parse, format!("codeAction response: {e}"))
+                        })?;
+                    let mut out: Vec<CodeActionOut> = Vec::with_capacity(actions.len());
+                    for a in actions {
+                        match a {
+                            lsp_types::CodeActionOrCommand::CodeAction(ca) => {
+                                let command = ca.command.map(|c| CommandOut {
+                                    title: c.title.into_boxed_str(),
+                                    command: c.command.into_boxed_str(),
+                                    arguments: c.arguments.unwrap_or_default(),
+                                });
+                                let edit = match ca.edit {
+                                    Some(we) => {
+                                        let resolver_inner = Arc::clone(&inner_ca);
+                                        let resolver =
+                                            move |u: &str| resolver_inner.coords_for_uri(u);
+                                        let ops = convert_workspace_edit(&we, &resolver, enc)?;
+                                        if ops.is_empty() {
+                                            None
+                                        } else {
+                                            let source = ClientFileOps {
+                                                inner: Arc::clone(&inner_ca),
+                                            };
+                                            Some(plan_workspace_edit(
+                                                &ops,
+                                                &source,
+                                                &inner_ca.policy,
+                                            )?)
+                                        }
+                                    }
+                                    None => None,
+                                };
+                                out.push(CodeActionOut {
+                                    title: ca.title.into_boxed_str(),
+                                    kind: ca.kind.map(|k| k.as_str().to_string().into_boxed_str()),
+                                    edit,
+                                    command,
+                                });
+                            }
+                            lsp_types::CodeActionOrCommand::Command(cmd) => {
+                                let title: Box<str> = cmd.title.clone().into_boxed_str();
+                                out.push(CodeActionOut {
+                                    title,
+                                    kind: None,
+                                    edit: None,
+                                    command: Some(CommandOut {
+                                        title: cmd.title.into_boxed_str(),
+                                        command: cmd.command.into_boxed_str(),
+                                        arguments: cmd.arguments.unwrap_or_default(),
+                                    }),
+                                });
+                            }
+                        }
+                    }
+                    Ok(out)
                 }
-                let actions: Vec<lsp_types::CodeActionOrCommand> = serde_json::from_value(v)
-                    .map_err(|e| {
-                        ScodeError::new(ErrorCode::Parse, format!("codeAction response: {e}"))
-                    })?;
-                Ok(actions
-                    .into_iter()
-                    .map(|a| match a {
-                        lsp_types::CodeActionOrCommand::CodeAction(ca) => CodeActionOut {
-                            title: ca.title.into_boxed_str(),
-                            kind: ca.kind.map(|k| k.as_str().to_string().into_boxed_str()),
-                        },
-                        lsp_types::CodeActionOrCommand::Command(cmd) => CodeActionOut {
-                            title: cmd.title.into_boxed_str(),
-                            kind: None,
-                        },
-                    })
-                    .collect())
             },
         )?;
         Ok(issued.pending)

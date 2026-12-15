@@ -238,6 +238,8 @@ struct DiagEntry {
     /// Stored shared (opt #4): snapshots that need only one
     /// server's batch clone the Arc, not every diagnostic.
     diagnostics: Arc<[DiagnosticOut]>,
+    /// Accepted-publish count for this (server, uri) (W14).
+    generation: u64,
     updated: Instant,
 }
 
@@ -294,11 +296,13 @@ impl DiagnosticsStore {
             (Some(a), None) => Some(a),
             (None, b) => b,
         };
+        let prev_generation = guard.get(&key).map_or(0, |e| e.generation);
         guard.insert(
             key,
             DiagEntry {
                 max_version: new_max,
                 diagnostics: Arc::from(diagnostics),
+                generation: prev_generation.saturating_add(1),
                 updated: Instant::now(),
             },
         );
@@ -381,6 +385,31 @@ impl DiagnosticsStore {
             .max()
     }
 
+    /// Per-(server, uri) generation (W14 task 2): bumped by one
+    /// on every accepted publish for that pair, including
+    /// byte-identical republishes; 0 when nothing was ever
+    /// accepted. Rejected (stale) publishes never bump it.
+    #[must_use]
+    pub fn generation(&self, server_id: &str, uri: &str) -> u64 {
+        self.entries
+            .lock()
+            .get(&(server_id.into(), uri.into()))
+            .map_or(0, |e| e.generation)
+    }
+
+    /// Merged generation for one uri across servers: the
+    /// saturating sum of the per-server generations, so any
+    /// accepted publish for the uri (from any server) strictly
+    /// increases it while entries live. 0 when no server has
+    /// published for the uri (or all entries were cleared).
+    #[must_use]
+    pub fn uri_generation(&self, uri: &str) -> u64 {
+        self.entries
+            .lock()
+            .iter()
+            .filter(|((_, u), _)| u.as_ref() == uri)
+            .fold(0u64, |acc, (_, e)| acc.saturating_add(e.generation))
+    }
     /// Clears one server's diagnostics (restart/crash path).
     pub fn clear_server(&self, server_id: &str) {
         self.entries
@@ -1581,6 +1610,26 @@ mod tests {
         let snap = store.snapshot("file:///x");
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].message.as_ref(), "unversioned");
+    }
+
+    #[test]
+    fn w14_generation_bumps_on_every_accepted_publish() {
+        let store = DiagnosticsStore::new();
+        assert_eq!(store.generation("s", "file:///x"), 0);
+        assert_eq!(store.uri_generation("file:///x"), 0);
+        assert!(store.publish("s", "file:///x", Some(1), vec![diag("same")]));
+        assert_eq!(store.generation("s", "file:///x"), 1);
+        // Byte-identical republish still bumps (W14 task 2).
+        assert!(store.publish("s", "file:///x", Some(2), vec![diag("same")]));
+        assert_eq!(store.generation("s", "file:///x"), 2);
+        // A second server has its own generation; uri sum moves.
+        assert!(store.publish("t", "file:///x", None, vec![diag("other")]));
+        assert_eq!(store.generation("t", "file:///x"), 1);
+        assert_eq!(store.uri_generation("file:///x"), 3);
+        // Rejected stale publishes never bump.
+        assert!(!store.publish("s", "file:///x", Some(1), vec![diag("stale")]));
+        assert_eq!(store.generation("s", "file:///x"), 2);
+        assert_eq!(store.uri_generation("file:///x"), 3);
     }
 
     #[test]

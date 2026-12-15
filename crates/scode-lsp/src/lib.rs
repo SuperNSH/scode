@@ -44,9 +44,9 @@ pub mod transport;
 
 pub use client::{Client, ClientConfig, FeatureTimeouts, RESTRICTED_MODE_STATUS, WorkspaceTrust};
 pub use features::{
-    ApplyPlan, CodeActionOut, CompletionItemOut, DiagnosticOut, FileOps, HoverOut, IncomingEditOp,
-    IncomingTextEdit, LocationOut, MemoryFileOps, PathPolicy, PlannedOp, ResponseMeta,
-    apply_response, execute_plan, execute_plan_with_policy, plan_workspace_edit,
+    ApplyPlan, CodeActionOut, CommandOut, CompletionItemOut, DiagnosticOut, FileOps, HoverOut,
+    IncomingEditOp, IncomingTextEdit, LocationOut, MemoryFileOps, PathPolicy, PlannedOp,
+    ResponseMeta, apply_response, execute_plan, execute_plan_with_policy, plan_workspace_edit,
 };
 pub use positions::PositionEncoding;
 pub use router::{CircuitBreaker, Pending, Recipe, RecipeStatus, Recipes, RequestHandle, Router};

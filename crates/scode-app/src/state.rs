@@ -72,9 +72,13 @@ pub(crate) struct DocEntry {
     pub encoding: EncodingInfo,
     pub language_name: Option<String>,
     pub syntax: Option<Document>,
+    /// Language id of `syntax` (fresh-reopen fallback, W14).
+    pub syntax_language_id: Option<scode_syntax::LanguageId>,
     pub syntax_stale: bool,
     pub open_seq: u64,
     pub last_diagnostics: Vec<scode_lsp::features::DiagnosticOut>,
+    /// Last diagnostics generation emitted for this doc (W14).
+    pub last_diagnostics_generation: u64,
     pub last_code_actions: Vec<scode_lsp::features::CodeActionOut>,
 }
 

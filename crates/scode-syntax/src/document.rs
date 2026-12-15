@@ -1607,6 +1607,19 @@ impl Document {
         self.parse_count
     }
 
+    /// Whether the current tree's root contains an ERROR or
+    /// MISSING node. W14: app-layer callers that feed `edited()`
+    /// use this to fall back to a fresh open on error trees,
+    /// where tree-sitter error recovery from a seeded tree can
+    /// diverge from a fresh parse (see `reparse` docs).
+    #[must_use]
+    #[inline]
+    pub fn has_error(&self) -> bool {
+        self.tree
+            .as_ref()
+            .is_some_and(|t| t.root_node().has_error())
+    }
+
     /// The current source snapshot (the text the tree was parsed
     /// from; recorded edits do not change it until reparse).
     #[must_use]

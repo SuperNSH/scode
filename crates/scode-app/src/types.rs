@@ -3,7 +3,9 @@
 //! `Send` plain data (no lifetimes into the app, no `nsh` types),
 //! per `docs/prd/030-architecture.md` sections 2/6 and W13 brief.
 
-use scode_lsp::features::{CodeActionOut, CompletionItemOut, DiagnosticOut, HoverOut, LocationOut};
+use scode_lsp::features::{
+    CodeActionOut, CommandOut, CompletionItemOut, DiagnosticOut, HoverOut, LocationOut,
+};
 use scode_lsp::server::ServerStatus;
 use scode_proto::{
     ByteRange, DocId, LineColRange, RequestId, Revision, ScodeError, ScodeResult, TextEdit,
@@ -179,6 +181,30 @@ pub struct RenameReport {
     pub did_rename_notified: bool,
 }
 
+/// Outcome of `apply_code_action` (W14 task 1, PRD 060 section 6):
+/// a server edit is applied to the mirror and its Editor edits are
+/// returned; a command-only action is handed to the bridge, which
+/// dispatches it by `CommandOut.command` (commands run only when
+/// the server declares them; never through a shell); an action
+/// carrying both applies the edit, then hands over the command.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApplyCodeAction {
+    /// Edits applied to the target document's mirror, for the
+    /// Editor to apply (empty for a title-only action). Edits to
+    /// other open documents from the same plan are applied to
+    /// their mirrors; see the `apply_code_action` docs.
+    Edits(Vec<TextEdit>),
+    /// Command-only action for the bridge to execute.
+    Command(CommandOut),
+    /// Both an edit (applied; Editor edits for the target doc)
+    /// and a command for the bridge to execute afterwards.
+    EditAndCommand {
+        /// Edits applied to the target document.
+        edits: Vec<TextEdit>,
+        /// Command to execute after the edits.
+        command: CommandOut,
+    },
+}
 /// Outcome of `close_project`. With `DirtyPolicy::Prompt` and
 /// dirty documents present, `closed` is `false`, nothing was
 /// closed, and `dirty_blocked` lists the blockers.
@@ -337,12 +363,21 @@ pub enum AppEvent {
         /// Recovery/migration notice, when any.
         notice: Option<String>,
     },
-    /// Publish-diagnostics content changed for a document.
+    /// Diagnostics arrived for a document (W14 task 2): emitted
+    /// on every accepted publish, including byte-identical
+    /// republishes. `changed` says whether the snapshot differs
+    /// from the previous one (re-render only then); `generation`
+    /// is the store generation the snapshot carries (refresh
+    /// decorations on every arrival).
     DiagnosticsUpdated {
-        /// Document whose diagnostics changed.
+        /// Document whose diagnostics arrived.
         doc: DocHandle,
         /// Latest diagnostics snapshot.
         diagnostics: Vec<DiagnosticOut>,
+        /// Whether the snapshot differs from the previous one.
+        changed: bool,
+        /// `DiagnosticsStore` generation for the document's uri.
+        generation: u64,
     },
     /// An LSP server's status changed.
     LspStatus {

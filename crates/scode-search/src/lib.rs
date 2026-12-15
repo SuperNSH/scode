@@ -40,7 +40,7 @@ pub use structural::{
     ApplyPlan, LangId, RuleSpec, StopBy, StructuralMatch, StructuralQuery, StructuralSink,
     build_apply_plan, search_structural, support_lang_for, support_lang_from_name,
 };
-pub use text::{Case, CollectSink, FileMatch, MatchSink, TextQuery, search_text};
+pub use text::{Case, CollectSink, FileMatch, MatchSink, TextQuery, search_slice, search_text};
 
 use std::path::PathBuf;
 use std::time::Duration;
