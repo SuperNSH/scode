@@ -274,6 +274,19 @@ struct PickerStatsCache {
 /// how long `dirs`/`bytes` can lag behind size-only edits.
 const PICKER_STATS_TTL: Duration = Duration::from_millis(250);
 
+/// Whether a cached picker stats fold may be reused for `key` at `now`:
+/// same fingerprint (any scan or add/remove changes it) and younger
+/// than the TTL (a size-only edit changes no fingerprint field, so
+/// age is the only signal that it must be refolded). Pure, so the
+/// TTL contract is unit-tested without fff's watcher.
+fn picker_stats_cache_fresh(
+    cache: &PickerStatsCache,
+    key: (usize, bool, usize, usize, usize),
+    now: Instant,
+) -> bool {
+    cache.key == key && now.saturating_duration_since(cache.at) < PICKER_STATS_TTL
+}
+
 fn map_fff_error(error: fff_search::Error) -> scode_proto::ScodeError {
     err(ErrorCode::Internal, format!("fff: {error}"))
 }
@@ -926,7 +939,7 @@ impl FileIndex for FffIndex {
                 .picker_stats_cache
                 .lock()
                 .as_ref()
-                .filter(|c| c.key == key && c.at.elapsed() < PICKER_STATS_TTL)
+                .filter(|c| picker_stats_cache_fresh(c, key, Instant::now()))
                 .map(|c| (c.dirs, c.bytes));
             let (dirs, bytes) = match cached {
                 Some(pair) => pair,
@@ -1041,6 +1054,38 @@ impl Drop for FffIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_stats_cache_fresh_follows_key_and_ttl() {
+        // W14 LOW-1 / W16 L3: the TTL contract, without depending on
+        // fff's watcher delivering an in-place modify event (which
+        // it does not reliably under parallel test load; the
+        // end-to-end variant is the ignored integration test).
+        let key = (7, false, 3, 2, 3);
+        let now = Instant::now();
+        let entry = PickerStatsCache {
+            key,
+            dirs: 2,
+            bytes: 11,
+            at: now,
+        };
+        assert!(picker_stats_cache_fresh(&entry, key, now));
+        assert!(picker_stats_cache_fresh(
+            &entry,
+            key,
+            now + PICKER_STATS_TTL - Duration::from_millis(1)
+        ));
+        // Expired: a size-only edit (same fingerprint) must refold.
+        assert!(!picker_stats_cache_fresh(
+            &entry,
+            key,
+            now + PICKER_STATS_TTL
+        ));
+        // Any fingerprint change forces a refold regardless of age.
+        assert!(!picker_stats_cache_fresh(&entry, (8, false, 3, 2, 3), now));
+        assert!(!picker_stats_cache_fresh(&entry, (7, true, 3, 2, 3), now));
+        assert!(!picker_stats_cache_fresh(&entry, (7, false, 4, 2, 3), now));
+    }
 
     #[test]
     fn watch_handle_drop_unregisters_sender() {

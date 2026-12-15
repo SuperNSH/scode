@@ -293,6 +293,10 @@ fn fff_paging_over_many_skipped_hits_is_fast_w14m2() {
 }
 
 #[cfg(feature = "fff")]
+#[ignore = "end-to-end variant of picker_stats_cache_fresh_follows_key_and_ttl: relies on \
+             fff-search's own watcher delivering an in-place modify event, which it does not \
+             reliably under parallel test load (W16 L3: never within 60 s in 1/8 runs at 32 \
+             threads). The TTL contract itself is unit-tested deterministically."]
 #[test]
 fn fff_stats_bytes_refresh_after_ttl_w14l1() {
     // W13 LOW-1: bytes stayed stale indefinitely after an
