@@ -39,7 +39,6 @@ imara-diff = { version = "=0.2.0", default-features = false }
 
 # --- syntax (scode-syntax, scode-languages) ---
 tree-sitter = "=0.27.3"
-tree-sitter-highlight = "=0.27.3"
 tree-sitter-language = "0.1"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-json = "=0.24.8"

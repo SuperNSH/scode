@@ -9,12 +9,22 @@ use scode_lsp::{Client, ClientConfig, WorkspaceTrust};
 use scode_proto::{ChangeOrigin, DocDelta, DocId, EditList, LineCol, Revision, TextEdit};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::BufReader;
 
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+// Thread-local counting allocator: counts only on the thread that holds the
+// `serial()` guard, so a tokio runtime winding down from a previous test
+// cannot leak allocations into the next test's measurement window (the
+// measured paths here all run on the calling thread; the pattern is the one
+// `scode-doc/tests/diff_edge_cases.rs` has used since W3).
+use std::cell::Cell;
+
+thread_local! {
+    static ALLOC_MEASURING: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
 static SERIAL: Mutex<()> = Mutex::new(());
 
 struct Counting;
@@ -22,11 +32,17 @@ struct Counting;
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
+fn record_counted_alloc() {
+    if ALLOC_MEASURING.try_with(|c| c.get()).unwrap_or(false) {
+        let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
+    }
+}
+
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            record_counted_alloc();
         }
         ptr
     }
@@ -39,11 +55,30 @@ unsafe impl GlobalAlloc for Counting {
 }
 
 fn alloc_snapshot() -> usize {
-    ALLOC_COUNT.load(Ordering::Relaxed)
+    ALLOC_COUNT.try_with(|c| c.get()).unwrap_or(0)
 }
 
-fn serial() -> MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+struct Serial {
+    _guard: MutexGuard<'static, ()>,
+    restore: bool,
+}
+
+impl Drop for Serial {
+    fn drop(&mut self) {
+        if self.restore {
+            let _ = ALLOC_MEASURING.try_with(|c| c.set(false));
+        }
+    }
+}
+
+fn serial() -> Serial {
+    let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let was = ALLOC_MEASURING.try_with(|c| c.get()).unwrap_or(false);
+    let _ = ALLOC_MEASURING.try_with(|c| c.set(true));
+    Serial {
+        _guard: guard,
+        restore: !was,
+    }
 }
 
 #[test]
