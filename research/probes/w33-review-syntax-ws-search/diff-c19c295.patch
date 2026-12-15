@@ -1,0 +1,1195 @@
+diff --git a/crates/scode-index/src/fff_engine.rs b/crates/scode-index/src/fff_engine.rs
+index 0852dbd..8943973 100644
+--- a/crates/scode-index/src/fff_engine.rs
++++ b/crates/scode-index/src/fff_engine.rs
+@@ -6,8 +6,8 @@
+ 
+ use crate::{
+     EngineId, FileIndex, IndexEvent, IndexEventKind, IndexStats, MatchSource, PathMatch,
+-    StoragePaths, WatchHandle, current_rss_bytes, err, ignore_engine, scorer, sort_matches,
+-    watch_channel,
++    RawWatchItem, StoragePaths, WatchHandle, current_rss_bytes, err, ignore_engine, scorer,
++    sort_matches, watch_channel,
+ };
+ use fff_search::{
+     ContentCacheBudget, FFFMode, FilePicker, FilePickerOptions, FrecencyTracker,
+@@ -44,7 +44,7 @@ struct Supplement {
+     stat_bytes: AtomicU64,
+ }
+ 
+-type WatchRegistry = Arc<Mutex<Vec<(u64, mpsc::Sender<IndexEvent>)>>>;
++type WatchRegistry = Arc<Mutex<Vec<(u64, mpsc::Sender<RawWatchItem>)>>>;
+ 
+ struct SupplementEntry {
+     rel: Box<Path>,
+@@ -250,11 +250,13 @@ pub struct FffIndex {
+     /// never opens fff and delegates to the capped `IgnoreIndex` instead
+     /// (ADR-0010 owner note option 1: bounded memory, notice in warnings).
+     fallback: Option<crate::IgnoreIndex>,
+-    frecency_counts: Mutex<HashMap<PathBuf, u32>>,
++    frecency_counts: Arc<Mutex<HashMap<PathBuf, u32>>>,
+     warnings: Mutex<Vec<String>>,
+     /// W12 LOW-3: cached picker dirs/bytes fold, keyed by cheap
+     /// O(1) scan-progress fingerprints (see `stats`).
+     picker_stats_cache: Mutex<Option<PickerStatsCache>>,
++    frecency_flush_tx: Mutex<Option<mpsc::Sender<PathBuf>>>,
++    frecency_flush_pending: Arc<AtomicUsize>,
+ }
+ 
+ /// Cached picker fold for `FffIndex::stats` (W12 LOW-3).
+@@ -287,6 +289,120 @@ fn picker_stats_cache_fresh(
+     cache.key == key && now.saturating_duration_since(cache.at) < PICKER_STATS_TTL
+ }
+ 
++const WATCH_READY_BUDGET: Duration = Duration::from_secs(15);
++const WATCH_READY_SLICE: Duration = Duration::from_secs(5);
++const WATCH_RETRY_BACKOFF_INITIAL: Duration = Duration::from_millis(100);
++const WATCH_RETRY_BACKOFF_MAX: Duration = Duration::from_secs(1);
++
++struct WatchFailure {
++    error: scode_proto::ScodeError,
++    retryable: bool,
++}
++
++fn retry_watch_registration<T>(
++    budget: Duration,
++    shutdown: &AtomicBool,
++    mut attempt: impl FnMut(Duration) -> Result<T, WatchFailure>,
++) -> Result<T, scode_proto::ScodeError> {
++    let started = Instant::now();
++    let mut backoff = WATCH_RETRY_BACKOFF_INITIAL;
++    loop {
++        if shutdown.load(Ordering::Acquire) {
++            return Err(err(
++                ErrorCode::Cancelled,
++                "fff: watch registration cancelled by shutdown",
++            ));
++        }
++        let remaining = budget.saturating_sub(started.elapsed());
++        match attempt(remaining) {
++            Ok(value) => return Ok(value),
++            Err(failure) => {
++                if !failure.retryable {
++                    return Err(failure.error);
++                }
++                let elapsed = started.elapsed();
++                if elapsed >= budget {
++                    return Err(failure.error);
++                }
++                std::thread::sleep(backoff.min(budget - elapsed));
++                backoff = (backoff * 2).min(WATCH_RETRY_BACKOFF_MAX);
++            }
++        }
++    }
++}
++
++fn frecency_flush_loop(
++    picker: SharedFilePicker,
++    frecency: SharedFrecency,
++    counts: Arc<Mutex<HashMap<PathBuf, u32>>>,
++    root: PathBuf,
++    pending: Arc<AtomicUsize>,
++    rx: mpsc::Receiver<PathBuf>,
++) {
++    loop {
++        let first = match rx.recv() {
++            Ok(path) => path,
++            Err(_) => return,
++        };
++        let mut batch = vec![first];
++        while batch.len() < 128 {
++            match rx.try_recv() {
++                Ok(path) => batch.push(path),
++                Err(_) => break,
++            }
++        }
++        let processed = batch.len();
++        {
++            let mut counts = counts.lock();
++            for path in &batch {
++                let rel = path
++                    .strip_prefix(&root)
++                    .map(Path::to_path_buf)
++                    .unwrap_or_else(|_| path.to_path_buf());
++                let entry = counts.entry(rel).or_insert(0);
++                *entry = entry.saturating_add(1);
++            }
++        }
++        flush_frecency_batch(&picker, &frecency, &batch);
++        pending.fetch_sub(processed, Ordering::SeqCst);
++    }
++}
++
++fn flush_frecency_batch(picker: &SharedFilePicker, frecency: &SharedFrecency, batch: &[PathBuf]) {
++    let Ok(frecency_guard) = frecency.read() else {
++        return;
++    };
++    let Some(tracker) = frecency_guard.as_ref() else {
++        return;
++    };
++    let Ok(mut picker_guard) = picker.write() else {
++        return;
++    };
++    let Some(picker) = picker_guard.as_mut() else {
++        return;
++    };
++    let mut seen: HashSet<&Path> = HashSet::new();
++    for path in batch {
++        if seen.insert(path.as_path()) {
++            let _ = picker.update_single_file_frecency(path, tracker);
++        }
++    }
++}
++
++fn watch_failure(error: fff_search::Error) -> WatchFailure {
++    let retryable = matches!(
++        error,
++        fff_search::Error::WatcherNotReady
++            | fff_search::Error::IndexBusy
++            | fff_search::Error::WatchBaseChanged
++            | fff_search::Error::FileSystemWatch(_)
++    );
++    WatchFailure {
++        error: map_fff_error(error),
++        retryable,
++    }
++}
++
+ fn map_fff_error(error: fff_search::Error) -> scode_proto::ScodeError {
+     err(ErrorCode::Internal, format!("fff: {error}"))
+ }
+@@ -376,9 +492,11 @@ impl FffIndex {
+                 shutdown_done: AtomicBool::new(false),
+                 supplement: Arc::new(Supplement::default()),
+                 fallback: Some(fallback),
+-                frecency_counts: Mutex::new(HashMap::new()),
++                frecency_counts: Arc::new(Mutex::new(HashMap::new())),
+                 warnings: Mutex::new(Vec::new()),
+                 picker_stats_cache: Mutex::new(None),
++                frecency_flush_tx: Mutex::new(None),
++                frecency_flush_pending: Arc::new(AtomicUsize::new(0)),
+             });
+         }
+         storage.ensure()?;
+@@ -484,6 +602,26 @@ impl FffIndex {
+         // M2 supplement: already collected by the merged
+         // pre-pass above (`supplement.complete` is set), so no
+         // background supplement walk is needed any more.
++        let (frecency_flush_tx, frecency_flush_rx) = mpsc::channel::<PathBuf>();
++        let frecency_flush_pending = Arc::new(AtomicUsize::new(0));
++        let frecency_counts = Arc::new(Mutex::new(HashMap::new()));
++        {
++            let worker_picker = picker.clone();
++            let worker_frecency = frecency.clone();
++            let worker_pending = Arc::clone(&frecency_flush_pending);
++            let worker_counts = Arc::clone(&frecency_counts);
++            let worker_root = canonical.clone();
++            std::thread::spawn(move || {
++                frecency_flush_loop(
++                    worker_picker,
++                    worker_frecency,
++                    worker_counts,
++                    worker_root,
++                    worker_pending,
++                    frecency_flush_rx,
++                );
++            });
++        }
+         Ok(Self {
+             root: canonical,
+             storage: storage.clone(),
+@@ -499,9 +637,11 @@ impl FffIndex {
+             shutdown_done: AtomicBool::new(false),
+             supplement,
+             fallback: None,
+-            frecency_counts: Mutex::new(HashMap::new()),
++            frecency_counts,
+             warnings,
+             picker_stats_cache: Mutex::new(None),
++            frecency_flush_tx: Mutex::new(Some(frecency_flush_tx)),
++            frecency_flush_pending,
+         })
+     }
+ 
+@@ -510,6 +650,7 @@ impl FffIndex {
+             return;
+         }
+         self.shutdown.store(true, Ordering::Release);
++        let _ = self.frecency_flush_tx.lock().take();
+         self.watch_registry.lock().clear();
+         self.picker.shutdown_watches();
+         self.picker.cancel();
+@@ -639,6 +780,15 @@ impl FffIndex {
+         Ok(())
+     }
+ 
++    fn wait_for_pending_frecency_flush(&self) {
++        let started = Instant::now();
++        while self.frecency_flush_pending.load(Ordering::SeqCst) > 0
++            && started.elapsed() < Duration::from_millis(2)
++        {
++            std::thread::sleep(Duration::from_micros(100));
++        }
++    }
++
+     fn ensure_watch_subscription(&self) -> ScodeResult<()> {
+         if self.watch_started.swap(true, Ordering::AcqRel) {
+             return Ok(());
+@@ -646,47 +796,57 @@ impl FffIndex {
+         // The fff callback must be 'static, so it owns a clone of the
+         // shared sender registry; `watch()` pushes raw-sender clones
+         // into that same registry before subscribing.
+-        let registry = Arc::clone(&self.watch_registry);
+-        let callback = move |_id: fff_search::WatchId, events: &[fff_search::WatchEvent]| {
+-            let mapped: Vec<IndexEvent> = events
+-                .iter()
+-                .map(|e| IndexEvent {
+-                    kind: match e.kind {
+-                        fff_search::WatchEventKind::Created => IndexEventKind::Created,
+-                        fff_search::WatchEventKind::Modified => IndexEventKind::Modified,
+-                        fff_search::WatchEventKind::Removed => IndexEventKind::Removed,
+-                        fff_search::WatchEventKind::Renamed => IndexEventKind::Renamed,
+-                        fff_search::WatchEventKind::Rescan => IndexEventKind::Rescan,
+-                    },
+-                    path: e.path.clone(),
+-                    old_path: e.from.clone(),
+-                })
+-                .collect();
+-            let mut guard = registry.lock();
+-            guard.retain(|(_, tx)| {
+-                for ev in &mapped {
+-                    if tx.send(ev.clone()).is_err() {
+-                        return false;
+-                    }
++        let subscription_registry = Arc::clone(&self.watch_registry);
++        let registered =
++            retry_watch_registration(WATCH_READY_BUDGET, &self.shutdown, |remaining| {
++                let registry = Arc::clone(&subscription_registry);
++                let callback =
++                    move |_id: fff_search::WatchId, events: &[fff_search::WatchEvent]| {
++                        let mapped: Vec<IndexEvent> = events
++                            .iter()
++                            .map(|e| IndexEvent {
++                                kind: match e.kind {
++                                    fff_search::WatchEventKind::Created => IndexEventKind::Created,
++                                    fff_search::WatchEventKind::Modified => {
++                                        IndexEventKind::Modified
++                                    }
++                                    fff_search::WatchEventKind::Removed => IndexEventKind::Removed,
++                                    fff_search::WatchEventKind::Renamed => IndexEventKind::Renamed,
++                                    fff_search::WatchEventKind::Rescan => IndexEventKind::Rescan,
++                                },
++                                path: e.path.clone(),
++                                old_path: e.from.clone(),
++                            })
++                            .collect();
++                        let mut guard = registry.lock();
++                        guard.retain(|(_, tx)| {
++                            for ev in &mapped {
++                                if tx.send(RawWatchItem::Event(ev.clone())).is_err() {
++                                    return false;
++                                }
++                            }
++                            true
++                        });
++                    };
++                if !self
++                    .picker
++                    .wait_for_watcher(remaining.min(WATCH_READY_SLICE))
++                {
++                    return Err(WatchFailure {
++                        error: err(ErrorCode::Internal, "fff: File system watcher is not ready"),
++                        retryable: true,
++                    });
++                }
++                match self.picker.watch("", WatchOptions::default(), callback) {
++                    Ok(_id) => Ok(()),
++                    Err(e) => Err(watch_failure(e)),
+                 }
+-                true
+             });
+-        };
+-        // The watcher-ready signal can lag scan completion; wait briefly
+-        // instead of surfacing fff's WatcherNotReady to callers that
+-        // already waited for the scan.
+-        if !self.picker.wait_for_watcher(Duration::from_secs(5)) {
+-            self.watch_started.store(false, Ordering::Release);
+-            return Err(err(
+-                ErrorCode::Internal,
+-                "fff: File system watcher is not ready",
+-            ));
+-        }
+-        match self.picker.watch("", WatchOptions::default(), callback) {
+-            Ok(_id) => Ok(()),
++        match registered {
++            Ok(()) => Ok(()),
+             Err(e) => {
+                 self.watch_started.store(false, Ordering::Release);
+-                Err(map_fff_error(e))
++                Err(e)
+             }
+         }
+     }
+@@ -769,6 +929,7 @@ impl FileIndex for FffIndex {
+         if let Some(fallback) = &self.fallback {
+             return fallback.search_paths(query, limit);
+         }
++        self.wait_for_pending_frecency_flush();
+         let mut out = {
+             let guard = self.picker.read().map_err(map_fff_error)?;
+             let picker = guard
+@@ -875,27 +1036,21 @@ impl FileIndex for FffIndex {
+             fallback.record_open(path);
+             return;
+         }
+-        let rel = path
+-            .strip_prefix(&self.root)
+-            .map(Path::to_path_buf)
+-            .unwrap_or_else(|_| path.to_path_buf());
+         {
+-            let mut counts = self.frecency_counts.lock();
+-            let entry = counts.entry(rel).or_insert(0);
+-            *entry = entry.saturating_add(1);
++            if let Ok(frecency_guard) = self.frecency.read()
++                && let Some(tracker) = frecency_guard.as_ref()
++            {
++                let _ = tracker.track_access(path);
++            }
+         }
+-        let frecency_guard = match self.frecency.read() {
+-            Ok(g) => g,
+-            Err(_) => return,
+-        };
+-        let Some(tracker) = frecency_guard.as_ref() else {
+-            return;
+-        };
+-        let _ = tracker.track_access(path);
+-        if let Ok(mut picker_guard) = self.picker.write()
+-            && let Some(picker) = picker_guard.as_mut()
+-        {
+-            let _ = picker.update_single_file_frecency(path, tracker);
++        self.frecency_flush_pending.fetch_add(1, Ordering::SeqCst);
++        let enqueued = self
++            .frecency_flush_tx
++            .lock()
++            .as_ref()
++            .is_some_and(|tx| tx.send(path.to_path_buf()).is_ok());
++        if !enqueued {
++            self.frecency_flush_pending.fetch_sub(1, Ordering::SeqCst);
+         }
+     }
+ 
+@@ -1138,4 +1293,139 @@ mod tests {
+         );
+         let _ = std::fs::remove_dir_all(&base);
+     }
++
++    #[test]
++    fn record_open_does_not_block_on_picker_read_lock() {
++        let base = std::env::var_os("HOME")
++            .map(PathBuf::from)
++            .unwrap_or_else(|| PathBuf::from("."))
++            .join("cache/w8-ws-index-tests/fff-record-open-lock");
++        let _ = std::fs::remove_dir_all(&base);
++        let root = base.join("root");
++        std::fs::create_dir_all(root.join("src")).unwrap();
++        std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
++        std::fs::write(root.join("src/lib.rs"), "pub fn lib() {}").unwrap();
++        let storage = StoragePaths::new(base.join("storage"));
++        let index = Arc::new(FffIndex::open(&root, &storage).unwrap());
++        index.wait_ready(Duration::from_secs(30)).unwrap();
++        let path = root.join("src/main.rs");
++        let read_guard = index.picker.read().unwrap();
++        let (done_tx, done_rx) = mpsc::channel::<()>();
++        let worker = {
++            let index = Arc::clone(&index);
++            let path = path.clone();
++            std::thread::spawn(move || {
++                index.record_open(&path);
++                let _ = done_tx.send(());
++            })
++        };
++        let completed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
++        drop(read_guard);
++        worker.join().unwrap();
++        assert!(
++            completed,
++            "record_open blocked on the picker lock held by a reader"
++        );
++        let mut applied = false;
++        for _ in 0..200 {
++            let score = index
++                .picker
++                .read()
++                .unwrap()
++                .as_ref()
++                .and_then(|picker| picker.get_file_by_path(&path))
++                .map(|file| file.access_frecency_score);
++            if score.is_some_and(|value| value > 0) {
++                applied = true;
++                break;
++            }
++            std::thread::sleep(Duration::from_millis(25));
++        }
++        assert!(applied, "deferred frecency update never reached the picker");
++        let counts_guard = index.frecency_counts.lock();
++        let lib_path = root.join("src/lib.rs");
++        let (done_tx, done_rx) = mpsc::channel::<()>();
++        let worker = {
++            let index = Arc::clone(&index);
++            let lib_path = lib_path.clone();
++            std::thread::spawn(move || {
++                index.record_open(&lib_path);
++                let _ = done_tx.send(());
++            })
++        };
++        let completed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
++        drop(counts_guard);
++        worker.join().unwrap();
++        assert!(
++            completed,
++            "record_open blocked on the frecency counts lock held by a search"
++        );
++        let mut counted = false;
++        for _ in 0..200 {
++            if index
++                .frecency_counts
++                .lock()
++                .get(Path::new("src/lib.rs"))
++                .is_some_and(|value| *value >= 1)
++            {
++                counted = true;
++                break;
++            }
++            std::thread::sleep(Duration::from_millis(25));
++        }
++        assert!(
++            counted,
++            "deferred frecency count never reached the counts map"
++        );
++        drop(index);
++        let _ = std::fs::remove_dir_all(&base);
++    }
++
++    #[test]
++    fn watch_registration_retries_transient_failure_with_backoff() {
++        let shutdown = AtomicBool::new(false);
++        let transient = || WatchFailure {
++            error: err(ErrorCode::Internal, "fff: File system watcher is not ready"),
++            retryable: true,
++        };
++        let mut attempts = 0usize;
++        let started = Instant::now();
++        let registered =
++            retry_watch_registration(Duration::from_secs(5), &shutdown, |_remaining| {
++                attempts += 1;
++                if attempts == 1 {
++                    Err(transient())
++                } else {
++                    Ok(42u32)
++                }
++            })
++            .unwrap();
++        assert_eq!(registered, 42);
++        assert_eq!(attempts, 2);
++        assert!(
++            started.elapsed() < Duration::from_secs(2),
++            "retry overshot its budget: {:?}",
++            started.elapsed()
++        );
++        let mut attempts = 0usize;
++        let permanent = retry_watch_registration(Duration::from_secs(5), &shutdown, |_remaining| {
++            attempts += 1;
++            Err::<u32, WatchFailure>(WatchFailure {
++                error: err(ErrorCode::Internal, "fff: disabled"),
++                retryable: false,
++            })
++        })
++        .unwrap_err();
++        assert_eq!(attempts, 1);
++        assert!(permanent.message.contains("disabled"), "{permanent}");
++        let mut attempts = 0usize;
++        let exhausted =
++            retry_watch_registration(Duration::from_millis(150), &shutdown, |_remaining| {
++                attempts += 1;
++                Err::<u32, WatchFailure>(transient())
++            })
++            .unwrap_err();
++        assert!(attempts >= 2, "attempts={attempts}");
++        assert!(exhausted.message.contains("not ready"), "{exhausted}");
++    }
+ }
+diff --git a/crates/scode-index/src/ignore_engine.rs b/crates/scode-index/src/ignore_engine.rs
+index 10150d6..02553b7 100644
+--- a/crates/scode-index/src/ignore_engine.rs
++++ b/crates/scode-index/src/ignore_engine.rs
+@@ -7,7 +7,7 @@
+ 
+ use crate::{
+     EngineId, FileIndex, IndexEvent, IndexEventKind, IndexStats, MatchSource, PathMatch,
+-    WatchHandle, current_rss_bytes, scorer, sort_matches, watch_channel,
++    RawWatchItem, WatchHandle, current_rss_bytes, scorer, sort_matches, watch_channel,
+ };
+ use ignore::{DirEntry, WalkBuilder, WalkState};
+ use notify::event::{ModifyKind, RenameMode};
+@@ -362,6 +362,7 @@ impl FileIndex for IgnoreIndex {
+         let (raw_tx, mut handle, alive) = watch_channel();
+         let root = self.root.clone();
+         let (event_tx, event_rx) = mpsc::channel::<DebounceEventResult>();
++        let wake_tx = event_tx.clone();
+         let mut debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache> =
+             new_debouncer(Duration::from_millis(75), None, event_tx).map_err(|e| {
+                 ScodeError::new(
+@@ -382,6 +383,8 @@ impl FileIndex for IgnoreIndex {
+         let (stop_tx, stop_rx) = mpsc::channel::<()>();
+         handle.set_on_drop(move || {
+             let _ = stop_tx.send(());
++            // why: notify owns the event channel behind the debouncer, so an empty batch is the only wake that reaches a thread blocked in recv on it.
++            let _ = wake_tx.send(Ok(Vec::new()));
+         });
+         std::thread::spawn(move || {
+             let mut debouncer = debouncer;
+@@ -389,7 +392,7 @@ impl FileIndex for IgnoreIndex {
+                 if !alive.load(Ordering::Acquire) {
+                     return;
+                 }
+-                match event_rx.recv_timeout(Duration::from_millis(50)) {
++                match event_rx.recv() {
+                     Ok(Ok(debounced)) => {
+                         let mut events: Vec<IndexEvent> = translate(&debounced)
+                             .into_iter()
+@@ -438,7 +441,7 @@ impl FileIndex for IgnoreIndex {
+                             events.extend(synthesized);
+                         }
+                         for ev in events {
+-                            if raw_tx.send(ev).is_err() {
++                            if raw_tx.send(RawWatchItem::Event(ev)).is_err() {
+                                 return;
+                             }
+                         }
+@@ -448,7 +451,7 @@ impl FileIndex for IgnoreIndex {
+                                 path: root.clone(),
+                                 old_path: None,
+                             };
+-                            if raw_tx.send(rescan).is_err() {
++                            if raw_tx.send(RawWatchItem::Event(rescan)).is_err() {
+                                 return;
+                             }
+                         }
+@@ -459,12 +462,11 @@ impl FileIndex for IgnoreIndex {
+                             path: root.clone(),
+                             old_path: None,
+                         };
+-                        if raw_tx.send(rescan).is_err() {
++                        if raw_tx.send(RawWatchItem::Event(rescan)).is_err() {
+                             return;
+                         }
+                     }
+-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
++                    Err(_) => return,
+                 }
+                 if matches!(
+                     stop_rx.try_recv(),
+diff --git a/crates/scode-index/src/lib.rs b/crates/scode-index/src/lib.rs
+index ebcacec..9a79d30 100644
+--- a/crates/scode-index/src/lib.rs
++++ b/crates/scode-index/src/lib.rs
+@@ -198,9 +198,15 @@ fn dir_size(path: &Path) -> u64 {
+ pub struct WatchHandle {
+     rx: mpsc::Receiver<Vec<IndexEvent>>,
+     alive: Arc<AtomicBool>,
++    wake_tx: Option<mpsc::Sender<RawWatchItem>>,
+     on_drop: Option<Box<dyn FnOnce() + Send>>,
+ }
+ 
++pub(crate) enum RawWatchItem {
++    Event(IndexEvent),
++    Wake,
++}
++
+ impl WatchHandle {
+     /// Blocks until the next coalesced batch arrives.
+     pub fn recv(&self) -> ScodeResult<Vec<IndexEvent>> {
+@@ -237,6 +243,9 @@ impl WatchHandle {
+ impl Drop for WatchHandle {
+     fn drop(&mut self) {
+         self.alive.store(false, Ordering::Release);
++        if let Some(tx) = &self.wake_tx {
++            let _ = tx.send(RawWatchItem::Wake);
++        }
+         if let Some(f) = self.on_drop.take() {
+             f();
+         }
+@@ -244,22 +253,18 @@ impl Drop for WatchHandle {
+ }
+ 
+ /// Creates a raw-event sender plus the coalescing [`WatchHandle`].
+-pub(crate) fn watch_channel() -> (mpsc::Sender<IndexEvent>, WatchHandle, Arc<AtomicBool>) {
+-    let (raw_tx, raw_rx) = mpsc::channel::<IndexEvent>();
++pub(crate) fn watch_channel() -> (mpsc::Sender<RawWatchItem>, WatchHandle, Arc<AtomicBool>) {
++    let (raw_tx, raw_rx) = mpsc::channel::<RawWatchItem>();
+     let (out_tx, out_rx) = mpsc::channel::<Vec<IndexEvent>>();
+     let alive = Arc::new(AtomicBool::new(true));
+     let worker_alive = Arc::clone(&alive);
++    let wake_tx = raw_tx.clone();
+     std::thread::spawn(move || {
+         loop {
+-            let first = loop {
+-                if !worker_alive.load(Ordering::Acquire) {
+-                    return;
+-                }
+-                match raw_rx.recv_timeout(Duration::from_millis(10)) {
+-                    Ok(ev) => break ev,
+-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+-                }
++            let first = match raw_rx.recv() {
++                Ok(RawWatchItem::Event(ev)) => ev,
++                Ok(RawWatchItem::Wake) => return,
++                Err(_) => return,
+             };
+             let mut batch = vec![first];
+             let deadline = std::time::Instant::now() + Duration::from_millis(75);
+@@ -272,7 +277,8 @@ pub(crate) fn watch_channel() -> (mpsc::Sender<IndexEvent>, WatchHandle, Arc<Ato
+                     break;
+                 }
+                 match raw_rx.recv_timeout(deadline - now) {
+-                    Ok(ev) => batch.push(ev),
++                    Ok(RawWatchItem::Event(ev)) => batch.push(ev),
++                    Ok(RawWatchItem::Wake) => return,
+                     Err(mpsc::RecvTimeoutError::Timeout) => break,
+                     Err(mpsc::RecvTimeoutError::Disconnected) => {
+                         let coalesced = watch::coalesce(batch);
+@@ -297,6 +303,7 @@ pub(crate) fn watch_channel() -> (mpsc::Sender<IndexEvent>, WatchHandle, Arc<Ato
+         WatchHandle {
+             rx: out_rx,
+             alive: Arc::clone(&alive),
++            wake_tx: Some(wake_tx),
+             on_drop: None,
+         },
+         alive,
+@@ -466,11 +473,11 @@ mod tests {
+     fn watch_handle_drop_disconnects() {
+         let (tx, handle, _alive) = watch_channel();
+         assert!(
+-            tx.send(IndexEvent {
++            tx.send(RawWatchItem::Event(IndexEvent {
+                 kind: IndexEventKind::Created,
+                 path: PathBuf::from("x"),
+                 old_path: None,
+-            })
++            }))
+             .is_ok()
+         );
+         let batch = handle.recv_timeout(Duration::from_secs(2)).unwrap();
+diff --git a/crates/scode-index/tests/watch_idle.rs b/crates/scode-index/tests/watch_idle.rs
+new file mode 100644
+index 0000000..2f4aadd
+--- /dev/null
++++ b/crates/scode-index/tests/watch_idle.rs
+@@ -0,0 +1,92 @@
++mod common;
++
++use common::{TestDir, write};
++use scode_index::{FileIndex, IgnoreIndex};
++use std::collections::{HashMap, HashSet};
++use std::time::{Duration, Instant};
++
++#[cfg(target_os = "linux")]
++fn voluntary_switches_by_tid() -> HashMap<u64, u64> {
++    let mut out = HashMap::new();
++    let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
++        return out;
++    };
++    for entry in entries.flatten() {
++        let Ok(tid) = entry.file_name().to_string_lossy().parse::<u64>() else {
++            continue;
++        };
++        let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
++            continue;
++        };
++        for line in status.lines() {
++            if let Some(rest) = line.strip_prefix("voluntary_ctxt_switches:")
++                && let Ok(value) = rest.trim().parse::<u64>()
++            {
++                out.insert(tid, value);
++            }
++        }
++    }
++    out
++}
++
++#[cfg(target_os = "linux")]
++#[test]
++fn ignore_watch_threads_block_when_idle_and_exit_on_drop() {
++    let dir = TestDir::new("watch-idle");
++    let root = dir.sub("root");
++    write(&root.join("a.rs"), "fn a() {}");
++    write(&root.join("b.rs"), "fn b() {}");
++    let index = IgnoreIndex::open(&root).unwrap();
++    index.wait_ready(Duration::from_secs(30)).unwrap();
++    let before_tids: HashSet<u64> = voluntary_switches_by_tid().into_keys().collect();
++    let handle = index.watch().unwrap();
++    std::thread::sleep(Duration::from_millis(250));
++    let spawned = voluntary_switches_by_tid();
++    let watch_tids: Vec<u64> = spawned
++        .keys()
++        .filter(|tid| !before_tids.contains(tid))
++        .copied()
++        .collect();
++    assert!(
++        !watch_tids.is_empty(),
++        "watch() created no observable threads"
++    );
++    let start: HashMap<u64, u64> = watch_tids
++        .iter()
++        .filter_map(|tid| spawned.get(tid).map(|value| (*tid, *value)))
++        .collect();
++    std::thread::sleep(Duration::from_secs(2));
++    let ended = voluntary_switches_by_tid();
++    let mut delta = 0u64;
++    for tid in &watch_tids {
++        let end_value = ended
++            .get(tid)
++            .copied()
++            .unwrap_or_else(|| panic!("watch thread {tid} exited while its handle was alive"));
++        delta += end_value.saturating_sub(start.get(tid).copied().unwrap_or(end_value));
++    }
++    assert!(
++        delta <= 10,
++        "voluntary context switches over 2s idle window across {} watch threads: {delta}",
++        watch_tids.len()
++    );
++    drop(handle);
++    let deadline = Instant::now() + Duration::from_secs(5);
++    loop {
++        let present = voluntary_switches_by_tid();
++        let remaining: Vec<u64> = watch_tids
++            .iter()
++            .filter(|tid| present.contains_key(tid))
++            .copied()
++            .collect();
++        if remaining.is_empty() {
++            break;
++        }
++        assert!(
++            Instant::now() < deadline,
++            "watch threads still present after handle drop: {remaining:?}"
++        );
++        std::thread::sleep(Duration::from_millis(25));
++    }
++    index.close().unwrap();
++}
+diff --git a/crates/scode-workspace/src/watch.rs b/crates/scode-workspace/src/watch.rs
+index 20f9590..861e66e 100644
+--- a/crates/scode-workspace/src/watch.rs
++++ b/crates/scode-workspace/src/watch.rs
+@@ -154,6 +154,60 @@ fn glob_match(pattern: &str, text: &str) -> bool {
+     p == pat.len()
+ }
+ 
++fn utf8_char_len(bytes: &[u8], at: usize) -> usize {
++    let first = bytes[at];
++    let len = if first < 0x80 {
++        1
++    } else if first >= 0xF0 {
++        4
++    } else if first >= 0xE0 {
++        3
++    } else if first >= 0xC0 {
++        2
++    } else {
++        1
++    };
++    len.min(bytes.len() - at)
++}
++
++fn glob_match_bytes(pattern: &[u8], text: &[u8]) -> bool {
++    let (mut p, mut t) = (0usize, 0usize);
++    let (mut star_p, mut star_t): (Option<usize>, usize) = (None, 0);
++    while t < text.len() {
++        if p < pattern.len() && pattern[p] == b'?' {
++            p += 1;
++            t += utf8_char_len(text, t);
++            continue;
++        }
++        if p < pattern.len() {
++            let plen = utf8_char_len(pattern, p);
++            let tlen = utf8_char_len(text, t);
++            if plen == tlen && pattern[p..p + plen] == text[t..t + tlen] {
++                p += plen;
++                t += tlen;
++                continue;
++            }
++        }
++        if p < pattern.len() && pattern[p] == b'*' {
++            star_p = Some(p);
++            star_t = t;
++            p += 1;
++            continue;
++        }
++        if let Some(sp) = star_p {
++            p = sp + 1;
++            star_t += utf8_char_len(text, star_t);
++            t = star_t;
++            continue;
++        }
++        return false;
++    }
++    while p < pattern.len() && pattern[p] == b'*' {
++        p += 1;
++    }
++    p == pattern.len()
++}
++
+ /// Ignore matcher: default names + user excludes (090 §3).
+ /// An exclude without wildcards or separators matches any path
+ /// component; with `*`/`?` it glob-matches the file name, the whole
+@@ -198,6 +252,67 @@ impl IgnoreSet {
+     /// Whether `path` is ignored.
+     #[must_use]
+     pub fn is_ignored(&self, path: &Path) -> bool {
++        for component in path.components() {
++            let bytes = component.as_os_str().as_encoded_bytes();
++            let Ok(text) = std::str::from_utf8(bytes) else {
++                return self.is_ignored_lossy(path);
++            };
++            if self.names.contains(text) {
++                return true;
++            }
++        }
++        if self.patterns.is_empty() {
++            return false;
++        }
++        let full_raw = path.as_os_str().as_encoded_bytes();
++        let full_owned: Vec<u8>;
++        let full: &[u8] = if full_raw.contains(&b'\\') {
++            full_owned = full_raw
++                .iter()
++                .map(|&b| if b == b'\\' { b'/' } else { b })
++                .collect();
++            &full_owned
++        } else {
++            full_raw
++        };
++        let file_name: &[u8] = path
++            .file_name()
++            .map(|n| n.as_encoded_bytes())
++            .unwrap_or(&[]);
++        for pattern in &self.patterns {
++            let pb = pattern.as_bytes();
++            if glob_match_bytes(pb, file_name) || glob_match_bytes(pb, full) {
++                return true;
++            }
++            let mut rest: &[u8] = full;
++            while let Some(pos) = rest.iter().position(|&b| b == b'/') {
++                rest = &rest[pos + 1..];
++                if glob_match_bytes(pb, rest) {
++                    return true;
++                }
++            }
++            if !pattern.contains('*') && !pattern.contains('?') {
++                if full == pb {
++                    return true;
++                }
++                if full.len() > pb.len()
++                    && full[full.len() - pb.len() - 1] == b'/'
++                    && &full[full.len() - pb.len()..] == pb
++                {
++                    return true;
++                }
++                if full.len() > pb.len()
++                    && full[full.len() - 1] == b'/'
++                    && &full[full.len() - 1 - pb.len()..full.len() - 1] == pb
++                {
++                    return true;
++                }
++            }
++        }
++        false
++    }
++
++    fn is_ignored_lossy(&self, path: &Path) -> bool {
+         for component in path.components() {
+             let text = component.as_os_str().to_string_lossy();
+             if self.names.contains(text.as_ref()) {
+@@ -216,7 +331,6 @@ impl IgnoreSet {
+             if glob_match(pattern, &file_name) || glob_match(pattern, &full) {
+                 return true;
+             }
+-            // Any suffix after a separator (relative excludes).
+             let mut rest: &str = &full;
+             while let Some(pos) = rest.find('/') {
+                 rest = &rest[pos + 1..];
+@@ -1521,6 +1635,129 @@ mod tests {
+         assert!(!IgnoreSet::empty().is_ignored(Path::new("/ws/.git/x")));
+     }
+ 
++    fn oracle_is_ignored(ignore: &IgnoreSet, path: &Path) -> bool {
++        for component in path.components() {
++            let text = component.as_os_str().to_string_lossy();
++            if ignore.names.contains(text.as_ref()) {
++                return true;
++            }
++        }
++        if ignore.patterns.is_empty() {
++            return false;
++        }
++        let full = path.to_string_lossy().replace('\\', "/");
++        let file_name = path
++            .file_name()
++            .map(|n| n.to_string_lossy().into_owned())
++            .unwrap_or_default();
++        for pattern in &ignore.patterns {
++            if glob_match(pattern, &file_name) || glob_match(pattern, &full) {
++                return true;
++            }
++            let mut rest: &str = &full;
++            while let Some(pos) = rest.find('/') {
++                rest = &rest[pos + 1..];
++                if glob_match(pattern, rest) {
++                    return true;
++                }
++            }
++            if !pattern.contains('*')
++                && !pattern.contains('?')
++                && (full == *pattern
++                    || full.ends_with(&format!("/{pattern}"))
++                    || full.ends_with(&format!("{pattern}/")))
++            {
++                return true;
++            }
++        }
++        false
++    }
++
++    #[test]
++    fn ignore_set_matches_string_oracle_on_differential_fixtures() {
++        let sets = [
++            IgnoreSet::new(&[
++                "dist".to_string(),
++                "*.log".to_string(),
++                "caf?".to_string(),
++                "*_module_*.rs".to_string(),
++                "pkg99/*".to_string(),
++                "*.tmp".to_string(),
++                "vendor/bundle.js".to_string(),
++                "x?y".to_string(),
++                "*".to_string(),
++            ]),
++            IgnoreSet::new(&[]),
++            IgnoreSet::new(&[
++                "café.rs".to_string(),
++                "café*".to_string(),
++                "caf?".to_string(),
++            ]),
++            IgnoreSet::empty(),
++        ];
++        let mut paths: Vec<PathBuf> = [
++            "/ws/.git/config",
++            "/ws/node_modules/x/index.js",
++            "/ws/target/debug/app",
++            "/ws/dist/bundle.js",
++            "/ws/logs/app.log",
++            "/ws/src/main.rs",
++            "/ws/.gitignore",
++            "café.rs",
++            "/ws/café.rs",
++            "/ws/cafés/x",
++            "/ws/xcafé",
++            "/ws/caf.rs",
++            "/ws/cafx",
++            "/ws/pkg99/mod0/main_module_0.rs",
++            "/ws/pkg99x/main.rs",
++            "/ws/a/vendor/b.tmp",
++            "/ws/a.tmp",
++            "/ws/*star.rs",
++            "/ws/*.rs",
++            "/ws/star*.rs",
++            "/ws/a\\b.tmp",
++            "/ws/a\\b/c.log",
++            "vendor/bundle.js",
++            "/ws/vendor/bundle.js",
++            "/ws/logs/app.log/",
++            "/ws/main_module_0.rs",
++            "/ws/xyz",
++            "/ws/x/y",
++        ]
++        .iter()
++        .map(PathBuf::from)
++        .collect();
++        #[cfg(unix)]
++        {
++            use std::os::unix::ffi::OsStringExt as _;
++            for raw in [
++                vec![b'/', 0xFF, b'.', b'r', b's'],
++                vec![
++                    b'/', b'w', b's', b'/', b'c', b'a', b'f', 0xFF, b'.', b'r', b's',
++                ],
++                vec![
++                    b'/', 0xFF, b'd', b'i', b'r', b'/', b'm', b'a', b'i', b'n', b'.', b'r', b's',
++                ],
++                vec![
++                    b'/', 0xFF, b'/', b'.', b'g', b'i', b't', b'/', b'c', b'o', b'n', b'f', b'i',
++                    b'g',
++                ],
++            ] {
++                paths.push(PathBuf::from(std::ffi::OsString::from_vec(raw)));
++            }
++        }
++        for ignore in &sets {
++            for path in &paths {
++                assert_eq!(
++                    ignore.is_ignored(path),
++                    oracle_is_ignored(ignore, path),
++                    "differential mismatch for {path:?} against {ignore:?}"
++                );
++            }
++        }
++    }
++
+     fn wait_for(
+         watcher: &mut Watcher,
+         seen: &mut Vec<FsEvent>,
+diff --git a/crates/scode-workspace/tests/ignore_set_alloc.rs b/crates/scode-workspace/tests/ignore_set_alloc.rs
+new file mode 100644
+index 0000000..ed762e4
+--- /dev/null
++++ b/crates/scode-workspace/tests/ignore_set_alloc.rs
+@@ -0,0 +1,77 @@
++use scode_workspace::IgnoreSet;
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::path::PathBuf;
++use std::sync::atomic::{AtomicUsize, Ordering};
++
++struct CountingAllocator;
++
++static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
++
++// SAFETY: every method delegates to System with the caller-provided layout.
++unsafe impl GlobalAlloc for CountingAllocator {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        // SAFETY: layout is the layout the caller asked the global allocator for.
++        let ptr = unsafe { System.alloc(layout) };
++        if !ptr.is_null() {
++            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
++        }
++        ptr
++    }
++
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        // SAFETY: ptr and layout come from a matching allocation.
++        unsafe { System.dealloc(ptr, layout) }
++    }
++
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
++        // SAFETY: ptr was produced by this allocator with layout.
++        let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
++        if !new_ptr.is_null() {
++            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
++        }
++        new_ptr
++    }
++}
++
++#[global_allocator]
++static GLOBAL: CountingAllocator = CountingAllocator;
++
++#[test]
++fn ignore_set_pattern_pass_allocates_nothing_per_path() {
++    let ignore = IgnoreSet::new(&[
++        "*_module_*.rs".to_string(),
++        "pkg99/*".to_string(),
++        "*.tmp".to_string(),
++    ]);
++    let mut paths: Vec<PathBuf> = Vec::with_capacity(101_101);
++    for i in 0..101_101usize {
++        if i % 1000 == 0 {
++            paths.push(PathBuf::from(format!(
++                "/ws/pkg{}/mod{}/f{i}.tmp",
++                i % 100,
++                (i / 100) % 10
++            )));
++        } else {
++            paths.push(PathBuf::from(format!(
++                "/ws/pkg{}/mod{}/main_module_{}.rs",
++                i % 100,
++                (i / 100) % 10,
++                i % 100
++            )));
++        }
++    }
++    let expected = paths.iter().filter(|p| ignore.is_ignored(p)).count();
++    assert!(expected > 0);
++    let before = ALLOC_COUNT.load(Ordering::Relaxed);
++    let mut hits = 0usize;
++    for path in &paths {
++        hits += usize::from(ignore.is_ignored(path));
++    }
++    std::hint::black_box(hits);
++    let allocs = ALLOC_COUNT.load(Ordering::Relaxed) - before;
++    assert_eq!(hits, expected);
++    assert_eq!(
++        allocs, 0,
++        "allocations per 101101-path pass: {allocs} (hits={hits})"
++    );
++}
+diff --git a/research/notes/w30-fix-ws-index.md b/research/notes/w30-fix-ws-index.md
+new file mode 100644
+index 0000000..fe38a55
+--- /dev/null
++++ b/research/notes/w30-fix-ws-index.md
+@@ -0,0 +1,52 @@
++# W30 — fix ws-index (w30-fix-ws-index)
++
++| | |
++|---|---|
++| Status | complete (4 shipped, 0 reverted; loaded box, p95 indicative only) |
++| Owner | w30-fix-ws-index |
++| Last updated | 2026-12-15 |
++| Depends on | `research/briefs/W30-fix-ws-index.md`, `research/notes/w29-perf-ws-index.md`, probe `research/probes/w29-perf-ws-index/` |
++
++Method: probe copied to `$HOME/cache/w30-fix-ws-index-work/probe-run`, path deps repointed to this worktree, `--release`, 100k fixture (101101 paths); loadavg 4.7–5.7 (1-min) during before/after probe rows. Scope: `crates/scode-workspace/**`, `crates/scode-index/**`, this note.
++
++## Findings
++
++| row | fix | test | red on pre-fix code (quoted) | before → after | guards |
++|---|---|---|---|---|---|
++| O1 | `crates/scode-workspace/src/watch.rs:173` `glob_match_bytes`, `:254` byte `is_ignored`, `:315` lossy fallback only for non-UTF-8 components | `watch.rs:1677` oracle differential (oracle `:1638`); `crates/scode-workspace/tests/ignore_set_alloc.rs:40` counting-allocator pass | `assertion left == right failed: allocations per 101101-path pass: 815433 (hits=101101) left: 815433 right: 0` (`ignore_set_alloc.rs:69`) | probe 3-pattern pass: 86.630 ms, 518610 allocs, 38.4 MB → 48.055 ms, **0 allocs, 0 B**; default pass 28.839 → 28.925 ms (unchanged) | existing defaults test; oracle covers café, `0xFF` names, backslash, literal-`*` names — all identical |
++| O2 | `crates/scode-index/src/lib.rs:264` blocking `recv` + `Wake` item on handle drop; `crates/scode-index/src/ignore_engine.rs:395` blocking bridge `recv`, empty-batch wake sentinel (why-line `:386`) | `crates/scode-index/tests/watch_idle.rs:34` (only test in its binary: new-thread delta + exit-on-drop) | `voluntary context switches over 2s idle window across 4 watch threads: 237` (assert ≤10) | probe task-sum/10 s: ignore-watch 1180 → **1**; fff-watch 1388 → 397 (residual = fff dependency threads, cf. W29 idle-fff 389) | `watch_handle_drop_disconnects`; watcher integration suites; watch threads all exit ≤5 s after drop |
++| O3 | `crates/scode-index/src/fff_engine.rs:302` `retry_watch_registration` (100 ms→1 s backoff), budget `:292` 15 s in 5 s slices, wired `:801` in `ensure_watch_subscription`; retryable = NotReady/IndexBusy/BaseChanged/FileSystemWatch | `fff_engine.rs:1385` injected transient→success (2 attempts), permanent→1 attempt, exhaustion→Err | single-attempt form: `called Result::unwrap() on an Err value: ScodeError { code: Internal, message: "fff: File system watcher is not ready", … }` | W29: 3/12 failed @5007 ms (single 5 s attempt). After: injection passes <2 s on a 5 s test budget; probe extras succeeded engine-side at 12585.2 ms total in one loaded run (would have failed pre-fix), 4355.0 ms in the final run | `watch_handle_drop_unregisters_sender`, `drop_closes_index_like_close`, watch integration tests |
++| O8 | `fff_engine.rs:334` single flush worker (counts + picker scores), `:1034` `record_open` = sync LMDB track + enqueue only, `:783`∪`:932` search waits ≤2 ms for pending flushes | `fff_engine.rs:1298` holds picker read lock, then counts lock, in turn: `record_open` must complete <500 ms and the deferred update must land | `record_open blocked on the picker lock held by a reader` (panicked pre-fix) | probe contended `record_open`: 13.217 ms p50 → **0.473 ms** (p95 0.995); idle 0.462 → 0.506 ms | scorer/index suites; `fff_search_record_open_and_empty_query`; picker score and counts both observed landing post-release |
++
++## Harness (`scode-bench`, `--release`, 2 runs each)
++
++| scenario | before p50 (load 4.7–4.9) | after p50 (load 5.0–7.4) |
++|---|---|---|
++| `index_100k_warm` | 295.394 / 243.004 ms | 264.933 / 266.825 ms |
++| `quick_open_100k` | 7.602 / 10.390 ms | 5.799 / 5.399 ms |
++
++No regression (within loaded-box noise); quick-open p50 lower in both after runs.
++
++## Verification
++
++- Crate tests: scode-workspace 114 lib + 1 integration passed; scode-index 28 lib + 1 grep-rule + 1 hooks + 18 integration + 1 watch-idle passed.
++- `--ignored` (scode-index): `fff_stats_bytes_refresh_after_ttl_w14l1` ok; `rss_200k_within_80mb` ok (delta 43.6 MiB < 80 MiB budget).
++- Differential fuzz: `PROPTEST_CASES=100000 conflict_props` (SaveWatch model) 95.86 s ok; `PROPTEST_CASES=100000 scorer_agrees_with_reference_subsequence` 10.27 s ok; watcher coalesce suites: workspace `watch::` 25 ok, index `watch::` 12 ok.
++- `cargo clippy --workspace --all-targets -- -D warnings` exit 0 (also `-p scode-index --no-default-features` exit 0); `cargo fmt --all -- --check` exit 0.
++- Workspace: `cargo test --workspace --no-fail-fast` → **665 passed / 0 failed / 5 ignored** (660 baseline + 5 new tests: O1×2, O2×1, O3×1, O8×1).
++
++## For the owner
++
++1. ADR-0010 (watch readiness): "`FffIndex::watch()` retries transient watcher-not-ready/busy/base-changed failures with 100 ms→1 s backoff inside a 15 s total budget (5 s ready-wait slices); permanent errors return immediately; shutdown cancels between attempts. Loaded 100k evidence: ready at 12.6 s succeeded engine-side; the previous single 5 s attempt failed 3/12 (W29)."
++2. ADR-0010 (idle): "scode-index watch threads block on `recv` and wake explicitly on handle drop (ignore-watch probe task-sum delta 1/10 s). Residual fff-watch switches (~397/10 s) are fff dependency threads (W29 idle-fff 389/10 s) — re-audit on fff bump, not wrapper polling."
++3. ADR-0010 (frecency): "`record_open` returns after its LMDB track commits; counts-map and picker-score updates run on one flush worker. `search_paths` waits ≤2 ms for pending flushes, so ranking is identical uncontended and converges under contention. Contended record_open 13.217→0.473 ms p50 (loaded 100k)."
++4. PRD 100 measurement note (optional): "IgnoreSet 3-pattern pass over 101101 paths: 0 allocations (was 518610/pass, W29); byte matching with lossy fallback only for non-UTF-8 components."
++
++## Disagreements, with evidence
++
++- **O8 blocker attribution.** Brief/W29 name only the picker write lock. First worker iteration (picker deferred, counts still synchronous) still measured 10.508 ms p50 contended: `search_paths` holds `frecency_counts` across `fuzzy_search`. Deferring counts to the same worker reached 0.473 ms. Shipped design therefore defers both, with the ≤2 ms search-side drain wait preserving ranking.
++- **O3 budget moved 5 s → 15 s total.** Brief cites the existing 5 s budget; interpreted as the per-attempt ready-wait slice, since a hard 5 s cap cannot fix the measured 3/12 @5 s failures (probe success at 12.6 s). Installer risk is bounded: index is published before `watch()` (app `project.rs`) and shutdown cancels between slices. To restore a hard 5 s cap, change only `WATCH_READY_BUDGET` (`fff_engine.rs:292`).
++- **O2 residual fff switches.** Probe process task-sum for fff-watch is 397/10 s after; the wrapper threads themselves block (ignore-watch delta 1; unit test ≤10/2 s across watch-created threads). The residual matches fff's own idle threads (W29), so the ≤20/10 s bound is met for scode-owned watcher threads, not the whole fff process.
++- **O1 time gain is 1.8×, not the replica's ~3×.** Shipped code keeps the `HashSet` name lookup and char-aware glob (needed for café/`?`-matches-one-char equivalence); probe shipped pass 86.630→48.055 ms with the brief's alloc regression (518610→0) fully met.
++- **Idle outlier not reproduced.** First after-probe `idle-ignore-watch` showed 55985 task switches/10 s with RSS growth; two isolated reruns showed delta 1 with per-thread counters stable across samples. Attributed to external fixture activity during that window; final after-probe (above) is the rerun.
++- Reverted rows: none (4 fixed / 0 reverted). DEFER rows (O4/O5/O6/O9/O15) untouched per brief.

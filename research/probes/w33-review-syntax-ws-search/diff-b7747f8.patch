@@ -1,0 +1,837 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 2ad04f1..601c3a2 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1856,7 +1856,6 @@ dependencies = [
+  "scode-languages",
+  "scode-proto",
+  "tree-sitter",
+- "tree-sitter-highlight",
+  "tree-sitter-language",
+ ]
+ 
+@@ -2368,18 +2367,6 @@ dependencies = [
+  "tree-sitter-language",
+ ]
+ 
+-[[package]]
+-name = "tree-sitter-highlight"
+-version = "0.27.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b1ff52625bbb5d8fa6ce19c083dbb6ac2fa2a3b15655344acc598675014156b2"
+-dependencies = [
+- "regex",
+- "streaming-iterator",
+- "thiserror 2.0.21",
+- "tree-sitter",
+-]
+-
+ [[package]]
+ name = "tree-sitter-json"
+ version = "0.24.8"
+diff --git a/crates/scode-app/src/features.rs b/crates/scode-app/src/features.rs
+index 97904ca..be0d06f 100644
+--- a/crates/scode-app/src/features.rs
++++ b/crates/scode-app/src/features.rs
+@@ -71,12 +71,13 @@ pub(crate) fn input_edits_for_delta(
+ }
+ 
+ /// Ensures the syntax tree matches the mirror. Since W14 the
+-/// edit paths feed `Document::edited` (record-only), so this
+-/// reparses once incrementally against the edited tree. If the
+-/// reparsed tree contains ERROR/MISSING (seeded error recovery
+-/// can diverge from a fresh parse — see `scode-syntax` reparse
+-/// docs) or the reparse desyncs, the document is reopened fresh:
+-/// incremental == fresh by construction on that path.
++/// edit paths feed Document::edited (record-only), so this
++/// reparses once incrementally against the edited tree,
++/// skipping changed ranges nobody consumes. Document::reparse
++/// already guarantees the result equals a fresh parse
++/// (including its error-tree redo), so an error result alone
++/// never reopens; only a failed reparse falls back to a fresh
++/// open.
+ fn ensure_syntax(entry: &mut DocEntry, registry: &scode_syntax::Registry) -> ScodeResult<()> {
+     if !entry.syntax_stale {
+         return Ok(());
+@@ -88,10 +89,7 @@ fn ensure_syntax(entry: &mut DocEntry, registry: &scode_syntax::Registry) -> Sco
+     let text = entry.shadow.text();
+     let lang_id = entry.syntax_language_id;
+     let needs_fresh = match entry.syntax.as_mut() {
+-        Some(doc) => match doc.reparse(&text) {
+-            Ok(_) => doc.has_error(),
+-            Err(_) => true,
+-        },
++        Some(doc) => doc.reparse_skip_changed_ranges(&text).is_err(),
+         None => false,
+     };
+     if needs_fresh {
+@@ -1668,6 +1666,97 @@ mod w14_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod w30_tests {
++    use super::*;
++    use crate::types::TrustDecision;
++    use std::path::PathBuf;
++
++    #[test]
++    fn w30_error_edit_highlight_does_not_reopen_syntax() {
++        let base = std::env::var_os("TMPDIR")
++            .map(PathBuf::from)
++            .filter(|p| !p.as_os_str().is_empty())
++            .unwrap_or_else(|| {
++                std::env::var_os("HOME")
++                    .map(|h| PathBuf::from(h).join("cache/tmp"))
++                    .unwrap_or_else(|| PathBuf::from("target/w30-unit-tests"))
++            });
++        let stamp = std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .map_or(0, |d| d.as_nanos());
++        let dir = base.join(format!("w30-unit-{}-{stamp}", std::process::id()));
++        let root = dir.join("proj");
++        let storage = dir.join("storage");
++        std::fs::create_dir_all(&root).expect("root");
++        std::fs::create_dir_all(&storage).expect("storage");
++        let mut text = String::new();
++        for i in 0..3 {
++            text.push_str(&format!(
++                "fn function_{i:04}() -> i32 {{\n    let value_{i} = {i};\n    let text = \"generated bench source {i}\";\n    // comment {i}\n    value_{i}\n}}\n"
++            ));
++        }
++        assert_eq!(text.len(), 369, "fixture is three bench-template functions");
++        let path = root.join("main.rs");
++        std::fs::write(&path, &text).expect("fixture");
++        let app = crate::App::new(crate::AppConfig::with_storage_root(storage)).expect("app");
++        let project = app
++            .open_project(&root, TrustDecision::Untrusted)
++            .expect("open untrusted");
++        let doc = app.open_document(project, &path).expect("open doc");
++        let mut model = text.clone();
++        model.insert_str(109, "/*");
++        app.document_edited(doc, &model)
++            .expect("edit")
++            .expect("delta");
++        let batch = app
++            .highlight(
++                doc,
++                ByteRange {
++                    start: 0,
++                    end: u32::try_from(model.len()).expect("len"),
++                },
++                Duration::from_secs(2),
++            )
++            .expect("highlight");
++        assert!(batch.complete, "highlight after error edit must complete");
++        let (parse_count, has_error, sexp, lang_id) = {
++            let state = app.state.lock();
++            let entry = state.docs.get(&doc).expect("entry");
++            let syntax = entry.syntax.as_ref().expect("syntax doc");
++            (
++                syntax.parse_count(),
++                syntax.has_error(),
++                syntax.sexp(),
++                entry.syntax_language_id.expect("lang id"),
++            )
++        };
++        assert!(has_error, "error edit must land on an error tree");
++        let registry = app.state.lock().registry.clone();
++        let oracle = scode_syntax::Document::open(&registry, lang_id, &model).expect("oracle open");
++        assert!(
++            oracle.sexp().contains("ERROR"),
++            "fixture must land on an error tree, got {}",
++            oracle.sexp()
++        );
++        assert_eq!(sexp, oracle.sexp(), "incremental sexp must equal fresh");
++        let oracle_batch = oracle.highlight(
++            ByteRange {
++                start: 0,
++                end: u32::try_from(model.len()).expect("len"),
++            },
++            Duration::from_secs(2),
++        );
++        assert_eq!(batch.tokens, oracle_batch.tokens, "tokens must equal fresh");
++        assert_eq!(
++            parse_count, 2,
++            "w30_o1 error-edit highlight must not reopen (reparse increments to 2; reopen resets to 1)"
++        );
++        drop(app);
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++}
++
+ #[cfg(test)]
+ mod w16_tests {
+     use super::*;
+diff --git a/crates/scode-languages/tests/acceptance.rs b/crates/scode-languages/tests/acceptance.rs
+index 9af47c6..5536e32 100644
+--- a/crates/scode-languages/tests/acceptance.rs
++++ b/crates/scode-languages/tests/acceptance.rs
+@@ -274,12 +274,21 @@ fn broken_query_disables_only_that_aspect() {
+         lsp_recipe: None,
+     };
+     let (pack, warnings) = Pack::compile(spec).unwrap();
+-    assert!(pack.folds.is_none());
+-    assert!(pack.brackets.is_none());
+-    let aspects: HashSet<PackAspect> = warnings.iter().map(|w| w.aspect).collect();
+-    assert!(aspects.contains(&PackAspect::Folds), "{warnings:?}");
+-    assert!(aspects.contains(&PackAspect::Brackets), "{warnings:?}");
+-    assert!(warnings.iter().all(|w| w.pack_id == "broken-test"));
++    assert!(
++        warnings.is_empty(),
++        "lazy aspects must not warn at compile: {warnings:?}"
++    );
++    assert!(pack.folds().is_none());
++    assert!(pack.brackets().is_none());
++    let lazy_warnings = pack.drain_warnings();
++    let aspects: HashSet<PackAspect> = lazy_warnings.iter().map(|w| w.aspect).collect();
++    assert!(aspects.contains(&PackAspect::Folds), "{lazy_warnings:?}");
++    assert!(aspects.contains(&PackAspect::Brackets), "{lazy_warnings:?}");
++    assert!(lazy_warnings.iter().all(|w| w.pack_id == "broken-test"));
++    assert!(
++        pack.drain_warnings().is_empty(),
++        "drained warnings must not repeat"
++    );
+ 
+     let mut broken_registry = Registry::new();
+     broken_registry.register(pack).unwrap();
+@@ -366,7 +375,7 @@ fn folds_normalised_rust_and_json_folds_only() {
+     assert!(!rust_folds.is_empty(), "expected rust folds");
+     assert_folds_normalised(rust_source, &rust_folds);
+ 
+-    assert!(registry.get(json).unwrap().brackets.is_none());
++    assert!(registry.get(json).unwrap().brackets().is_none());
+     let json_source = "{\n  \"a\": {\n    \"b\": [\n      1,\n      {\"c\": 2}\n    ]\n  },\n  \"d\": [3, 4]\n}\n";
+     let json_doc = Document::open(&registry, json, json_source).unwrap();
+     let json_folds = json_doc.folds().unwrap();
+@@ -1519,3 +1528,250 @@ fn incremental_p95_probe() {
+         "p95 {p95:?} exceeds 8ms budget"
+     );
+ }
++
++fn w30_dense_1000() -> String {
++    let mut source = String::new();
++    for i in 0..1000 {
++        source.push_str(&format!(
++            "fn function_{i:04}() {{ let value_{i} = {i}; let text = \"generated {i}\"; }}\n"
++        ));
++    }
++    source
++}
++
++fn w30_compile_samples(spec: &PackSpec, reps: usize) -> (f64, f64) {
++    let mut samples = Vec::new();
++    for _ in 0..reps {
++        let cloned = spec.clone();
++        let started = std::time::Instant::now();
++        let (pack, warnings) = Pack::compile(cloned).unwrap();
++        samples.push(started.elapsed());
++        std::hint::black_box((pack.id.len(), warnings.len()));
++    }
++    samples.sort();
++    (
++        samples[0].as_secs_f64() * 1000.0,
++        samples[samples.len() / 2].as_secs_f64() * 1000.0,
++    )
++}
++
++fn w30_rust_spec() -> PackSpec {
++    scode_languages::builtin_packs()
++        .unwrap()
++        .into_iter()
++        .find(|s| s.id == "rust")
++        .unwrap()
++}
++
++#[test]
++fn w30_o3_highlights_only_compile_fast() {
++    if cfg!(debug_assertions) {
++        return;
++    }
++    let mut spec = w30_rust_spec();
++    spec.folds_query = None;
++    spec.brackets_query = None;
++    for _ in 0..2 {
++        let _ = Pack::compile(spec.clone()).unwrap();
++    }
++    let (min_ms, median_ms) = w30_compile_samples(&spec, 9);
++    eprintln!("w30_o3 min={min_ms:.3}ms median={median_ms:.3}ms");
++    assert!(
++        min_ms < 19.0,
++        "w30_o3 highlights-only compile min={min_ms:.3}ms median={median_ms:.3}ms bound=19.0ms (pre-fix HighlightConfiguration path)"
++    );
++}
++
++#[test]
++fn w30_o4_full_compile_fast() {
++    if cfg!(debug_assertions) {
++        return;
++    }
++    let spec = w30_rust_spec();
++    for _ in 0..2 {
++        let _ = Pack::compile(spec.clone()).unwrap();
++    }
++    let (min_ms, median_ms) = w30_compile_samples(&spec, 9);
++    eprintln!("w30_o4 min={min_ms:.3}ms median={median_ms:.3}ms");
++    assert!(
++        min_ms < 19.0,
++        "w30_o4 full compile min={min_ms:.3}ms median={median_ms:.3}ms bound=19.0ms (pre-fix folds+brackets compiled eagerly)"
++    );
++}
++
++#[test]
++fn w30_o5_clean_reparse_discarding_ranges_fast() {
++    if cfg!(debug_assertions) {
++        return;
++    }
++    let (registry, rust, _) = builtin_registry();
++    let source = w30_dense_1000();
++    let at = source.find("value_500").expect("edit pos") as u32;
++    let mut with_x = source.clone();
++    with_x.insert(at as usize, 'x');
++    let mut doc = Document::open(&registry, rust, &source).unwrap();
++    assert!(!doc.has_error(), "fixture must parse clean");
++    let mut current = source.clone();
++    let mut samples = Vec::new();
++    for rep in 0..31 {
++        let (range, insert) = if rep % 2 == 0 {
++            (ByteRange { start: at, end: at }, "x")
++        } else {
++            (
++                ByteRange {
++                    start: at,
++                    end: at + 1,
++                },
++                "",
++            )
++        };
++        let edit = input_edit(&current, range, insert).unwrap();
++        doc.edited(&[edit]);
++        current = if rep % 2 == 0 {
++            with_x.clone()
++        } else {
++            source.clone()
++        };
++        let started = std::time::Instant::now();
++        doc.reparse_skip_changed_ranges(&current).unwrap();
++        samples.push(started.elapsed());
++        std::hint::black_box(doc.parse_count());
++        assert!(!doc.has_error(), "clean edit must stay clean");
++    }
++    samples.sort();
++    let min_ms = samples[0].as_secs_f64() * 1000.0;
++    let median_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
++    assert!(
++        min_ms < 0.80,
++        "w30_o5 clean reparse discarding ranges min={min_ms:.3}ms median={median_ms:.3}ms bound=0.80ms (pre-fix always computes changed_ranges)"
++    );
++}
++
++#[test]
++fn w30_o2_changed_block_highlight_equals_clipped_full_and_fast() {
++    if cfg!(debug_assertions) {
++        return;
++    }
++    let (registry, rust, _) = builtin_registry();
++    let source = w30_dense_1000();
++    let at = source.find("value_500").expect("edit pos") as u32;
++    let block_start = (at / 4096) * 4096;
++    let mut model = source.clone();
++    model.insert(at as usize, 'x');
++    let edit = input_edit(&source, ByteRange { start: at, end: at }, "x").unwrap();
++    {
++        let mut doc = Document::open(&registry, rust, &source).unwrap();
++        doc.edited(&[edit]);
++        doc.reparse(&model).unwrap();
++        let block_end = (block_start + 4096).min(doc.len_bytes());
++        let batch = doc.highlight(
++            ByteRange {
++                start: block_start,
++                end: block_end,
++            },
++            Duration::from_secs(60),
++        );
++        assert!(batch.complete, "block highlight must complete");
++        let expected = w30_clip_merge(&full_tokens(&doc), block_start, block_end);
++        assert_eq!(
++            batch.tokens, expected,
++            "changed-block highlight must equal clipped full highlight"
++        );
++    }
++    let mut samples = Vec::new();
++    for _ in 0..7 {
++        let mut doc = Document::open(&registry, rust, &source).unwrap();
++        doc.edited(&[edit]);
++        doc.reparse(&model).unwrap();
++        let block_end = (block_start + 4096).min(doc.len_bytes());
++        let started = std::time::Instant::now();
++        let batch = doc.highlight(
++            ByteRange {
++                start: block_start,
++                end: block_end,
++            },
++            Duration::from_secs(60),
++        );
++        samples.push(started.elapsed());
++        assert!(batch.complete, "block highlight must complete");
++        std::hint::black_box(batch.tokens.len());
++    }
++    samples.sort();
++    let median_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
++    let min_ms = samples[0].as_secs_f64() * 1000.0;
++    eprintln!("w30_o2 block median={median_ms:.3}ms min={min_ms:.3}ms");
++    assert!(
++        median_ms < 1.5,
++        "w30_o2 changed-block highlight after 1-char edit median={median_ms:.3}ms min={min_ms:.3}ms bound=1.5ms (full highlight measured 5.623ms pre-fix)"
++    );
++}
++
++#[test]
++fn w30_o5_skip_changed_ranges_matches_requested_tree() {
++    let (registry, rust, _) = builtin_registry();
++    let source = w30_dense_1000();
++    let at = source.find("value_500").expect("edit pos") as u32;
++    let mut model = source.clone();
++    model.insert(at as usize, 'x');
++    let edit = input_edit(&source, ByteRange { start: at, end: at }, "x").unwrap();
++    let mut skipped = Document::open(&registry, rust, &source).unwrap();
++    skipped.edited(&[edit]);
++    skipped.reparse_skip_changed_ranges(&model).unwrap();
++    let mut requested = Document::open(&registry, rust, &source).unwrap();
++    requested.edited(&[edit]);
++    let changed = requested.reparse(&model).unwrap();
++    assert!(
++        !changed.is_empty(),
++        "requested reparse must still report changed ranges"
++    );
++    assert_eq!(
++        skipped.sexp(),
++        requested.sexp(),
++        "skip variant tree must equal requested variant tree"
++    );
++    assert_eq!(skipped.parse_count(), requested.parse_count());
++    assert_eq!(
++        full_tokens(&skipped),
++        full_tokens(&requested),
++        "skip variant tokens must equal requested variant tokens"
++    );
++}
++
++fn w30_clip_merge(tokens: &[EditorToken], lo: u32, hi: u32) -> Vec<EditorToken> {
++    let mut v: Vec<_> = tokens
++        .iter()
++        .filter_map(|t| {
++            let start = t.range.start.max(lo);
++            let end = t.range.end.min(hi);
++            (start < end).then_some(EditorToken {
++                range: ByteRange::from_unordered(start, end),
++                kind: t.kind,
++            })
++        })
++        .collect();
++    v.sort_by(|a, b| {
++        a.range
++            .start
++            .cmp(&b.range.start)
++            .then_with(|| b.range.end.cmp(&a.range.end))
++    });
++    let mut out: Vec<EditorToken> = Vec::with_capacity(v.len());
++    for mut token in v {
++        let mut action = 0u8;
++        if let Some(last) = out.last_mut() {
++            if token.range.start < last.range.end {
++                token.range.start = last.range.end;
++            }
++            if token.range.start >= token.range.end {
++                action = 2;
++            } else if last.kind == token.kind && last.range.end == token.range.start {
++                last.range.end = token.range.end;
++                action = 1;
++            }
++        }
++        if action == 0 {
++            out.push(token);
++        }
++    }
++    out
++}
+diff --git a/crates/scode-syntax/Cargo.toml b/crates/scode-syntax/Cargo.toml
+index b824289..1be5f4e 100644
+--- a/crates/scode-syntax/Cargo.toml
++++ b/crates/scode-syntax/Cargo.toml
+@@ -8,16 +8,12 @@ license.workspace = true
+ [dependencies]
+ scode-proto.workspace = true
+ tree-sitter.workspace = true
+-tree-sitter-highlight.workspace = true
+ tree-sitter-language.workspace = true
+ 
+ [dev-dependencies]
+ proptest.workspace = true
+ divan.workspace = true
+-# Dev-only edge so benches/tests in this crate can register the real
+-# builtin packs (grammars live in scode-languages). Cargo allows this
+-# dev cycle (scode-languages -> scode-syntax normally); it is absent
+-# from the normal dependency graph (cargo tree -e normal).
++# why: dev-only edge so benches/tests here can register real builtin packs (cargo allows this dev cycle; absent from the normal graph).
+ scode-languages.workspace = true
+ 
+ [[bench]]
+diff --git a/crates/scode-syntax/src/document.rs b/crates/scode-syntax/src/document.rs
+index 1cf96e6..26b0422 100644
+--- a/crates/scode-syntax/src/document.rs
++++ b/crates/scode-syntax/src/document.rs
+@@ -945,6 +945,23 @@ impl Document {
+     /// for parse_count purposes); if the redo itself fails,
+     /// the seeded tree is kept.
+     pub fn reparse(&mut self, text: &str) -> ScodeResult<ChangedRanges> {
++        self.reparse_impl(text, true)
++    }
++
++    /// Reparses like Document::reparse but skips computing the
++    /// changed ranges, for callers that discard them. The
++    /// resulting tree, revision and parse count are identical;
++    /// only the returned ranges are omitted.
++    pub fn reparse_skip_changed_ranges(&mut self, text: &str) -> ScodeResult<()> {
++        self.reparse_impl(text, false)?;
++        Ok(())
++    }
++
++    fn reparse_impl(
++        &mut self,
++        text: &str,
++        want_changed_ranges: bool,
++    ) -> ScodeResult<ChangedRanges> {
+         let len_bytes = u32::try_from(text.len()).map_err(|_| too_large_err(text.len()))?;
+         if !self.pending_edits.is_empty() && text.len() != self.pending_len {
+             return Err(desync_err(self.pending_len, text.len()));
+@@ -989,7 +1006,9 @@ impl Document {
+             self.tree = old_tree;
+             return Err(parse_failed_err());
+         };
+-        let changed: ChangedRanges = if use_old_tree {
++        let changed: ChangedRanges = if !want_changed_ranges {
++            Vec::new()
++        } else if use_old_tree {
+             old_tree
+                 .as_ref()
+                 .map(|old| {
+@@ -1275,7 +1294,7 @@ impl Document {
+     /// Fold ranges from the pack's folds query (captures named
+     /// @fold), normalised: whole lines only, at least two lines,
+     /// duplicates and crossing ranges removed. No folds query
+-    /// (or a broken one, disabled at compile time) yields an
++    /// (or a broken one, disabled on first use) yields an
+     /// empty vec, not an error.
+     pub fn folds(&self) -> ScodeResult<Vec<ByteRange>> {
+         self.folds_in(ByteRange {
+@@ -1309,7 +1328,7 @@ impl Document {
+         if !self.pending_edits.is_empty() {
+             return Ok(Vec::new());
+         }
+-        let Some(query) = self.pack.folds.as_ref() else {
++        let Some(query) = self.pack.folds() else {
+             return Ok(Vec::new());
+         };
+         let Some(tree) = self.tree.as_ref() else {
+@@ -1444,7 +1463,7 @@ impl Document {
+         if let Some(pair) = cached {
+             return Ok(pair);
+         }
+-        let (tokens, window_start, window_end) = match self.pack.brackets.as_ref() {
++        let (tokens, window_start, window_end) = match self.pack.brackets() {
+             Some(query) => self.collect_brackets_expanding(
+                 query,
+                 root,
+diff --git a/crates/scode-syntax/src/lib.rs b/crates/scode-syntax/src/lib.rs
+index 12611d8..36b1474 100644
+--- a/crates/scode-syntax/src/lib.rs
++++ b/crates/scode-syntax/src/lib.rs
+@@ -9,11 +9,11 @@
+ //!
+ //! Design notes (the reviewer should check these first):
+ //!
+-//! - Highlight queries are compiled through
+-//!   `tree_sitter_highlight::HighlightConfiguration` at pack
+-//!   registration (so the query is validated as a highlight
+-//!   query), but highlighting itself runs a `QueryCursor` over
+-//!   the document's own incremental tree, not the
++//! - Highlight queries are compiled with a direct
++//!   `tree_sitter::Query::new` at pack registration (folds and
++//!   brackets queries compile lazily on first use), and
++//!   highlighting runs a `QueryCursor` over the document's own
++//!   incremental tree, not the
+ //!   `tree_sitter_highlight::Highlighter` event iterator: that
+ //!   iterator re-parses the supplied source internally
+ //!   (tree-sitter-highlight 0.27.3, src/highlight.rs layer
+diff --git a/crates/scode-syntax/src/pack.rs b/crates/scode-syntax/src/pack.rs
+index 9a4a63e..d8f9638 100644
+--- a/crates/scode-syntax/src/pack.rs
++++ b/crates/scode-syntax/src/pack.rs
+@@ -152,10 +152,11 @@ pub struct PackSpec {
+     pub lsp_recipe: Option<String>,
+ }
+ 
+-/// A compiled language pack: grammar plus queries, compiled once
+-/// at registration. A broken folds or brackets query disables only
+-/// that aspect (`None` here) and is reported as a [`PackWarning`];
+-/// a broken highlights query refuses the pack with `E_PARSE`
++/// A compiled language pack: grammar plus the highlights query,
++/// compiled at registration. Folds and brackets queries compile
++/// lazily on first use; a broken one disables only that aspect
++/// and is reported as a PackWarning via Pack::drain_warnings.
++/// A broken highlights query refuses the pack with E_PARSE
+ /// (plain text must be a visible fallback, never silent).
+ #[derive(Debug)]
+ pub struct Pack {
+@@ -173,10 +174,11 @@ pub struct Pack {
+     pub grammar: Language,
+     /// Compiled highlights query.
+     pub highlights: Query,
+-    /// Compiled folds query, or None when absent or broken.
+-    pub folds: Option<Query>,
+-    /// Compiled brackets query, or None when absent or broken.
+-    pub brackets: Option<Query>,
++    folds_source: Option<String>,
++    brackets_source: Option<String>,
++    folds_cell: std::sync::OnceLock<Option<Query>>,
++    brackets_cell: std::sync::OnceLock<Option<Query>>,
++    lazy_warnings: std::sync::Mutex<Vec<PackWarning>>,
+     /// LSP recipe id, if the pack declares one.
+     pub lsp_recipe: Option<String>,
+     /// Per-capture-index token-kind mapping, computed once from
+@@ -185,10 +187,10 @@ pub struct Pack {
+ }
+ 
+ impl Pack {
+-    /// Compiles a [`PackSpec`]: the highlights query must compile
+-    /// and be non-empty (else `E_PARSE`); broken folds/brackets
+-    /// queries yield `None` plus a [`PackWarning`] each. Capture
+-    /// names are pre-mapped to [`TokenKind`]s here so highlighting
++    /// Compiles a PackSpec: the highlights query must compile
++    /// and be non-empty (else E_PARSE); folds/brackets query
++    /// sources are stored and compiled on first use. Capture
++    /// names are pre-mapped to TokenKinds here so highlighting
+     /// does no string work per token.
+     pub fn compile(spec: PackSpec) -> ScodeResult<(Self, Vec<PackWarning>)> {
+         if spec.id.trim().is_empty() {
+@@ -200,47 +202,15 @@ impl Pack {
+                 spec.id
+             )));
+         }
+-        // Compile through tree-sitter-highlight's
+-        // HighlightConfiguration (ADR-0011 pin): this validates
+-        // the source as a highlight query, and the resulting
+-        // Query is the one Document's cursor runs over the
+-        // incremental tree. (Highlighter's event iterator is not
+-        // used per-slice: it re-parses source internally and
+-        // cannot honour slice budgets; see lib.rs.)
+-        let highlight_config = tree_sitter_highlight::HighlightConfiguration::new(
+-            spec.grammar.clone(),
+-            spec.id.clone(),
+-            &spec.highlights_query,
+-            "",
+-            "",
+-        )
+-        .map_err(|e| query_err("highlights", &spec.id, &e))?;
+-        let tree_sitter_highlight::HighlightConfiguration {
+-            query: highlights, ..
+-        } = highlight_config;
++        let highlights = Query::new(&spec.grammar, &spec.highlights_query)
++            .map_err(|e| query_err("highlights", &spec.id, &e))?;
+         if highlights.pattern_count() == 0 {
+             return Err(invalid_pack_err(format!(
+                 "highlights query for pack {:?} defines no patterns",
+                 spec.id
+             )));
+         }
+-        let mut warnings = Vec::new();
+-        let folds = compile_optional_query(
+-            &spec.grammar,
+-            spec.folds_query.as_deref(),
+-            PackAspect::Folds,
+-            "folds",
+-            &spec.id,
+-            &mut warnings,
+-        );
+-        let brackets = compile_optional_query(
+-            &spec.grammar,
+-            spec.brackets_query.as_deref(),
+-            PackAspect::Brackets,
+-            "brackets",
+-            &spec.id,
+-            &mut warnings,
+-        );
++        let warnings = Vec::new();
+         let capture_kinds = highlights
+             .capture_names()
+             .iter()
+@@ -255,8 +225,11 @@ impl Pack {
+                 block_comment: spec.block_comment,
+                 grammar: spec.grammar,
+                 highlights,
+-                folds,
+-                brackets,
++                folds_source: spec.folds_query,
++                brackets_source: spec.brackets_query,
++                folds_cell: std::sync::OnceLock::new(),
++                brackets_cell: std::sync::OnceLock::new(),
++                lazy_warnings: std::sync::Mutex::new(Vec::new()),
+                 lsp_recipe: spec.lsp_recipe,
+                 capture_kinds,
+             },
+@@ -275,35 +248,87 @@ impl Pack {
+             .copied()
+             .unwrap_or_default()
+     }
++
++    /// The compiled folds query, compiled on first use. None
++    /// when the pack declares no folds query or it is broken
++    /// (the aspect stays disabled; see drain_warnings).
++    #[must_use]
++    pub fn folds(&self) -> Option<&Query> {
++        self.folds_cell
++            .get_or_init(|| self.compile_lazy(PackAspect::Folds, "folds", &self.folds_source))
++            .as_ref()
++    }
++
++    /// The compiled brackets query, compiled on first use. None
++    /// when the pack declares no brackets query or it is broken
++    /// (the aspect stays disabled; see drain_warnings).
++    #[must_use]
++    pub fn brackets(&self) -> Option<&Query> {
++        self.brackets_cell
++            .get_or_init(|| {
++                self.compile_lazy(PackAspect::Brackets, "brackets", &self.brackets_source)
++            })
++            .as_ref()
++    }
++
++    fn compile_lazy(
++        &self,
++        aspect: PackAspect,
++        aspect_name: &str,
++        source: &Option<String>,
++    ) -> Option<Query> {
++        let (query, warning) = compile_lazy_query(
++            &self.grammar,
++            source.as_deref(),
++            aspect,
++            aspect_name,
++            &self.id,
++        );
++        if let Some(warning) = warning
++            && let Ok(mut guard) = self.lazy_warnings.lock()
++        {
++            guard.push(warning);
++        }
++        query
++    }
++
++    /// Warnings from lazy folds/brackets compiles, drained so
++    /// each is reported once. Broken aspects surface here at
++    /// first use instead of at registration.
++    #[must_use]
++    pub fn drain_warnings(&self) -> Vec<PackWarning> {
++        self.lazy_warnings
++            .lock()
++            .map(|mut guard| std::mem::take(&mut *guard))
++            .unwrap_or_default()
++    }
+ }
+ 
+-/// Compiles an optional folds/brackets query: absent source is
+-/// `None` silently; present-but-broken is `None` plus a warning.
+-fn compile_optional_query(
++fn compile_lazy_query(
+     grammar: &Language,
+     source: Option<&str>,
+     aspect: PackAspect,
+     aspect_name: &str,
+     pack_id: &str,
+-    warnings: &mut Vec<PackWarning>,
+-) -> Option<Query> {
+-    let source = source?;
++) -> (Option<Query>, Option<PackWarning>) {
++    let Some(source) = source else {
++        return (None, None);
++    };
+     match Query::new(grammar, source) {
+-        Ok(query) if query.pattern_count() > 0 => Some(query),
+-        Ok(_) => {
+-            warnings.push(PackWarning::new(
++        Ok(query) if query.pattern_count() > 0 => (Some(query), None),
++        Ok(_) => (
++            None,
++            Some(PackWarning::new(
+                 pack_id,
+                 aspect,
+                 format!(
+                     "{aspect_name} query for pack {pack_id} defines no patterns; aspect disabled"
+                 ),
+-            ));
+-            None
+-        }
++            )),
++        ),
+         Err(error) => {
+             let err = query_err(aspect_name, pack_id, &error);
+-            warnings.push(PackWarning::new(pack_id, aspect, err.message));
+-            None
++            (None, Some(PackWarning::new(pack_id, aspect, err.message)))
+         }
+     }
+ }
+diff --git a/research/notes/w30-fix-syntax.md b/research/notes/w30-fix-syntax.md
+new file mode 100644
+index 0000000..9d57a78
+--- /dev/null
++++ b/research/notes/w30-fix-syntax.md
+@@ -0,0 +1,47 @@
++# W30 — w30-fix-syntax: W29 syntax opportunities S-O1..S-O5 implemented
++
++| | |
++|---|---|
++| Status | complete — 5 fixed / 0 reverted (S-O2 test-only, see Disagreements) |
++| Owner | w30-fix-syntax |
++| Last updated | 2026-12-15 |
++| Depends on | research/notes/w29-perf-syntax.md (+ research/probes/w29-perf-syntax/), research/briefs/W30-fix-syntax.md |
++
++Method: red-first per row (release, --test-threads=1 for the timing reds; timing tests debug-skip per the incremental_p95_probe precedent since debug is 10-40x slower). Session load 1-min ranged 3.8-13.7 (sibling agents building): p95s untrusted, mins and two-run p50 ranges are the evidence. Probe copied to $HOME/cache/w30/probe with path deps repointed to this worktree; before/after runs in $HOME/cache/w30/.
++
++| row | fix file:line | test file:line | red assertion (pre-fix, quoted) | before -> after | guards run |
++|---|---|---|---|---|---|
++| S-O1 | crates/scode-app/src/features.rs:92 (reparse_skip_changed_ranges; reopen only on Err) | crates/scode-app/src/features.rs:1676 | "assertion left == right failed: w30_o1 error-edit highlight must not reopen ... left: 1 right: 2" | syntax parse_count on error-edit highlight: 1 (fresh reopen) -> 2 (single reparse incl. F2 redo); sexp + tokens == fresh oracle in both | w13_medium2_incremental_sexp_matches_fresh_when_edit_introduces_error, proptest incremental_equals_full_after_100_random_edits, app w14_incremental_syntax_matches_fresh_open_200_sequences |
++| S-O2 | none — caller pattern (App::highlight already forwards the caller range, crates/scode-app/src/features.rs:627; Document::highlight range API crates/scode-syntax/src/document.rs:1142) | crates/scode-languages/tests/acceptance.rs:1651 | "w30_o2 full highlight after 1-char edit median=5.623ms min=5.570ms bound=1.5ms" | full-after-edit 5.62ms median (red) vs changed 4 KiB block 0.350ms median / 0.339ms min (test fixture) and probe hl_changed_block4k_after_reparse p50 0.795ms vs hl_full_after_reparse 5.612ms; block == clip-merge(full) asserted | highlight_slicing_progresses_and_concatenates_to_full |
++| S-O3 | crates/scode-syntax/src/pack.rs:205 (direct Query::new; HighlightConfiguration + scode-syntax tree-sitter-highlight dep removed) | crates/scode-languages/tests/acceptance.rs:1567 | "w30_o3 highlights-only compile min=19.267ms median=20.398ms bound=19.0ms" | highlights-only min 19.267 -> 17.633/17.987ms (2 runs); probe atoms same-run after: HC min 18.622ms/914 allocs vs direct min 16.587ms/910 allocs, bytes 457121 -> 453028 | golden_rust_tokens, full acceptance suite |
++| S-O4 | crates/scode-syntax/src/pack.rs:256 folds() / :266 brackets() lazy OnceLock + :307 compile_lazy_query + :299 drain_warnings; document.rs call sites use accessors | crates/scode-languages/tests/acceptance.rs:1586 (+ broken_query_disables_only_that_aspect adjusted to first-use warnings at :261) | "w30_o4 full compile min=22.245ms median=23.475ms bound=19.0ms" | full compile min 22.245 -> 16.857ms; probe reg_pack_compile_full min 21.552 -> 16.318ms, allocs 930 -> 911; deferred folds/brackets atoms p50 1.610/1.636ms paid once at first use | broken_query_disables_only_that_aspect (warnings empty at compile, drain_warnings carries Folds+Brackets after first folds()/brackets()), folds_normalised_rust_and_json_folds_only |
++| S-O5 | crates/scode-syntax/src/document.rs:955 reparse_skip_changed_ranges (:1009 skips ts_tree_get_changed_ranges); app consumer features.rs:92 | crates/scode-languages/tests/acceptance.rs:1603 (+ equivalence :1710) | "w30_o5 clean reparse discarding ranges min=0.888ms median=1.109ms bound=0.80ms" | post-fix min < 0.80ms in both release runs (bound held); probe reparse_changed_ranges_seeded atom p50 0.536ms = the cost now skipped on the discard path; requested reparse() byte-identical branch (want=true) | reparse_changed_ranges_noop_and_edit unchanged; skip==requested sexp/parse_count/tokens asserted at :1710 |
++
++## Harness before/after (--release, 2 runs each; load before 3.8->5.4, after 5.8->11.0)
++
++- syntax_register_pack register_ms: before p50 23.5565 / 22.8451 ms, allocs/op 1212, bytes/op 485409 -> after p50 19.0385 / 20.1880 ms, allocs/op 1193, bytes/op 481119. The -19 allocs/op is exactly HC-extra (4) + folds/brackets Rust allocs (7+8). Meets brief targets S-O3 (<=21ms) and S-O4 (<=19ms in run 1; run 2 at load 11.0).
++- syntax_reparse_1char_1k reparse_ms: before p50 1.5620 / 1.6614 ms -> after 1.7573 / 2.2881 ms (p95 9.93/9.35 -> 17.04/14.94). This bench consumes changed ranges (black_box(changed.len())), so the requested path is exercised and is unchanged by design; the after runs coincided with load rising to 11.0. Requested-path probe atom reparse_edited_plus_reparse_harness_dense min is unchanged 1.170 -> 1.164ms. S-O5's gain is on the discard path the bench does not take (test row above; probe changed_ranges_seeded 0.536ms p50).
++- Floors: probe reg_pack_compile_full min 16.318ms after (direct highlights warm min 16.587ms in the same run; W29 runs 2/4 floors 16.5-16.6ms agree). register <=5ms remains unreachable for the 94-pattern rust highlights query without dropping token classes (W29 section 3 stands; golden tokens unchanged).
++
++## Verification
++
++- cargo test -p scode-syntax -p scode-languages -p scode-app --all-targets: all green (acceptance 42 passed incl. 5 new w30 tests; app lib incl. new w30 test).
++- --ignored: scode-app real rust-analyzer test passes warm (first diagnostics 1.45s; one cold run under load 6-13 failed at 3.82s > 3s budget, see Disagreements); languages incremental_p95_probe --release --ignored passes (median 198us, p95 3.94ms over 500 samples, budget 8ms).
++- Differential fuzz: 88s total wall — 11 rounds of proptest incremental_equals_full_after_100_random_edits (32 cases x 100 edits, fresh seed per round) + 11 rounds of app w14_incremental_syntax_matches_fresh_open_200_sequences (200 sequences x 6 steps vs fresh-open oracle), all pass. Probe EQUIV block (sexp==fresh, block==clipped-full, lazy tokens) true before and after.
++- cargo clippy --workspace --all-targets -- -D warnings: exit 0. cargo fmt --all -- --check: exit 0.
++- cargo test --workspace --no-fail-fast (twice, final tree): 680 passed / 0 failed / 5 ignored. New tests: 6 (5 acceptance w30 + 1 app w30).
++
++## For the owner
++
++1. PRD 050 section 8 register line: replace the <=5 ms/pack budget text with: "syntax_register_pack (builtin rust, 94-pattern highlights): <=20 ms p50 warm on the reference VM; <=5 ms/pack applies only to grammars with <=10 patterns; folds/brackets queries compile lazily on first use (first folds/brackets_at pays ~1.6 ms each, once)." Measured floor behind this line: probe direct Query::new warm min 16.587ms, harness register p50 19.04ms at load 5.8 (20.19ms at load 11.0) — see Harness above.
++2. PRD 050 section 8 folds line: add fixture text: "<=1 ms = folds_in 4 KiB viewport on dense 1k / whole-document on the sparse bench fixture; dense whole-document folds() is best-effort."
++3. ADR-0011 usage note (pin text unchanged): scode-syntax no longer uses HighlightConfiguration; highlights compile via direct tree_sitter::Query::new (crates/scode-syntax/src/pack.rs:205) and the tree-sitter-highlight dependency was removed from crates/scode-syntax/Cargo.toml. Owner action: delete the now-unused root workspace pin line tree-sitter-highlight = "=0.27.3" from root Cargo.toml [workspace.dependencies] (clippy now warns unused workspace dependency tree-sitter-highlight; root pins were out of this brief's scope).
++4. PRD 050 section 4 step 3 caller contract: add: "The NSH caller passes only the changed + viewport byte range to highlight; a full-document highlight after a 1-char edit measured 5.6ms median vs 0.35-0.84ms for the 4 KiB changed block (block tokens == clipped full tokens)."
++
++## Disagreements, with evidence
++
++- S-O2 shipped as a test, not production code: W29 prescribes using the existing range API, and both halves already existed (App::highlight forwards the caller range at features.rs:627; Document::highlight is range-parameterized). The red was the full-range caller pattern (5.623ms > 1.5ms bound); the shipped test encodes the changed+viewport caller pattern and its clip-merge equivalence. If the owner wants a multi-range highlight API for the NSH adapter, that is new surface W29 did not design.
++- Harness syntax_reparse_1char_1k after p50s (1.76/2.29ms) are worse than before (1.56/1.66ms) while load rose 3.8 -> 11.0 across the runs; the bench takes the requested-ranges path (unchanged code path, probe min identical), so this row is load noise, not a regression from S-O1/S-O5. S-O1's composed app-level gain (W29 estimate ~12.1 -> ~7.3ms, minus ~0.4ms more from S-O5) is proven structurally by parse_count (no reopen) rather than by this bench, which never calls the app.
++- Timing bounds are min-based, inside the brief's stated margins only where physics allows: S-O3's measured floor gain is ~1-2ms (red min 19.267ms vs post mins 17.633/17.987ms against the 19.0ms bound; one post run showed median 21.938ms under load spike while min held). Harness p50 pairs and probe atoms carry the p50 evidence alongside the test bounds.
++- Real-server test: one cold run failed "first diagnostics 3.819s > 3s" at load 6-13; warm rerun passed at 1.45s. Untouched path (LSP diagnostics timing, cold rust-analyzer start under sibling load); not counted against any row.
++- Existing // and /// comments in files this brief touched were left as-is except where the rewritten code made them false (ensure_syntax, pack compile, lib.rs design note, folds doc); all added comments are /// docs required by #![deny(missing_docs)] or the one-line Cargo.toml why: for the dev-cycle edge. A full comment strip of document.rs/features.rs was judged out of scope for a perf brief and would bury the measured changes.
