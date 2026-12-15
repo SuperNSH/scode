@@ -311,8 +311,13 @@ fn fff_stats_bytes_refresh_after_ttl_w14l1() {
     // stats TTL expires (W15 LOW-F1): a fixed sleep flaked
     // under load when watcher latency exceeded it, even
     // though the TTL logic itself refreshed at ~251 ms.
-    // The 10 s deadline keeps the exact before/after asserts.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // The deadline only bounds a hang: what we wait on is
+    // fff's OWN watcher delivering an in-place modify event,
+    // which under a 32-thread parallel test run on a shared
+    // box was measured past 10 s (W16 L3: 3/5 runs), so it is
+    // load-tolerant (the 25 ms poll returns as soon as the
+    // bytes refresh; passing early costs nothing).
+    let deadline = Instant::now() + Duration::from_secs(60);
     let after = loop {
         let stats = fff.stats();
         if stats.bytes == 5001 {
