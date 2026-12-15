@@ -164,6 +164,11 @@ fn repath_doc(
     if let Some(e) = state.docs.get_mut(&doc) {
         e.path = new_doc_path.to_path_buf();
         e.file_state.path = new_doc_path.to_path_buf();
+        // W24-M1: stored code-action offers name the old
+        // path; clear them on every watcher re-path
+        // (mirroring revoke) so apply cannot edit a
+        // sentinel recreated at the old location.
+        e.clear_code_actions();
     }
     settle_deleted_after_repath(state, doc, new_doc_path, out);
     crate::state::refresh_file_identity(state, doc);
@@ -469,10 +474,21 @@ pub(crate) fn process_fs_event(
                 // its normal dirty state and saves again.
                 if entry.file_state.deleted {
                     let mtime = state.fs.metadata(&path_c).ok().and_then(|m| m.modified);
-                    let e = state.docs.get_mut(&doc).expect("doc present");
-                    e.file_state.deleted = false;
-                    e.file_state.disk_mtime = mtime;
-                    e.file_state.conflict = e.file_state.disk_rev != e.file_state.base_rev;
+                    let view = {
+                        let e = state.docs.get_mut(&doc).expect("doc present");
+                        e.file_state.deleted = false;
+                        e.file_state.disk_mtime = mtime;
+                        e.file_state.conflict = e.file_state.disk_rev != e.file_state.base_rev;
+                        doc_info_conflict(e)
+                    };
+                    // W24-L2: the branch actually cleared
+                    // deleted, so emit Conflict with the
+                    // recomputed view (like dirty-changed and
+                    // clean-changed below); returning silently
+                    // left event-driven UIs showing the
+                    // DeletedOnDisk banner until an unrelated
+                    // event made them re-query.
+                    out.push(AppEvent::Conflict { doc, view });
                 }
                 crate::state::refresh_file_identity(state, doc);
                 return; // our own write echo

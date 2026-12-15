@@ -1277,6 +1277,16 @@ impl App {
         range: LineColRange,
     ) -> ScodeResult<PendingRequest<Vec<CodeActionOut>>> {
         let (client, doc_id, lang, rev, recipes) = self.lsp_for(doc)?;
+        // W24-M1: the doc path this offer is issued for.
+        // The store below is gated on it still matching,
+        // and apply verifies plan Edit URIs against it, so
+        // a rename landing while the request is in flight
+        // (revision unchanged) cannot resurrect an
+        // old-path plan.
+        let issue_path = {
+            let state = self.state.lock();
+            state.docs.get(&doc).map(|e| e.path.clone())
+        };
         let timeout = self.state.lock().request_timeout;
         let reg: Registration<Vec<CodeActionOut>> = self.register(doc, rev);
         let pending = reg.pending;
@@ -1326,15 +1336,16 @@ impl App {
                 // completion therefore never leaves a stored
                 // offer behind to resurrect after re-trust.
                 let mut state = state_arc.lock();
-                let (rev_fresh, live_trusted) = {
+                let (rev_fresh, live_trusted, path_fresh) = {
                     let entry = state.docs.get(&doc);
                     (
                         entry.map(|e| e.shadow.rev) == Some(rev),
                         entry.is_some_and(|e| state.project_live_trusted(e.project)),
+                        entry.is_some_and(|e| issue_path.as_ref() == Some(&e.path)),
                     )
                 };
                 let cancelled_now = hub.is_cancelled(req_id);
-                if cancelled_now || !live_trusted || !rev_fresh {
+                if cancelled_now || !live_trusted || !rev_fresh || !path_fresh {
                     result = Err(ScodeError::cancelled());
                 } else if let Ok(actions) = &result
                     && let Some(entry) = state.docs.get_mut(&doc)
@@ -1342,6 +1353,7 @@ impl App {
                     entry.last_code_actions = actions.clone();
                     entry.last_code_actions_rev = Some(rev);
                     entry.last_code_actions_consumed = vec![false; actions.len()];
+                    entry.last_code_actions_path = issue_path.clone();
                 }
                 cancelled_now || !live_trusted
             } else {
@@ -1388,6 +1400,12 @@ impl App {
     /// successfully applied index is consumed (one-shot);
     /// replaying it is `E_CONFLICT` even though siblings
     /// from the same offer stay applicable via the restamp.
+    ///
+    /// W24-M1: stored offers are cleared on every re-path
+    /// (watcher and api rename), and an edit-bearing plan
+    /// whose Edit URI still names the offered path after
+    /// the doc moved is refused `E_CONFLICT` here, so a
+    /// stale plan can never edit the old location.
     pub fn apply_code_action(
         &self,
         doc: DocHandle,
@@ -1402,7 +1420,7 @@ impl App {
         // Order: live trust (Permission) -> index (Parse) ->
         // issue-rev stamp (Conflict when the doc moved).
         let mut state = self.state.lock();
-        let (action, project, offered_rev, current_rev, consumed) = {
+        let (action, project, offered_rev, current_rev, consumed, current_path, offered_path) = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if !state.project_live_trusted(entry.project) {
                 return Err(ScodeError::new(
@@ -1427,6 +1445,8 @@ impl App {
                 entry.last_code_actions_rev,
                 entry.shadow.rev,
                 consumed,
+                entry.path.clone(),
+                entry.last_code_actions_path.clone(),
             )
         };
         // W20-L3: a successfully applied index is consumed
@@ -1442,6 +1462,40 @@ impl App {
             return Err(ScodeError::conflict(format!(
                 "code actions stale: offered at rev {offered_rev:?}, document is at {current_rev:?}"
             )));
+        }
+        // W24-M1 URI guard (defence in depth behind the
+        // repath clears in poll.rs repath_doc and project.rs
+        // rename_file): a stored plan whose Edit (or
+        // Delete / Rename-from) URI still names the offered
+        // path while the doc has moved must refuse
+        // E_CONFLICT here, never fall through to the
+        // closed-file path at the old location (the
+        // sentinel wrong-file write). Legitimate edits to
+        // other files (URIs other than the offered self
+        // path) are untouched.
+        if let Some(plan) = &action.edit
+            && let Some(root) = state.projects.get(&project).map(|p| p.root.clone())
+        {
+            for op in plan.ops() {
+                let uri: Option<&str> = match op {
+                    PlannedOp::Edit { uri, .. } => Some(uri.as_ref()),
+                    PlannedOp::Delete { uri } => Some(uri.as_ref()),
+                    PlannedOp::Rename { old_uri, .. } => Some(old_uri.as_ref()),
+                    PlannedOp::Create { .. } => None,
+                };
+                if let Some(uri) = uri
+                    && let Ok(raw) = uri_to_path(uri)
+                    && let Ok(edit_path) = crate::resolve_inside(&root, &raw)
+                    && offered_path.as_ref() == Some(&edit_path)
+                    && edit_path != current_path
+                {
+                    return Err(ScodeError::conflict(format!(
+                        "code action plan edits {} but document is now at {}; re-request code actions at the current path",
+                        edit_path.display(),
+                        current_path.display()
+                    )));
+                }
+            }
         }
         let target_edits = |report: &RenameReport| -> Vec<TextEdit> {
             report
@@ -1460,6 +1514,7 @@ impl App {
         let restamp = |state: &mut AppState| {
             if let Some(entry) = state.docs.get_mut(&doc) {
                 entry.last_code_actions_rev = Some(entry.shadow.rev);
+                entry.last_code_actions_path = Some(entry.path.clone());
                 if let Some(slot) = entry.last_code_actions_consumed.get_mut(index) {
                     *slot = true;
                 }
@@ -1793,9 +1848,7 @@ mod w16_tests {
             let proj_root = guard.projects.get(&project).expect("project").root.clone();
             guard.trust.revoke(&proj_root);
             if let Some(entry) = guard.docs.get_mut(&doc) {
-                entry.last_code_actions.clear();
-                entry.last_code_actions_rev = None;
-                entry.last_code_actions_consumed.clear();
+                entry.clear_code_actions();
             }
             assert!(app.cancel(pend.id()), "cancel not registered");
             drop(guard);
@@ -1821,6 +1874,69 @@ mod w16_tests {
             break;
         }
         assert!(gated, "never reached the gated store window in 20 attempts");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// W24-M1 URI-guard regression (red on pre-fix code): if
+    /// a re-path ever reaches the doc without clearing the
+    /// stored offers (simulated here by moving the entry
+    /// path directly, as a missed repath route or a
+    /// store-after-repath race would), apply must refuse
+    /// with E_CONFLICT because the plan Edit URI still
+    /// names the offered path, not the doc current path.
+    /// Pre-fix apply fell through to the closed-file path
+    /// at the old location and mutated the sentinel.
+    #[test]
+    fn w24_m1_apply_refuses_stale_plan_uri_after_unrecorded_repath_regression() {
+        let (app, dir, root, _record) = w16_fixture("code_actions");
+        let project = app
+            .open_project(&root, TrustDecision::Trusted)
+            .expect("open");
+        let doc = app
+            .open_document(project, &root.join("main.rs"))
+            .expect("doc");
+        wait_ready(&app, doc);
+        let range = LineColRange {
+            start: LineCol::new(0, 0),
+            end: LineCol::new(0, 1),
+        };
+        let pend = app.code_actions(doc, range).expect("code_actions issue");
+        let res = pend.wait(Duration::from_secs(10)).expect("wait result");
+        let actions = res.expect("code_actions ok");
+        assert_eq!(actions.len(), 2, "{actions:?}");
+        let old_path = root.join("main.rs");
+        let new_path = root.join("renamed.rs");
+        std::fs::rename(&old_path, &new_path).expect("physical rename");
+        std::fs::write(&old_path, "SENTINEL\n").expect("sentinel at old path");
+        {
+            let mut state = app.state.lock();
+            let new_c = crate::canon(&new_path);
+            if let Some(entry) = state.docs.get_mut(&doc) {
+                entry.path = new_c.clone();
+                entry.file_state.path = new_c;
+            }
+        }
+        let applied = app.apply_code_action(doc, 0);
+        assert!(
+            applied.is_err(),
+            "W24-M1 regression: apply_code_action(0) with stale plan URI after unrecorded repath returned Ok({applied:?}) and sentinel is now {:?}",
+            std::fs::read_to_string(&old_path).unwrap_or_default()
+        );
+        assert_eq!(
+            applied.unwrap_err().code,
+            ErrorCode::Conflict,
+            "W24-M1 regression: stale plan URI refusal must be E_CONFLICT"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&old_path).expect("sentinel"),
+            "SENTINEL\n",
+            "W24-M1 regression: apply mutated the sentinel at the old path"
+        );
+        assert_eq!(
+            app.document_text(doc).expect("text"),
+            "fn main() {}\n",
+            "W24-M1 regression: apply mutated the mirror"
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
