@@ -53,7 +53,7 @@ pub(crate) async fn read_line_bounded<R: AsyncBufRead + Unpin>(
         if buf.is_empty() {
             return Ok((total, truncated));
         }
-        match buf.iter().position(|&b| b == b'\n') {
+        match memchr::memchr(b'\n', buf) {
             Some(idx) => {
                 let take = &buf[..=idx];
                 if !truncated {
@@ -225,7 +225,7 @@ impl<R: AsyncBufRead + Unpin> CappedLspReader<R> {
             }
             seen_any = true;
             let header_text = match std::str::from_utf8(&self.header_line) {
-                Ok(s) => s.to_string(),
+                Ok(s) => s,
                 Err(_) => {
                     return Err(TransportError::Malformed(
                         "header line is not valid UTF-8".to_string(),
@@ -235,7 +235,7 @@ impl<R: AsyncBufRead + Unpin> CappedLspReader<R> {
             let line = header_text
                 .strip_suffix("\r\n")
                 .or_else(|| header_text.strip_suffix('\n'))
-                .map_or(header_text.as_str(), |s| s);
+                .unwrap_or(header_text);
             if line.is_empty() {
                 if headers == 0 && content_len.is_none() {
                     // Leading blank lines at a frame boundary are
@@ -319,8 +319,13 @@ impl<R: AsyncBufRead + Unpin> CappedLspReader<R> {
             }
         };
         self.body.clear();
-        self.body.resize(len_usize, 0);
-        self.inner.read_exact(&mut self.body).await?;
+        self.body.reserve(len_usize);
+        let got = AsyncReadExt::take(&mut self.inner, len)
+            .read_to_end(&mut self.body)
+            .await?;
+        if got != len_usize {
+            return Err(TransportError::Io("EOF inside frame body".to_string()));
+        }
         Ok(Some(()))
     }
 }
@@ -376,7 +381,7 @@ pub(crate) struct RpcError {
 pub(crate) enum IncomingMessage {
     Response {
         wire_id: i64,
-        result: Result<serde_json::Value, RpcError>,
+        result: Result<Vec<u8>, RpcError>,
     },
     Notification {
         method: String,
@@ -434,13 +439,9 @@ pub(crate) fn parse_message(body: &[u8]) -> Result<IncomingMessage, TransportErr
                     });
                 }
             }
-            let result = match obj.get("result").cloned() {
-                Some(v) => v,
-                None => serde_json::Value::Null,
-            };
             Ok(IncomingMessage::Response {
                 wire_id,
-                result: Ok(result),
+                result: Ok(body.to_vec()),
             })
         }
         (Some(m), Some(id)) => {
@@ -467,6 +468,37 @@ pub(crate) fn parse_message(body: &[u8]) -> Result<IncomingMessage, TransportErr
             "frame has neither method nor id".to_string(),
         )),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ResponseHeader {
+    id: Option<i64>,
+    method: Option<String>,
+    error: Option<ResponseHeaderError>,
+}
+
+#[derive(serde::Deserialize)]
+struct ResponseHeaderError {
+    code: Option<i64>,
+    message: Option<String>,
+}
+
+pub(crate) fn parse_response_fast(body: &[u8]) -> Option<(i64, Result<Vec<u8>, RpcError>)> {
+    let header: ResponseHeader = serde_json::from_slice(body).ok()?;
+    if header.method.is_some() {
+        return None;
+    }
+    let wire_id = header.id?;
+    if let Some(error) = header.error {
+        return Some((
+            wire_id,
+            Err(RpcError {
+                code: error.code.unwrap_or(-32603),
+                message: error.message.unwrap_or_else(|| "server error".to_string()),
+            }),
+        ));
+    }
+    Some((wire_id, Ok(body.to_vec())))
 }
 
 /// Builds a JSON-RPC request payload. Params stay internal.
@@ -496,6 +528,25 @@ pub(crate) fn encode_notification(method: &str, params: serde_json::Value) -> Ve
     }
 }
 
+#[derive(serde::Serialize)]
+struct NotificationEnvelope<'a, T: serde::Serialize> {
+    jsonrpc: &'a str,
+    method: &'a str,
+    params: &'a T,
+}
+
+pub(crate) fn encode_notification_typed<T: serde::Serialize>(method: &str, params: &T) -> Vec<u8> {
+    let value = NotificationEnvelope {
+        jsonrpc: "2.0",
+        method,
+        params,
+    };
+    match serde_json::to_vec(&value) {
+        Ok(b) => b,
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Builds an outgoing $/cancelRequest notification payload (ours;
 /// async-lsp cancellation is incoming-only).
 pub(crate) fn encode_cancel(wire_id: i64) -> Vec<u8> {
@@ -512,7 +563,7 @@ pub(crate) struct ReqQueue {
 
 struct ReqQueueInner {
     next_id: i64,
-    pending: HashMap<i64, tokio::sync::oneshot::Sender<ScodeResult<serde_json::Value>>>,
+    pending: HashMap<i64, tokio::sync::oneshot::Sender<ScodeResult<Vec<u8>>>>,
 }
 
 impl Default for ReqQueue {
@@ -537,10 +588,7 @@ impl ReqQueue {
     /// into a live id.
     pub(crate) fn register(
         &self,
-    ) -> ScodeResult<(
-        i64,
-        tokio::sync::oneshot::Receiver<ScodeResult<serde_json::Value>>,
-    )> {
+    ) -> ScodeResult<(i64, tokio::sync::oneshot::Receiver<ScodeResult<Vec<u8>>>)> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let mut guard = self.inner.lock();
         let Some(next) = guard.next_id.checked_add(1) else {
@@ -555,11 +603,7 @@ impl ReqQueue {
     /// Completes a pending request. Returns false when the id is
     /// unknown (already cancelled or timed out): the late response
     /// is dropped by the caller.
-    pub(crate) fn complete(
-        &self,
-        wire_id: i64,
-        result: Result<serde_json::Value, RpcError>,
-    ) -> bool {
+    pub(crate) fn complete(&self, wire_id: i64, result: Result<Vec<u8>, RpcError>) -> bool {
         let sender = self.inner.lock().pending.remove(&wire_id);
         match sender {
             Some(tx) => {
@@ -659,14 +703,105 @@ mod tests {
     }
 
     #[test]
+    fn response_fast_path_shapes() {
+        let body = br#"{"jsonrpc":"2.0","id":3,"result":[1]}"#;
+        let (id, result) = parse_response_fast(body).unwrap();
+        assert_eq!(id, 3);
+        assert_eq!(result.unwrap(), body.to_vec());
+        let null_error = br#"{"jsonrpc":"2.0","id":4,"error":null,"result":2}"#;
+        let (id, result) = parse_response_fast(null_error).unwrap();
+        assert_eq!(id, 4);
+        assert_eq!(result.unwrap(), null_error.to_vec());
+        let failure = br#"{"jsonrpc":"2.0","id":5,"error":{"code":-32000,"message":"boom"}}"#;
+        let (id, result) = parse_response_fast(failure).unwrap();
+        assert_eq!(id, 5);
+        assert_eq!(
+            result.unwrap_err(),
+            RpcError {
+                code: -32000,
+                message: "boom".to_string()
+            }
+        );
+        assert!(parse_response_fast(br#"{"jsonrpc":"2.0","method":"x/y","params":{}}"#).is_none());
+        assert!(parse_response_fast(br#"{"jsonrpc":"2.0","id":1.5,"result":null}"#).is_none());
+        assert!(parse_response_fast(br#"{"jsonrpc":"2.0","id":"s","result":null}"#).is_none());
+        assert!(parse_response_fast(br#"{"jsonrpc":"2.0"}"#).is_none());
+        assert!(parse_response_fast(b"not json").is_none());
+    }
+
+    #[test]
+    fn typed_didchange_encode_matches_legacy_value_wire() {
+        let range = lsp_types::Range {
+            start: lsp_types::Position {
+                line: 1,
+                character: 2,
+            },
+            end: lsp_types::Position {
+                line: 1,
+                character: 5,
+            },
+        };
+        let cases: Vec<Vec<(Option<lsp_types::Range>, &str)>> = vec![
+            vec![(Some(range), "inserted")],
+            vec![(None, "full text")],
+            vec![(Some(range), "a"), (None, "b")],
+        ];
+        for changes in cases {
+            let legacy_changes: Vec<serde_json::Value> = changes
+                .iter()
+                .map(|(r, t)| {
+                    let mut obj = serde_json::json!({ "text": t });
+                    if let Some(range) = r
+                        && let Some(map) = obj.as_object_mut()
+                    {
+                        map.insert(
+                            "range".to_string(),
+                            serde_json::to_value(range).unwrap_or(serde_json::Value::Null),
+                        );
+                    }
+                    obj
+                })
+                .collect();
+            let legacy = serde_json::to_vec(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": "file:///x.rs", "version": 7 },
+                    "contentChanges": legacy_changes
+                }
+            }))
+            .unwrap();
+            let params = lsp_types::DidChangeTextDocumentParams {
+                text_document: lsp_types::VersionedTextDocumentIdentifier {
+                    uri: "file:///x.rs".parse().unwrap(),
+                    version: 7,
+                },
+                content_changes: changes
+                    .iter()
+                    .map(|(r, t)| lsp_types::TextDocumentContentChangeEvent {
+                        range: *r,
+                        range_length: None,
+                        text: (*t).to_string(),
+                    })
+                    .collect(),
+            };
+            let typed = encode_notification_typed("textDocument/didChange", &params);
+            let typed_value: serde_json::Value = serde_json::from_slice(&typed).unwrap();
+            let legacy_value: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+            assert_eq!(typed_value, legacy_value);
+        }
+    }
+
+    #[test]
     fn req_queue_register_complete_cancel() {
         let q = ReqQueue::new();
         let (id, rx) = q.register().unwrap();
         assert_eq!(q.len(), 1);
-        assert!(q.complete(id, Ok(serde_json::json!(1))));
-        assert_eq!(rx.blocking_recv().unwrap().unwrap(), serde_json::json!(1));
+        let frame = br#"{"jsonrpc":"2.0","id":1,"result":1}"#.to_vec();
+        assert!(q.complete(id, Ok(frame.clone())));
+        assert_eq!(rx.blocking_recv().unwrap().unwrap(), frame);
         assert_eq!(q.len(), 0);
-        assert!(!q.complete(id, Ok(serde_json::json!(2))));
+        assert!(!q.complete(id, Ok(frame)));
         let (id2, rx2) = q.register().unwrap();
         assert!(q.cancel(id2));
         assert!(rx2.blocking_recv().is_err());

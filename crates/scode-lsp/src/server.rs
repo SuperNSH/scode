@@ -24,7 +24,8 @@ use crate::router::Recipe;
 use crate::sync::SyncKind;
 use crate::transport::{
     CappedLspReader, IncomingMessage, ReqQueue, RpcIdValue, TransportError, encode_cancel,
-    encode_frame, encode_notification, encode_request, parse_message,
+    encode_frame, encode_notification, encode_notification_typed, encode_request, parse_message,
+    parse_response_fast,
 };
 use parking_lot::Mutex;
 use scode_doc::DocCoords;
@@ -227,11 +228,12 @@ pub type VersionHook = Arc<dyn Fn(&str) -> Option<i32> + Send + Sync>;
 /// never appended to unboundedly.
 #[derive(Default)]
 pub struct DiagnosticsStore {
-    entries: Mutex<HashMap<DiagKey, DiagEntry>>,
+    entries: Mutex<DiagEntries>,
     dropped_ranges: AtomicUsize,
+    changed: tokio::sync::Notify,
 }
 
-type DiagKey = (Box<str>, Box<str>);
+type DiagEntries = HashMap<Box<str>, HashMap<Box<str>, DiagEntry>>;
 
 struct DiagEntry {
     /// Highest params version ever accepted for this
@@ -279,37 +281,51 @@ impl DiagnosticsStore {
         floor: Option<i32>,
         diagnostics: Vec<DiagnosticOut>,
     ) -> bool {
-        let key: DiagKey = (server_id.into(), uri.into());
-        let mut guard = self.entries.lock();
-        let max_seen = guard.get(&key).and_then(|e| e.max_version);
-        if let Some(new_v) = params_version {
-            if let Some(m) = max_seen
-                && new_v < m
-            {
-                return false;
+        let accepted = {
+            let mut guard = self.entries.lock();
+            let existing = guard
+                .get_mut(server_id)
+                .and_then(|by_uri| by_uri.get_mut(uri));
+            if let Some(entry) = existing {
+                if let Some(new_v) = params_version {
+                    if entry.max_version.is_some_and(|m| new_v < m) {
+                        return false;
+                    }
+                    if floor.is_some_and(|f| new_v < f) {
+                        return false;
+                    }
+                }
+                entry.max_version = match (entry.max_version, params_version) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) => Some(a),
+                    (None, b) => b,
+                };
+                entry.diagnostics = Arc::from(diagnostics);
+                entry.generation = entry.generation.saturating_add(1);
+                entry.updated = Instant::now();
+                true
+            } else {
+                if let Some(new_v) = params_version
+                    && floor.is_some_and(|f| new_v < f)
+                {
+                    return false;
+                }
+                guard.entry(server_id.into()).or_default().insert(
+                    uri.into(),
+                    DiagEntry {
+                        max_version: params_version,
+                        diagnostics: Arc::from(diagnostics),
+                        generation: 1,
+                        updated: Instant::now(),
+                    },
+                );
+                true
             }
-            if let Some(f) = floor
-                && new_v < f
-            {
-                return false;
-            }
-        }
-        let new_max = match (max_seen, params_version) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, b) => b,
         };
-        let prev_generation = guard.get(&key).map_or(0, |e| e.generation);
-        guard.insert(
-            key,
-            DiagEntry {
-                max_version: new_max,
-                diagnostics: Arc::from(diagnostics),
-                generation: prev_generation.saturating_add(1),
-                updated: Instant::now(),
-            },
-        );
-        true
+        if accepted {
+            self.changed.notify_waiters();
+        }
+        accepted
     }
 
     /// Counts diagnostics dropped for unconvertible ranges
@@ -329,21 +345,24 @@ impl DiagnosticsStore {
     #[must_use]
     pub fn snapshot_shared(&self, uri: &str) -> Arc<[DiagnosticOut]> {
         let guard = self.entries.lock();
-        let mut servers: Vec<Box<str>> = guard
+        let mut servers: Vec<&Box<str>> = guard
             .keys()
-            .filter(|(_, u)| u.as_ref() == uri)
-            .map(|(s, _)| (*s).clone())
+            .filter(|server| {
+                guard
+                    .get(*server)
+                    .is_some_and(|by_uri| by_uri.contains_key(uri))
+            })
             .collect();
         servers.sort();
         if servers.len() == 1
             && let Some(only) = servers.first()
-            && let Some(entry) = guard.get(&(only.clone(), uri.into()))
+            && let Some(entry) = guard.get(*only).and_then(|by_uri| by_uri.get(uri))
         {
             return Arc::clone(&entry.diagnostics);
         }
         let mut out = Vec::new();
         for server in &servers {
-            if let Some(entry) = guard.get(&(server.clone(), uri.into())) {
+            if let Some(entry) = guard.get(*server).and_then(|by_uri| by_uri.get(uri)) {
                 out.extend(entry.diagnostics.iter().cloned());
             }
         }
@@ -358,13 +377,16 @@ impl DiagnosticsStore {
         let guard = self.entries.lock();
         let mut servers: Vec<&Box<str>> = guard
             .keys()
-            .filter(|(_, u)| u.as_ref() == uri)
-            .map(|(s, _)| s)
+            .filter(|server| {
+                guard
+                    .get(*server)
+                    .is_some_and(|by_uri| by_uri.contains_key(uri))
+            })
             .collect();
         servers.sort();
         let mut out = Vec::new();
         for server in servers {
-            if let Some(entry) = guard.get(&(server.clone(), uri.into())) {
+            if let Some(entry) = guard.get(server).and_then(|by_uri| by_uri.get(uri)) {
                 out.extend(entry.diagnostics.iter().cloned());
             }
         }
@@ -374,7 +396,10 @@ impl DiagnosticsStore {
     /// Whether any publish (even empty) arrived for this uri.
     #[must_use]
     pub fn has_entry(&self, uri: &str) -> bool {
-        self.entries.lock().keys().any(|(_, u)| u.as_ref() == uri)
+        self.entries
+            .lock()
+            .values()
+            .any(|by_uri| by_uri.contains_key(uri))
     }
 
     /// Last publish instant for a uri across servers.
@@ -382,9 +407,9 @@ impl DiagnosticsStore {
     pub fn last_update(&self, uri: &str) -> Option<Instant> {
         self.entries
             .lock()
-            .iter()
-            .filter(|((_, u), _)| u.as_ref() == uri)
-            .map(|(_, e)| e.updated)
+            .values()
+            .filter_map(|by_uri| by_uri.get(uri))
+            .map(|e| e.updated)
             .max()
     }
 
@@ -396,8 +421,17 @@ impl DiagnosticsStore {
     pub fn generation(&self, server_id: &str, uri: &str) -> u64 {
         self.entries
             .lock()
-            .get(&(server_id.into(), uri.into()))
+            .get(server_id)
+            .and_then(|by_uri| by_uri.get(uri))
             .map_or(0, |e| e.generation)
+    }
+
+    pub(crate) fn change_waiter(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        let mut waiter = Box::pin(self.changed.notified());
+        let _ = waiter.as_mut().enable();
+        waiter
     }
 
     /// Merged generation for one uri across servers: the
@@ -409,28 +443,36 @@ impl DiagnosticsStore {
     pub fn uri_generation(&self, uri: &str) -> u64 {
         self.entries
             .lock()
-            .iter()
-            .filter(|((_, u), _)| u.as_ref() == uri)
-            .fold(0u64, |acc, (_, e)| acc.saturating_add(e.generation))
+            .values()
+            .filter_map(|by_uri| by_uri.get(uri))
+            .fold(0u64, |acc, e| acc.saturating_add(e.generation))
     }
     /// Clears one server's diagnostics (restart/crash path).
     pub fn clear_server(&self, server_id: &str) {
-        self.entries
-            .lock()
-            .retain(|key: &DiagKey, _| key.0.as_ref() != server_id);
+        let removed = self.entries.lock().remove(server_id).is_some();
+        if removed {
+            self.changed.notify_waiters();
+        }
     }
 
     /// Clears one document's diagnostics (close path).
     pub fn clear_uri(&self, uri: &str) {
-        self.entries
-            .lock()
-            .retain(|key: &DiagKey, _| key.1.as_ref() != uri);
+        let mut removed = false;
+        self.entries.lock().retain(|_, by_uri| {
+            if by_uri.remove(uri).is_some() {
+                removed = true;
+            }
+            !by_uri.is_empty()
+        });
+        if removed {
+            self.changed.notify_waiters();
+        }
     }
 
     /// Number of (server, uri) entries.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.lock().len()
+        self.entries.lock().values().map(HashMap::len).sum()
     }
 
     /// Whether the store is empty.
@@ -628,10 +670,7 @@ impl ServerConn {
         &self,
         method: &str,
         params: serde_json::Value,
-    ) -> ScodeResult<(
-        i64,
-        tokio::sync::oneshot::Receiver<ScodeResult<serde_json::Value>>,
-    )> {
+    ) -> ScodeResult<(i64, tokio::sync::oneshot::Receiver<ScodeResult<Vec<u8>>>)> {
         if !self.try_admit() {
             return Err(ScodeError::new(
                 ErrorCode::Lsp,
@@ -671,6 +710,20 @@ impl ServerConn {
         params: serde_json::Value,
     ) -> ScodeResult<()> {
         let payload = encode_notification(method, params);
+        let mut framed = Vec::with_capacity(payload.len().saturating_add(32));
+        encode_frame(&payload, &mut framed);
+        self.out_tx.try_send(framed).map_err(|_| {
+            ScodeError::new(ErrorCode::Lsp, format!("{method}: outgoing queue full"))
+                .with_retryable(true)
+        })
+    }
+
+    pub(crate) fn send_notification_typed<T: serde::Serialize>(
+        &self,
+        method: &str,
+        params: &T,
+    ) -> ScodeResult<()> {
+        let payload = encode_notification_typed(method, params);
         let mut framed = Vec::with_capacity(payload.len().saturating_add(32));
         encode_frame(&payload, &mut framed);
         self.out_tx.try_send(framed).map_err(|_| {
@@ -992,6 +1045,14 @@ impl ServerSupervisor {
                 return Err(e);
             }
         };
+        #[derive(serde::Deserialize)]
+        struct InitEnvelope {
+            result: Option<serde_json::Value>,
+        }
+        let init_value: serde_json::Value = serde_json::from_slice::<InitEnvelope>(&init_value)
+            .ok()
+            .and_then(|envelope| envelope.result)
+            .unwrap_or(serde_json::Value::Null);
         let caps = parse_capabilities(&init_value);
         {
             let mut guard = self.inner.lock();
@@ -1021,6 +1082,7 @@ impl ServerSupervisor {
     pub async fn shutdown(&self) -> ScodeResult<()> {
         self.stopping.store(true, Ordering::SeqCst);
         self.fatal_stop.store(true, Ordering::SeqCst);
+        self.disconnect_notify.notify_waiters();
         let conn = self.conn.lock().clone();
         if let Some(conn) = conn {
             if let Ok((_wire, rx)) = conn.send_request("shutdown", serde_json::Value::Null) {
@@ -1078,9 +1140,11 @@ impl ServerSupervisor {
 
     /// State-checking wait for the next disconnect (M4): returns
     /// true when a disconnect is pending, false when stopping
-    /// (watchdog should exit, M7). Polls the flag + Degraded
-    /// state with a short timeout so a notify_waiters fired
-    /// before this task ever polled is still observed.
+    /// (watchdog should exit, M7). Registers with the notify
+    /// first (`enable`), then re-checks the flag, the stop flags
+    /// and Degraded state, so a signal fired before this task
+    /// ever polled (or between the check and the registration)
+    /// is still observed, and the task then parks with no poll.
     async fn wait_for_disconnect(this: &Arc<Self>) -> bool {
         loop {
             if this.stopping.load(Ordering::SeqCst) || this.fatal_stop.load(Ordering::SeqCst) {
@@ -1096,10 +1160,17 @@ impl ServerSupervisor {
             let notified = this.disconnect_notify.notified();
             tokio::pin!(notified);
             let _ = notified.as_mut().enable();
+            if this.stopping.load(Ordering::SeqCst) || this.fatal_stop.load(Ordering::SeqCst) {
+                return false;
+            }
             if this.disconnect_pending.swap(false, Ordering::SeqCst) {
                 return true;
             }
-            let _ = tokio::time::timeout(Duration::from_millis(25), notified).await;
+            if this.inner.lock().state == ServerState::Degraded {
+                this.disconnect_pending.store(false, Ordering::SeqCst);
+                return true;
+            }
+            notified.await;
         }
     }
 
@@ -1259,6 +1330,12 @@ impl ServerSupervisor {
                         self.handle_diagnostics_typed(params);
                         continue;
                     }
+                    if let Some((wire_id, result)) = parse_response_fast(&frame_buf) {
+                        if conn.queue().complete(wire_id, result) {
+                            conn.release();
+                        }
+                        continue;
+                    }
                     match parse_message(&frame_buf) {
                         Ok(msg) => match msg {
                             IncomingMessage::Response { wire_id, result } => {
@@ -1383,6 +1460,7 @@ impl ServerSupervisor {
         if stop {
             tracing::warn!(server = %self.id, "stopping server after repeated malformed frames");
             self.fatal_stop.store(true, Ordering::SeqCst);
+            self.disconnect_notify.notify_waiters();
             self.set_state(ServerState::Failed, "stopped: repeated malformed frames");
             self.kill_child();
             if let Some(conn) = self.conn.lock().take() {
@@ -1648,7 +1726,10 @@ mod tests {
             1,
             "second cancel must not release id2's slot"
         );
-        assert!(conn.queue().complete(id2, Ok(serde_json::json!(null))));
+        assert!(conn.queue().complete(
+            id2,
+            Ok(br#"{"jsonrpc":"2.0","id":2,"result":null}"#.to_vec())
+        ));
         conn.release();
         assert_eq!(conn.queue_len(), 0);
     }

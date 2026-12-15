@@ -592,32 +592,35 @@ impl ClientInner {
                     all_ok = false;
                     continue;
                 }
-                let changes: Vec<serde_json::Value> = change
-                    .changes
-                    .iter()
-                    .map(|c| {
-                        let mut obj = serde_json::json!({ "text": c.text.as_ref() });
-                        if let Some(range) = &c.range
-                            && let Some(map) = obj.as_object_mut()
-                        {
-                            map.insert(
-                                "range".to_string(),
-                                match serde_json::to_value(range) {
-                                    Ok(v) => v,
-                                    Err(_) => serde_json::Value::Null,
-                                },
-                            );
+                let uri: lsp_types::Url = match change.uri.parse() {
+                    Ok(uri) => uri,
+                    Err(_) => {
+                        all_ok = false;
+                        if first_err.is_none() {
+                            first_err = Some(ScodeError::new(
+                                ErrorCode::Lsp,
+                                format!("invalid document uri {}", change.uri),
+                            ));
                         }
-                        obj
-                    })
-                    .collect();
-                match conn.send_notification(
-                    "textDocument/didChange",
-                    serde_json::json!({
-                        "textDocument": { "uri": change.uri.as_ref(), "version": change.version },
-                        "contentChanges": changes
-                    }),
-                ) {
+                        continue;
+                    }
+                };
+                let params = lsp_types::DidChangeTextDocumentParams {
+                    text_document: lsp_types::VersionedTextDocumentIdentifier {
+                        uri,
+                        version: change.version,
+                    },
+                    content_changes: change
+                        .changes
+                        .iter()
+                        .map(|c| lsp_types::TextDocumentContentChangeEvent {
+                            range: c.range,
+                            range_length: None,
+                            text: (*c.text).to_owned(),
+                        })
+                        .collect(),
+                };
+                match conn.send_notification_typed("textDocument/didChange", &params) {
                     Ok(()) => {
                         self.set_opened_version(doc, sid, change.version);
                     }
@@ -811,6 +814,20 @@ fn timeout_choice(choice: Option<Duration>, fallback: Duration) -> Duration {
         Some(d) => d,
         None => fallback,
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ResponseEnvelope<T> {
+    result: Option<T>,
+}
+
+fn decode_response<T>(bytes: &[u8], what: &str) -> ScodeResult<Option<T>>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let envelope: ResponseEnvelope<T> = serde_json::from_slice(bytes)
+        .map_err(|e| ScodeError::new(ErrorCode::Parse, format!("{what} response: {e}")))?;
+    Ok(envelope.result)
 }
 
 struct Issued<T> {
@@ -1255,20 +1272,23 @@ impl Client {
     pub async fn diagnostics_debounced(&self, uri: &str) -> Vec<DiagnosticOut> {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            // Opt #1: poll the shared snapshot; materialize the
-            // Vec only for the value actually returned.
+            let notified = self.inner.diagnostics.change_waiter();
             let snap = self.inner.diagnostics.snapshot_shared(uri);
-            match self.inner.diagnostics.last_update(uri) {
-                Some(last) if Instant::now().duration_since(last) >= Duration::from_millis(150) => {
-                    return snap.to_vec();
+            let wait_until = match self.inner.diagnostics.last_update(uri) {
+                Some(last) => {
+                    let expiry = last + Duration::from_millis(150);
+                    if Instant::now() >= expiry {
+                        return snap.to_vec();
+                    }
+                    expiry.min(deadline)
                 }
-                Some(_) => {}
                 None => return snap.to_vec(),
-            }
+            };
             if Instant::now() >= deadline {
                 return snap.to_vec();
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            let remaining = wait_until.saturating_duration_since(Instant::now());
+            let _ = tokio::time::timeout(remaining, notified).await;
         }
     }
 
@@ -1314,7 +1334,7 @@ impl Client {
         convert: F,
     ) -> ScodeResult<Issued<T>>
     where
-        F: Fn(serde_json::Value) -> ScodeResult<T> + Send + Sync + 'static,
+        F: Fn(Vec<u8>) -> ScodeResult<T> + Send + Sync + 'static,
     {
         // M6: first feature for a language lazily spawns its
         // servers; M2: route to the first Ready server that
@@ -1528,7 +1548,7 @@ impl Client {
         convert: F,
     ) -> ScodeResult<T>
     where
-        F: Fn(serde_json::Value) -> ScodeResult<T> + Send + Sync + 'static,
+        F: Fn(Vec<u8>) -> ScodeResult<T> + Send + Sync + 'static,
     {
         let issued = self.issue(
             doc,
@@ -1653,15 +1673,12 @@ impl Client {
                 self.inner.config.request_timeout,
             ),
             responded_at,
-            |v| {
-                if v.is_null() {
-                    return Ok(Vec::new());
-                }
-                let resp: lsp_types::CompletionResponse =
-                    serde_json::from_value(v).map_err(|e| {
-                        ScodeError::new(ErrorCode::Parse, format!("completion response: {e}"))
-                    })?;
-                Ok(convert_completion(&resp))
+            |bytes| {
+                let resp = decode_response::<lsp_types::CompletionResponse>(&bytes, "completion")?;
+                Ok(match resp {
+                    Some(r) => convert_completion(r),
+                    None => Vec::new(),
+                })
             },
         )?;
         Ok(issued.pending)
@@ -1719,14 +1736,9 @@ impl Client {
                 self.inner.config.request_timeout,
             ),
             responded_at,
-            move |v| {
-                if v.is_null() {
-                    return Ok(None);
-                }
-                let hover: lsp_types::Hover = serde_json::from_value(v).map_err(|e| {
-                    ScodeError::new(ErrorCode::Parse, format!("hover response: {e}"))
-                })?;
-                Ok(Some(convert_hover(&hover, coords.as_deref(), enc)))
+            move |bytes| {
+                let hover = decode_response::<lsp_types::Hover>(&bytes, "hover")?;
+                Ok(hover.map(|h| convert_hover(&h, coords.as_deref(), enc)))
             },
         )?;
         Ok(issued.pending)
@@ -1877,13 +1889,12 @@ impl Client {
                 self.inner.config.request_timeout,
             ),
             responded_at,
-            move |v| {
-                if v.is_null() {
-                    return Ok(Vec::new());
-                }
-                let edits: Vec<lsp_types::TextEdit> = serde_json::from_value(v).map_err(|e| {
-                    ScodeError::new(ErrorCode::Parse, format!("formatting response: {e}"))
-                })?;
+            move |bytes| {
+                let edits = match decode_response::<Vec<lsp_types::TextEdit>>(&bytes, "formatting")?
+                {
+                    Some(edits) => edits,
+                    None => return Ok(Vec::new()),
+                };
                 let mut out = Vec::with_capacity(edits.len());
                 for e in edits {
                     // M1: unconvertible ranges drop the edit.
@@ -1977,14 +1988,14 @@ impl Client {
             responded_at,
             {
                 let inner_ca = Arc::clone(&self.inner);
-                move |v| {
-                    if v.is_null() {
-                        return Ok(Vec::new());
-                    }
-                    let actions: Vec<lsp_types::CodeActionOrCommand> = serde_json::from_value(v)
-                        .map_err(|e| {
-                            ScodeError::new(ErrorCode::Parse, format!("codeAction response: {e}"))
-                        })?;
+                move |bytes| {
+                    let actions = match decode_response::<Vec<lsp_types::CodeActionOrCommand>>(
+                        &bytes,
+                        "codeAction",
+                    )? {
+                        Some(actions) => actions,
+                        None => return Ok(Vec::new()),
+                    };
                     let mut out: Vec<CodeActionOut> = Vec::with_capacity(actions.len());
                     for a in actions {
                         match a {
@@ -2093,12 +2104,11 @@ impl Client {
                     .feature_timeouts
                     .rename, self.inner.config.request_timeout),
                 responded_at,
-                move |v| {
-                    if v.is_null() {
-                        return Ok(None);
-                    }
+                move |bytes| {
                     // Range or {range, placeholder}
-                    if let Ok(range) = serde_json::from_value::<lsp_types::Range>(v.clone()) {
+                    if let Ok(Some(range)) =
+                        decode_response::<lsp_types::Range>(&bytes, "prepareRename")
+                    {
                         // M1: unconvertible prepare range -> None.
                         let converted = match &coords {
                             Some(c) => crate::positions::lsp_range_to_line_col_range(
@@ -2130,10 +2140,12 @@ impl Client {
                     self.inner.config.request_timeout,
                 ),
                 responded_at,
-                |v| {
-                    serde_json::from_value(v).map_err(|e| {
-                        ScodeError::new(ErrorCode::Parse, format!("rename response: {e}"))
-                    })
+                |bytes| match decode_response::<lsp_types::WorkspaceEdit>(&bytes, "rename")? {
+                    Some(edit) => Ok(edit),
+                    None => Err(ScodeError::new(
+                        ErrorCode::Parse,
+                        "rename response: null result",
+                    )),
                 },
             )
             .await?;
@@ -2170,13 +2182,12 @@ impl Client {
             None,
             self.inner.config.request_timeout,
             Revision::ZERO,
-            move |v| {
-                if v.is_null() {
-                    return Ok(None);
-                }
-                let edit: lsp_types::WorkspaceEdit = serde_json::from_value(v).map_err(|e| {
-                    ScodeError::new(ErrorCode::Parse, format!("willRenameFiles response: {e}"))
-                })?;
+            move |bytes| {
+                let edit =
+                    match decode_response::<lsp_types::WorkspaceEdit>(&bytes, "willRenameFiles")? {
+                        Some(edit) => edit,
+                        None => return Ok(None),
+                    };
                 let resolver_inner = Arc::clone(&inner);
                 let resolver = move |u: &str| resolver_inner.coords_for_uri(u);
                 let ops = convert_workspace_edit(&edit, &resolver, enc)?;
@@ -2323,52 +2334,34 @@ impl Client {
 
 fn inner_locations(
     inner: &ClientInner,
-    v: serde_json::Value,
+    bytes: Vec<u8>,
     is_definition: bool,
     enc: PositionEncoding,
 ) -> ScodeResult<Vec<LocationOut>> {
-    // Reuse the conversion logic via a throwaway path: duplicate
-    // of Client::locations_convert body operating on inner.
-    if v.is_null() {
-        return Ok(Vec::new());
-    }
     let mut raw: Vec<(String, lsp_types::Range)> = Vec::new();
     if is_definition {
-        let parsed: Result<lsp_types::GotoDefinitionResponse, _> = serde_json::from_value(v);
+        let parsed = decode_response::<lsp_types::GotoDefinitionResponse>(&bytes, "definition")?;
         match parsed {
-            Ok(lsp_types::GotoDefinitionResponse::Scalar(loc)) => {
+            Some(lsp_types::GotoDefinitionResponse::Scalar(loc)) => {
                 raw.push((loc.uri.as_str().to_string(), loc.range));
             }
-            Ok(lsp_types::GotoDefinitionResponse::Array(locs)) => {
+            Some(lsp_types::GotoDefinitionResponse::Array(locs)) => {
                 for loc in locs {
                     raw.push((loc.uri.as_str().to_string(), loc.range));
                 }
             }
-            Ok(lsp_types::GotoDefinitionResponse::Link(links)) => {
+            Some(lsp_types::GotoDefinitionResponse::Link(links)) => {
                 for link in links {
                     raw.push((link.target_uri.as_str().to_string(), link.target_range));
                 }
             }
-            Err(e) => {
-                return Err(ScodeError::new(
-                    ErrorCode::Parse,
-                    format!("definition response: {e}"),
-                ));
-            }
+            None => {}
         }
     } else {
-        let parsed: Result<Vec<lsp_types::Location>, _> = serde_json::from_value(v);
-        match parsed {
-            Ok(locs) => {
-                for loc in locs {
-                    raw.push((loc.uri.as_str().to_string(), loc.range));
-                }
-            }
-            Err(e) => {
-                return Err(ScodeError::new(
-                    ErrorCode::Parse,
-                    format!("references response: {e}"),
-                ));
+        let parsed = decode_response::<Vec<lsp_types::Location>>(&bytes, "references")?;
+        if let Some(locs) = parsed {
+            for loc in locs {
+                raw.push((loc.uri.as_str().to_string(), loc.range));
             }
         }
     }

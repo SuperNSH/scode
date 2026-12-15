@@ -10,10 +10,10 @@
 //! 100 MB). Invariants: version strictly increases; never a change
 //! for a closed document; server version never ahead of client.
 
-use crate::positions::{PositionEncoding, line_col_to_lsp};
+use crate::positions::{PositionEncoding, utf16_offset_to_lsp_fast};
 use lsp_types::Range as LspRange;
 use parking_lot::Mutex;
-use scode_doc::{DocCoords, apply_edits_to_string};
+use scode_doc::{DocCoords, Rope, apply_edits_to_rope};
 use scode_proto::{
     DocDelta, DocId, EditList, ErrorCode, Revision, ScodeError, ScodeResult, TextEdit,
     coalesce_edits,
@@ -112,7 +112,7 @@ pub struct ContentChangeOut {
     /// Range in server encoding; None means full text.
     pub range: Option<LspRange>,
     /// Replacement text.
-    pub text: Box<str>,
+    pub text: Arc<str>,
 }
 
 /// Parameters for textDocument/didChange.
@@ -152,10 +152,13 @@ struct PendingChange {
     change: ContentChangeOut,
 }
 
+fn rope_to_arc_text(rope: &Rope) -> Arc<str> {
+    Arc::from(rope.to_string())
+}
+
 struct DocState {
     uri: Box<str>,
     language_id: Box<str>,
-    text: String,
     coords: Arc<DocCoords>,
     client_rev: Revision,
     server_version: i32,
@@ -239,7 +242,6 @@ impl DocumentSync {
             uri: uri.into(),
             language_id: language_id.into(),
             coords: Arc::new(DocCoords::new(text)),
-            text: text.to_string(),
             client_rev: Revision::ZERO,
             server_version: 1,
             pending: Vec::new(),
@@ -279,7 +281,7 @@ impl DocumentSync {
             uri: st.uri.clone(),
             language_id: st.language_id.clone(),
             version: st.server_version,
-            text: st.text.clone().into(),
+            text: st.coords.rope().to_string().into_boxed_str(),
             enabled: st.enabled,
         })
     }
@@ -304,8 +306,9 @@ impl DocumentSync {
             if delta.from != st.client_rev {
                 return Err(ScodeError::conflict("revision gap on gated document"));
             }
-            let new_text = apply_edits_to_string(&st.text, delta.edits_slice())?;
-            let new_coords = Arc::new(DocCoords::new(&new_text));
+            let mut rope = st.coords.rope().clone();
+            apply_edits_to_rope(&mut rope, delta.edits_slice())?;
+            let new_coords = Arc::new(DocCoords::from_rope(rope));
             if new_coords.len_utf16() != delta.full_len_utf16 {
                 return Err(ScodeError::conflict(format!(
                     "delta full_len_utf16 {} != mirrored length {}",
@@ -313,7 +316,6 @@ impl DocumentSync {
                     new_coords.len_utf16()
                 )));
             }
-            st.text = new_text;
             st.coords = new_coords;
             st.client_rev = delta.to;
             return Ok(());
@@ -356,22 +358,21 @@ impl DocumentSync {
         let mut converted: Vec<ContentChangeOut> = Vec::with_capacity(source_edits.len());
         if st.kind == SyncKind::Incremental {
             for edit in source_edits.iter().rev() {
-                let start_lc = old_coords.utf16_to_line_col(edit.start_utf16)?;
-                let end_lc = old_coords.utf16_to_line_col(edit.end_utf16)?;
                 let range = LspRange {
-                    start: line_col_to_lsp(start_lc, &old_coords, st.encoding)?,
-                    end: line_col_to_lsp(end_lc, &old_coords, st.encoding)?,
+                    start: utf16_offset_to_lsp_fast(edit.start_utf16, &old_coords, st.encoding)?,
+                    end: utf16_offset_to_lsp_fast(edit.end_utf16, &old_coords, st.encoding)?,
                 };
                 converted.push(ContentChangeOut {
                     range: Some(range),
-                    text: Box::from(edit.new_text.as_ref()),
+                    text: Arc::clone(&edit.new_text),
                 });
             }
         }
         // M2: mirror and server convert from the same (possibly
         // coalesced) edit list, so they cannot diverge here.
-        let new_text = apply_edits_to_string(&st.text, source_edits)?;
-        let new_coords = Arc::new(DocCoords::new(&new_text));
+        let mut rope = old_coords.rope().clone();
+        apply_edits_to_rope(&mut rope, source_edits)?;
+        let new_coords = Arc::new(DocCoords::from_rope(rope));
         if new_coords.len_utf16() != delta.full_len_utf16 {
             return Err(ScodeError::conflict(format!(
                 "delta full_len_utf16 {} != mirrored length {}",
@@ -406,7 +407,7 @@ impl DocumentSync {
                             version: lsp_version,
                             change: ContentChangeOut {
                                 range: None,
-                                text: Box::<str>::from(""),
+                                text: Arc::from(""),
                             },
                         });
                     }
@@ -415,7 +416,6 @@ impl DocumentSync {
             SyncKind::None => {}
         }
         st.pending_version = lsp_version;
-        st.text = new_text;
         st.coords = new_coords;
         st.client_rev = delta.to;
         Ok(())
@@ -468,7 +468,7 @@ impl DocumentSync {
                     version: st.pending_version,
                     changes: vec![ContentChangeOut {
                         range: None,
-                        text: st.text.clone().into(),
+                        text: rope_to_arc_text(st.coords.rope()),
                     }],
                 });
                 continue;
@@ -477,7 +477,7 @@ impl DocumentSync {
             let changes = if st.pending.len() > self.config.max_changes {
                 vec![ContentChangeOut {
                     range: None,
-                    text: st.text.clone().into(),
+                    text: rope_to_arc_text(st.coords.rope()),
                 }]
             } else {
                 st.pending.iter().map(|p| p.change.clone()).collect()
@@ -699,7 +699,7 @@ impl DocumentSync {
                 Some(DidSaveOut {
                     uri: st.uri.clone(),
                     text: if st.did_save_include_text {
-                        Some(st.text.clone().into())
+                        Some(st.coords.rope().to_string().into_boxed_str())
                     } else {
                         None
                     },
@@ -731,7 +731,10 @@ impl DocumentSync {
     /// Snapshot of the mirrored text.
     #[must_use]
     pub fn text_snapshot(&self, doc: DocId) -> Option<String> {
-        self.docs.lock().get(&doc).map(|st| st.text.clone())
+        self.docs
+            .lock()
+            .get(&doc)
+            .map(|st| st.coords.rope().to_string())
     }
 
     /// Cached coordinates for the mirrored text (shared; rebuilds
@@ -766,7 +769,7 @@ impl DocumentSync {
     #[must_use]
     pub fn effective_kind(&self, doc: DocId) -> Option<SyncKind> {
         self.docs.lock().get(&doc).map(|st| {
-            if st.enabled && st.text.len() > LARGE_FILE_BYTES {
+            if st.enabled && st.coords.len_bytes() > LARGE_FILE_BYTES {
                 SyncKind::Full
             } else {
                 st.kind
@@ -796,6 +799,7 @@ pub fn lsp_version_of(rev: Revision) -> ScodeResult<i32> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use scode_doc::apply_edits_to_string;
     use scode_proto::{EditList, TextEdit};
 
     fn delta(doc: DocId, from: u64, edits: Vec<TextEdit>, full_len: u32) -> DocDelta {

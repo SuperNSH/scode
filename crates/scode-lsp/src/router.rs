@@ -437,11 +437,11 @@ impl RequestHandle {
 /// that resolves (or drops stale/cancelled) its response.
 pub struct Pending<T> {
     handle: RequestHandle,
-    rx: tokio::sync::oneshot::Receiver<ScodeResult<serde_json::Value>>,
+    rx: tokio::sync::oneshot::Receiver<ScodeResult<Vec<u8>>>,
     responded_at: Revision,
     current_rev: Arc<dyn Fn() -> Revision + Send + Sync>,
     doc_closed: Arc<dyn Fn() -> bool + Send + Sync>,
-    convert: Arc<dyn Fn(serde_json::Value) -> ScodeResult<T> + Send + Sync>,
+    convert: Arc<dyn Fn(Vec<u8>) -> ScodeResult<T> + Send + Sync>,
     /// Cleanup hooks (coalesce forget, client live-handle
     /// removal, ...), run exactly once on finish OR drop (H3).
     cleanups: Vec<Arc<dyn Fn() + Send + Sync>>,
@@ -455,11 +455,11 @@ impl<T> Pending<T> {
     #[must_use]
     pub(crate) fn new(
         handle: RequestHandle,
-        rx: tokio::sync::oneshot::Receiver<ScodeResult<serde_json::Value>>,
+        rx: tokio::sync::oneshot::Receiver<ScodeResult<Vec<u8>>>,
         responded_at: Revision,
         current_rev: Arc<dyn Fn() -> Revision + Send + Sync>,
         doc_closed: Arc<dyn Fn() -> bool + Send + Sync>,
-        convert: Arc<dyn Fn(serde_json::Value) -> ScodeResult<T> + Send + Sync>,
+        convert: Arc<dyn Fn(Vec<u8>) -> ScodeResult<T> + Send + Sync>,
     ) -> Self {
         Self {
             handle,
@@ -768,14 +768,11 @@ mod tests {
 
     #[test]
     fn h3_pending_drop_runs_cleanup() {
-        let (tx, rx): (
-            tokio::sync::oneshot::Sender<ScodeResult<serde_json::Value>>,
-            tokio::sync::oneshot::Receiver<ScodeResult<serde_json::Value>>,
-        ) = tokio::sync::oneshot::channel();
+        let (tx, rx) = tokio::sync::oneshot::channel();
         let handle = RequestHandle::new(RequestId::new(1), 1, "s");
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let c2 = Arc::clone(&count);
-        let mut p: Pending<serde_json::Value> = Pending::new(
+        let mut p: Pending<Vec<u8>> = Pending::new(
             handle,
             rx,
             Revision::ZERO,
