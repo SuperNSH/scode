@@ -139,14 +139,22 @@ impl ignore::ParallelVisitor for SupplementCollector {
         if rel.as_os_str().is_empty() {
             return ignore::WalkState::Continue;
         }
-        if ignore_engine::is_skipped_dir(rel) {
-            return if entry.file_type().is_some_and(|t| t.is_dir()) {
-                ignore::WalkState::Skip
-            } else {
-                ignore::WalkState::Continue
-            };
-        }
         let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        if ignore_engine::is_skipped_dir(rel) {
+            if is_dir {
+                return ignore::WalkState::Skip;
+            }
+            // W12 LOW-4: a non-dir under a skipped name (file in
+            // target/, a file literally named target, ...) still
+            // counts toward the merged pre-count, exactly like
+            // the old PreCountVisitor. It is not collected into
+            // the supplement (skipped subtrees stay out).
+            self.pending_count += 1;
+            if self.shared_count.load(Ordering::Relaxed) + self.pending_count > self.cap {
+                return ignore::WalkState::Quit;
+            }
+            return ignore::WalkState::Continue;
+        }
         // Merged M4 pre-count: count every non-dir file (hidden or
         // not) with a per-thread pending counter; quit as soon as
         // the (flushed + locally pending) total exceeds the cap.
@@ -244,6 +252,18 @@ pub struct FffIndex {
     fallback: Option<crate::IgnoreIndex>,
     frecency_counts: Mutex<HashMap<PathBuf, u32>>,
     warnings: Mutex<Vec<String>>,
+    /// W12 LOW-3: cached picker dirs/bytes fold, keyed by cheap
+    /// O(1) scan-progress fingerprints (see `stats`).
+    picker_stats_cache: Mutex<Option<PickerStatsCache>>,
+}
+
+/// Cached picker fold for `FffIndex::stats` (W12 LOW-3).
+struct PickerStatsCache {
+    /// (scanned_files_count, is_scanning, live_file_count,
+    /// dirs_len, files_len) — all O(1) reads.
+    key: (usize, bool, usize, usize, usize),
+    dirs: usize,
+    bytes: u64,
 }
 
 fn map_fff_error(error: fff_search::Error) -> scode_proto::ScodeError {
@@ -337,6 +357,7 @@ impl FffIndex {
                 fallback: Some(fallback),
                 frecency_counts: Mutex::new(HashMap::new()),
                 warnings: Mutex::new(Vec::new()),
+                picker_stats_cache: Mutex::new(None),
             });
         }
         storage.ensure()?;
@@ -459,6 +480,7 @@ impl FffIndex {
             fallback: None,
             frecency_counts: Mutex::new(HashMap::new()),
             warnings,
+            picker_stats_cache: Mutex::new(None),
         })
     }
 
@@ -734,35 +756,65 @@ impl FileIndex for FffIndex {
             let qt_guard = self.queries.read().map_err(map_fff_error)?;
             let parser = QueryParser::default();
             let parsed = parser.parse(query);
-            let result = picker.fuzzy_search(
-                &parsed,
-                qt_guard.as_ref(),
-                FuzzySearchOptions {
-                    max_threads: 0,
-                    current_file: None,
-                    project_path: Some(&self.root),
-                    pagination: PaginationArgs { offset: 0, limit },
-                    ..Default::default()
-                },
-            );
             let counts = self.frecency_counts.lock();
-            let mut out: Vec<PathMatch> = Vec::with_capacity(result.items.len());
-            for (i, item) in result.items.iter().enumerate() {
-                let path = item.absolute_path(picker, &self.root);
-                let score = result.scores.get(i).map(|s| s.total as f32).unwrap_or(0.0);
-                let rel = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
-                let recorded = counts
-                    .get(&rel)
-                    .copied()
-                    .unwrap_or(0)
-                    .max(counts.get(&path).copied().unwrap_or(0));
-                let frecency = (item.total_frecency_score().max(0) as u32).max(recorded);
-                out.push(PathMatch {
-                    path,
-                    score,
-                    frecency,
-                    source: MatchSource::Fff,
-                });
+            // W12 LOW-8: fff indexes skipped dirs (target/, .git/,
+            // ...) that the Ignore engine prunes. Page through fff
+            // results, dropping hits under a skipped directory
+            // component, until `limit` kept hits are collected or
+            // fff is exhausted, so a skipped hit cannot consume
+            // the caller's whole limit. (Stats still count those
+            // files: fff 0.12 FileItem paths are pub(crate), so
+            // they cannot be subtracted at the wrapper layer.)
+            let page_size = limit.clamp(1, 1024);
+            let mut out: Vec<PathMatch> = Vec::with_capacity(limit.min(1024));
+            let mut offset = 0usize;
+            while out.len() < limit {
+                let want = page_size.min(limit - out.len()).max(1);
+                let result = picker.fuzzy_search(
+                    &parsed,
+                    qt_guard.as_ref(),
+                    FuzzySearchOptions {
+                        max_threads: 0,
+                        current_file: None,
+                        project_path: Some(&self.root),
+                        pagination: PaginationArgs {
+                            offset,
+                            limit: want,
+                        },
+                        ..Default::default()
+                    },
+                );
+                if result.items.is_empty() {
+                    break;
+                }
+                let returned = result.items.len();
+                for (i, item) in result.items.iter().enumerate() {
+                    if out.len() >= limit {
+                        break;
+                    }
+                    let path = item.absolute_path(picker, &self.root);
+                    let rel = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
+                    if rel.parent().is_some_and(ignore_engine::is_skipped_dir) {
+                        continue;
+                    }
+                    let score = result.scores.get(i).map(|s| s.total as f32).unwrap_or(0.0);
+                    let recorded = counts
+                        .get(&rel)
+                        .copied()
+                        .unwrap_or(0)
+                        .max(counts.get(&path).copied().unwrap_or(0));
+                    let frecency = (item.total_frecency_score().max(0) as u32).max(recorded);
+                    out.push(PathMatch {
+                        path,
+                        score,
+                        frecency,
+                        source: MatchSource::Fff,
+                    });
+                }
+                offset += returned;
+                if returned < want {
+                    break;
+                }
             }
             out
         };
@@ -839,21 +891,52 @@ impl FileIndex for FffIndex {
         {
             let progress = picker.get_scan_progress();
             stats.files = picker.live_file_count();
-            stats.dirs = picker.get_dirs().iter().filter(|d| !d.is_deleted()).count();
-            // L4: saturating fold (a debug build must not panic on
-            // theoretical overflow from huge sparse files).
-            stats.bytes = picker
-                .get_files()
-                .iter()
-                .filter(|f| !f.is_deleted())
-                .fold(0u64, |acc, f| acc.saturating_add(f.size));
+            // W12 LOW-3: the dirs/bytes folds are O(n) per call
+            // (~180 us median at 200k in the rss bench); cache
+            // them behind an O(1) fingerprint of scan progress
+            // plus the picker slice lengths / live count. Any
+            // scan or watcher add/remove changes the key and
+            // forces a refold; an in-place size-only change with
+            // no count change can lag until the next such event
+            // (fff 0.12 exposes no O(1) dirs/bytes counters).
+            let key = (
+                progress.scanned_files_count,
+                progress.is_scanning,
+                stats.files,
+                picker.get_dirs().len(),
+                picker.get_files().len(),
+            );
+            let cached = self
+                .picker_stats_cache
+                .lock()
+                .as_ref()
+                .filter(|c| c.key == key)
+                .map(|c| (c.dirs, c.bytes));
+            let (dirs, bytes) = match cached {
+                Some(pair) => pair,
+                None => {
+                    let dirs = picker.get_dirs().iter().filter(|d| !d.is_deleted()).count();
+                    // L4: saturating fold (a debug build must not
+                    // panic on theoretical overflow from huge
+                    // sparse files).
+                    let bytes = picker
+                        .get_files()
+                        .iter()
+                        .filter(|f| !f.is_deleted())
+                        .fold(0u64, |acc, f| acc.saturating_add(f.size));
+                    *self.picker_stats_cache.lock() = Some(PickerStatsCache { key, dirs, bytes });
+                    (dirs, bytes)
+                }
+            };
+            stats.dirs = dirs;
+            stats.bytes = bytes;
             stats.complete = !progress.is_scanning;
         }
         {
             // W9 LOW-7 (supplement part): O(1) flush-time counters.
-            // The picker dirs/bytes part above still folds over
-            // fff's slices — fff 0.12 exposes no O(1) counters for
-            // those (ScanProgress carries only the file count).
+            // The picker dirs/bytes part above is cached behind a
+            // scan-progress fingerprint (W12 LOW-3) — fff 0.12
+            // exposes no O(1) counters for those.
             stats.files = stats
                 .files
                 .saturating_add(self.supplement.stat_files.load(Ordering::Relaxed));

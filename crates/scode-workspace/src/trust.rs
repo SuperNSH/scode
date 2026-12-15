@@ -15,6 +15,7 @@ use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Capabilities derived from a trust decision (090 §11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,20 +115,39 @@ struct TrustFile {
 struct TrustEntry {
     path: String,
     trusted: bool,
+    /// W12 MEDIUM-1: decision sequence number (missing in older
+    /// files = 0; load falls back to file order). Stored keys
+    /// that re-canonicalise to the same path at query time
+    /// resolve by highest sequence, never by spelling order.
+    #[serde(default)]
+    seq: u64,
+}
+
+/// One stored decision plus its mutation sequence number.
+#[derive(Clone, Copy, Debug)]
+struct StoredDecision {
+    trusted: bool,
+    seq: u64,
 }
 
 /// Trust decisions keyed by canonical path, interior-locked so the
 /// store can be shared across threads (`&TrustStore` queries).
 #[derive(Debug, Default)]
 pub struct TrustStore {
-    decisions: Mutex<BTreeMap<PathBuf, bool>>,
+    decisions: Mutex<BTreeMap<PathBuf, StoredDecision>>,
+    /// Next decision sequence (W12 MEDIUM-1); starts at 1 so a
+    /// persisted 0 unambiguously means an old file.
+    next_seq: AtomicU64,
 }
 
 impl TrustStore {
     /// An empty store (everything untrusted until granted).
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            decisions: Mutex::new(BTreeMap::new()),
+            next_seq: AtomicU64::new(1),
+        }
     }
 
     /// Loads decisions from `path`; a missing file is an empty
@@ -147,14 +167,34 @@ impl TrustStore {
                 format!("trust file {}: corrupt: {e}", path.display()),
             )
         })?;
-        let mut decisions = BTreeMap::new();
-        for entry in file.decisions {
+        let mut decisions: BTreeMap<PathBuf, StoredDecision> = BTreeMap::new();
+        let mut max_seq = 0u64;
+        for (idx, entry) in file.decisions.into_iter().enumerate() {
             // W9 LOW-6: re-canonicalise loaded keys so symlink
             // spellings / moved workspaces match query-time keys.
-            decisions.insert(canonical_ish(Path::new(&entry.path)), entry.trusted);
+            // W12 MEDIUM-1: old files have seq 0; fall back to
+            // file order so later entries win key collisions.
+            let seq = if entry.seq > 0 {
+                entry.seq
+            } else {
+                idx as u64 + 1
+            };
+            max_seq = max_seq.max(seq);
+            let key = canonical_ish(Path::new(&entry.path));
+            let decision = StoredDecision {
+                trusted: entry.trusted,
+                seq,
+            };
+            match decisions.get(&key) {
+                Some(existing) if existing.seq > seq => {}
+                _ => {
+                    decisions.insert(key, decision);
+                }
+            }
         }
         Ok(Self {
             decisions: Mutex::new(decisions),
+            next_seq: AtomicU64::new(max_seq.saturating_add(1).max(1)),
         })
     }
 
@@ -165,9 +205,10 @@ impl TrustStore {
                 .decisions
                 .lock()
                 .iter()
-                .map(|(path, trusted)| TrustEntry {
+                .map(|(path, decision)| TrustEntry {
                     path: path.to_string_lossy().into_owned(),
-                    trusted: *trusted,
+                    trusted: decision.trusted,
+                    seq: decision.seq,
                 })
                 .collect(),
         };
@@ -176,13 +217,23 @@ impl TrustStore {
         fs.write_atomic(path, json.as_bytes(), WriteOptions::default())
     }
 
+    fn fresh_seq(&self) -> u64 {
+        self.next_seq.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Grants trust at `path` (canonicalised). Subfolders inherit
     /// it unless a longer-prefix decision overrides them.
     pub fn trust(&self, path: &Path) {
         let key = canonical_ish(path);
         let mut decisions = self.decisions.lock();
         decisions.retain(|k, _| canonical_ish(k) != key);
-        decisions.insert(key, true);
+        decisions.insert(
+            key,
+            StoredDecision {
+                trusted: true,
+                seq: self.fresh_seq(),
+            },
+        );
     }
 
     /// "Trust parent": grants trust at the parent directory of
@@ -201,7 +252,13 @@ impl TrustStore {
         let key = canonical_ish(path);
         let mut decisions = self.decisions.lock();
         decisions.retain(|k, _| canonical_ish(k) != key);
-        decisions.insert(key, false);
+        decisions.insert(
+            key,
+            StoredDecision {
+                trusted: false,
+                seq: self.fresh_seq(),
+            },
+        );
     }
 
     /// Removes any decision at exactly `path` (falls back to the
@@ -226,22 +283,33 @@ impl TrustStore {
         // retargeted between grant and query redirects the
         // decision to the new target (documented, fail-closed
         // for grants via the old target's spelling).
-        let mut best: Option<(PathBuf, bool)> = None;
-        for (candidate, trusted) in decisions.iter() {
+        // W12 MEDIUM-1: equal-length (hence identical, see below)
+        // re-canonicalised candidates resolve by decision
+        // sequence (later mutation wins); an exact sequence tie
+        // (only possible across loaded duplicates) fails closed.
+        let mut best: Option<(PathBuf, StoredDecision)> = None;
+        for (candidate, decision) in decisions.iter() {
             let recanonicalised = canonical_ish(candidate);
             if target.starts_with(&recanonicalised) {
-                let longer = match &best {
+                let better = match &best {
                     None => true,
-                    Some((current, _)) => {
-                        recanonicalised.components().count() > current.components().count()
+                    Some((current, current_decision)) => {
+                        let len_new = recanonicalised.components().count();
+                        let len_cur = current.components().count();
+                        len_new > len_cur
+                            || (len_new == len_cur
+                                && (decision.seq > current_decision.seq
+                                    || (decision.seq == current_decision.seq
+                                        && !decision.trusted
+                                        && current_decision.trusted)))
                     }
                 };
-                if longer {
-                    best = Some((recanonicalised, *trusted));
+                if better {
+                    best = Some((recanonicalised, *decision));
                 }
             }
         }
-        best.map(|(_, trusted)| trusted).unwrap_or(false)
+        best.map(|(_, d)| d.trusted).unwrap_or(false)
     }
 
     /// Capabilities for `path`: all true iff trusted (090 §11).
@@ -411,6 +479,38 @@ mod tests {
         );
         assert!(!store.is_trusted(&future.join("inner")));
         assert!(store.is_trusted(&real.join("other")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conflicting_future_symlink_decisions_resolve_by_recency_w12m1() {
+        // W11 MEDIUM-1: two decisions whose keys re-canonicalise to
+        // the same path (grant via a not-yet-created link, revoke
+        // via the real path, then create the link) must resolve by
+        // recency, never by BTreeMap spelling order (fail-open).
+        let dir = TestDir::new("trust-tie-recency");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("inner")).unwrap();
+        let future = dir.path().join("aaafuture");
+        let store = TrustStore::new();
+        store.trust(&future.join("inner"));
+        store.revoke(&real.join("inner"));
+        std::os::unix::fs::symlink(&real, &future).unwrap();
+        assert!(
+            !store.is_trusted(&real.join("inner")),
+            "grant-then-revoke via future symlink resolved trusted (fail-open)"
+        );
+        assert!(!store.is_trusted(&future.join("inner")));
+        // Reverse order: the later grant wins.
+        let store2 = TrustStore::new();
+        let future2 = dir.path().join("aaafuture2");
+        store2.revoke(&future2.join("inner"));
+        store2.trust(&real.join("inner"));
+        std::os::unix::fs::symlink(&real, &future2).unwrap();
+        assert!(
+            store2.is_trusted(&real.join("inner")),
+            "revoke-then-grant via future symlink resolved untrusted"
+        );
     }
 
     #[cfg(unix)]

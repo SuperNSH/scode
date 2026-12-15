@@ -23,8 +23,28 @@ use std::path::Path;
 /// preserving string contents (including comment markers inside
 /// strings and escaped quotes). A leading BOM is dropped. Block
 /// comment newlines are preserved so line numbers stay meaningful.
+/// Idempotent (W12 LOW-7): stripping reaches a fixpoint.
 #[must_use]
 pub fn strip_jsonc(input: &str) -> String {
+    // W12 LOW-7: iterate to a fixpoint. One pass is not
+    // idempotent on mutated inputs (e.g. ",,} -> ,} -> }": a
+    // kept comma only becomes trailing after its neighbour is
+    // dropped; comment deletion can likewise join marker
+    // characters). Every changing pass strictly shrinks the
+    // char count (comments/trailing commas only delete, block
+    // comments collapse to one space plus their newlines), so
+    // the loop terminates; valid JSONC stabilises in 2 passes.
+    let mut current = strip_jsonc_once(input);
+    loop {
+        let next = strip_jsonc_once(&current);
+        if next == current {
+            return current;
+        }
+        current = next;
+    }
+}
+
+fn strip_jsonc_once(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut no_comments = String::with_capacity(input.len());
     let mut i = 0usize;
@@ -625,6 +645,17 @@ mod tests {
         assert_eq!(value["list"], serde_json::json!([1, 2]));
         let escaped = parse_jsonc(r#"{"a": "quote \" // still string"}"#).unwrap();
         assert_eq!(escaped["a"], "quote \" // still string");
+    }
+
+    #[test]
+    fn strip_jsonc_is_idempotent_w12l7() {
+        // W11 LOW-7: repeated trailing commas survive one pass
+        // (,,} -> ,}); stripping must reach a fixpoint.
+        assert_eq!(strip_jsonc(",,}"), "}");
+        for input in [",,}", "{\"a\":[1,,],}", "/*x*/,,]"] {
+            let once = strip_jsonc(input);
+            assert_eq!(strip_jsonc(&once), once, "not idempotent for {input:?}");
+        }
     }
 
     #[test]
