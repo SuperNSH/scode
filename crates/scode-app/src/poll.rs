@@ -124,6 +124,29 @@ fn identity_allows(
     }
 }
 
+/// W22-L1 identity-positive pairing: both sides know the
+/// inode and it is equal, with no other known field
+/// differing (dev/created). A genuine rename preserves all
+/// three, so this positively identifies the destination as
+/// the same file even when BOTH parent dir and file name
+/// changed (external move+rename in one step; reviewer
+/// probe-xdir shapes B/D both stranded pre-fix). The
+/// identity_allows veto still applies on top, so a
+/// delete+create whose known identity differs never pairs;
+/// the residual same-tick+inode-reuse collision documented
+/// on identity_allows can still pair here.
+fn identity_positive(
+    stored: Option<crate::state::FileIdentity>,
+    dest: Option<crate::state::FileIdentity>,
+) -> bool {
+    match (stored, dest) {
+        (Some(a), Some(b)) => {
+            matches!((a.ino, b.ino), (Some(x), Some(y)) if x == y) && a.compatible(&b)
+        }
+        _ => false,
+    }
+}
+
 /// Shared re-path tail for the Renamed branch and the two
 /// unpaired-pairing branches (W20-L2 refactor): set the new
 /// path, settle any stuck deleted flag, snapshot the file
@@ -281,7 +304,8 @@ pub(crate) fn process_fs_event(
         // missed 10/10, plain/save+400ms re-pathed). Pair this
         // Created with a deleted-flagged doc only when exactly
         // one candidate matches on content hash and (same
-        // parent dir or same file name), then re-path like the
+        // parent dir or same file name, or a known-equal
+        // inode identity -- W22-L1), then re-path like the
         // Renamed branch; anything else stays a plain
         // FileChanged and the DeletedOnDisk banner stands.
         // W20-L2: the Renamed zero-affected fall-through
@@ -390,7 +414,8 @@ pub(crate) fn process_fs_event(
                             && d.file_state.disk_hash == hash
                             && identity_allows(d.file_identity, dest_identity)
                             && (d.path.parent() == path_c.parent()
-                                || d.path.file_name() == path_c.file_name())
+                                || d.path.file_name() == path_c.file_name()
+                                || identity_positive(d.file_identity, dest_identity))
                     })
                     .map(|d| d.handle)
                     .collect();
@@ -433,6 +458,22 @@ pub(crate) fn process_fs_event(
                 // W20-L4: snapshot identity at this path too
                 // (an atomic external rewrite with equal bytes
                 // still replaces the file).
+                // W22-L2: an identical recreate after a delete
+                // (file present again, bytes unchanged) must
+                // clear the DeletedOnDisk banner instead of
+                // stranding it until KeepMine/Reload (reviewer
+                // probe-recreate pre-fix): mirror
+                // settle_deleted_after_repath -- clear deleted
+                // and recompute the conflict flag as
+                // disk_rev != base_rev, so a dirty buffer shows
+                // its normal dirty state and saves again.
+                if entry.file_state.deleted {
+                    let mtime = state.fs.metadata(&path_c).ok().and_then(|m| m.modified);
+                    let e = state.docs.get_mut(&doc).expect("doc present");
+                    e.file_state.deleted = false;
+                    e.file_state.disk_mtime = mtime;
+                    e.file_state.conflict = e.file_state.disk_rev != e.file_state.base_rev;
+                }
                 crate::state::refresh_file_identity(state, doc);
                 return; // our own write echo
             }
@@ -440,6 +481,11 @@ pub(crate) fn process_fs_event(
             if entry.shadow.is_dirty() {
                 let e = state.docs.get_mut(&doc).expect("doc present");
                 e.file_state.external_write_observed(hash, mtime);
+                // W22-L2: the file is demonstrably present
+                // (bytes were just read at this path), so a
+                // recreate with changed bytes must surface
+                // ChangedOnDisk, not a stale DeletedOnDisk.
+                e.file_state.deleted = false;
                 out.push(AppEvent::Conflict {
                     doc,
                     view: ConflictView::ChangedOnDisk,

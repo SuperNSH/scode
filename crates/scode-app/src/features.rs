@@ -1296,14 +1296,13 @@ impl App {
                 if flag.load(Ordering::SeqCst) {
                     return Err(ScodeError::cancelled());
                 }
-                {
-                    let mut state = state_arc.lock();
-                    if let Some(entry) = state.docs.get_mut(&doc) {
-                        entry.last_code_actions = actions.clone();
-                        entry.last_code_actions_rev = Some(rev);
-                        entry.last_code_actions_consumed = vec![false; actions.len()];
-                    }
-                }
+                // W22-L3: do NOT store the offer here. The flag
+                // check above is pre-lock; a revocation landing
+                // while parked on the store lock clears offers
+                // and then sets the flag, so an unconditional
+                // store resurrects on re-trust. The store moves
+                // into the stamp lock hold below, gated on the
+                // same reads that decide the result.
                 Ok(actions)
             }
             .await;
@@ -1316,12 +1315,35 @@ impl App {
             // it read false pre-lock and true as the stamp --
             // wait() delivered Ok while poll stale-dropped.
             let cancelled_stamp = if result.is_ok() {
-                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                // W22-L3: one lock hold decides rev freshness,
+                // live trust, the (single, post-rev-check) cancel
+                // read and the offer store. Revoke clears offers
+                // under this same lock, so store-vs-revoke are
+                // serialized: if revoke ran first, live trust is
+                // false (or the flag is set) and nothing is
+                // stored; if we store first, revoke's clear
+                // removes it. A cancelled/stale/revoked
+                // completion therefore never leaves a stored
+                // offer behind to resurrect after re-trust.
+                let mut state = state_arc.lock();
+                let (rev_fresh, live_trusted) = {
+                    let entry = state.docs.get(&doc);
+                    (
+                        entry.map(|e| e.shadow.rev) == Some(rev),
+                        entry.is_some_and(|e| state.project_live_trusted(e.project)),
+                    )
+                };
                 let cancelled_now = hub.is_cancelled(req_id);
-                if cancelled_now || !rev_fresh {
+                if cancelled_now || !live_trusted || !rev_fresh {
                     result = Err(ScodeError::cancelled());
+                } else if let Ok(actions) = &result
+                    && let Some(entry) = state.docs.get_mut(&doc)
+                {
+                    entry.last_code_actions = actions.clone();
+                    entry.last_code_actions_rev = Some(rev);
+                    entry.last_code_actions_consumed = vec![false; actions.len()];
                 }
-                cancelled_now
+                cancelled_now || !live_trusted
             } else {
                 hub.is_cancelled(req_id)
             };
@@ -1715,6 +1737,90 @@ mod w16_tests {
             break;
         }
         assert!(gated, "never reached the gated apply window in 20 attempts");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// W22-L3 regression (red on pre-fix code): a code-action
+    /// offer whose request is cancelled by revocation while
+    /// the task is parked on the state lock at the store must
+    /// not be stored. Pre-fix the task checked the cancel flag
+    /// before the lock, stored unconditionally after revoke
+    /// had cleared offers, and the stamp then converted
+    /// wait() to Err(Cancelled) -- but the stored offer
+    /// resurrected on re-trust (apply_code_action(0) returned
+    /// Ok and mutated the mirror). Holding the state lock
+    /// here parks the task at the store exactly like the
+    /// reviewer probe-ca race (revoke clears under the lock,
+    /// then sets the flag; the parked task wakes after both).
+    #[test]
+    fn w22_l3_cancelled_offer_does_not_resurrect_after_retrust_regression() {
+        let (app, dir, root, record) = w16_fixture("code_actions");
+        let project = app
+            .open_project(&root, TrustDecision::Trusted)
+            .expect("open");
+        let doc = app
+            .open_document(project, &root.join("main.rs"))
+            .expect("doc");
+        wait_ready(&app, doc);
+        let range = LineColRange {
+            start: LineCol::new(0, 0),
+            end: LineCol::new(0, 1),
+        };
+        let mut gated = false;
+        for _attempt in 0..20 {
+            let pend = app.code_actions(doc, range).expect("code_actions issue");
+            assert!(
+                wait_for_record(&record, "method=codeAction", Duration::from_secs(10)),
+                "mock never saw codeAction"
+            );
+            // Hold the state lock: the task (server reply
+            // already sent) can only be parked at the
+            // offer-store lock acquisition, its pre-lock flag
+            // check already passed.
+            let mut guard = app.state.lock();
+            std::thread::sleep(Duration::from_millis(500));
+            if pend.try_result().is_some() {
+                // Task stored+completed before we took the
+                // lock (won the race); retry fresh.
+                drop(guard);
+                continue;
+            }
+            // Revoke's in-lock phase: trust revoked and stored
+            // offers cleared; the cancel flag is set next (real
+            // revoke_trust sets it after releasing the lock via
+            // cancel_for_docs -- ordering vs the parked task is
+            // the same).
+            let proj_root = guard.projects.get(&project).expect("project").root.clone();
+            guard.trust.revoke(&proj_root);
+            if let Some(entry) = guard.docs.get_mut(&doc) {
+                entry.last_code_actions.clear();
+                entry.last_code_actions_rev = None;
+                entry.last_code_actions_consumed.clear();
+            }
+            assert!(app.cancel(pend.id()), "cancel not registered");
+            drop(guard);
+            let res = pend.wait(Duration::from_secs(10)).expect("wait result");
+            assert_eq!(
+                res.unwrap_err().code,
+                ErrorCode::Cancelled,
+                "W22-L3 precondition: cancelled-by-revocation code_actions must deliver Err(Cancelled) via wait()"
+            );
+            app.trust(&root, false).expect("re-trust");
+            let applied = app.apply_code_action(doc, 0);
+            assert!(
+                applied.is_err(),
+                "W22-L3 regression: code-action offer cancelled by revocation resurrected after re-trust: apply_code_action(0) returned Ok({applied:?}) and mutated the mirror to {:?} (wait() was Err(Cancelled))",
+                app.document_text(doc).expect("text")
+            );
+            assert_eq!(
+                app.document_text(doc).expect("text after refused apply"),
+                "fn main() {}\n",
+                "W22-L3 regression: refused apply mutated the mirror"
+            );
+            gated = true;
+            break;
+        }
+        assert!(gated, "never reached the gated store window in 20 attempts");
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

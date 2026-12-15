@@ -3504,3 +3504,279 @@ fn w20_l4_delete_create_identical_content_does_not_repath_regression() {
     assert!(b.exists(), "the created twin file must be untouched");
     let _ = fx;
 }
+
+/// W22-L1 regression (red on pre-fix code): an external
+/// move+rename in one step (different parent AND different
+/// file name) defeats the unpaired-pairing parent||filename
+/// criteria even when the destination's file identity
+/// positively matches the snapshot (a rename preserves
+/// dev/ino/birth). Shape D (save immediately before the
+/// external rename, so the debouncer emits unpaired
+/// Removed+Created) stranded the doc at the old path
+/// DeletedOnDisk; shape B (api rename, then external
+/// move+rename in one debounce window) stranded it at the
+/// intermediate path showing Clean, so a later save would
+/// recreate a stray file there (reviewer probe-xdir 0/3 for
+/// both shapes; same-dir and move-only controls passed).
+#[test]
+fn w22_l1_external_move_plus_rename_repaths_regression() {
+    let (app, fx) = make_fixture(
+        "w22-l1-",
+        &[
+            ("d1.rs", "fn d1() {}\n"),
+            ("d2.rs", "fn d2() {}\n"),
+            ("b1.rs", "fn b1() {}\n"),
+            ("b2.rs", "fn b2() {}\n"),
+            ("sub/keep.rs", "fn keep() {}\n"),
+        ],
+        "default",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let sub = fx.root.join("sub");
+    let mut d_cases: Vec<(DocHandle, PathBuf)> = Vec::new();
+    for n in ["d1.rs", "d2.rs"] {
+        let path = fx.root.join(n);
+        let doc = app.open_document(p, &path).expect("open doc");
+        d_cases.push((doc, path));
+    }
+    let mut b_cases: Vec<(DocHandle, PathBuf)> = Vec::new();
+    for n in ["b1.rs", "b2.rs"] {
+        let path = fx.root.join(n);
+        let doc = app.open_document(p, &path).expect("open doc");
+        b_cases.push((doc, path));
+    }
+    wait_index_ready(&app, Duration::from_secs(15));
+    let _ = app.poll_events(Duration::from_millis(500));
+    // Shape D: save + external move+rename (unpaired
+    // Removed+Created pairing by known-equal identity).
+    for (doc, src) in d_cases {
+        let stem = src
+            .file_stem()
+            .expect("stem")
+            .to_string_lossy()
+            .into_owned();
+        let fin = sub.join(format!("{stem}_final.rs"));
+        let text = app.document_text(doc).expect("text");
+        app.document_edited(doc, &format!("{text}// save-then-move\n"))
+            .expect("edit");
+        app.save_document(doc)
+            .expect("save before external move+rename");
+        std::fs::rename(&src, &fin).expect("external move+rename in one step");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let _ = app.poll_events(Duration::from_millis(50));
+            let info = app.document(doc).expect("info");
+            if info.path == fin {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "W22-L1 regression (shape D): save+external move+rename stranded the doc (path stuck at {:?}, conflict {:?}, model {:?})",
+                info.path,
+                info.conflict,
+                fin
+            );
+        }
+        assert!(
+            matches!(
+                app.document(doc).expect("info final").conflict,
+                scode_workspace::ConflictView::Clean
+            ),
+            "W22-L1 regression (shape D): re-pathed doc not Clean"
+        );
+        let text = app.document_text(doc).expect("text after move");
+        app.document_edited(doc, &format!("{text}// after\n"))
+            .expect("edit after move");
+        app.save_document(doc)
+            .expect("W22-L1 regression (shape D): save after move+rename refused");
+        assert_eq!(
+            std::fs::read_to_string(&fin).expect("final content"),
+            format!("{text}// after\n")
+        );
+        assert!(
+            !src.exists(),
+            "W22-L1 regression (shape D): save recreated a stray file at the old path {src:?}"
+        );
+    }
+    // Shape B: api rename + external move+rename in one
+    // debounce window (chain-collapsed Renamed fall-through
+    // pairing by known-equal identity).
+    for (doc, src) in b_cases {
+        let stem = src
+            .file_stem()
+            .expect("stem")
+            .to_string_lossy()
+            .into_owned();
+        let mid = fx.root.join(format!("{stem}_mid.rs"));
+        let fin = sub.join(format!("{stem}_final.rs"));
+        app.rename_file(p, &src, &mid).expect("api rename");
+        assert_eq!(
+            app.document(doc).expect("info mid").path,
+            mid,
+            "api rename must re-path synchronously"
+        );
+        std::fs::rename(&mid, &fin).expect("external move+rename in same window");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let _ = app.poll_events(Duration::from_millis(50));
+            let info = app.document(doc).expect("info");
+            if info.path == fin {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "W22-L1 regression (shape B): api+external move+rename chain stranded the doc (path stuck at {:?}, conflict {:?}, model {:?})",
+                info.path,
+                info.conflict,
+                fin
+            );
+        }
+        assert!(
+            matches!(
+                app.document(doc).expect("info final").conflict,
+                scode_workspace::ConflictView::Clean
+            ),
+            "W22-L1 regression (shape B): chain-re-pathed doc not Clean"
+        );
+        let text = app.document_text(doc).expect("text after move");
+        app.document_edited(doc, &format!("{text}// after\n"))
+            .expect("edit after move");
+        app.save_document(doc)
+            .expect("W22-L1 regression (shape B): save after move+rename refused");
+        assert_eq!(
+            std::fs::read_to_string(&fin).expect("final content"),
+            format!("{text}// after\n")
+        );
+        assert!(
+            !mid.exists() && !src.exists(),
+            "W22-L1 regression (shape B): stray file recreated at an intermediate path (mid exists={}, src exists={})",
+            mid.exists(),
+            src.exists()
+        );
+    }
+    let _ = fx;
+}
+
+/// W22-L2 regression (red on pre-fix code): an external
+/// delete followed by a recreate of identical bytes at the
+/// same path leaves the doc DeletedOnDisk forever (the
+/// hash-equal echo branch returned without clearing the
+/// deleted flag), blocking saves until KeepMine/Reload even
+/// though the file is present and unchanged. Post-fix the
+/// hash-equal branch settles like the repath tail: deleted
+/// clears and the conflict recomputes as disk_rev !=
+/// base_rev (a dirty buffer shows its normal dirty state).
+/// The dirty-but-changed recreate likewise must surface
+/// ChangedOnDisk (file present), not DeletedOnDisk.
+#[test]
+fn w22_l2_identical_recreate_clears_deleted_regression() {
+    let (app, fx) = make_fixture(
+        "w22-l2-",
+        &[
+            ("clean.rs", "fn clean() {}\n"),
+            ("dirty.rs", "fn dirty() {}\n"),
+            ("diff.rs", "fn diff() {}\n"),
+        ],
+        "default",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let clean_path = fx.root.join("clean.rs");
+    let dirty_path = fx.root.join("dirty.rs");
+    let diff_path = fx.root.join("diff.rs");
+    let clean_doc = app.open_document(p, &clean_path).expect("open clean");
+    let dirty_doc = app.open_document(p, &dirty_path).expect("open dirty");
+    let diff_doc = app.open_document(p, &diff_path).expect("open diff");
+    wait_index_ready(&app, Duration::from_secs(15));
+    let _ = app.poll_events(Duration::from_millis(500));
+    let wait_view = |doc: DocHandle, want: scode_workspace::ConflictView, secs: u64| -> bool {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let _ = app.poll_events(Duration::from_millis(50));
+            if app.document(doc).expect("info").conflict == want {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+        }
+    };
+    // Clean doc, identical recreate.
+    let bytes = std::fs::read(&clean_path).expect("read clean");
+    std::fs::remove_file(&clean_path).expect("external delete clean");
+    assert!(
+        wait_view(clean_doc, scode_workspace::ConflictView::DeletedOnDisk, 8),
+        "setup: clean doc never showed DeletedOnDisk after external delete (conflict {:?})",
+        app.document(clean_doc).expect("info").conflict
+    );
+    std::fs::write(&clean_path, &bytes).expect("external recreate identical (clean)");
+    assert!(
+        wait_view(clean_doc, scode_workspace::ConflictView::Clean, 8),
+        "W22-L2 regression: identical recreate left the clean doc DeletedOnDisk (conflict {:?}, file present: {})",
+        app.document(clean_doc).expect("info").conflict,
+        clean_path.exists()
+    );
+    app.save_document(clean_doc)
+        .expect("W22-L2 regression: save after identical recreate refused");
+    // Dirty doc, identical recreate vs disk.
+    let dtext = app.document_text(dirty_doc).expect("dirty text");
+    let dedited = format!("{dtext}// dirty\n");
+    app.document_edited(dirty_doc, &dedited)
+        .expect("edit dirty");
+    let bytes = std::fs::read(&dirty_path).expect("read dirty");
+    std::fs::remove_file(&dirty_path).expect("external delete dirty");
+    assert!(
+        wait_view(dirty_doc, scode_workspace::ConflictView::DeletedOnDisk, 8),
+        "setup: dirty doc never showed DeletedOnDisk after external delete (conflict {:?})",
+        app.document(dirty_doc).expect("info").conflict
+    );
+    std::fs::write(&dirty_path, &bytes).expect("external recreate identical (dirty)");
+    assert!(
+        wait_view(dirty_doc, scode_workspace::ConflictView::Clean, 8),
+        "W22-L2 regression: identical recreate left the dirty doc DeletedOnDisk (conflict {:?}, dirty {:?}, file present: {})",
+        app.document(dirty_doc).expect("info").conflict,
+        app.document(dirty_doc).expect("info").dirty,
+        dirty_path.exists()
+    );
+    assert_eq!(
+        app.document_text(dirty_doc).expect("dirty text intact"),
+        dedited,
+        "W22-L2 regression: dirty buffer text lost on identical recreate"
+    );
+    assert!(
+        app.document(dirty_doc).expect("info").dirty,
+        "W22-L2 regression: dirty-identical recreate must show its normal dirty state"
+    );
+    app.save_document(dirty_doc)
+        .expect("W22-L2 regression: dirty save after identical recreate refused");
+    assert_eq!(
+        std::fs::read_to_string(&dirty_path).expect("dirty saved content"),
+        dedited
+    );
+    // Dirty doc, changed recreate: the file is present, so
+    // the banner must be ChangedOnDisk, not DeletedOnDisk.
+    let xtext = app.document_text(diff_doc).expect("diff text");
+    let xedited = format!("{xtext}// dirty\n");
+    app.document_edited(diff_doc, &xedited).expect("edit diff");
+    std::fs::remove_file(&diff_path).expect("external delete diff");
+    assert!(
+        wait_view(diff_doc, scode_workspace::ConflictView::DeletedOnDisk, 8),
+        "setup: diff doc never showed DeletedOnDisk after external delete (conflict {:?})",
+        app.document(diff_doc).expect("info").conflict
+    );
+    std::fs::write(&diff_path, "fn changed() {}\n").expect("external recreate changed (dirty)");
+    assert!(
+        wait_view(diff_doc, scode_workspace::ConflictView::ChangedOnDisk, 8),
+        "W22-L2 regression: dirty doc with present-but-changed recreate still shows DeletedOnDisk (conflict {:?})",
+        app.document(diff_doc).expect("info").conflict
+    );
+    assert_eq!(
+        app.document_text(diff_doc).expect("diff text intact"),
+        xedited,
+        "W22-L2 regression: dirty buffer text lost on changed recreate"
+    );
+    let _ = fx;
+}
