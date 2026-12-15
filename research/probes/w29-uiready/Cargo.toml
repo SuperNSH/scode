@@ -1,0 +1,25 @@
+[package]
+name = "w29-uiready-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+scode-app = { path = "/home/thragg/nsh/scode/crates/scode-app" }
+scode-proto = { path = "/home/thragg/nsh/scode/crates/scode-proto" }
+scode-workspace = { path = "/home/thragg/nsh/scode/crates/scode-workspace" }
+scode-search = { path = "/home/thragg/nsh/scode/crates/scode-search" }
+scode-doc = { path = "/home/thragg/nsh/scode/crates/scode-doc" }
+scode-syntax = { path = "/home/thragg/nsh/scode/crates/scode-syntax" }
+scode-index = { path = "/home/thragg/nsh/scode/crates/scode-index" }
+scode-lsp = { path = "/home/thragg/nsh/scode/crates/scode-lsp" }
+serde_json = "1"
+serde = "1"
+regex = "1"
+memchr = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
