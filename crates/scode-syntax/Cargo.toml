@@ -9,6 +9,7 @@ license.workspace = true
 scode-proto.workspace = true
 tree-sitter.workspace = true
 tree-sitter-language.workspace = true
+tracing = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 proptest.workspace = true

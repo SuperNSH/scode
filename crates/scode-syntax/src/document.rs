@@ -716,6 +716,22 @@ fn scan_bracket_tokens(source: &[u8]) -> Vec<BracketToken> {
     tokens
 }
 
+fn floor_char_boundary(source: &str, pos: usize) -> usize {
+    let mut boundary = pos.min(source.len());
+    while boundary > 0 && !source.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    boundary
+}
+
+fn ceil_char_boundary(source: &str, pos: usize) -> usize {
+    let mut boundary = pos.min(source.len());
+    while boundary < source.len() && !source.is_char_boundary(boundary) {
+        boundary += 1;
+    }
+    boundary
+}
+
 /// Normalises raw highlight tokens: clip to `[clip_start,
 /// clip_end)`, drop empties, sort by start (longer first on ties),
 /// clip overlaps against the previously emitted token, and merge
@@ -1095,7 +1111,9 @@ impl Document {
     }
 
     /// Highlights `range` within `budget`, returning a
-    /// [`TokenBatch`]. The range is clamped to the document;
+    /// [`TokenBatch`]. The range is clamped to the document
+    /// and snapped outward to char boundaries, so every token
+    /// range start and end is a char boundary;
     /// this method is infallible and never panics.
     ///
     /// Budget contract: captures are collected until the
@@ -1111,8 +1129,9 @@ impl Document {
     /// next_from at the first capture starting after range.start,
     /// so an incomplete batch always advances the caller slice
     /// (its token list may be empty when every capture in the
-    /// window is unmappable). Tokens are clipped to
-    /// [range.start, next_from).
+    /// window is unmappable). Tokens are clipped to the
+    /// snapped range; an incomplete batch clips its end down
+    /// to the char boundary at or before next_from.
     ///
     /// Node cap (W10 HIGH-1): before a segment is query-scanned,
     /// its canonical block's overlapping-node count is capped (see
@@ -1165,6 +1184,8 @@ impl Document {
             return empty_batch;
         };
         let source = self.source.as_bytes();
+        let start = floor_char_boundary(&self.source, start as usize) as u32;
+        let end = ceil_char_boundary(&self.source, end as usize) as u32;
         let start_usize = start as usize;
         let end_usize = end as usize;
         let started = Instant::now();
@@ -1283,7 +1304,11 @@ impl Document {
             }
             None => (true, end),
         };
-        let clip_end = if complete { end } else { next_from };
+        let clip_end = if complete {
+            end
+        } else {
+            floor_char_boundary(&self.source, next_from as usize) as u32
+        };
         TokenBatch {
             tokens: normalize_tokens(raw, start, clip_end),
             complete,

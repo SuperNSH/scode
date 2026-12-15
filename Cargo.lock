@@ -1855,6 +1855,7 @@ dependencies = [
  "proptest",
  "scode-languages",
  "scode-proto",
+ "tracing",
  "tree-sitter",
  "tree-sitter-language",
 ]

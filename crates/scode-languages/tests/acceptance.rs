@@ -1539,6 +1539,103 @@ fn w30_dense_1000() -> String {
     source
 }
 
+#[test]
+fn w34_highlight_inside_multibyte_char_clips_to_char_boundaries() {
+    let (registry, rust, _) = builtin_registry();
+    let mut source = String::new();
+    source.push_str("fn main() {\n");
+    source.push_str(
+        "    let caf\u{e9}value = \"h\u{e9}llo \u{1f980}world\"; // caf\u{e9} comment \u{1f980}\n",
+    );
+    source.push_str("    let other_value = caf\u{e9}value + 42;\n");
+    source.push_str("}\nfn helper() -> i32 { 7 }\n");
+    let doc = Document::open(&registry, rust, &source).unwrap();
+    let full = full_tokens(&doc);
+    let crab = source.find('\u{1f980}').expect("crab") as u32;
+    let e_acute = source.find('\u{e9}').expect("e acute") as u32;
+    let ceil_boundary = |pos: u32| {
+        let mut p = pos.min(source.len() as u32);
+        while (p as usize) < source.len() && !source.is_char_boundary(p as usize) {
+            p += 1;
+        }
+        p
+    };
+    for (lo, hi) in [
+        (crab + 1, crab + 20),
+        (crab + 2, crab + 20),
+        (crab + 3, crab + 20),
+        (e_acute + 1, e_acute + 12),
+        (e_acute - 2, e_acute + 1),
+    ] {
+        let batch = doc.highlight(ByteRange { start: lo, end: hi }, Duration::from_secs(60));
+        assert!(batch.complete, "range {lo}..{hi} must complete");
+        for token in &batch.tokens {
+            assert!(
+                source.is_char_boundary(token.range.start as usize),
+                "token start {} is not a char boundary for range {lo}..{hi}: {token:?}",
+                token.range.start
+            );
+            assert!(
+                source.is_char_boundary(token.range.end as usize),
+                "token end {} is not a char boundary for range {lo}..{hi}: {token:?}",
+                token.range.end
+            );
+        }
+        let snapped_lo = floor_boundary(&source, lo);
+        let snapped_hi = ceil_boundary(hi);
+        assert_eq!(
+            batch.tokens,
+            w30_clip_merge(&full, snapped_lo, snapped_hi),
+            "highlight {lo}..{hi} must equal clip-merge(full) snapped outward to {snapped_lo}..{snapped_hi}"
+        );
+    }
+    let prefix = "fn main() { let s = \"";
+    let pad = 4095usize.saturating_sub(prefix.len());
+    let mut sliced_source = String::from(prefix);
+    sliced_source.push_str(&"a".repeat(pad));
+    sliced_source.push_str("\u{1f980}\"; }\nfn helper() -> i32 { 7 }\n");
+    assert_eq!(sliced_source.find('\u{1f980}').expect("padded crab"), 4095);
+    let sliced_doc = Document::open(&registry, rust, &sliced_source).unwrap();
+    let sliced_full = full_tokens(&sliced_doc);
+    let mut merged: Vec<EditorToken> = Vec::new();
+    let mut from = 0u32;
+    let mut calls = 0usize;
+    loop {
+        let batch = sliced_doc.highlight(
+            ByteRange {
+                start: from,
+                end: sliced_doc.len_bytes(),
+            },
+            Duration::from_micros(50),
+        );
+        calls += 1;
+        assert!(calls <= 500, "slicing did not terminate");
+        for token in &batch.tokens {
+            assert!(
+                sliced_source.is_char_boundary(token.range.start as usize)
+                    && sliced_source.is_char_boundary(token.range.end as usize),
+                "sliced token {token:?} is not char-boundary aligned"
+            );
+        }
+        for token in batch.tokens {
+            match merged.last_mut() {
+                Some(last) if last.kind == token.kind && last.range.end == token.range.start => {
+                    last.range.end = token.range.end;
+                }
+                _ => merged.push(token),
+            }
+        }
+        from = batch.next_from;
+        if batch.complete {
+            break;
+        }
+    }
+    assert_eq!(
+        merged, sliced_full,
+        "sliced highlight must concatenate to full"
+    );
+}
+
 fn w30_compile_samples(spec: &PackSpec, reps: usize) -> (f64, f64) {
     let mut samples = Vec::new();
     for _ in 0..reps {
@@ -1563,22 +1660,101 @@ fn w30_rust_spec() -> PackSpec {
         .unwrap()
 }
 
+fn w34_hc_style_compile(
+    grammar: &tree_sitter::Language,
+    highlights_query: &str,
+) -> tree_sitter::Query {
+    let injection_query = "";
+    let locals_query = "";
+    let mut query_source =
+        String::with_capacity(injection_query.len() + locals_query.len() + highlights_query.len());
+    query_source.push_str(injection_query);
+    let locals_query_offset = injection_query.len();
+    query_source.push_str(locals_query);
+    let highlights_query_offset = injection_query.len() + locals_query.len();
+    query_source.push_str(highlights_query);
+    let mut query = tree_sitter::Query::new(grammar, &query_source).expect("hc-style query");
+    let mut locals_pattern_index = 0usize;
+    let mut highlights_pattern_index = 0usize;
+    for i in 0..query.pattern_count() {
+        let pattern_offset = query.start_byte_for_pattern(i);
+        if pattern_offset < highlights_query_offset {
+            highlights_pattern_index += 1;
+            if pattern_offset < locals_query_offset {
+                locals_pattern_index += 1;
+            }
+        }
+    }
+    let mut combined_injections_query =
+        tree_sitter::Query::new(grammar, injection_query).expect("hc-style injections query");
+    for pattern_index in 0..locals_pattern_index {
+        let settings = query.property_settings(pattern_index);
+        if settings.iter().any(|s| &*s.key == "injection.combined") {
+            query.disable_pattern(pattern_index);
+        } else {
+            combined_injections_query.disable_pattern(pattern_index);
+        }
+    }
+    for i in 0..query.pattern_count() {
+        let non_local = query
+            .property_predicates(i)
+            .iter()
+            .any(|(prop, positive)| !*positive && prop.key.as_ref() == "local");
+        std::hint::black_box(non_local);
+    }
+    std::hint::black_box((highlights_pattern_index, &combined_injections_query));
+    query
+}
+
 #[test]
-fn w30_o3_highlights_only_compile_fast() {
+fn w34_o3_highlights_only_compile_beats_hc_style() {
     if cfg!(debug_assertions) {
         return;
     }
     let mut spec = w30_rust_spec();
     spec.folds_query = None;
     spec.brackets_query = None;
+    let grammar = spec.grammar.clone();
+    let highlights_query = spec.highlights_query.clone();
     for _ in 0..2 {
         let _ = Pack::compile(spec.clone()).unwrap();
+        std::hint::black_box(w34_hc_style_compile(&grammar, &highlights_query));
+        std::hint::black_box(
+            tree_sitter::Query::new(&grammar, &highlights_query).expect("direct query"),
+        );
     }
-    let (min_ms, median_ms) = w30_compile_samples(&spec, 9);
-    eprintln!("w30_o3 min={min_ms:.3}ms median={median_ms:.3}ms");
+    let reps = 11usize;
+    let mut pack_min = f64::INFINITY;
+    let mut hc_min = f64::INFINITY;
+    let mut direct_min = f64::INFINITY;
+    for _ in 0..reps {
+        let started = std::time::Instant::now();
+        let (pack, warnings) = Pack::compile(spec.clone()).unwrap();
+        pack_min = pack_min.min(started.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box((pack.id.len(), warnings.len()));
+        let started = std::time::Instant::now();
+        let query = w34_hc_style_compile(&grammar, &highlights_query);
+        hc_min = hc_min.min(started.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(query.pattern_count());
+        let started = std::time::Instant::now();
+        let query = tree_sitter::Query::new(&grammar, &highlights_query).expect("direct query");
+        direct_min = direct_min.min(started.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(query.pattern_count());
+    }
+    eprintln!(
+        "w34_o3 pack_min={pack_min:.3}ms direct_min={direct_min:.3}ms hc_style_min={hc_min:.3}ms"
+    );
     assert!(
-        min_ms < 19.0,
-        "w30_o3 highlights-only compile min={min_ms:.3}ms median={median_ms:.3}ms bound=19.0ms (pre-fix HighlightConfiguration path)"
+        pack_min < 60.0,
+        "w34_o3 pack compile min={pack_min:.3}ms ceiling=60.0ms"
+    );
+    assert!(
+        direct_min + 1.0 <= hc_min,
+        "w34_o3 direct min={direct_min:.3}ms must beat hc-style min={hc_min:.3}ms by >= 1.0ms"
+    );
+    assert!(
+        pack_min + 1.0 <= hc_min,
+        "w34_o3 pack min={pack_min:.3}ms must beat hc-style min={hc_min:.3}ms by >= 1.0ms"
     );
 }
 
@@ -1648,7 +1824,7 @@ fn w30_o5_clean_reparse_discarding_ranges_fast() {
 }
 
 #[test]
-fn w30_o2_changed_block_highlight_equals_clipped_full_and_fast() {
+fn w34_o2_characterization_changed_block_highlight_equals_clipped_full() {
     if cfg!(debug_assertions) {
         return;
     }
@@ -1699,10 +1875,10 @@ fn w30_o2_changed_block_highlight_equals_clipped_full_and_fast() {
     samples.sort();
     let median_ms = samples[samples.len() / 2].as_secs_f64() * 1000.0;
     let min_ms = samples[0].as_secs_f64() * 1000.0;
-    eprintln!("w30_o2 block median={median_ms:.3}ms min={min_ms:.3}ms");
+    eprintln!("w34_o2 characterization block median={median_ms:.3}ms min={min_ms:.3}ms");
     assert!(
         median_ms < 1.5,
-        "w30_o2 changed-block highlight after 1-char edit median={median_ms:.3}ms min={min_ms:.3}ms bound=1.5ms (full highlight measured 5.623ms pre-fix)"
+        "w34_o2 characterization changed-block highlight after 1-char edit median={median_ms:.3}ms min={min_ms:.3}ms bound=1.5ms (characterization guard, not a regression proof; full highlight measured 5.623ms pre-fix)"
     );
 }
 

@@ -331,6 +331,49 @@ fn retry_watch_registration<T>(
     }
 }
 
+fn register_watch_staged<T>(
+    budget: Duration,
+    shutdown: &AtomicBool,
+    mut wait_ready: impl FnMut(Duration) -> bool,
+    mut register: impl FnMut() -> Result<T, WatchFailure>,
+    mut unregister: impl FnMut(T),
+) -> Result<T, scode_proto::ScodeError> {
+    retry_watch_registration(budget, shutdown, |remaining| {
+        if !wait_ready(remaining.min(WATCH_READY_SLICE)) {
+            return Err(WatchFailure {
+                error: err(ErrorCode::Internal, "fff: File system watcher is not ready"),
+                retryable: true,
+            });
+        }
+        if shutdown.load(Ordering::Acquire) {
+            return Err(WatchFailure {
+                error: err(
+                    ErrorCode::Cancelled,
+                    "fff: watch registration cancelled by shutdown",
+                ),
+                retryable: false,
+            });
+        }
+        match register() {
+            Ok(value) => {
+                if shutdown.load(Ordering::Acquire) {
+                    unregister(value);
+                    Err(WatchFailure {
+                        error: err(
+                            ErrorCode::Cancelled,
+                            "fff: watch registration cancelled by shutdown",
+                        ),
+                        retryable: false,
+                    })
+                } else {
+                    Ok(value)
+                }
+            }
+            Err(failure) => Err(failure),
+        }
+    })
+}
+
 fn frecency_flush_loop(
     picker: SharedFilePicker,
     frecency: SharedFrecency,
@@ -797,8 +840,11 @@ impl FffIndex {
         // shared sender registry; `watch()` pushes raw-sender clones
         // into that same registry before subscribing.
         let subscription_registry = Arc::clone(&self.watch_registry);
-        let registered =
-            retry_watch_registration(WATCH_READY_BUDGET, &self.shutdown, |remaining| {
+        let registered = register_watch_staged(
+            WATCH_READY_BUDGET,
+            &self.shutdown,
+            |slice| self.picker.wait_for_watcher(slice),
+            || {
                 let registry = Arc::clone(&subscription_registry);
                 let callback =
                     move |_id: fff_search::WatchId, events: &[fff_search::WatchEvent]| {
@@ -828,22 +874,17 @@ impl FffIndex {
                             true
                         });
                     };
-                if !self
-                    .picker
-                    .wait_for_watcher(remaining.min(WATCH_READY_SLICE))
-                {
-                    return Err(WatchFailure {
-                        error: err(ErrorCode::Internal, "fff: File system watcher is not ready"),
-                        retryable: true,
-                    });
-                }
                 match self.picker.watch("", WatchOptions::default(), callback) {
-                    Ok(_id) => Ok(()),
+                    Ok(id) => Ok(id),
                     Err(e) => Err(watch_failure(e)),
                 }
-            });
+            },
+            |id| {
+                self.picker.unwatch(id);
+            },
+        );
         match registered {
-            Ok(()) => Ok(()),
+            Ok(_id) => Ok(()),
             Err(e) => {
                 self.watch_started.store(false, Ordering::Release);
                 Err(e)
@@ -1427,5 +1468,116 @@ mod tests {
             .unwrap_err();
         assert!(attempts >= 2, "attempts={attempts}");
         assert!(exhausted.message.contains("not ready"), "{exhausted}");
+    }
+
+    #[test]
+    fn w34_watch_shutdown_during_wait_prevents_registration() {
+        let shutdown = AtomicBool::new(false);
+        let mut register_calls = 0usize;
+        let mut unregister_calls = 0usize;
+        let result = register_watch_staged(
+            Duration::from_secs(5),
+            &shutdown,
+            |_slice| {
+                shutdown.store(true, Ordering::Release);
+                true
+            },
+            || {
+                register_calls += 1;
+                Ok(7u32)
+            },
+            |_id| {
+                unregister_calls += 1;
+            },
+        );
+        let error = result.expect_err("shutdown during wait must cancel registration");
+        assert_eq!(error.code, ErrorCode::Cancelled, "{error}");
+        assert_eq!(
+            register_calls, 0,
+            "register must not be called after shutdown during the wait slice"
+        );
+        assert_eq!(unregister_calls, 0);
+        let shutdown = AtomicBool::new(false);
+        let mut unregistered: Option<u32> = None;
+        let result = register_watch_staged(
+            Duration::from_secs(5),
+            &shutdown,
+            |_slice| true,
+            || {
+                shutdown.store(true, Ordering::Release);
+                Ok(9u32)
+            },
+            |id| {
+                unregistered = Some(id);
+            },
+        );
+        let error = result.expect_err("shutdown during register must cancel registration");
+        assert_eq!(error.code, ErrorCode::Cancelled, "{error}");
+        assert_eq!(
+            unregistered,
+            Some(9),
+            "a watcher registered as shutdown wins must be unregistered"
+        );
+    }
+
+    #[test]
+    fn w34_watch_registration_retries_transient_failure_through_seam() {
+        let shutdown = AtomicBool::new(false);
+        let mut waits = 0usize;
+        let mut attempts = 0usize;
+        let started = Instant::now();
+        let value = register_watch_staged(
+            Duration::from_secs(5),
+            &shutdown,
+            |_slice| {
+                waits += 1;
+                waits > 1
+            },
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(WatchFailure {
+                        error: err(ErrorCode::Internal, "fff: File system watcher is not ready"),
+                        retryable: true,
+                    })
+                } else {
+                    Ok(42u32)
+                }
+            },
+            |_id| {},
+        )
+        .expect("transient watcher failure must retry to success within budget");
+        assert_eq!(value, 42);
+        assert_eq!(attempts, 2);
+        assert!(waits >= 2, "waits={waits}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "seam retry overshot its budget: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn w34_watch_succeeds_through_public_api_without_wait_ready() {
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("cache/w34-index-tests/fff-watch-public");
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "x").unwrap();
+        let storage = StoragePaths::new(base.join("storage"));
+        let index = FffIndex::open(&root, &storage).unwrap();
+        let started = Instant::now();
+        let handle = index.watch().expect("watch must succeed within budget");
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "watch exceeded the registration budget: {:?}",
+            started.elapsed()
+        );
+        drop(handle);
+        index.close().unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

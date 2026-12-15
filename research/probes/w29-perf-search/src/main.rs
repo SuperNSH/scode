@@ -230,11 +230,11 @@ impl MatchSink for TTSink {
         self.files.push(path.to_path_buf());
         true
     }
-    fn on_match(&mut self, m: FileMatch) -> bool {
+    fn on_match(&mut self, m: &FileMatch) -> bool {
         if self.first.is_none() {
             self.first = Some(Instant::now());
         }
-        self.matches.push(m);
+        self.matches.push(m.clone());
         true
     }
     fn on_file_done(&mut self, _path: &Path, _matches: &[FileMatch]) {}
@@ -309,7 +309,7 @@ impl MatchSink for CancelSink {
     fn on_file(&mut self, _path: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: FileMatch) -> bool {
+    fn on_match(&mut self, _m: &FileMatch) -> bool {
         self.seen += 1;
         self.matches += 1;
         if self.seen == self.after {
@@ -333,11 +333,11 @@ impl StructuralSink for SCollect {
         self.files.push(path.to_path_buf());
         true
     }
-    fn on_match(&mut self, m: StructuralMatch) -> bool {
+    fn on_match(&mut self, m: &StructuralMatch) -> bool {
         if self.first.is_none() {
             self.first = Some(Instant::now());
         }
-        self.matches.push(m);
+        self.matches.push(m.clone());
         true
     }
     fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
@@ -355,7 +355,7 @@ impl StructuralSink for SCancelSink {
     fn on_file(&mut self, _path: &Path) -> bool {
         true
     }
-    fn on_match(&mut self, _m: StructuralMatch) -> bool {
+    fn on_match(&mut self, _m: &StructuralMatch) -> bool {
         self.seen += 1;
         self.matches += 1;
         if self.seen == self.after {
