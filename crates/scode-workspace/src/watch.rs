@@ -154,6 +154,60 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     p == pat.len()
 }
 
+fn utf8_char_len(bytes: &[u8], at: usize) -> usize {
+    let first = bytes[at];
+    let len = if first < 0x80 {
+        1
+    } else if first >= 0xF0 {
+        4
+    } else if first >= 0xE0 {
+        3
+    } else if first >= 0xC0 {
+        2
+    } else {
+        1
+    };
+    len.min(bytes.len() - at)
+}
+
+fn glob_match_bytes(pattern: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0usize, 0usize);
+    let (mut star_p, mut star_t): (Option<usize>, usize) = (None, 0);
+    while t < text.len() {
+        if p < pattern.len() && pattern[p] == b'?' {
+            p += 1;
+            t += utf8_char_len(text, t);
+            continue;
+        }
+        if p < pattern.len() {
+            let plen = utf8_char_len(pattern, p);
+            let tlen = utf8_char_len(text, t);
+            if plen == tlen && pattern[p..p + plen] == text[t..t + tlen] {
+                p += plen;
+                t += tlen;
+                continue;
+            }
+        }
+        if p < pattern.len() && pattern[p] == b'*' {
+            star_p = Some(p);
+            star_t = t;
+            p += 1;
+            continue;
+        }
+        if let Some(sp) = star_p {
+            p = sp + 1;
+            star_t += utf8_char_len(text, star_t);
+            t = star_t;
+            continue;
+        }
+        return false;
+    }
+    while p < pattern.len() && pattern[p] == b'*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
 /// Ignore matcher: default names + user excludes (090 §3).
 /// An exclude without wildcards or separators matches any path
 /// component; with `*`/`?` it glob-matches the file name, the whole
@@ -199,6 +253,67 @@ impl IgnoreSet {
     #[must_use]
     pub fn is_ignored(&self, path: &Path) -> bool {
         for component in path.components() {
+            let bytes = component.as_os_str().as_encoded_bytes();
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                return self.is_ignored_lossy(path);
+            };
+            if self.names.contains(text) {
+                return true;
+            }
+        }
+        if self.patterns.is_empty() {
+            return false;
+        }
+        let full_raw = path.as_os_str().as_encoded_bytes();
+        let full_owned: Vec<u8>;
+        let full: &[u8] = if full_raw.contains(&b'\\') {
+            full_owned = full_raw
+                .iter()
+                .map(|&b| if b == b'\\' { b'/' } else { b })
+                .collect();
+            &full_owned
+        } else {
+            full_raw
+        };
+        let file_name: &[u8] = path
+            .file_name()
+            .map(|n| n.as_encoded_bytes())
+            .unwrap_or(&[]);
+        for pattern in &self.patterns {
+            let pb = pattern.as_bytes();
+            if glob_match_bytes(pb, file_name) || glob_match_bytes(pb, full) {
+                return true;
+            }
+            let mut rest: &[u8] = full;
+            while let Some(pos) = rest.iter().position(|&b| b == b'/') {
+                rest = &rest[pos + 1..];
+                if glob_match_bytes(pb, rest) {
+                    return true;
+                }
+            }
+            if !pattern.contains('*') && !pattern.contains('?') {
+                if full == pb {
+                    return true;
+                }
+                if full.len() > pb.len()
+                    && full[full.len() - pb.len() - 1] == b'/'
+                    && &full[full.len() - pb.len()..] == pb
+                {
+                    return true;
+                }
+                if full.len() > pb.len()
+                    && full[full.len() - 1] == b'/'
+                    && &full[full.len() - 1 - pb.len()..full.len() - 1] == pb
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn is_ignored_lossy(&self, path: &Path) -> bool {
+        for component in path.components() {
             let text = component.as_os_str().to_string_lossy();
             if self.names.contains(text.as_ref()) {
                 return true;
@@ -216,7 +331,6 @@ impl IgnoreSet {
             if glob_match(pattern, &file_name) || glob_match(pattern, &full) {
                 return true;
             }
-            // Any suffix after a separator (relative excludes).
             let mut rest: &str = &full;
             while let Some(pos) = rest.find('/') {
                 rest = &rest[pos + 1..];
@@ -1519,6 +1633,129 @@ mod tests {
         assert!(!ignore.is_ignored(Path::new("/ws/src/main.rs")));
         assert!(!ignore.is_ignored(Path::new("/ws/.gitignore")));
         assert!(!IgnoreSet::empty().is_ignored(Path::new("/ws/.git/x")));
+    }
+
+    fn oracle_is_ignored(ignore: &IgnoreSet, path: &Path) -> bool {
+        for component in path.components() {
+            let text = component.as_os_str().to_string_lossy();
+            if ignore.names.contains(text.as_ref()) {
+                return true;
+            }
+        }
+        if ignore.patterns.is_empty() {
+            return false;
+        }
+        let full = path.to_string_lossy().replace('\\', "/");
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for pattern in &ignore.patterns {
+            if glob_match(pattern, &file_name) || glob_match(pattern, &full) {
+                return true;
+            }
+            let mut rest: &str = &full;
+            while let Some(pos) = rest.find('/') {
+                rest = &rest[pos + 1..];
+                if glob_match(pattern, rest) {
+                    return true;
+                }
+            }
+            if !pattern.contains('*')
+                && !pattern.contains('?')
+                && (full == *pattern
+                    || full.ends_with(&format!("/{pattern}"))
+                    || full.ends_with(&format!("{pattern}/")))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn ignore_set_matches_string_oracle_on_differential_fixtures() {
+        let sets = [
+            IgnoreSet::new(&[
+                "dist".to_string(),
+                "*.log".to_string(),
+                "caf?".to_string(),
+                "*_module_*.rs".to_string(),
+                "pkg99/*".to_string(),
+                "*.tmp".to_string(),
+                "vendor/bundle.js".to_string(),
+                "x?y".to_string(),
+                "*".to_string(),
+            ]),
+            IgnoreSet::new(&[]),
+            IgnoreSet::new(&[
+                "café.rs".to_string(),
+                "café*".to_string(),
+                "caf?".to_string(),
+            ]),
+            IgnoreSet::empty(),
+        ];
+        let mut paths: Vec<PathBuf> = [
+            "/ws/.git/config",
+            "/ws/node_modules/x/index.js",
+            "/ws/target/debug/app",
+            "/ws/dist/bundle.js",
+            "/ws/logs/app.log",
+            "/ws/src/main.rs",
+            "/ws/.gitignore",
+            "café.rs",
+            "/ws/café.rs",
+            "/ws/cafés/x",
+            "/ws/xcafé",
+            "/ws/caf.rs",
+            "/ws/cafx",
+            "/ws/pkg99/mod0/main_module_0.rs",
+            "/ws/pkg99x/main.rs",
+            "/ws/a/vendor/b.tmp",
+            "/ws/a.tmp",
+            "/ws/*star.rs",
+            "/ws/*.rs",
+            "/ws/star*.rs",
+            "/ws/a\\b.tmp",
+            "/ws/a\\b/c.log",
+            "vendor/bundle.js",
+            "/ws/vendor/bundle.js",
+            "/ws/logs/app.log/",
+            "/ws/main_module_0.rs",
+            "/ws/xyz",
+            "/ws/x/y",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            for raw in [
+                vec![b'/', 0xFF, b'.', b'r', b's'],
+                vec![
+                    b'/', b'w', b's', b'/', b'c', b'a', b'f', 0xFF, b'.', b'r', b's',
+                ],
+                vec![
+                    b'/', 0xFF, b'd', b'i', b'r', b'/', b'm', b'a', b'i', b'n', b'.', b'r', b's',
+                ],
+                vec![
+                    b'/', 0xFF, b'/', b'.', b'g', b'i', b't', b'/', b'c', b'o', b'n', b'f', b'i',
+                    b'g',
+                ],
+            ] {
+                paths.push(PathBuf::from(std::ffi::OsString::from_vec(raw)));
+            }
+        }
+        for ignore in &sets {
+            for path in &paths {
+                assert_eq!(
+                    ignore.is_ignored(path),
+                    oracle_is_ignored(ignore, path),
+                    "differential mismatch for {path:?} against {ignore:?}"
+                );
+            }
+        }
     }
 
     fn wait_for(
