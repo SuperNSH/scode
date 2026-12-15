@@ -6,8 +6,8 @@
 
 use crate::{
     EngineId, FileIndex, IndexEvent, IndexEventKind, IndexStats, MatchSource, PathMatch,
-    StoragePaths, WatchHandle, current_rss_bytes, err, ignore_engine, scorer, sort_matches,
-    watch_channel,
+    RawWatchItem, StoragePaths, WatchHandle, current_rss_bytes, err, ignore_engine, scorer,
+    sort_matches, watch_channel,
 };
 use fff_search::{
     ContentCacheBudget, FFFMode, FilePicker, FilePickerOptions, FrecencyTracker,
@@ -44,7 +44,7 @@ struct Supplement {
     stat_bytes: AtomicU64,
 }
 
-type WatchRegistry = Arc<Mutex<Vec<(u64, mpsc::Sender<IndexEvent>)>>>;
+type WatchRegistry = Arc<Mutex<Vec<(u64, mpsc::Sender<RawWatchItem>)>>>;
 
 struct SupplementEntry {
     rel: Box<Path>,
@@ -250,11 +250,13 @@ pub struct FffIndex {
     /// never opens fff and delegates to the capped `IgnoreIndex` instead
     /// (ADR-0010 owner note option 1: bounded memory, notice in warnings).
     fallback: Option<crate::IgnoreIndex>,
-    frecency_counts: Mutex<HashMap<PathBuf, u32>>,
+    frecency_counts: Arc<Mutex<HashMap<PathBuf, u32>>>,
     warnings: Mutex<Vec<String>>,
     /// W12 LOW-3: cached picker dirs/bytes fold, keyed by cheap
     /// O(1) scan-progress fingerprints (see `stats`).
     picker_stats_cache: Mutex<Option<PickerStatsCache>>,
+    frecency_flush_tx: Mutex<Option<mpsc::Sender<PathBuf>>>,
+    frecency_flush_pending: Arc<AtomicUsize>,
 }
 
 /// Cached picker fold for `FffIndex::stats` (W12 LOW-3).
@@ -285,6 +287,120 @@ fn picker_stats_cache_fresh(
     now: Instant,
 ) -> bool {
     cache.key == key && now.saturating_duration_since(cache.at) < PICKER_STATS_TTL
+}
+
+const WATCH_READY_BUDGET: Duration = Duration::from_secs(15);
+const WATCH_READY_SLICE: Duration = Duration::from_secs(5);
+const WATCH_RETRY_BACKOFF_INITIAL: Duration = Duration::from_millis(100);
+const WATCH_RETRY_BACKOFF_MAX: Duration = Duration::from_secs(1);
+
+struct WatchFailure {
+    error: scode_proto::ScodeError,
+    retryable: bool,
+}
+
+fn retry_watch_registration<T>(
+    budget: Duration,
+    shutdown: &AtomicBool,
+    mut attempt: impl FnMut(Duration) -> Result<T, WatchFailure>,
+) -> Result<T, scode_proto::ScodeError> {
+    let started = Instant::now();
+    let mut backoff = WATCH_RETRY_BACKOFF_INITIAL;
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(err(
+                ErrorCode::Cancelled,
+                "fff: watch registration cancelled by shutdown",
+            ));
+        }
+        let remaining = budget.saturating_sub(started.elapsed());
+        match attempt(remaining) {
+            Ok(value) => return Ok(value),
+            Err(failure) => {
+                if !failure.retryable {
+                    return Err(failure.error);
+                }
+                let elapsed = started.elapsed();
+                if elapsed >= budget {
+                    return Err(failure.error);
+                }
+                std::thread::sleep(backoff.min(budget - elapsed));
+                backoff = (backoff * 2).min(WATCH_RETRY_BACKOFF_MAX);
+            }
+        }
+    }
+}
+
+fn frecency_flush_loop(
+    picker: SharedFilePicker,
+    frecency: SharedFrecency,
+    counts: Arc<Mutex<HashMap<PathBuf, u32>>>,
+    root: PathBuf,
+    pending: Arc<AtomicUsize>,
+    rx: mpsc::Receiver<PathBuf>,
+) {
+    loop {
+        let first = match rx.recv() {
+            Ok(path) => path,
+            Err(_) => return,
+        };
+        let mut batch = vec![first];
+        while batch.len() < 128 {
+            match rx.try_recv() {
+                Ok(path) => batch.push(path),
+                Err(_) => break,
+            }
+        }
+        let processed = batch.len();
+        {
+            let mut counts = counts.lock();
+            for path in &batch {
+                let rel = path
+                    .strip_prefix(&root)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|_| path.to_path_buf());
+                let entry = counts.entry(rel).or_insert(0);
+                *entry = entry.saturating_add(1);
+            }
+        }
+        flush_frecency_batch(&picker, &frecency, &batch);
+        pending.fetch_sub(processed, Ordering::SeqCst);
+    }
+}
+
+fn flush_frecency_batch(picker: &SharedFilePicker, frecency: &SharedFrecency, batch: &[PathBuf]) {
+    let Ok(frecency_guard) = frecency.read() else {
+        return;
+    };
+    let Some(tracker) = frecency_guard.as_ref() else {
+        return;
+    };
+    let Ok(mut picker_guard) = picker.write() else {
+        return;
+    };
+    let Some(picker) = picker_guard.as_mut() else {
+        return;
+    };
+    let mut seen: HashSet<&Path> = HashSet::new();
+    for path in batch {
+        if seen.insert(path.as_path()) {
+            let _ = picker.update_single_file_frecency(path, tracker);
+        }
+    }
+}
+
+fn watch_failure(error: fff_search::Error) -> WatchFailure {
+    let retryable = matches!(
+        error,
+        fff_search::Error::WatcherNotReady
+            | fff_search::Error::IndexBusy
+            | fff_search::Error::WatchBaseChanged
+            | fff_search::Error::FileSystemWatch(_)
+    );
+    WatchFailure {
+        error: map_fff_error(error),
+        retryable,
+    }
 }
 
 fn map_fff_error(error: fff_search::Error) -> scode_proto::ScodeError {
@@ -376,9 +492,11 @@ impl FffIndex {
                 shutdown_done: AtomicBool::new(false),
                 supplement: Arc::new(Supplement::default()),
                 fallback: Some(fallback),
-                frecency_counts: Mutex::new(HashMap::new()),
+                frecency_counts: Arc::new(Mutex::new(HashMap::new())),
                 warnings: Mutex::new(Vec::new()),
                 picker_stats_cache: Mutex::new(None),
+                frecency_flush_tx: Mutex::new(None),
+                frecency_flush_pending: Arc::new(AtomicUsize::new(0)),
             });
         }
         storage.ensure()?;
@@ -484,6 +602,26 @@ impl FffIndex {
         // M2 supplement: already collected by the merged
         // pre-pass above (`supplement.complete` is set), so no
         // background supplement walk is needed any more.
+        let (frecency_flush_tx, frecency_flush_rx) = mpsc::channel::<PathBuf>();
+        let frecency_flush_pending = Arc::new(AtomicUsize::new(0));
+        let frecency_counts = Arc::new(Mutex::new(HashMap::new()));
+        {
+            let worker_picker = picker.clone();
+            let worker_frecency = frecency.clone();
+            let worker_pending = Arc::clone(&frecency_flush_pending);
+            let worker_counts = Arc::clone(&frecency_counts);
+            let worker_root = canonical.clone();
+            std::thread::spawn(move || {
+                frecency_flush_loop(
+                    worker_picker,
+                    worker_frecency,
+                    worker_counts,
+                    worker_root,
+                    worker_pending,
+                    frecency_flush_rx,
+                );
+            });
+        }
         Ok(Self {
             root: canonical,
             storage: storage.clone(),
@@ -499,9 +637,11 @@ impl FffIndex {
             shutdown_done: AtomicBool::new(false),
             supplement,
             fallback: None,
-            frecency_counts: Mutex::new(HashMap::new()),
+            frecency_counts,
             warnings,
             picker_stats_cache: Mutex::new(None),
+            frecency_flush_tx: Mutex::new(Some(frecency_flush_tx)),
+            frecency_flush_pending,
         })
     }
 
@@ -510,6 +650,7 @@ impl FffIndex {
             return;
         }
         self.shutdown.store(true, Ordering::Release);
+        let _ = self.frecency_flush_tx.lock().take();
         self.watch_registry.lock().clear();
         self.picker.shutdown_watches();
         self.picker.cancel();
@@ -639,6 +780,15 @@ impl FffIndex {
         Ok(())
     }
 
+    fn wait_for_pending_frecency_flush(&self) {
+        let started = Instant::now();
+        while self.frecency_flush_pending.load(Ordering::SeqCst) > 0
+            && started.elapsed() < Duration::from_millis(2)
+        {
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+
     fn ensure_watch_subscription(&self) -> ScodeResult<()> {
         if self.watch_started.swap(true, Ordering::AcqRel) {
             return Ok(());
@@ -646,47 +796,57 @@ impl FffIndex {
         // The fff callback must be 'static, so it owns a clone of the
         // shared sender registry; `watch()` pushes raw-sender clones
         // into that same registry before subscribing.
-        let registry = Arc::clone(&self.watch_registry);
-        let callback = move |_id: fff_search::WatchId, events: &[fff_search::WatchEvent]| {
-            let mapped: Vec<IndexEvent> = events
-                .iter()
-                .map(|e| IndexEvent {
-                    kind: match e.kind {
-                        fff_search::WatchEventKind::Created => IndexEventKind::Created,
-                        fff_search::WatchEventKind::Modified => IndexEventKind::Modified,
-                        fff_search::WatchEventKind::Removed => IndexEventKind::Removed,
-                        fff_search::WatchEventKind::Renamed => IndexEventKind::Renamed,
-                        fff_search::WatchEventKind::Rescan => IndexEventKind::Rescan,
-                    },
-                    path: e.path.clone(),
-                    old_path: e.from.clone(),
-                })
-                .collect();
-            let mut guard = registry.lock();
-            guard.retain(|(_, tx)| {
-                for ev in &mapped {
-                    if tx.send(ev.clone()).is_err() {
-                        return false;
-                    }
+        let subscription_registry = Arc::clone(&self.watch_registry);
+        let registered =
+            retry_watch_registration(WATCH_READY_BUDGET, &self.shutdown, |remaining| {
+                let registry = Arc::clone(&subscription_registry);
+                let callback =
+                    move |_id: fff_search::WatchId, events: &[fff_search::WatchEvent]| {
+                        let mapped: Vec<IndexEvent> = events
+                            .iter()
+                            .map(|e| IndexEvent {
+                                kind: match e.kind {
+                                    fff_search::WatchEventKind::Created => IndexEventKind::Created,
+                                    fff_search::WatchEventKind::Modified => {
+                                        IndexEventKind::Modified
+                                    }
+                                    fff_search::WatchEventKind::Removed => IndexEventKind::Removed,
+                                    fff_search::WatchEventKind::Renamed => IndexEventKind::Renamed,
+                                    fff_search::WatchEventKind::Rescan => IndexEventKind::Rescan,
+                                },
+                                path: e.path.clone(),
+                                old_path: e.from.clone(),
+                            })
+                            .collect();
+                        let mut guard = registry.lock();
+                        guard.retain(|(_, tx)| {
+                            for ev in &mapped {
+                                if tx.send(RawWatchItem::Event(ev.clone())).is_err() {
+                                    return false;
+                                }
+                            }
+                            true
+                        });
+                    };
+                if !self
+                    .picker
+                    .wait_for_watcher(remaining.min(WATCH_READY_SLICE))
+                {
+                    return Err(WatchFailure {
+                        error: err(ErrorCode::Internal, "fff: File system watcher is not ready"),
+                        retryable: true,
+                    });
                 }
-                true
+                match self.picker.watch("", WatchOptions::default(), callback) {
+                    Ok(_id) => Ok(()),
+                    Err(e) => Err(watch_failure(e)),
+                }
             });
-        };
-        // The watcher-ready signal can lag scan completion; wait briefly
-        // instead of surfacing fff's WatcherNotReady to callers that
-        // already waited for the scan.
-        if !self.picker.wait_for_watcher(Duration::from_secs(5)) {
-            self.watch_started.store(false, Ordering::Release);
-            return Err(err(
-                ErrorCode::Internal,
-                "fff: File system watcher is not ready",
-            ));
-        }
-        match self.picker.watch("", WatchOptions::default(), callback) {
-            Ok(_id) => Ok(()),
+        match registered {
+            Ok(()) => Ok(()),
             Err(e) => {
                 self.watch_started.store(false, Ordering::Release);
-                Err(map_fff_error(e))
+                Err(e)
             }
         }
     }
@@ -769,6 +929,7 @@ impl FileIndex for FffIndex {
         if let Some(fallback) = &self.fallback {
             return fallback.search_paths(query, limit);
         }
+        self.wait_for_pending_frecency_flush();
         let mut out = {
             let guard = self.picker.read().map_err(map_fff_error)?;
             let picker = guard
@@ -875,27 +1036,21 @@ impl FileIndex for FffIndex {
             fallback.record_open(path);
             return;
         }
-        let rel = path
-            .strip_prefix(&self.root)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|_| path.to_path_buf());
         {
-            let mut counts = self.frecency_counts.lock();
-            let entry = counts.entry(rel).or_insert(0);
-            *entry = entry.saturating_add(1);
+            if let Ok(frecency_guard) = self.frecency.read()
+                && let Some(tracker) = frecency_guard.as_ref()
+            {
+                let _ = tracker.track_access(path);
+            }
         }
-        let frecency_guard = match self.frecency.read() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        let Some(tracker) = frecency_guard.as_ref() else {
-            return;
-        };
-        let _ = tracker.track_access(path);
-        if let Ok(mut picker_guard) = self.picker.write()
-            && let Some(picker) = picker_guard.as_mut()
-        {
-            let _ = picker.update_single_file_frecency(path, tracker);
+        self.frecency_flush_pending.fetch_add(1, Ordering::SeqCst);
+        let enqueued = self
+            .frecency_flush_tx
+            .lock()
+            .as_ref()
+            .is_some_and(|tx| tx.send(path.to_path_buf()).is_ok());
+        if !enqueued {
+            self.frecency_flush_pending.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
@@ -1137,5 +1292,140 @@ mod tests {
             "drop leaked watch sender (Drop != close)"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn record_open_does_not_block_on_picker_read_lock() {
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("cache/w8-ws-index-tests/fff-record-open-lock");
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn lib() {}").unwrap();
+        let storage = StoragePaths::new(base.join("storage"));
+        let index = Arc::new(FffIndex::open(&root, &storage).unwrap());
+        index.wait_ready(Duration::from_secs(30)).unwrap();
+        let path = root.join("src/main.rs");
+        let read_guard = index.picker.read().unwrap();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let worker = {
+            let index = Arc::clone(&index);
+            let path = path.clone();
+            std::thread::spawn(move || {
+                index.record_open(&path);
+                let _ = done_tx.send(());
+            })
+        };
+        let completed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
+        drop(read_guard);
+        worker.join().unwrap();
+        assert!(
+            completed,
+            "record_open blocked on the picker lock held by a reader"
+        );
+        let mut applied = false;
+        for _ in 0..200 {
+            let score = index
+                .picker
+                .read()
+                .unwrap()
+                .as_ref()
+                .and_then(|picker| picker.get_file_by_path(&path))
+                .map(|file| file.access_frecency_score);
+            if score.is_some_and(|value| value > 0) {
+                applied = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(applied, "deferred frecency update never reached the picker");
+        let counts_guard = index.frecency_counts.lock();
+        let lib_path = root.join("src/lib.rs");
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let worker = {
+            let index = Arc::clone(&index);
+            let lib_path = lib_path.clone();
+            std::thread::spawn(move || {
+                index.record_open(&lib_path);
+                let _ = done_tx.send(());
+            })
+        };
+        let completed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
+        drop(counts_guard);
+        worker.join().unwrap();
+        assert!(
+            completed,
+            "record_open blocked on the frecency counts lock held by a search"
+        );
+        let mut counted = false;
+        for _ in 0..200 {
+            if index
+                .frecency_counts
+                .lock()
+                .get(Path::new("src/lib.rs"))
+                .is_some_and(|value| *value >= 1)
+            {
+                counted = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            counted,
+            "deferred frecency count never reached the counts map"
+        );
+        drop(index);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn watch_registration_retries_transient_failure_with_backoff() {
+        let shutdown = AtomicBool::new(false);
+        let transient = || WatchFailure {
+            error: err(ErrorCode::Internal, "fff: File system watcher is not ready"),
+            retryable: true,
+        };
+        let mut attempts = 0usize;
+        let started = Instant::now();
+        let registered =
+            retry_watch_registration(Duration::from_secs(5), &shutdown, |_remaining| {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(transient())
+                } else {
+                    Ok(42u32)
+                }
+            })
+            .unwrap();
+        assert_eq!(registered, 42);
+        assert_eq!(attempts, 2);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "retry overshot its budget: {:?}",
+            started.elapsed()
+        );
+        let mut attempts = 0usize;
+        let permanent = retry_watch_registration(Duration::from_secs(5), &shutdown, |_remaining| {
+            attempts += 1;
+            Err::<u32, WatchFailure>(WatchFailure {
+                error: err(ErrorCode::Internal, "fff: disabled"),
+                retryable: false,
+            })
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert!(permanent.message.contains("disabled"), "{permanent}");
+        let mut attempts = 0usize;
+        let exhausted =
+            retry_watch_registration(Duration::from_millis(150), &shutdown, |_remaining| {
+                attempts += 1;
+                Err::<u32, WatchFailure>(transient())
+            })
+            .unwrap_err();
+        assert!(attempts >= 2, "attempts={attempts}");
+        assert!(exhausted.message.contains("not ready"), "{exhausted}");
     }
 }
