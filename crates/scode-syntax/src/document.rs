@@ -405,20 +405,38 @@ const fn is_bracket(byte: u8) -> bool {
     matches!(byte, b'(' | b')' | b'[' | b']' | b'{' | b'}')
 }
 
-/// Whether an offset lies inside a string or comment node,
-/// found by walking from the smallest named node at the offset
-/// up through its ancestors (docs/prd/050 section 5).
+/// Whether an offset lies inside a string or comment node:
+/// whether any node on the root-to-offset path is a string or
+/// comment kind (docs/prd/050 section 5).
+///
+/// W13 F1: descend from the root with a TreeCursor (the
+/// byte_looks_pathological pattern) instead of finding the
+/// smallest named node and walking parent() to the root.
+/// tree-sitter's ts_node_parent re-descends from the root on
+/// every call, so the old walk was O(depth^2) (~31 ms at JSON
+/// depth 875, ~250 ms at Rust depth ~1500, measured) and ran
+/// before the bracket cache on every brackets_at call. The
+/// cursor descent visits each visible ancestor of pos exactly
+/// once (O(depth)): goto_first_child_for_byte lands on the
+/// first visible child containing or starting after pos
+/// (descending through invisible/
+/// anonymous intermediates, whose kinds are never in
+/// STRING_OR_COMMENT_KINDS), so when that child starts after
+/// pos the offset lies in a gap and every ancestor has already
+/// been checked. Equivalence with the old parent-walk is
+/// pinned by the inside_string_or_comment_matches_parent_walk
+/// test over string/comment/error fixtures.
 fn inside_string_or_comment(root: Node<'_>, pos: usize) -> bool {
-    let Some(mut node) = root.named_descendant_for_byte_range(pos, pos + 1) else {
-        return false;
-    };
+    let mut cursor = root.walk();
     loop {
-        if STRING_OR_COMMENT_KINDS.contains(&node.kind()) {
+        if STRING_OR_COMMENT_KINDS.contains(&cursor.node().kind()) {
             return true;
         }
-        match node.parent() {
-            Some(parent) => node = parent,
-            None => return false,
+        if cursor.goto_first_child_for_byte(pos).is_none() {
+            return false;
+        }
+        if cursor.node().start_byte() > pos {
+            return false;
         }
     }
 }
@@ -915,6 +933,17 @@ impl Document {
     /// retry with the correct text. A same-length unrelated text
     /// cannot be detected here -- that precondition is the caller
     /// contract, stated loudly rather than checked silently.
+    ///
+    /// W13 F2: a seeded incremental parse that lands on an error
+    /// root is redone as a fresh parse, so incremental equals
+    /// fresh even when an edit introduces the error (an inserted
+    /// unterminated comment, say): Tree::edit adds no nodes, so
+    /// such an edit left the pre-parse tree error-free and the
+    /// seeded ERROR recovery diverged from fresh even though
+    /// tokens/folds/brackets agreed. The redo costs a second
+    /// parse only on error results (part of the same reparse
+    /// for parse_count purposes); if the redo itself fails,
+    /// the seeded tree is kept.
     pub fn reparse(&mut self, text: &str) -> ScodeResult<ChangedRanges> {
         let len_bytes = u32::try_from(text.len()).map_err(|_| too_large_err(text.len()))?;
         if !self.pending_edits.is_empty() && text.len() != self.pending_len {
@@ -930,9 +959,18 @@ impl Document {
         // from an error tree is therefore skipped: an error tree
         // reparse is a fresh parse (single parse), while clean
         // text keeps the single incremental parse.
+        // W13 F2: that guard covers an error tree before the
+        // edit, but an edit that introduces the error (e.g. an
+        // inserted unterminated block comment) leaves the
+        // edited pre-parse tree error-free, seeds cleanly, and
+        // its ERROR recovery can still diverge from fresh
+        // (measured: 214/20,000 random Rust multi-edits, sexp
+        // only). So a seeded parse landing on an error root is
+        // redone fresh below; clean seeded results keep the
+        // single incremental parse.
         let seed_old_tree =
             use_old_tree && old_tree.as_ref().is_none_or(|t| !t.root_node().has_error());
-        let parsed = self.parser.parse(
+        let mut parsed = self.parser.parse(
             text,
             if seed_old_tree {
                 old_tree.as_ref()
@@ -940,6 +978,13 @@ impl Document {
                 None
             },
         );
+        if seed_old_tree
+            && let Some(seeded) = parsed.as_ref()
+            && seeded.root_node().has_error()
+            && let Some(fresh) = self.parser.parse(text, None)
+        {
+            parsed = Some(fresh);
+        }
         let Some(new_tree) = parsed else {
             self.tree = old_tree;
             return Err(parse_failed_err());
@@ -1037,8 +1082,11 @@ impl Document {
     /// Budget contract: captures are collected until the
     /// collecting deadline (90% of the budget, reserving the
     /// remainder for normalisation) passes, checked on every
-    /// collected token and between 4 KiB scan segments regardless of
-    /// position -- there is no first-line
+    /// collected token in the collect phase and between 4 KiB
+    /// scan segments regardless of position (first-touch block
+    /// computation runs to block completion before the collect
+    /// check; see the node-cap paragraph below) -- there is no
+    /// first-line
     /// guarantee (W8 H2), so a huge or pathological first line
     /// stops mid-line. It then stops with complete false and
     /// next_from at the first capture starting after range.start,
@@ -1062,7 +1110,10 @@ impl Document {
     /// repay the sampled descents, full count, or query-cursor
     /// restart on every small advance; a capped block drops its
     /// tokens on every path. First touch of a block computes its
-    /// tokens in one gate-bounded pass.
+    /// tokens in one gate-bounded pass, which runs to block
+    /// completion before the collect deadline is checked (W13
+    /// wording residual; the per-token check describes only
+    /// the collect phase).
     ///
     /// Calling this while edits are recorded but not yet
     /// reparsed returns an incomplete empty batch at
@@ -1248,7 +1299,16 @@ impl Document {
     /// segment whose sampled descents (start/mid/end) pass a
     /// depth over MAX_FOLDS_SEGMENT_DEPTH or an ERROR ancestor
     /// over MAX_ERROR_NODE_CHILDREN children.
+    ///
+    /// W13 F3: while edits are recorded but not yet reparsed
+    /// this returns an empty vec, mirroring highlight's pending
+    /// guard -- the stale tree and the edited source snapshot
+    /// must never be mixed. Call [`Document::reparse`] first
+    /// ([`Document::folds`] inherits this guard).
     pub fn folds_in(&self, range: ByteRange) -> ScodeResult<Vec<ByteRange>> {
+        if !self.pending_edits.is_empty() {
+            return Ok(Vec::new());
+        }
         let Some(query) = self.pack.folds.as_ref() else {
             return Ok(Vec::new());
         };
@@ -1318,6 +1378,12 @@ impl Document {
     /// strings and comments provides the fallback.
     /// An offset past the document end is `E_PARSE`.
     ///
+    /// W13 F3: while edits are recorded but not yet reparsed
+    /// this returns None (after the bounds check above),
+    /// mirroring highlight's pending guard -- a pair computed
+    /// from the stale source snapshot is never returned. Call
+    /// [`Document::reparse`] first.
+    ///
     /// W10 MEDIUM-1/opt #2: query tokens are collected in a window
     /// expanding around the caret (doubling from ~4 KiB) until the
     /// pair is found or the window reaches the document bounds,
@@ -1336,6 +1402,9 @@ impl Document {
                 "bracket offset {offset} exceeds document length {}",
                 self.len_bytes
             )));
+        }
+        if !self.pending_edits.is_empty() {
+            return Ok(None);
         }
         let Some(tree) = self.tree.as_ref() else {
             return Ok(None);
@@ -1530,6 +1599,8 @@ impl Document {
     /// Successful parses performed for this document (open plus
     /// reparses). Diagnostic counter; `edited` never changes it,
     /// which is how tests prove edited() does no parse work.
+    /// An internal fresh redo of a seeded error parse (W13 F2)
+    /// is part of that reparse and does not add to the count.
     #[must_use]
     #[inline]
     pub const fn parse_count(&self) -> u64 {
@@ -1823,6 +1894,65 @@ mod tests {
         assert!(segment_query_bounded(root, 0, shallow.len_bytes() as usize));
         assert!((overlapping_node_count_capped(root, 0, shallow.len_bytes() as usize, 8192) > 0));
     }
+    /// Pre-fix (W13 F1) ancestry oracle: smallest named node at
+    /// the offset, then a parent() walk to the root. Test-only;
+    /// parent() re-descends from the root per call, so this is
+    /// only run on small fixtures.
+    fn inside_string_or_comment_parent_walk(root: Node<'_>, pos: usize) -> bool {
+        let Some(mut node) = root.named_descendant_for_byte_range(pos, pos + 1) else {
+            return false;
+        };
+        loop {
+            if STRING_OR_COMMENT_KINDS.contains(&node.kind()) {
+                return true;
+            }
+            match node.parent() {
+                Some(parent) => node = parent,
+                None => return false,
+            }
+        }
+    }
+
+    #[test]
+    fn inside_string_or_comment_matches_parent_walk() {
+        // W13 F1 equivalence guard: the descend-from-root ancestry
+        // check must agree with the old parent-walk at every byte
+        // offset of string/comment-heavy and error-tree fixtures.
+        let rust_fixtures = [
+            "fn main() { let s = \"(x)\"; let c = '('; let r = r#\"[y]\"#; // (z)\n /* [w] */ let y = (1); }\n",
+            "fn f() { let s = \"a\\\"(b\"; /* multi\n[line] */ let x = [1, 2]; }\n",
+            "f fn n f() { let s =xotacket)\";}//\u{00e9} )//c\ncomment (\n let[ = (1 + (2 * 3));let  }\n",
+            "fn outer() { fn inner() { \"(((\\\"\" } } // )))\n",
+        ];
+        for source in rust_fixtures {
+            let doc = rust_doc(source);
+            let root = doc.tree.as_ref().unwrap().root_node();
+            for pos in 0..=source.len() {
+                assert_eq!(
+                    inside_string_or_comment(root, pos),
+                    inside_string_or_comment_parent_walk(root, pos),
+                    "ancestry mismatch at byte {pos} of {source:?}"
+                );
+            }
+        }
+        let json_fixtures = [
+            "{\"a\": [\"(x)\", {\"b\": \"/*[\"}], \"c\": 1}",
+            "[[\"(\"], \")\", []]",
+            "{\"k\": \"v\\\"(\"}",
+        ];
+        for source in json_fixtures {
+            let doc = json_doc(source);
+            let root = doc.tree.as_ref().unwrap().root_node();
+            for pos in 0..=source.len() {
+                assert_eq!(
+                    inside_string_or_comment(root, pos),
+                    inside_string_or_comment_parent_walk(root, pos),
+                    "ancestry mismatch at byte {pos} of {source:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn scanner_skips_strings_and_comments() {
         let source = b"(a) \"(b\" // (c\n /* (d */ [e]";
