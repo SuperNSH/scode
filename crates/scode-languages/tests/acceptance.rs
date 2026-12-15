@@ -1264,6 +1264,193 @@ fn folds_spanning_multiple_segments_returned() {
     assert_eq!(view, folds);
 }
 
+/// W13 MEDIUM F1: brackets_at on a deep caret must not pay a
+/// quadratic string/comment ancestry walk (tree-sitter
+/// Node::parent re-descends from the root on every call, so the
+/// old parent-walk was O(depth^2) and ran before the bracket
+/// cache on every call). Pure JSON nesting, caret at depth 875
+/// (W13 probe: ~31 ms/call pre-fix); the <=25 ms release limit
+/// is the W13 criterion.
+#[test]
+fn w13_medium1_brackets_at_deep_json_caret_bounded() {
+    use std::time::Instant;
+    let (registry, _, json) = builtin_registry();
+    let source = format!("{}1{}", "[".repeat(2500), "]".repeat(2500));
+    let doc = Document::open(&registry, json, &source).unwrap();
+    let caret = 875u32;
+    let started = Instant::now();
+    let pair = doc.brackets_at(caret).unwrap();
+    let elapsed = started.elapsed();
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
+    assert!(
+        elapsed <= Duration::from_millis(limit_ms),
+        "brackets_at took {elapsed:?} on deep JSON caret {caret} (depth {caret}); ancestry must be depth-linear, not a quadratic parent walk (W13 F1)"
+    );
+    let pair = pair.expect("deep JSON bracket pair");
+    assert_eq!(
+        (pair.0.start, pair.0.end, pair.1.start, pair.1.end),
+        (875, 876, 4125, 4126),
+        "deep JSON pair at caret {caret}"
+    );
+}
+
+/// W13 MEDIUM F1 (Rust shape): 2,000 nested fn blocks, caret
+/// just after the '{' at nesting level 1500 (W13 probe:
+/// ~250-330 ms/call pre-fix). Same <=25 ms release criterion;
+/// the expected pair is derived from the fixture construction
+/// (open at byte 12007, its match 1500 closes from the end).
+#[test]
+fn w13_medium1_brackets_at_deep_rust_caret_bounded() {
+    use std::time::Instant;
+    let (registry, rust, _) = builtin_registry();
+    let source = format!("{}{}", "fn f() {".repeat(2000), "}".repeat(2000));
+    let doc = Document::open(&registry, rust, &source).unwrap();
+    let caret = 12_008u32;
+    let started = Instant::now();
+    let pair = doc.brackets_at(caret).unwrap();
+    let elapsed = started.elapsed();
+    let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
+    assert!(
+        elapsed <= Duration::from_millis(limit_ms),
+        "brackets_at took {elapsed:?} on deep Rust caret {caret} (depth ~1500); ancestry must be depth-linear, not a quadratic parent walk (W13 F1)"
+    );
+    let pair = pair.expect("deep Rust bracket pair");
+    assert_eq!(
+        (pair.0.start, pair.0.end, pair.1.start, pair.1.end),
+        (12_007, 12_008, 16_499, 16_500),
+        "deep Rust pair at caret {caret}"
+    );
+}
+
+/// W13 MEDIUM F2: a seeded incremental parse whose edit
+/// introduces an unterminated block comment must still equal a
+/// fresh parse (sexp included). Pre-fix the seeded ERROR
+/// recovery grouped the tail differently from fresh (the old
+/// seed guard only skipped seeding when the pre-edit tree
+/// already had an error; Tree::edit adds no nodes, so an
+/// error-introducing edit seeded cleanly and diverged).
+/// Fixture: three bench-template functions (369 bytes), single
+/// insert of '/*' at byte 109 (the indent before 'value_0').
+#[test]
+fn w13_medium2_incremental_sexp_matches_fresh_when_edit_introduces_error() {
+    let (registry, rust, _) = builtin_registry();
+    let mut text = String::new();
+    for i in 0..3 {
+        text.push_str(&format!(
+            "fn function_{i:04}() -> i32 {{\n    let value_{i} = {i};\n    let text = \"generated bench source {i}\";\n    // comment {i}\n    value_{i}\n}}\n"
+        ));
+    }
+    assert_eq!(text.len(), 369, "fixture is three bench-template functions");
+    let at = ByteRange {
+        start: 109,
+        end: 109,
+    };
+    let edit = input_edit(&text, at, "/*").unwrap();
+    let mut doc = Document::open(&registry, rust, &text).unwrap();
+    doc.edited(&[edit]);
+    let mut model = text.clone();
+    model.insert_str(109, "/*");
+    doc.reparse(&model).unwrap();
+    let fresh = Document::open(&registry, rust, &model).unwrap();
+    assert!(
+        fresh.sexp().contains("ERROR"),
+        "fixture must land on an error tree (the seeded-error path), got {}",
+        fresh.sexp()
+    );
+    assert_matches_fresh(&registry, rust, &doc, &model);
+}
+
+/// W13 LOW F3: folds queried while edits are pending must not
+/// mix the stale tree with the edited source snapshot; mirror
+/// highlight's pending guard (empty until reparse). Pre-fix
+/// this returned the pre-edit folds.
+#[test]
+fn w13_low1_pending_folds_return_empty_until_reparse() {
+    let (registry, rust, _) = builtin_registry();
+    let source = "fn outer() {\n    fn inner() {\n        let x = 1;\n    }\n    let y = 2;\n}\n";
+    let mut doc = Document::open(&registry, rust, source).unwrap();
+    assert!(
+        !doc.folds().unwrap().is_empty(),
+        "fixture must have folds before the edit"
+    );
+    let at = (source.len() - 2) as u32;
+    let edit = input_edit(source, ByteRange { start: at, end: at }, "    let z = 3;\n").unwrap();
+    doc.edited(&[edit]);
+    assert_eq!(doc.pending_edit_count(), 1);
+    let pending = doc.folds().unwrap();
+    assert!(
+        pending.is_empty(),
+        "folds() while edits are pending must return empty (reparse first), got {pending:?}"
+    );
+    let pending_in = doc
+        .folds_in(ByteRange {
+            start: 0,
+            end: doc.len_bytes(),
+        })
+        .unwrap();
+    assert!(
+        pending_in.is_empty(),
+        "folds_in() while edits are pending must return empty (reparse first), got {pending_in:?}"
+    );
+    let mut model = source.to_string();
+    model.insert_str(at as usize, "    let z = 3;\n");
+    doc.reparse(&model).unwrap();
+    let folds = doc.folds().unwrap();
+    assert!(
+        !folds.is_empty(),
+        "folds must return after reparse lifts the pending guard"
+    );
+    assert_folds_normalised(&model, &folds);
+}
+
+/// W13 LOW F3: brackets_at while edits are pending must not
+/// return a pair computed from the stale source snapshot;
+/// mirror highlight's pending guard (None until reparse).
+/// Pre-fix this returned the pre-edit pair. JSON is used so
+/// the pre-fix result is the stale-source scanner pair itself
+/// (JSON has no brackets query; the guard is language-agnostic).
+#[test]
+fn w13_low1_pending_brackets_at_returns_none_until_reparse() {
+    let (registry, _, json) = builtin_registry();
+    let source = "{\"a\": [1, 2]}";
+    let open = source.find("[1, 2]").unwrap() as u32;
+    let mut doc = Document::open(&registry, json, source).unwrap();
+    let before = doc.brackets_at(open).unwrap().expect("pre-edit pair");
+    assert_eq!(
+        (before.0.start, before.1.start),
+        (open, open + 5),
+        "fixture pair before the edit"
+    );
+    let edit = input_edit(
+        source,
+        ByteRange {
+            start: open + 1,
+            end: open + 1,
+        },
+        "3",
+    )
+    .unwrap();
+    doc.edited(&[edit]);
+    assert_eq!(doc.pending_edit_count(), 1);
+    let pending = doc.brackets_at(open).unwrap();
+    assert_eq!(
+        pending, None,
+        "brackets_at while edits are pending must return None (reparse first), not a stale-source pair"
+    );
+    let mut model = source.to_string();
+    model.insert(open as usize + 1, '3');
+    doc.reparse(&model).unwrap();
+    let pair = doc
+        .brackets_at(open)
+        .unwrap()
+        .expect("pair after reparse lifts the pending guard");
+    assert_eq!(
+        (pair.0.start, pair.1.start),
+        (open, open + 6),
+        "pair must be computed from the reparsed text"
+    );
+}
+
 // p95 measurement probe for the 050 section 8 incremental budget
 // (<= 8 ms p95 over 100 edit positions on a 1k-line file). Divan
 // reports fastest/slowest/median/mean but no percentile, so this
