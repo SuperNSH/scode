@@ -129,6 +129,7 @@ fn open_document_locked_inner(
         last_diagnostics: Vec::new(),
         last_diagnostics_generation: 0,
         last_code_actions: Vec::new(),
+        last_code_actions_rev: None,
     };
     state.docs.insert(handle, entry);
     // LSP open (trusted projects only; the client itself lazily
@@ -389,6 +390,22 @@ impl App {
             let state_arc = self.state.clone();
             std::thread::spawn(move || {
                 let _ = index_storage.ensure();
+                // W18-M2: start creating the workspace watcher
+                // FIRST, on its own thread, before the scan.
+                // Its debouncer queues events on an unbounded
+                // channel while `open_best` + `index.watch()`
+                // lag, so a rename landing at IndexReady-
+                // complete is buffered and re-paths the doc on
+                // install — pre-fix the watcher was created
+                // after publish, and the Modified-only
+                // reconcile missed renames for good (reviewer
+                // probe: missed 5/5 at 12k). The registration
+                // runs parallel to the scan (a sequential
+                // create-before-publish cost ~400ms at 100k,
+                // blowing the first-rows budget); the join
+                // below happens after publish.
+                let root_watch = root_c2.clone();
+                let watcher_thread = std::thread::spawn(move || Watcher::new(&root_watch, &[]));
                 let opened = scode_index::open_best(&root_c2, &index_storage);
                 match opened {
                     Ok((boxed, engine)) => {
@@ -411,7 +428,16 @@ impl App {
                             }
                         }
                         let index_watch = index.watch();
-                        let watcher = Watcher::new(&root_c2, &[]);
+                        // W18-M2: join the parallel watcher
+                        // creation now (after publish); events
+                        // buffered during registration drain
+                        // below, before the Modified replay.
+                        let watcher = watcher_thread.join().unwrap_or_else(|_| {
+                            Err(scode_proto::ScodeError::new(
+                                scode_proto::ErrorCode::Io,
+                                "watcher creation thread panicked",
+                            ))
+                        });
                         let failed = index_watch.is_err() || watcher.is_err();
                         let mut st = state_arc.lock();
                         let doc_paths: Vec<PathBuf> = st
@@ -439,6 +465,36 @@ impl App {
                                 idx.record_open(path);
                             }
                         }
+                        // W18-M2 (ordering): drain the events
+                        // the early watcher buffered during the
+                        // scan BEFORE the Modified replay below,
+                        // so window renames re-path first and the
+                        // replay then reads CURRENT paths.
+                        // Replay-first would mark a renamed file
+                        // DeletedOnDisk from its stale snapshot
+                        // path, and that banner stuck even after
+                        // the buffered rename re-pathed the doc.
+                        let mut buffered: Vec<scode_workspace::FsEvent> = Vec::new();
+                        let mut buffered_rescan = false;
+                        {
+                            let installed = st
+                                .projects
+                                .get_mut(&handle)
+                                .and_then(|p| p.watcher.as_mut());
+                            if let Some(w) = installed {
+                                for _ in 0..64 {
+                                    match w.poll() {
+                                        Ok(Some(scode_workspace::WatchEvent::Batch(events))) => {
+                                            buffered.extend(events);
+                                        }
+                                        Ok(Some(scode_workspace::WatchEvent::RescanNeeded)) => {
+                                            buffered_rescan = true;
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                            }
+                        }
                         // W16-L3: reconcile open docs against disk
                         // now that the watcher is installed. Writes
                         // between index publish (IndexReady may
@@ -450,8 +506,35 @@ impl App {
                         // resyncs clean docs and surfaces conflicts
                         // for dirty ones. Writes after Watcher::new
                         // are captured by the watcher itself.
+                        // W18-M2: renames in this window are now
+                        // buffered by the early watcher (above) and
+                        // drained just above; this replay stays as
+                        // belt-and-braces for writes in the
+                        // spawn-to-watch gap.
                         let mut reconcile_events: Vec<crate::types::AppEvent> = Vec::new();
-                        for path in &doc_paths {
+                        for ev in &buffered {
+                            crate::poll::process_fs_event(
+                                &mut st,
+                                handle,
+                                ev.kind,
+                                &ev.path,
+                                ev.old_path.as_deref(),
+                                &mut reconcile_events,
+                            );
+                        }
+                        if buffered_rescan {
+                            reconcile_events.push(crate::types::AppEvent::RescanNeeded {
+                                project: handle,
+                                root: root_c2.clone(),
+                            });
+                        }
+                        let replay_paths: Vec<PathBuf> = st
+                            .docs
+                            .values()
+                            .filter(|d| d.project == handle)
+                            .map(|d| d.path.clone())
+                            .collect();
+                        for path in &replay_paths {
                             crate::poll::process_fs_event(
                                 &mut st,
                                 handle,
@@ -464,6 +547,7 @@ impl App {
                         st.events.extend(reconcile_events);
                     }
                     Err(_) => {
+                        let _ = watcher_thread.join();
                         let mut st = state_arc.lock();
                         st.events.push_back(crate::types::AppEvent::RescanNeeded {
                             project: handle,
@@ -805,6 +889,16 @@ impl App {
                 .filter(|d| affected.contains(&d.project))
                 .map(|d| d.handle)
                 .collect();
+            // W18-M1: stored code-action offers die with the
+            // revocation (the live-trust gate in
+            // `apply_code_action` is the enforcement; this
+            // keeps no stale menu around for a later re-trust).
+            for doc in &docs {
+                if let Some(entry) = state.docs.get_mut(doc) {
+                    entry.last_code_actions.clear();
+                    entry.last_code_actions_rev = None;
+                }
+            }
             (clients, docs)
         };
         if !docs.is_empty() {
@@ -907,6 +1001,7 @@ impl App {
         // so the bridge receives open-document Editor edits.
         let mut will_ops = 0usize;
         let mut will_report = RenameReport::default();
+        let mut will_snapshot: Option<crate::features::PlanSnapshot> = None;
         {
             let state = self.state.lock();
             let client_lang: Option<(Arc<scode_lsp::client::Client>, String)> =
@@ -943,6 +1038,11 @@ impl App {
                         // Apply pre-rename edits (e.g. import updates
                         // in other files) before moving.
                         let mut state2 = self.state.lock();
+                        // W18-L4: snapshot before applying so a
+                        // failed move can roll the plan back
+                        // instead of leaving edits applied
+                        // under a lost report.
+                        let snapshot = crate::features::snapshot_plan_locked(&state2, p, &plan);
                         let rep = crate::features::apply_plan_locked(
                             &mut state2,
                             p,
@@ -951,6 +1051,7 @@ impl App {
                         )?;
                         let applied = rep.edits_applied;
                         will_report = rep;
+                        will_snapshot = Some(snapshot);
                         applied
                     }
                     Ok(Ok(Err(e))) if e.code != ErrorCode::Unsupported => return Err(e),
@@ -958,9 +1059,31 @@ impl App {
                 };
             }
         }
-        let moved_to = {
+        let moved_result = {
             let state = self.state.lock();
-            scode_workspace::rename_checked(state.fs.as_ref(), &root, &from_resolved, &target)?
+            scode_workspace::rename_checked(state.fs.as_ref(), &root, &from_resolved, &target)
+        };
+        let moved_to = match moved_result {
+            Ok(moved_to) => moved_to,
+            Err(e) => {
+                // W18-L4: the move failed after the willRename
+                // plan applied (e.g. the target was created
+                // externally during the willRename window).
+                // Roll the applied plan back before reporting
+                // the error; pre-fix the edits stayed applied
+                // to mirrors and closed files and the report
+                // was lost via `?`.
+                if let Some(snapshot) = &will_snapshot {
+                    let mut state = self.state.lock();
+                    crate::features::rollback_plan_locked(
+                        &mut state,
+                        snapshot,
+                        &will_report,
+                        EditOrigin::Rename,
+                    );
+                }
+                return Err(e);
+            }
         };
         let mut report = RenameReport {
             from: Some(from_resolved.clone()),

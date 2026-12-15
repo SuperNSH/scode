@@ -2191,6 +2191,7 @@ struct ControlledFs {
     gate_released: std::sync::Mutex<bool>,
     gate_cv: std::sync::Condvar,
     target_reads: std::sync::Mutex<u64>,
+    fail_rename_name: std::sync::Mutex<Option<String>>,
 }
 
 impl ControlledFs {
@@ -2205,7 +2206,11 @@ impl ControlledFs {
             gate_released: std::sync::Mutex::new(false),
             gate_cv: std::sync::Condvar::new(),
             target_reads: std::sync::Mutex::new(0),
+            fail_rename_name: std::sync::Mutex::new(None),
         }
+    }
+    fn set_fail_rename_target(&self, name: &str) {
+        *self.fail_rename_name.lock().expect("rename target lock") = Some(name.to_string());
     }
     fn set_target(&self, name: &str) {
         *self.target_name.lock().expect("target lock") = Some(name.to_string());
@@ -2303,6 +2308,16 @@ impl scode_workspace::FileSystem for ControlledFs {
         self.inner.create_dir_all(path)
     }
     fn rename(&self, from: &Path, to: &Path) -> scode_proto::ScodeResult<()> {
+        let fail = self.fail_rename_name.lock().expect("rename target lock");
+        if let (Some(name), Some(file)) = (&*fail, to.file_name())
+            && file.to_string_lossy() == *name
+        {
+            return Err(scode_proto::ScodeError::new(
+                ErrorCode::Io,
+                "injected rename fault (W18-L4 probe)",
+            ));
+        }
+        drop(fail);
         self.inner.rename(from, to)
     }
     fn remove(&self, path: &Path, trash: bool) -> scode_proto::ScodeResult<()> {
@@ -2713,5 +2728,497 @@ fn w16_l3_external_write_at_index_ready_reconciled_regression() {
             app.document_text(doc).expect("text2")
         );
     }
+    let _ = dir;
+}
+
+// ---- W19-fix regressions (red on pre-fix code; see
+// research/notes/W19-fix-app.md for the failing assertions) ----
+
+/// W18-M1: `apply_code_action` must refuse after trust
+/// revocation (Permission, editing and command-only alike);
+/// pre-fix the stored plan applied after revoke.
+#[test]
+fn w18_m1_code_action_after_revoke_refused_regression() {
+    let (app, fx) = make_fixture(
+        "w18-m1-revoke-",
+        &[("main.rs", "hello world\nfn main() {}\n")],
+        "code_actions",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let range = LineColRange {
+        start: LineCol::new(0, 0),
+        end: LineCol::new(0, 5),
+    };
+    let pend = app.code_actions(doc, range).expect("code_actions issue");
+    match wait_completed(&app, pend.id(), Duration::from_secs(15)) {
+        CompletedResult::CodeActions(actions) => {
+            assert_eq!(actions.len(), 2, "fixture actions: {actions:?}")
+        }
+        other => panic!("expected CodeActions, got {other:?}"),
+    }
+    app.revoke_trust(&fx.root).expect("revoke");
+    match app.apply_code_action(doc, 0) {
+        Ok(v) => panic!(
+            "W18-M1 regression: apply_code_action(0) after revoke returned Ok({v:?}) and mutated the mirror (text now {:?})",
+            app.document_text(doc).expect("text")
+        ),
+        Err(e) => assert_eq!(
+            e.code,
+            ErrorCode::Permission,
+            "revoked edit action must be Permission: {e:?}"
+        ),
+    }
+    match app.apply_code_action(doc, 1) {
+        Ok(v) => panic!(
+            "W18-M1 regression: apply_code_action(1) (command-only) after revoke returned Ok({v:?})"
+        ),
+        Err(e) => assert_eq!(
+            e.code,
+            ErrorCode::Permission,
+            "revoked command action must be Permission: {e:?}"
+        ),
+    }
+    assert_eq!(
+        app.document_text(doc).expect("text unchanged"),
+        "hello world\nfn main() {}\n"
+    );
+    let _ = fx;
+}
+
+/// W18-M1 (stale variant): an in-flight user edit after the
+/// actions were offered must refuse the stale apply instead of
+/// overwriting the new text with ranges computed at issue rev.
+#[test]
+fn w18_m1_code_action_after_user_edit_refused_regression() {
+    let (app, fx) = make_fixture(
+        "w18-m1-stale-",
+        &[("main.rs", "hello world\nfn main() {}\n")],
+        "code_actions",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let range = LineColRange {
+        start: LineCol::new(0, 0),
+        end: LineCol::new(0, 5),
+    };
+    let pend = app.code_actions(doc, range).expect("code_actions issue");
+    match wait_completed(&app, pend.id(), Duration::from_secs(15)) {
+        CompletedResult::CodeActions(actions) => {
+            assert_eq!(actions.len(), 2, "fixture actions: {actions:?}")
+        }
+        other => panic!("expected CodeActions, got {other:?}"),
+    }
+    let edited = format!("// user edit\n{}", app.document_text(doc).expect("text"));
+    app.document_edited(doc, &edited).expect("user edit");
+    match app.apply_code_action(doc, 0) {
+        Ok(v) => panic!(
+            "W18-M1 regression: stale apply_code_action(0) after user edit returned Ok({v:?}); mirror now {:?}",
+            app.document_text(doc).expect("text")
+        ),
+        Err(e) => assert_eq!(
+            e.code,
+            ErrorCode::Conflict,
+            "stale edit action must be Conflict: {e:?}"
+        ),
+    }
+    match app.apply_code_action(doc, 1) {
+        Ok(v) => panic!(
+            "W18-M1 regression: stale apply_code_action(1) (command-only) after user edit returned Ok({v:?})"
+        ),
+        Err(e) => assert_eq!(
+            e.code,
+            ErrorCode::Conflict,
+            "stale command action must be Conflict: {e:?}"
+        ),
+    }
+    assert_eq!(app.document_text(doc).expect("user text kept"), edited);
+    let _ = fx;
+}
+
+/// W18-M2: an external rename landing at IndexReady-complete
+/// (index published, workspace watcher not yet installed) must
+/// still re-path the open doc. Pre-fix the Modified-only
+/// install reconcile missed renames permanently (reviewer
+/// probe: missed 5/5 on a 12k tree).
+#[test]
+fn w18_m2_external_rename_at_index_ready_repaths_regression() {
+    let dir = tempfile::Builder::new()
+        .prefix("w18-m2-")
+        .tempdir_in(tmp_base())
+        .expect("tempdir");
+    let root = dir.path().join("proj");
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::create_dir_all(&storage).expect("storage");
+    for d in 0..120 {
+        let subdir = root.join(format!("pkg{d}"));
+        std::fs::create_dir_all(&subdir).expect("pkg dir");
+        for f in 0..100 {
+            std::fs::write(subdir.join(format!("m{f}.rs")), "fn f() {}\n").expect("file");
+        }
+    }
+    let target = write_file(&root, "a.rs", "v1\n");
+    let moved = root.join("b.rs");
+    let app = App::new(AppConfig::with_storage_root(storage.clone())).expect("app");
+    let p = app
+        .open_project(&root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app.open_document(p, &target).expect("open doc");
+    let _ = collect_until(&app, Duration::from_secs(20), "IndexReady complete", |ev| {
+        matches!(ev, AppEvent::IndexReady { complete: true, .. })
+    });
+    std::fs::rename(&target, &moved).expect("external rename at complete+0ms");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let _ = app.poll_events(Duration::from_millis(50));
+        if app.document(doc).expect("info").path == moved {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "W18-M2 regression: external rename at IndexReady-complete was missed permanently (path stuck at {:?}, conflict {:?})",
+            app.document(doc).expect("info2").path,
+            app.document(doc).expect("info3").conflict
+        );
+    }
+    assert_eq!(app.document_text(doc).expect("text kept"), "v1\n");
+    assert!(
+        matches!(
+            app.document(doc).expect("info final").conflict,
+            scode_workspace::ConflictView::Clean
+        ),
+        "W18-M2 regression: re-pathed doc still shows a DeletedOnDisk banner (install replay named the stale path)"
+    );
+    let _ = dir;
+}
+
+/// W18-L1: `wait_ready` must observe cancel promptly instead
+/// of waiting for server readiness (slow_init delays the
+/// initialize reply by 1200ms; cancel at +100ms must land the
+/// result well before readiness).
+#[test]
+fn w18_l1_wait_ready_cancel_during_slow_init_regression() {
+    let (app, fx) = make_fixture(
+        "w18-l1-cancel-",
+        &[("main.rs", "fn main() {}\n")],
+        "slow_init",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    let pend = app
+        .completion(doc, LineCol::new(0, 3))
+        .expect("issue during slow_init");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(app.cancel(pend.id()), "cancel not registered");
+    let start = Instant::now();
+    let res = pend.wait(Duration::from_secs(10)).expect("result");
+    let elapsed = start.elapsed();
+    assert_eq!(
+        res.unwrap_err().code,
+        ErrorCode::Cancelled,
+        "cancelled wait_ready must deliver Cancelled"
+    );
+    assert!(
+        elapsed < Duration::from_millis(800),
+        "W18-L1 regression: wait_ready ignored cancel until server ready (elapsed {elapsed:?} after cancel; slow_init readiness is ~1100ms out)"
+    );
+    let _ = fx;
+}
+
+/// W18-L1 (revoke variant): revoking trust during `wait_ready`
+/// cancels the pending request promptly (revoke sets the
+/// cancel flags before its blocking client shutdown).
+#[test]
+fn w18_l1_wait_ready_revoke_during_slow_init_regression() {
+    let (app, fx) = make_fixture(
+        "w18-l1-revoke-",
+        &[("main.rs", "fn main() {}\n")],
+        "slow_init",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    let pend = app
+        .completion(doc, LineCol::new(0, 3))
+        .expect("issue during slow_init");
+    std::thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        let root = &fx.root;
+        scope.spawn(|| {
+            let _ = app.revoke_trust(root);
+        });
+        let res = pend.wait(Duration::from_secs(10)).expect("result");
+        let elapsed = start.elapsed();
+        assert_eq!(
+            res.unwrap_err().code,
+            ErrorCode::Cancelled,
+            "revoked wait_ready must deliver Cancelled"
+        );
+        assert!(
+            elapsed < Duration::from_millis(800),
+            "W18-L1 regression: wait_ready ignored revoke until server ready (elapsed {elapsed:?} after revoke)"
+        );
+    });
+    let _ = fx;
+}
+
+/// W18-L2: cancel classification must not depend on whether
+/// `wait()` or `poll_events` consumes the result first.
+/// Cancel-then-wait-first must still surface `StaleDropped`
+/// in poll (pre-fix the wait path forgot the hub flag, poll
+/// re-read the live flag, and delivered Completed(Error)).
+#[test]
+fn w18_l2_cancel_wait_first_then_poll_stale_dropped_regression() {
+    let (app, fx) = make_fixture(
+        "w18-l2-",
+        &[("main.rs", "fn main() {}\n")],
+        "delay_completion",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let pend = app
+        .completion(doc, LineCol::new(0, 3))
+        .expect("issue completion");
+    assert!(app.cancel(pend.id()), "cancel not registered");
+    // Consume through the wait path FIRST.
+    let res = pend.wait(Duration::from_secs(10)).expect("wait result");
+    assert_eq!(
+        res.unwrap_err().code,
+        ErrorCode::Cancelled,
+        "wait path must deliver Cancelled"
+    );
+    // Poll second: must agree (StaleDropped), never Completed.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let batch = app.poll_events(Duration::from_millis(50));
+        let mut done = false;
+        for ev in &batch {
+            if let AppEvent::Completed(c) = ev
+                && c.request == pend.id()
+            {
+                panic!(
+                    "W18-L2 regression: cancelled request surfaced Completed({:?}) in poll after wait() consumed it first (poll re-read the forgotten live flag)",
+                    c.result
+                );
+            }
+            if let AppEvent::StaleDropped { request, .. } = ev
+                && *request == pend.id()
+            {
+                done = true;
+            }
+        }
+        if done {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cancelled request never surfaced in poll"
+        );
+    }
+    let _ = fx;
+}
+
+/// W18-L3: an applied format must surface `Completed` in poll
+/// even when the user edits between apply and poll drain
+/// (pre-fix poll rev-checked `effective_rev` and stale-dropped
+/// the applied result while the wait path delivered Ok).
+#[test]
+fn w18_l3_format_poll_completed_after_post_apply_edit_regression() {
+    let (app, fx) = make_fixture("w18-l3-", &[("main.rs", "fn main() {}\n")], "default");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let pend = app.format_document(doc).expect("issue format");
+    // Wait path (not wait_completed): the hub item stays queued.
+    let res = pend.wait(Duration::from_secs(10)).expect("format result");
+    let edits = res.expect("format must deliver Ok via wait");
+    assert!(!edits.is_empty(), "format edits must be non-empty");
+    let text = app.document_text(doc).expect("formatted text");
+    assert!(text.starts_with("formatted\n"), "{text:?}");
+    // User edit AFTER apply, BEFORE poll drains the hub item.
+    let edited = format!("{text}// user edit\n");
+    app.document_edited(doc, &edited)
+        .expect("post-apply user edit");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let batch = app.poll_events(Duration::from_millis(50));
+        let mut done = false;
+        for ev in &batch {
+            if let AppEvent::Completed(c) = ev
+                && c.request == pend.id()
+            {
+                assert!(
+                    matches!(c.result, CompletedResult::Format(_)),
+                    "expected Completed(Format), got {:?}",
+                    c.result
+                );
+                done = true;
+            }
+            if let AppEvent::StaleDropped { request, .. } = ev
+                && *request == pend.id()
+            {
+                panic!(
+                    "W18-L3 regression: applied format stale-dropped in poll after post-apply user edit (wait path delivered Ok; channels disagree)"
+                );
+            }
+        }
+        if done {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "applied format never surfaced in poll"
+        );
+    }
+    let _ = fx;
+}
+
+/// W19 (re-fuzz): a save immediately followed by an external
+/// rename surfaces as unpaired Removed+Created (the save's
+/// temp-rename breaks debouncer pairing in the same window;
+/// probe missed 10/10 pre-fix). The doc must still re-path,
+/// show no DeletedOnDisk banner, and save cleanly afterwards.
+#[test]
+fn w19_unpaired_rename_after_save_repaths_regression() {
+    let (app, fx) = make_fixture(
+        "w19-unpaired-",
+        &[
+            ("c1.rs", "fn c1() {}\n"),
+            ("c2.rs", "fn c2() {}\n"),
+            ("c3.rs", "fn c3() {}\n"),
+        ],
+        "default",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let mut cases: Vec<(DocHandle, PathBuf)> = Vec::new();
+    for n in ["c1.rs", "c2.rs", "c3.rs"] {
+        let path = fx.root.join(n);
+        let doc = app.open_document(p, &path).expect("open doc");
+        cases.push((doc, path));
+    }
+    wait_index_ready(&app, Duration::from_secs(15));
+    let _ = app.poll_events(Duration::from_millis(500));
+    for (doc, path) in cases {
+        let text = app.document_text(doc).expect("text");
+        app.document_edited(doc, &format!("{text}// save-then-rename\n"))
+            .expect("edit");
+        app.save_document(doc).expect("save before rename");
+        let moved = path.with_file_name(format!(
+            "{}_moved.rs",
+            path.file_stem().expect("stem").to_string_lossy()
+        ));
+        std::fs::rename(&path, &moved).expect("external rename immediately after save");
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            let _ = app.poll_events(Duration::from_millis(50));
+            let info = app.document(doc).expect("info");
+            if info.path == moved {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "W19 regression: save-adjacent external rename stranded the doc (path stuck at {:?}, conflict {:?}, model {:?})",
+                info.path,
+                info.conflict,
+                moved
+            );
+        }
+        assert!(
+            matches!(
+                app.document(doc).expect("info final").conflict,
+                scode_workspace::ConflictView::Clean
+            ),
+            "W19 regression: re-pathed doc still shows DeletedOnDisk after save-adjacent rename"
+        );
+        let text = app.document_text(doc).expect("text after rename");
+        app.document_edited(doc, &format!("{text}// after\n"))
+            .expect("edit after rename");
+        app.save_document(doc)
+            .expect("W19 regression: save after unpaired rename refused (deleted flag stuck)");
+    }
+    let _ = fx;
+}
+/// W18-L4: when the `willRenameFiles` plan applies but the
+/// move itself then fails (injected rename fault stands in
+/// for an external target creation during the window), the
+/// applied edits (open mirror + closed sibling on disk) must
+/// be rolled back, not left applied under a lost report.
+#[test]
+fn w18_l4_will_rename_move_failure_rolls_back_regression() {
+    use std::sync::Arc;
+    let dir = tempfile::Builder::new()
+        .prefix("w18-l4-")
+        .tempdir_in(tmp_base())
+        .expect("tempdir");
+    let root = dir.path().join("proj");
+    let storage = dir.path().join("storage");
+    std::fs::create_dir_all(&root).expect("root");
+    std::fs::create_dir_all(&storage).expect("storage");
+    let main_path = write_file(&root, "main.rs", "fn main() {}\n");
+    let lib_path = write_file(&root, "lib.rs", "fn lib() {}\n");
+    let record = dir.path().join("mock-record.txt");
+    let controlled = Arc::new(ControlledFs::new(
+        scode_workspace::LocalFs::with_trash_root(storage.join("trash")),
+    ));
+    controlled.set_fail_rename_target("moved.rs");
+    let dyn_fs: Arc<dyn scode_workspace::FileSystem> = controlled.clone();
+    let config = AppConfig::with_storage_root(storage.clone())
+        .with_recipes(mock_recipes(&record, "will_rename_edit"))
+        .with_fs(dyn_fs);
+    let app = App::new(config).expect("app");
+    let p = app
+        .open_project(&root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app.open_document(p, &main_path).expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let moved = root.join("moved.rs");
+    let result = app.rename_file(p, &main_path, &moved);
+    assert!(
+        result.is_err(),
+        "injected move failure must fail rename_file: {result:?}"
+    );
+    assert_eq!(
+        app.document_text(doc).expect("mirror after failed move"),
+        "fn main() {}\n",
+        "W18-L4 regression: willRename edits stayed applied to the open mirror after the move failed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&lib_path).expect("sibling after failed move"),
+        "fn lib() {}\n",
+        "W18-L4 regression: willRename edits stayed applied to the closed sibling after the move failed"
+    );
+    assert!(main_path.exists(), "source must stay on move failure");
+    assert!(!moved.exists(), "target must not appear on move failure");
+    assert_eq!(app.document(doc).expect("info").path, main_path);
     let _ = dir;
 }

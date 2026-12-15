@@ -583,6 +583,16 @@ pub(crate) struct RawCompleted {
     /// Revision after any self-applied edits (rename/format);
     /// stale checks compare against this, not the issue rev.
     pub effective_rev: Revision,
+    /// W18-L2: cancellation stamped at push time. Poll uses
+    /// this stamp, never the live hub flag (the wait path
+    /// forgets the flag on consumption, which made poll
+    /// classification depend on consumption order).
+    pub cancelled: bool,
+    /// W18-L3: the request's own mutation landed (rename /
+    /// format applied). Poll delivers `Completed` for applied
+    /// items regardless of later user edits, matching the
+    /// wait path's Ok.
+    pub applied: bool,
     pub result: CompletedResult,
 }
 
@@ -711,6 +721,8 @@ mod w15_hub_tests {
             doc: DocHandle::new(1),
             rev: Revision::ZERO,
             effective_rev: Revision::ZERO,
+            cancelled: false,
+            applied: false,
             result: CompletedResult::Error(ScodeError::cancelled()),
         };
         for n in 1..=(MAX_QUEUED_COMPLETED as u64 + 1) {
@@ -741,6 +753,8 @@ mod w15_hub_tests {
             doc: DocHandle::new(1),
             rev: Revision::ZERO,
             effective_rev: Revision::ZERO,
+            cancelled: false,
+            applied: false,
             result: CompletedResult::Error(ScodeError::cancelled()),
         };
         let total = 2 * MAX_QUEUED_COMPLETED as u64 + 5;

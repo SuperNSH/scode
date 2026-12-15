@@ -9,7 +9,7 @@ use scode_index::{EngineId, FileIndex, WatchHandle};
 use scode_lsp::client::Client;
 use scode_lsp::router::Recipes;
 use scode_lsp::server::ServerStatus;
-use scode_proto::DocId;
+use scode_proto::{DocId, Revision};
 use scode_syntax::{Document, Registry};
 use scode_workspace::{
     Decoded, DocFileState, Encoding, Eol, FileSystem, StoragePaths, TrustStore, Watcher,
@@ -80,6 +80,11 @@ pub(crate) struct DocEntry {
     /// Last diagnostics generation emitted for this doc (W14).
     pub last_diagnostics_generation: u64,
     pub last_code_actions: Vec<scode_lsp::features::CodeActionOut>,
+    /// W18-M1: mirror revision the offered code actions were
+    /// issued at. `apply_code_action` refuses when the doc has
+    /// moved past it; cleared on revoke, re-stamped after a
+    /// successful apply of this menu.
+    pub last_code_actions_rev: Option<Revision>,
 }
 
 pub(crate) struct ProjectState {

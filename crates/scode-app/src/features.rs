@@ -146,6 +146,17 @@ pub(crate) fn apply_plan_locked(
     plan: &scode_lsp::features::ApplyPlan,
     origin: EditOrigin,
 ) -> ScodeResult<RenameReport> {
+    // W18-L5: re-check containment at the app layer for
+    // EVERY op (closed-file Create/Delete/Rename/Edit were
+    // unchecked; a buggy/cross-project server plan could
+    // write or trash outside the issuing project). Plans
+    // are built in scode-lsp under a PathPolicy, but the app
+    // is the enforcement boundary that owns the project.
+    let project_root = state
+        .projects
+        .get(&project)
+        .map(|p| p.root.clone())
+        .ok_or_else(|| not_found("project"))?;
     let mut prepared: Vec<PreparedAction> = Vec::new();
     let mut report = RenameReport::default();
     for op in plan.ops() {
@@ -156,7 +167,7 @@ pub(crate) fn apply_plan_locked(
                 edits_desc,
             } => {
                 let path = uri_to_path(uri)?;
-                let path_c = crate::canon(&path);
+                let path_c = crate::resolve_inside(&project_root, &path)?;
                 // W15 L8: scope the open-doc lookup to the
                 // issuing project. Pre-fix this searched ALL
                 // projects by path, so nested/overlapping
@@ -257,7 +268,7 @@ pub(crate) fn apply_plan_locked(
                 }
             }
             PlannedOp::Create { uri } => {
-                let path_c = crate::canon(&uri_to_path(uri)?);
+                let path_c = crate::resolve_inside(&project_root, &uri_to_path(uri)?)?;
                 if state.fs.metadata(&path_c).is_ok() {
                     return Err(ScodeError::conflict(format!(
                         "file already exists: {}",
@@ -267,7 +278,7 @@ pub(crate) fn apply_plan_locked(
                 prepared.push(PreparedAction::Create { path: path_c });
             }
             PlannedOp::Delete { uri } => {
-                let path_c = crate::canon(&uri_to_path(uri)?);
+                let path_c = crate::resolve_inside(&project_root, &uri_to_path(uri)?)?;
                 let bytes = state.fs.read(&path_c, crate::project::MAX_DOC_BYTES)?;
                 prepared.push(PreparedAction::Delete {
                     path: path_c,
@@ -275,8 +286,8 @@ pub(crate) fn apply_plan_locked(
                 });
             }
             PlannedOp::Rename { old_uri, new_uri } => {
-                let from = crate::canon(&uri_to_path(old_uri)?);
-                let to = crate::canon(&uri_to_path(new_uri)?);
+                let from = crate::resolve_inside(&project_root, &uri_to_path(old_uri)?)?;
+                let to = crate::resolve_inside(&project_root, &uri_to_path(new_uri)?)?;
                 if state.fs.metadata(&to).is_ok() {
                     return Err(ScodeError::conflict(format!(
                         "rename target already exists: {}",
@@ -416,11 +427,136 @@ fn inverse_edits(pre_text: &str, edits: &[TextEdit]) -> ScodeResult<Vec<TextEdit
     Ok(out)
 }
 
+/// Pre-apply snapshot of every path a plan touches, for
+/// rollback when a later step fails outside the plan's own
+/// atomic apply (W18-L4: `rename_file`'s move after a
+/// successful `willRename` apply). Best-effort: unreadable
+/// paths are skipped (the apply itself re-validates and
+/// errors before mutating anything).
+pub(crate) struct PlanSnapshot {
+    /// Open docs the plan edits: (handle, pre-apply text,
+    /// was-dirty), restored via inverse edits.
+    open_pre: Vec<(DocHandle, String, bool)>,
+    /// Closed files the plan edits or deletes: (path,
+    /// original bytes), restored verbatim.
+    closed_originals: Vec<(PathBuf, Vec<u8>)>,
+    /// Files the plan creates (removed on rollback).
+    creates: Vec<PathBuf>,
+    /// Files the plan renames: (from, to), renamed back.
+    renames: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Captures `plan`'s pre-apply state under the caller's lock.
+pub(crate) fn snapshot_plan_locked(
+    state: &AppState,
+    project: crate::types::ProjectHandle,
+    plan: &scode_lsp::features::ApplyPlan,
+) -> PlanSnapshot {
+    let mut snap = PlanSnapshot {
+        open_pre: Vec::new(),
+        closed_originals: Vec::new(),
+        creates: Vec::new(),
+        renames: Vec::new(),
+    };
+    let mut closed_seen: Vec<PathBuf> = Vec::new();
+    let remember_closed =
+        |snap: &mut PlanSnapshot, seen: &mut Vec<PathBuf>, state: &AppState, path: PathBuf| {
+            if seen.contains(&path) {
+                return;
+            }
+            seen.push(path.clone());
+            if let Ok(bytes) = state.fs.read(&path, crate::project::MAX_DOC_BYTES) {
+                snap.closed_originals
+                    .push((path, bytes.as_slice().to_vec()));
+            }
+        };
+    for op in plan.ops() {
+        match op {
+            PlannedOp::Edit { uri, .. } => {
+                let Ok(path_c) = uri_to_path(uri).map(|p| crate::canon(&p)) else {
+                    continue;
+                };
+                let open = state
+                    .docs
+                    .values()
+                    .find(|d| d.project == project && d.path == path_c)
+                    .map(|d| d.handle);
+                if let Some(handle) = open {
+                    if !snap.open_pre.iter().any(|(h, _, _)| *h == handle)
+                        && let Some(entry) = state.docs.get(&handle)
+                    {
+                        snap.open_pre
+                            .push((handle, entry.shadow.text(), entry.shadow.is_dirty()));
+                    }
+                } else {
+                    remember_closed(&mut snap, &mut closed_seen, state, path_c);
+                }
+            }
+            PlannedOp::Create { uri } => {
+                if let Ok(p) = uri_to_path(uri) {
+                    snap.creates.push(crate::canon(&p));
+                }
+            }
+            PlannedOp::Delete { uri } => {
+                if let Ok(p) = uri_to_path(uri) {
+                    remember_closed(&mut snap, &mut closed_seen, state, crate::canon(&p));
+                }
+            }
+            PlannedOp::Rename { old_uri, new_uri } => {
+                if let (Ok(from), Ok(to)) = (uri_to_path(old_uri), uri_to_path(new_uri)) {
+                    snap.renames.push((crate::canon(&from), crate::canon(&to)));
+                }
+            }
+        }
+    }
+    snap
+}
+
+/// Undoes a successfully applied plan from `snapshot` +
+/// `report` (the same inverse machinery `apply_plan_locked`
+/// uses for mid-apply failures), best-effort per action:
+/// renames back, created files removed, closed originals
+/// rewritten, open mirrors inverse-edited (clean state
+/// restored when the doc was clean before the plan).
+pub(crate) fn rollback_plan_locked(
+    state: &mut AppState,
+    snapshot: &PlanSnapshot,
+    report: &RenameReport,
+    origin: EditOrigin,
+) {
+    for (from, to) in snapshot.renames.iter().rev() {
+        let _ = state.fs.rename(to, from);
+    }
+    for path in snapshot.creates.iter().rev() {
+        let _ = state.fs.remove(path, false);
+    }
+    for (path, original) in &snapshot.closed_originals {
+        let _ = state
+            .fs
+            .write_atomic(path, original, scode_workspace::WriteOptions::default());
+    }
+    for (doc, edits) in &report.open_edits {
+        let Some((_, pre_text, was_dirty)) = snapshot.open_pre.iter().find(|(h, _, _)| h == doc)
+        else {
+            continue;
+        };
+        if let Ok(inverse) = inverse_edits(pre_text, edits)
+            && apply_edits_locked(state, *doc, &inverse, origin).is_ok()
+            && !was_dirty
+            && let Some(entry) = state.docs.get_mut(doc)
+        {
+            let rev = entry.shadow.rev;
+            entry.shadow.mark_saved(rev);
+        }
+    }
+}
+
 async fn wait_ready(
     client: &Client,
     recipes: &scode_lsp::router::Recipes,
     lang: &str,
     timeout: Duration,
+    cancel: &AtomicBool,
 ) -> ScodeResult<()> {
     let servers = recipes.servers_for_language(lang, &[]);
     if servers.is_empty() {
@@ -431,6 +567,13 @@ async fn wait_ready(
     }
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
+        // W18-L1: observe cancel/revoke (revoke sets the same
+        // flags via `cancel_for_docs`) while waiting, instead
+        // of only after readiness — pre-fix a cancel during
+        // slow init waited out the full readiness/timeout.
+        if cancel.load(Ordering::SeqCst) {
+            return Err(ScodeError::cancelled());
+        }
         let st = client.status();
         if st.iter().any(|s| {
             servers.iter().any(|id| id.as_ref() == s.server_id.as_ref())
@@ -652,7 +795,7 @@ impl App {
         let state_arc = self.state.clone();
         self.runtime().spawn(async move {
             let mut result: ScodeResult<Vec<CompletionItemOut>> = async {
-                wait_ready(&client, &recipes, &lang, timeout).await?;
+                wait_ready(&client, &recipes, &lang, timeout, &flag).await?;
                 let fut = client.completion(doc_id, pos);
                 tokio::select! {
                     biased;
@@ -668,6 +811,7 @@ impl App {
                     result = Err(ScodeError::cancelled());
                 }
             }
+            let cancelled_stamp = hub.is_cancelled(req_id);
             let completed = match &result {
                 Ok(v) => CompletedResult::Completion(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -678,6 +822,8 @@ impl App {
                 doc,
                 rev,
                 effective_rev: rev,
+                cancelled: cancelled_stamp,
+                applied: false,
                 result: completed,
             });
         });
@@ -700,7 +846,7 @@ impl App {
         let state_arc = self.state.clone();
         self.runtime().spawn(async move {
             let mut result: ScodeResult<Option<HoverOut>> = async {
-                wait_ready(&client, &recipes, &lang, timeout).await?;
+                wait_ready(&client, &recipes, &lang, timeout, &flag).await?;
                 let fut = client.hover(doc_id, pos);
                 tokio::select! {
                     biased;
@@ -716,6 +862,7 @@ impl App {
                     result = Err(ScodeError::cancelled());
                 }
             }
+            let cancelled_stamp = hub.is_cancelled(req_id);
             let completed = match &result {
                 Ok(v) => CompletedResult::Hover(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -726,6 +873,8 @@ impl App {
                 doc,
                 rev,
                 effective_rev: rev,
+                cancelled: cancelled_stamp,
+                applied: false,
                 result: completed,
             });
         });
@@ -748,7 +897,7 @@ impl App {
         let state_arc = self.state.clone();
         self.runtime().spawn(async move {
             let mut result: ScodeResult<Vec<LocationOut>> = async {
-                wait_ready(&client, &recipes, &lang, timeout).await?;
+                wait_ready(&client, &recipes, &lang, timeout, &flag).await?;
                 let fut = client.definition(doc_id, pos);
                 tokio::select! {
                     biased;
@@ -764,6 +913,7 @@ impl App {
                     result = Err(ScodeError::cancelled());
                 }
             }
+            let cancelled_stamp = hub.is_cancelled(req_id);
             let completed = match &result {
                 Ok(v) => CompletedResult::Definition(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -774,6 +924,8 @@ impl App {
                 doc,
                 rev,
                 effective_rev: rev,
+                cancelled: cancelled_stamp,
+                applied: false,
                 result: completed,
             });
         });
@@ -796,7 +948,7 @@ impl App {
         let state_arc = self.state.clone();
         self.runtime().spawn(async move {
             let mut result: ScodeResult<Vec<LocationOut>> = async {
-                wait_ready(&client, &recipes, &lang, timeout).await?;
+                wait_ready(&client, &recipes, &lang, timeout, &flag).await?;
                 let fut = client.references(doc_id, pos);
                 tokio::select! {
                     biased;
@@ -812,6 +964,7 @@ impl App {
                     result = Err(ScodeError::cancelled());
                 }
             }
+            let cancelled_stamp = hub.is_cancelled(req_id);
             let completed = match &result {
                 Ok(v) => CompletedResult::References(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -822,6 +975,8 @@ impl App {
                 doc,
                 rev,
                 effective_rev: rev,
+                cancelled: cancelled_stamp,
+                applied: false,
                 result: completed,
             });
         });
@@ -854,7 +1009,7 @@ impl App {
             let mut applied = false;
             let mut in_apply = false;
             let mut result: ScodeResult<RenameReport> = async {
-                wait_ready(&client, &recipes, &lang, timeout).await?;
+                wait_ready(&client, &recipes, &lang, timeout, &flag).await?;
                 let fut = client.rename(doc_id, pos, &new_name);
                 let plan = tokio::select! {
                     biased;
@@ -921,6 +1076,8 @@ impl App {
                     result = Err(ScodeError::cancelled());
                 }
             }
+            let cancelled_stamp = hub.is_cancelled(req_id);
+            let applied_stamp = applied && result.is_ok();
             let completed = match &result {
                 Ok(v) => CompletedResult::Rename(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -931,6 +1088,8 @@ impl App {
                 doc,
                 rev,
                 effective_rev,
+                cancelled: cancelled_stamp,
+                applied: applied_stamp,
                 result: completed,
             });
         });
@@ -953,7 +1112,7 @@ impl App {
             let mut applied = false;
             let mut in_apply = false;
             let mut result: ScodeResult<Vec<TextEdit>> = async {
-                wait_ready(&client, &recipes, &lang, timeout).await?;
+                wait_ready(&client, &recipes, &lang, timeout, &flag).await?;
                 let fut = client.formatting(doc_id);
                 let incoming: Vec<IncomingTextEdit> = tokio::select! {
                     biased;
@@ -1036,6 +1195,8 @@ impl App {
                     result = Err(ScodeError::cancelled());
                 }
             }
+            let cancelled_stamp = hub.is_cancelled(req_id);
+            let applied_stamp = applied && result.is_ok();
             let completed = match &result {
                 Ok(v) => CompletedResult::Format(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -1046,6 +1207,8 @@ impl App {
                 doc,
                 rev,
                 effective_rev,
+                cancelled: cancelled_stamp,
+                applied: applied_stamp,
                 result: completed,
             });
         });
@@ -1069,7 +1232,7 @@ impl App {
         let state_arc = self.state.clone();
         self.runtime().spawn(async move {
             let mut result: ScodeResult<Vec<CodeActionOut>> = async {
-                wait_ready(&client, &recipes, &lang, timeout).await?;
+                wait_ready(&client, &recipes, &lang, timeout, &flag).await?;
                 let fut = client.code_action(doc_id, range, range.start);
                 let actions = tokio::select! {
                     biased;
@@ -1083,6 +1246,7 @@ impl App {
                     let mut state = state_arc.lock();
                     if let Some(entry) = state.docs.get_mut(&doc) {
                         entry.last_code_actions = actions.clone();
+                        entry.last_code_actions_rev = Some(rev);
                     }
                 }
                 Ok(actions)
@@ -1095,6 +1259,7 @@ impl App {
                     result = Err(ScodeError::cancelled());
                 }
             }
+            let cancelled_stamp = hub.is_cancelled(req_id);
             let completed = match &result {
                 Ok(v) => CompletedResult::CodeActions(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -1105,6 +1270,8 @@ impl App {
                 doc,
                 rev,
                 effective_rev: rev,
+                cancelled: cancelled_stamp,
+                applied: false,
                 result: completed,
             });
         });
@@ -1124,22 +1291,53 @@ impl App {
     /// command-only action touches no text and returns
     /// `ApplyCodeAction::Command` so the bridge dispatches it (no
     /// shell). An out-of-range index is `E_PARSE`.
+    ///
+    /// W18-M1 gates (checked under the same lock hold as the
+    /// apply): revoked/untrusted projects get `E_PERMISSION`
+    /// for every action kind, and a menu offered at an older
+    /// revision than the document's current one is refused
+    /// with `E_CONFLICT` — stored plans never apply over
+    /// revocation or in-flight user edits.
     pub fn apply_code_action(
         &self,
         doc: DocHandle,
         index: usize,
     ) -> ScodeResult<crate::types::ApplyCodeAction> {
-        let (action, project) = {
-            let state = self.state.lock();
+        // W18-M1: gate + apply under ONE lock hold. Pre-fix this
+        // read the stored action unlocked, so a revocation (its
+        // clients already torn down) or an in-flight user edit
+        // between the read and `apply_plan_locked` still applied
+        // the stale plan — mock plans carry `version: None`, so
+        // the plan's own version check could not catch it.
+        // Order: live trust (Permission) -> index (Parse) ->
+        // issue-rev stamp (Conflict when the doc moved).
+        let mut state = self.state.lock();
+        let (action, project, offered_rev, current_rev) = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+            if !state.project_live_trusted(entry.project) {
+                return Err(ScodeError::new(
+                    ErrorCode::Permission,
+                    "LSP disabled (untrusted project)",
+                ));
+            }
             let action = entry.last_code_actions.get(index).cloned().ok_or_else(|| {
                 ScodeError::invalid_range(format!(
                     "code action index {index} out of range ({} offered)",
                     entry.last_code_actions.len()
                 ))
             })?;
-            (action, entry.project)
+            (
+                action,
+                entry.project,
+                entry.last_code_actions_rev,
+                entry.shadow.rev,
+            )
         };
+        if offered_rev != Some(current_rev) {
+            return Err(ScodeError::conflict(format!(
+                "code actions stale: offered at rev {offered_rev:?}, document is at {current_rev:?}"
+            )));
+        }
         let target_edits = |report: &RenameReport| -> Vec<TextEdit> {
             report
                 .open_edits
@@ -1148,19 +1346,27 @@ impl App {
                 .map(|(_, e)| e.clone())
                 .unwrap_or_default()
         };
+        // A successful apply re-stamps the menu at the new rev
+        // (our own edits moved it), so sibling actions from the
+        // same offer stay applicable; user edits do not
+        // re-stamp and remain refused above.
+        let restamp = |state: &mut AppState| {
+            if let Some(entry) = state.docs.get_mut(&doc) {
+                entry.last_code_actions_rev = Some(entry.shadow.rev);
+            }
+        };
         match (action.edit, action.command) {
             (Some(plan), Some(command)) => {
-                let mut state = self.state.lock();
                 let report = apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp)?;
-                Ok(crate::types::ApplyCodeAction::EditAndCommand {
-                    edits: target_edits(&report),
-                    command,
-                })
+                let edits = target_edits(&report);
+                restamp(&mut state);
+                Ok(crate::types::ApplyCodeAction::EditAndCommand { edits, command })
             }
             (Some(plan), None) => {
-                let mut state = self.state.lock();
                 let report = apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp)?;
-                Ok(crate::types::ApplyCodeAction::Edits(target_edits(&report)))
+                let edits = target_edits(&report);
+                restamp(&mut state);
+                Ok(crate::types::ApplyCodeAction::Edits(edits))
             }
             (None, Some(command)) => Ok(crate::types::ApplyCodeAction::Command(command)),
             (None, None) => Ok(crate::types::ApplyCodeAction::Edits(Vec::new())),
@@ -1415,6 +1621,158 @@ mod w16_tests {
             break;
         }
         assert!(gated, "never reached the gated apply window in 20 attempts");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod w18_tests {
+    use super::*;
+    use crate::types::TrustDecision;
+    use scode_lsp::features::{
+        ApplyPlan, IncomingEditOp, IncomingTextEdit, MemoryFileOps, PathPolicy, path_to_file_uri,
+    };
+    use std::path::PathBuf;
+
+    fn test_base() -> PathBuf {
+        std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("cache/tmp"))
+                    .unwrap_or_else(|| PathBuf::from("target/w18-unit-tests"))
+            })
+    }
+
+    /// W18-L5: at the app layer, every op of an LSP plan must be
+    /// contained in the issuing project (open edits already
+    /// are, W15-L8; closed-file Create/Delete/Rename/Edit were
+    /// not). A broad-policy plan (simulating a buggy or
+    /// cross-project server plan built under a wider root) must
+    /// be refused with Permission and mutate nothing outside.
+    /// Pre-fix each op applied to the outside path.
+    #[test]
+    fn w18_l5_apply_plan_outside_project_refused() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = test_base().join(format!("w18-l5-{}-{stamp}", std::process::id()));
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&storage).expect("storage");
+        let outside = dir.join("outside.txt");
+        std::fs::write(&outside, "hello\n").expect("outside fixture");
+        let outside_del = dir.join("outside_del.txt");
+        std::fs::write(&outside_del, "delete-me-not\n").expect("outside del fixture");
+        let outside_mv = dir.join("outside_mv.txt");
+        std::fs::write(&outside_mv, "move-me-not\n").expect("outside mv fixture");
+        let app = crate::App::new(crate::AppConfig::with_storage_root(storage)).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open untrusted");
+        // Broad policy rooted at the parent: plans validate at
+        // the LSP layer, so only the app-layer containment
+        // check can refuse these.
+        let policy = PathPolicy::new(vec![dir.clone()], Vec::new());
+        let source = MemoryFileOps::new();
+        let uri = |p: &std::path::Path| -> Box<str> { path_to_file_uri(p).into_boxed_str() };
+        let edit_range = LineColRange {
+            start: LineCol::new(0, 0),
+            end: LineCol::new(0, 1),
+        };
+        // 1. Edit a closed file outside the project.
+        let plan = ApplyPlan::validated(
+            &[IncomingEditOp::Text {
+                uri: uri(&outside),
+                version: None,
+                edits: vec![IncomingTextEdit {
+                    range: edit_range,
+                    new_text: "X".into(),
+                }],
+            }],
+            &source,
+            &policy,
+        )
+        .expect("broad-policy plan builds");
+        let err = {
+            let mut state = app.state.lock();
+            apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp)
+                .expect_err("outside edit must be refused")
+        };
+        assert_eq!(
+            err.code,
+            ErrorCode::Permission,
+            "W18-L5: outside Edit must be Permission, got {err:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&outside).expect("outside after edit attempt"),
+            "hello\n",
+            "W18-L5 regression: outside closed file was edited by a cross-project plan"
+        );
+        // 2. Create outside the project.
+        let created = dir.join("created_outside.txt");
+        let plan = ApplyPlan::validated(
+            &[IncomingEditOp::Create { uri: uri(&created) }],
+            &source,
+            &policy,
+        )
+        .expect("broad-policy create plan builds");
+        let err = {
+            let mut state = app.state.lock();
+            apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp)
+                .expect_err("outside create must be refused")
+        };
+        assert_eq!(err.code, ErrorCode::Permission, "outside Create: {err:?}");
+        assert!(
+            !created.exists(),
+            "W18-L5 regression: outside Create created a file"
+        );
+        // 3. Delete (trash) outside the project.
+        let plan = ApplyPlan::validated(
+            &[IncomingEditOp::Delete {
+                uri: uri(&outside_del),
+            }],
+            &source,
+            &policy,
+        )
+        .expect("broad-policy delete plan builds");
+        let err = {
+            let mut state = app.state.lock();
+            apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp)
+                .expect_err("outside delete must be refused")
+        };
+        assert_eq!(err.code, ErrorCode::Permission, "outside Delete: {err:?}");
+        assert_eq!(
+            std::fs::read_to_string(&outside_del).expect("outside del after attempt"),
+            "delete-me-not\n",
+            "W18-L5 regression: outside Delete removed the file"
+        );
+        // 4. Rename from outside into the project.
+        let stolen = root.join("stolen.txt");
+        let plan = ApplyPlan::validated(
+            &[IncomingEditOp::Rename {
+                old_uri: uri(&outside_mv),
+                new_uri: uri(&stolen),
+            }],
+            &source,
+            &policy,
+        )
+        .expect("broad-policy rename plan builds");
+        let err = {
+            let mut state = app.state.lock();
+            apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp)
+                .expect_err("outside rename must be refused")
+        };
+        assert_eq!(err.code, ErrorCode::Permission, "outside Rename: {err:?}");
+        assert!(
+            outside_mv.exists() && !stolen.exists(),
+            "W18-L5 regression: outside Rename moved the file (outside exists={}, stolen exists={})",
+            outside_mv.exists(),
+            stolen.exists()
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
