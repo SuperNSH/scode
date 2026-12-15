@@ -1,0 +1,13 @@
+watchdog t=3.025µs [(Starting, 0)]
+watchdog t=100.118269ms [(Degraded, 0)]
+watchdog after lazy start: [(Degraded, 0)]
+watchdog manual restart_server -> Err(ScodeError { code: Io, message: "Exec format error (os error 8)", detail: None, retryable: false, source_id: None }) state=[(Degraded, 0)]
+watchdog after manual restart +2s: [(Degraded, 0)]
+===URI===
+uri invalid uri="not a uri" flush1=Err(ScodeError { code: Lsp, message: "invalid document uri not a uri", detail: None, retryable: false, source_id: None }) flush2=Err(ScodeError { code: Lsp, message: "invalid document uri not a uri", detail: None, retryable: false, source_id: None })
+uri untitled uri="untitled:Untitled-1" flush1=Ok(1) flush2=Ok(0)
+record: frame method=didOpen version=1 textlen=13 uri=not a uri
+record: frame method=didClose uri=not a uri
+record: frame method=didOpen version=1 textlen=13 uri=untitled:Untitled-1
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=untitled:Untitled-1
+record: frame method=didClose uri=untitled:Untitled-1

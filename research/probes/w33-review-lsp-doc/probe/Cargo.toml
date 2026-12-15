@@ -1,0 +1,15 @@
+[package]
+name = "w33-review-lsp-doc-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+scode-doc = { path = "../../../../crates/scode-doc" }
+scode-lsp = { path = "../../../../crates/scode-lsp", features = ["mock-server"] }
+scode-proto = { path = "../../../../crates/scode-proto" }
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+debug = false

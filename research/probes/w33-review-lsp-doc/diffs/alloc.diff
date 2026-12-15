@@ -1,0 +1,100 @@
+commit 207e885dd65a3eb45e299ba7441e6adf06262ffc
+Author: hmziqagent <hmziqagent@gmail.com>
+Date:   Tue Dec 15 20:49:56 2026 +0100
+
+    test(scode-lsp): thread-local counting allocator in w30_regressions (a winding-down tokio runtime from a sibling test leaked allocations into o11's window); chore: drop the orphaned tree-sitter-highlight workspace pin
+
+diff --git a/Cargo.toml b/Cargo.toml
+index e75b0a6..4e35d2e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -39,7 +39,6 @@ imara-diff = { version = "=0.2.0", default-features = false }
+ 
+ # --- syntax (scode-syntax, scode-languages) ---
+ tree-sitter = "=0.27.3"
+-tree-sitter-highlight = "=0.27.3"
+ tree-sitter-language = "0.1"
+ tree-sitter-rust = "=0.24.2"
+ tree-sitter-json = "=0.24.8"
+diff --git a/crates/scode-lsp/tests/w30_regressions.rs b/crates/scode-lsp/tests/w30_regressions.rs
+index 79da97b..66098b0 100644
+--- a/crates/scode-lsp/tests/w30_regressions.rs
++++ b/crates/scode-lsp/tests/w30_regressions.rs
+@@ -9,12 +9,22 @@ use scode_lsp::{Client, ClientConfig, WorkspaceTrust};
+ use scode_proto::{ChangeOrigin, DocDelta, DocId, EditList, LineCol, Revision, TextEdit};
+ use std::alloc::{GlobalAlloc, Layout, System};
+ use std::path::PathBuf;
+-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex, MutexGuard};
+ use std::time::{Duration, Instant};
+ use tokio::io::BufReader;
+ 
+-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
++// Thread-local counting allocator: counts only on the thread that holds the
++// `serial()` guard, so a tokio runtime winding down from a previous test
++// cannot leak allocations into the next test's measurement window (the
++// measured paths here all run on the calling thread; the pattern is the one
++// `scode-doc/tests/diff_edge_cases.rs` has used since W3).
++use std::cell::Cell;
++
++thread_local! {
++    static ALLOC_MEASURING: Cell<bool> = const { Cell::new(false) };
++    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
++}
+ static SERIAL: Mutex<()> = Mutex::new(());
+ 
+ struct Counting;
+@@ -22,11 +32,17 @@ struct Counting;
+ #[global_allocator]
+ static GLOBAL: Counting = Counting;
+ 
++fn record_counted_alloc() {
++    if ALLOC_MEASURING.try_with(|c| c.get()).unwrap_or(false) {
++        let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
++    }
++}
++
+ unsafe impl GlobalAlloc for Counting {
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         let ptr = unsafe { System.alloc(layout) };
+         if !ptr.is_null() {
+-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
++            record_counted_alloc();
+         }
+         ptr
+     }
+@@ -39,11 +55,30 @@ unsafe impl GlobalAlloc for Counting {
+ }
+ 
+ fn alloc_snapshot() -> usize {
+-    ALLOC_COUNT.load(Ordering::Relaxed)
++    ALLOC_COUNT.try_with(|c| c.get()).unwrap_or(0)
++}
++
++struct Serial {
++    _guard: MutexGuard<'static, ()>,
++    restore: bool,
++}
++
++impl Drop for Serial {
++    fn drop(&mut self) {
++        if self.restore {
++            let _ = ALLOC_MEASURING.try_with(|c| c.set(false));
++        }
++    }
+ }
+ 
+-fn serial() -> MutexGuard<'static, ()> {
+-    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
++fn serial() -> Serial {
++    let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++    let was = ALLOC_MEASURING.try_with(|c| c.get()).unwrap_or(false);
++    let _ = ALLOC_MEASURING.try_with(|c| c.set(true));
++    Serial {
++        _guard: guard,
++        restore: !was,
++    }
+ }
+ 
+ #[test]
