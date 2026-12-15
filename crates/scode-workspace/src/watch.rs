@@ -746,6 +746,176 @@ pub fn coalesce(raw: &[FsEvent]) -> Vec<FsEvent> {
     coalesce_with_limit(raw, MAX_WATCH_BATCH).events
 }
 
+/// W26-M1: drop the spurious Removed(dest) a rename onto
+/// a pre-existing destination generates for the overwritten
+/// inode. When a batch contains Renamed(src->dest) followed
+/// by Removed(dest) and dest still exists at delivery
+/// (per the exists predicate), that removal names the overwritten inode,
+/// not a later deletion of the moved file, so it must not
+/// cancel the rename in coalesce. A later decisive event for
+/// the same path (Created / another rename into it, e.g.
+/// rename-then-delete-then-recreate in one window) keeps the
+/// removal, as does an absent dest (genuine rename-then-delete,
+/// the W12 transformation). A removal before the rename is
+/// left for coalesce, whose dest assimilation already handles
+/// it. Runs only on the convert path, where the filesystem is
+/// available; pure coalesce keeps its symbolic semantics.
+fn drop_overwritten_dest_removals(events: &mut Vec<FsEvent>, exists: impl Fn(&Path) -> bool) {
+    let mut rename_dest_at: HashMap<PathBuf, usize> = HashMap::new();
+    for (i, event) in events.iter().enumerate() {
+        if event.kind == FsEventKind::Renamed
+            && event.old_path.as_deref() != Some(event.path.as_path())
+        {
+            rename_dest_at.entry(event.path.clone()).or_insert(i);
+        }
+    }
+    if rename_dest_at.is_empty() {
+        return;
+    }
+    let mut later_decisive: HashSet<PathBuf> = HashSet::new();
+    let mut exists_cache: HashMap<PathBuf, bool> = HashMap::new();
+    let mut drop_idx: HashSet<usize> = HashSet::new();
+    for (i, event) in events.iter().enumerate().rev() {
+        match event.kind {
+            FsEventKind::Created => {
+                later_decisive.insert(event.path.clone());
+            }
+            FsEventKind::Renamed => {
+                if event.old_path.as_deref() != Some(event.path.as_path()) {
+                    later_decisive.insert(event.path.clone());
+                }
+            }
+            FsEventKind::Removed => {
+                let follows_rename = rename_dest_at
+                    .get(&event.path)
+                    .is_some_and(|&rename_idx| rename_idx < i);
+                if follows_rename && !later_decisive.contains(&event.path) {
+                    let present = *exists_cache
+                        .entry(event.path.clone())
+                        .or_insert_with(|| exists(&event.path));
+                    if present {
+                        drop_idx.insert(i);
+                    }
+                }
+            }
+            FsEventKind::Modified => {}
+        }
+    }
+    if drop_idx.is_empty() {
+        return;
+    }
+    let mut idx = 0usize;
+    events.retain(|_| {
+        let keep = !drop_idx.contains(&idx);
+        idx += 1;
+        keep
+    });
+}
+
+/// W26-M1 (unpaired shape): renaming onto a pre-existing
+/// destination can arrive with no Both rename at all. Captured
+/// raw debounced emission (Linux, notify-debouncer-full):
+/// Modify(Name(From))[src] + Remove(Folder)[dest] -- the
+/// MOVED_TO half is lost when it overwrites the destination
+/// inode, whose removal is reported instead. Translate yields
+/// [Removed(src), Removed(dest)], which coalesce passes through
+/// and the app strands DeletedOnDisk. At convert time the
+/// filesystem disambiguates: dest still exists, src is absent
+/// (or recreated later in the batch), no rename in the batch
+/// involves either path, dest was not created earlier in the
+/// batch, and no later Created/rename-in recreates dest
+/// (rename-then-delete-then-recreate). Then the pair is the
+/// overwrite rename: rewrite the src removal as
+/// Renamed(src->dest) and drop the dest removal. Any other
+/// shape (both absent, dest recreated, src still present) is
+/// left untouched for coalesce.
+fn synthesize_unpaired_overwrite_renames(
+    events: &mut Vec<FsEvent>,
+    exists: impl Fn(&Path) -> bool,
+) {
+    if events.len() < 2 {
+        return;
+    }
+    let mut rename_involved: HashSet<PathBuf> = HashSet::new();
+    let mut first_in: HashMap<PathBuf, usize> = HashMap::new();
+    let mut last_in: HashMap<PathBuf, usize> = HashMap::new();
+    for (i, event) in events.iter().enumerate() {
+        if event.kind == FsEventKind::Renamed {
+            rename_involved.insert(event.path.clone());
+            if let Some(old) = &event.old_path {
+                rename_involved.insert(old.clone());
+            }
+        }
+        let decisive_in = event.kind == FsEventKind::Created
+            || (event.kind == FsEventKind::Renamed
+                && event.old_path.as_deref() != Some(event.path.as_path()));
+        if decisive_in {
+            first_in.entry(event.path.clone()).or_insert(i);
+            last_in.insert(event.path.clone(), i);
+        }
+    }
+    let mut exists_cache: HashMap<PathBuf, bool> = HashMap::new();
+    let mut unmatched_src: Vec<usize> = Vec::new();
+    let mut seen_removed: HashSet<PathBuf> = HashSet::new();
+    let mut consumed_src: HashSet<usize> = HashSet::new();
+    let mut replacements: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
+    let mut drop_idx: HashSet<usize> = HashSet::new();
+    for (j, event) in events.iter().enumerate() {
+        if event.kind != FsEventKind::Removed {
+            continue;
+        }
+        let dest = event.path.clone();
+        let already_removed = !seen_removed.insert(dest.clone());
+        let dest_ok = !already_removed
+            && !rename_involved.contains(&dest)
+            && first_in.get(&dest).is_none_or(|&fi| fi > j)
+            && last_in.get(&dest).is_none_or(|&li| li < j)
+            && *exists_cache
+                .entry(dest.clone())
+                .or_insert_with(|| exists(&dest));
+        let mut paired = false;
+        if dest_ok {
+            for &si in &unmatched_src {
+                if consumed_src.contains(&si) {
+                    continue;
+                }
+                let src = events[si].path.clone();
+                if src == dest || rename_involved.contains(&src) {
+                    continue;
+                }
+                let src_recreated_later = last_in.get(&src).is_some_and(|&li| li > si);
+                let src_absent = src_recreated_later
+                    || !*exists_cache
+                        .entry(src.clone())
+                        .or_insert_with(|| exists(&src));
+                if !src_absent {
+                    continue;
+                }
+                consumed_src.insert(si);
+                replacements.push((si, src, dest.clone()));
+                drop_idx.insert(j);
+                paired = true;
+                break;
+            }
+        }
+        if !paired {
+            unmatched_src.push(j);
+        }
+    }
+    if drop_idx.is_empty() {
+        return;
+    }
+    for (si, src, dest) in replacements {
+        events[si] = FsEvent::renamed(src, dest);
+    }
+    let mut idx = 0usize;
+    events.retain(|_| {
+        let keep = !drop_idx.contains(&idx);
+        idx += 1;
+        keep
+    });
+}
+
 fn notify_error(action: &str, path: &Path, error: &notify::Error) -> ScodeError {
     let code = match error.kind {
         notify::ErrorKind::PathNotFound => ErrorCode::NotFound,
@@ -880,6 +1050,20 @@ impl Watcher {
                         }
                     }
                 }
+                // W26-M1: a Removed(dest) right after Renamed(src->dest)
+                // with dest still present at delivery is the overwritten
+                // inode notification, not a deletion of the moved file;
+                // drop it before coalescing (see the helper).
+                drop_overwritten_dest_removals(&mut filtered, |path| {
+                    std::fs::symlink_metadata(path).is_ok()
+                });
+                // W26-M1 (unpaired shape): From(src)+Remove(dest) with
+                // dest present and src absent at delivery is the same
+                // overwrite rename with the Both half lost; synthesize
+                // Renamed(src->dest) (see the helper).
+                synthesize_unpaired_overwrite_renames(&mut filtered, |path| {
+                    std::fs::symlink_metadata(path).is_ok()
+                });
                 let outcome = coalesce_with_limit(&filtered, MAX_WATCH_BATCH);
                 if outcome.rescan_needed || scan_truncated {
                     self.pending_rescan = true;
@@ -1489,14 +1673,293 @@ mod tests {
         let nested_file = nested.join("n.txt");
         std::fs::write(&nested_file, b"n").unwrap();
         let mut seen: Vec<FsEvent> = Vec::new();
+        // W26-L3: either file can arrive as Modified instead of
+        // Created (the batch mentioned the path, so the scan
+        // correctly synthesizes no duplicate Created; captured
+        // pre-fix at 2/30 isolated runs, e.txt and n.txt alike).
+        // Delivery is what matters: accept Created|Modified.
         wait_for(&mut watcher, &mut seen, "created e.txt in new dir", |e| {
-            e.path == inner && e.kind == FsEventKind::Created
+            e.path == inner && matches!(e.kind, FsEventKind::Created | FsEventKind::Modified)
         });
         wait_for(
             &mut watcher,
             &mut seen,
             "created n.txt in nested dir",
-            |e| e.path == nested_file && e.kind == FsEventKind::Created,
+            |e| {
+                e.path == nested_file
+                    && matches!(e.kind, FsEventKind::Created | FsEventKind::Modified)
+            },
+        );
+    }
+
+    /// W26-M1 regression (red on pre-fix code): renaming a
+    /// folder onto a pre-existing empty destination makes the
+    /// kernel report the overwritten destination inode's
+    /// removal in the same emission as the rename
+    /// (Both(src->dest) + Remove(dest)). When dest still
+    /// exists at delivery, that Removed(dest) is the
+    /// overwritten inode, not a later deletion of the moved
+    /// file: convert must drop it so the rename survives.
+    /// Pre-fix coalesce rewrote the pair to
+    /// [Removed(src), Removed(dest)], stranding open docs
+    /// DeletedOnDisk at the old path.
+    #[test]
+    fn w26_m1_convert_rename_overwrite_dest_exists_keeps_rename() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let dir = TestDir::new("watch-w26m1-present");
+        let root = dir.path().to_path_buf();
+        let other = root.join("other");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("moved1.txt"), b"moved\n").unwrap();
+        std::fs::create_dir(&sub).unwrap();
+        let mut watcher = Watcher::new(&root, &[]).unwrap();
+        let batch = vec![
+            deb(
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                &[other.to_str().unwrap(), sub.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[sub.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(batch)) {
+            WatchEvent::Batch(events) => assert_eq!(
+                events,
+                vec![FsEvent::renamed(other.clone(), sub.clone())],
+                "W26-M1 regression: rename-overwrite Removed(dest) cancelled the rename although dest exists at delivery"
+            ),
+            WatchEvent::RescanNeeded => panic!("unexpected RescanNeeded"),
+        }
+    }
+
+    /// W26-M1 control: a genuine rename-then-delete in one
+    /// batch (dest absent at delivery) keeps the W12
+    /// transformation [Removed(src), Removed(dest)].
+    #[test]
+    fn w26_m1_convert_rename_then_delete_dest_absent_keeps_w12() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let dir = TestDir::new("watch-w26m1-absent");
+        let root = dir.path().to_path_buf();
+        let other = root.join("other");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&other).unwrap();
+        let mut watcher = Watcher::new(&root, &[]).unwrap();
+        let batch = vec![
+            deb(
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                &[other.to_str().unwrap(), sub.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[sub.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(batch)) {
+            WatchEvent::Batch(events) => assert_eq!(
+                events,
+                vec![
+                    FsEvent::removed(other.clone()),
+                    FsEvent::removed(sub.clone())
+                ],
+                "W26-M1 control: genuine rename-then-delete (dest absent) must keep the W12 Removed pair"
+            ),
+            WatchEvent::RescanNeeded => panic!("unexpected RescanNeeded"),
+        }
+    }
+
+    /// W26-M1 helper cases (synthetic existence predicate):
+    /// dest present drops the overwritten-inode removal, dest
+    /// absent and delete-then-recreate keep it, and a removal
+    /// before the rename is left to coalesce assimilation.
+    #[test]
+    fn w26_m1_drop_overwritten_dest_removals_predicate_cases() {
+        let mut raw = vec![FsEvent::renamed(p("a"), p("b")), FsEvent::removed(p("b"))];
+        drop_overwritten_dest_removals(&mut raw, |path| path == p("b"));
+        assert_eq!(raw, vec![FsEvent::renamed(p("a"), p("b"))]);
+        assert_eq!(coalesce(&raw), vec![FsEvent::renamed(p("a"), p("b"))]);
+        let mut raw = vec![FsEvent::renamed(p("a"), p("b")), FsEvent::removed(p("b"))];
+        drop_overwritten_dest_removals(&mut raw, |_| false);
+        assert_eq!(raw.len(), 2, "absent dest must keep the removal");
+        assert_eq!(
+            coalesce(&raw),
+            vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))]
+        );
+        let mut raw = vec![
+            FsEvent::renamed(p("a"), p("b")),
+            FsEvent::removed(p("b")),
+            FsEvent::created(p("b")),
+        ];
+        drop_overwritten_dest_removals(&mut raw, |path| path == p("b"));
+        assert_eq!(raw.len(), 3, "delete-then-recreate must keep the removal");
+        let mut raw = vec![FsEvent::removed(p("b")), FsEvent::renamed(p("a"), p("b"))];
+        drop_overwritten_dest_removals(&mut raw, |path| path == p("b"));
+        assert_eq!(raw.len(), 2, "removal before the rename stays for coalesce");
+        assert_eq!(coalesce(&raw), vec![FsEvent::renamed(p("a"), p("b"))]);
+    }
+
+    /// W26-M1 regression (unpaired shape, red on pre-fix code):
+    /// captured real emission for a folder rename onto a
+    /// pre-existing empty dir is From(src) + Remove(dest) with
+    /// no Both -- translate yields [Removed(src), Removed(dest)]
+    /// although dest exists and src is gone at delivery. Convert
+    /// must synthesize Renamed(src->dest) instead of stranding
+    /// the doc DeletedOnDisk at src.
+    #[test]
+    fn w26_m1_convert_unpaired_overwrite_dest_exists_synthesizes_rename() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let dir = TestDir::new("watch-w26m1-unpaired-present");
+        let root = dir.path().to_path_buf();
+        let other = root.join("other");
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let mut watcher = Watcher::new(&root, &[]).unwrap();
+        let batch = vec![
+            deb(
+                EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+                &[other.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[sub.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(batch)) {
+            WatchEvent::Batch(events) => assert_eq!(
+                events,
+                vec![FsEvent::renamed(other.clone(), sub.clone())],
+                "W26-M1 regression: unpaired From+Remove overwrite was not synthesized into Renamed although dest exists and src is absent"
+            ),
+            WatchEvent::RescanNeeded => panic!("unexpected RescanNeeded"),
+        }
+    }
+
+    /// W26-M1 unpaired controls: dest absent keeps the removal
+    /// pair; a later Created(dest) (delete-then-recreate) keeps
+    /// the pair for coalesce (delete+create becomes Modified).
+    #[test]
+    fn w26_m1_convert_unpaired_overwrite_controls() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let dir = TestDir::new("watch-w26m1-unpaired-controls");
+        let root = dir.path().to_path_buf();
+        let other = root.join("other");
+        let sub = root.join("sub");
+        let mut watcher = Watcher::new(&root, &[]).unwrap();
+        let absent = vec![
+            deb(
+                EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+                &[other.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[sub.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(absent)) {
+            WatchEvent::Batch(events) => assert_eq!(
+                events,
+                vec![
+                    FsEvent::removed(other.clone()),
+                    FsEvent::removed(sub.clone())
+                ],
+                "W26-M1 control: unpaired pair with dest absent must stay Removed+Removed"
+            ),
+            WatchEvent::RescanNeeded => panic!("unexpected RescanNeeded"),
+        }
+        std::fs::create_dir(&sub).unwrap();
+        let recreated = vec![
+            deb(
+                EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+                &[other.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[sub.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Create(notify::event::CreateKind::Any),
+                &[sub.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(recreated)) {
+            WatchEvent::Batch(events) => assert_eq!(
+                events,
+                vec![
+                    FsEvent::removed(other.clone()),
+                    FsEvent::modified(sub.clone())
+                ],
+                "W26-M1 control: delete-then-recreate of dest must not synthesize a rename"
+            ),
+            WatchEvent::RescanNeeded => panic!("unexpected RescanNeeded"),
+        }
+    }
+
+    /// W26-M1 unpaired helper cases (synthetic existence):
+    /// dest-only-present synthesizes, both-present and
+    /// both-absent keep the pair, a src recreated later in the
+    /// batch still pairs (and keeps its Created).
+    #[test]
+    fn w26_m1_synthesize_unpaired_overwrite_predicate_cases() {
+        let mut raw = vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))];
+        synthesize_unpaired_overwrite_renames(&mut raw, |path| path == p("b"));
+        assert_eq!(raw, vec![FsEvent::renamed(p("a"), p("b"))]);
+        assert_eq!(coalesce(&raw), vec![FsEvent::renamed(p("a"), p("b"))]);
+        let mut raw = vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))];
+        synthesize_unpaired_overwrite_renames(&mut raw, |_| false);
+        assert_eq!(raw.len(), 2, "both absent must keep the pair");
+        let mut raw = vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))];
+        synthesize_unpaired_overwrite_renames(&mut raw, |_| true);
+        assert_eq!(raw.len(), 2, "src still present must keep the pair");
+        let mut raw = vec![
+            FsEvent::removed(p("a")),
+            FsEvent::removed(p("b")),
+            FsEvent::created(p("a")),
+        ];
+        synthesize_unpaired_overwrite_renames(&mut raw, |path| path == p("a") || path == p("b"));
+        assert_eq!(
+            coalesce(&raw),
+            vec![FsEvent::renamed(p("a"), p("b")), FsEvent::created(p("a"))]
         );
     }
 

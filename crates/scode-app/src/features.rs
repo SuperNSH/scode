@@ -1355,7 +1355,13 @@ impl App {
                     entry.last_code_actions_consumed = vec![false; actions.len()];
                     entry.last_code_actions_path = issue_path.clone();
                 }
-                cancelled_now || !live_trusted
+                // W26-L1: path freshness joins the stamp. A rename
+                // does not bump rev, so without it a path-stale
+                // completion (converted to Err(Cancelled) above)
+                // passed poll's rev check and surfaced as
+                // Completed(Error(Cancelled)) instead of
+                // StaleDropped, disagreeing with wait().
+                cancelled_now || !live_trusted || !path_fresh
             } else {
                 hub.is_cancelled(req_id)
             };

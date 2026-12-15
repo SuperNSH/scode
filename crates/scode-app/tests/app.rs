@@ -4052,3 +4052,199 @@ fn w24_l2_identical_recreate_emits_conflict_event_regression() {
         .expect("W24-L2: dirty save after identical recreate refused");
     let _ = fx;
 }
+
+/// W26-M1 regression (red on pre-fix code): renaming a folder
+/// onto a pre-existing empty directory strands the doc
+/// DeletedOnDisk at the old path. The kernel reports the
+/// overwritten dest inode's removal in the same emission as
+/// the rename; pre-fix coalesce turned [Renamed(other->sub),
+/// Removed(sub)] into [Removed(other), Removed(sub)], so the
+/// app pairing never fired, save was refused, and
+/// KeepMine+save would recreate a stray at the old path.
+/// Post-fix the doc re-paths, shows Clean, and save writes
+/// the new path.
+#[test]
+fn w26_m1_folder_rename_onto_existing_empty_dir_repaths_regression() {
+    let (app, fx) = make_fixture("w26-m1-", &[("seed.txt", "seed\n")], "default");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    wait_index_ready(&app, Duration::from_secs(15));
+    let _ = app.poll_events(Duration::from_millis(500));
+    // Reviewer probe shape: create the source folder and move
+    // the file in after the watcher has settled, then create
+    // the empty destination and settle before renaming onto it.
+    let other = fx.root.join("other");
+    std::fs::create_dir(&other).expect("mkdir other");
+    std::fs::write(other.join("moved1.txt"), "moved\n").expect("move file in");
+    let _ = app.poll_events(Duration::from_millis(500));
+    let doc = app
+        .open_document(p, &other.join("moved1.txt"))
+        .expect("open doc");
+    std::fs::create_dir(fx.root.join("sub")).expect("empty dest dir");
+    let _ = app.poll_events(Duration::from_millis(500));
+    std::fs::rename(fx.root.join("other"), fx.root.join("sub"))
+        .expect("rename onto existing empty dir");
+    let new_path = fx.root.join("sub/moved1.txt");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = app.poll_events(Duration::from_millis(50));
+        let info = app.document(doc).expect("info");
+        if info.path == new_path {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "W26-M1 regression: folder rename onto existing empty dir stranded doc at {:?} conflict={:?}",
+            info.path,
+            info.conflict
+        );
+    }
+    assert_eq!(
+        app.document(doc).expect("info").conflict,
+        scode_workspace::ConflictView::Clean,
+        "W26-M1 regression: re-pathed doc must be Clean after rename onto existing empty dir"
+    );
+    let edited = format!(
+        "{}// after overwrite rename\n",
+        app.document_text(doc).expect("t")
+    );
+    app.document_edited(doc, &edited).expect("edit");
+    app.save_document(doc)
+        .expect("W26-M1: save after rename-overwrite re-path refused");
+    assert_eq!(
+        std::fs::read_to_string(&new_path).expect("saved at new path"),
+        edited,
+        "W26-M1 regression: save did not write the new path"
+    );
+    assert!(
+        !fx.root.join("other").exists(),
+        "W26-M1 regression: save resurrected a stray folder at the old path"
+    );
+    let _ = fx;
+}
+
+/// W26-L1 regression (red on pre-fix code): an in-flight
+/// code-actions request made path-stale by an external rename
+/// (rev unchanged, trust live) surfaces via wait() as
+/// Err(Cancelled) but pre-fix poll delivered it as
+/// Completed(Error(Cancelled)) because the push stamp only
+/// carried cancelled_now/live-trust, not path freshness.
+/// Post-fix poll surfaces StaleDropped, agreeing with wait();
+/// apply stays refused and the sentinel/mirror are intact.
+/// The slow_init mock (~1.1s to ready) keeps the request in
+/// flight while the rename is processed by concurrent polling
+/// (the reviewer probe shape: delayed codeAction + external
+/// rename at ~60ms while polling).
+#[test]
+fn w26_l1_inflight_code_actions_external_rename_stale_dropped_regression() {
+    let (app, fx) = make_fixture(
+        "w26-l1-",
+        &[("main.rs", "hello world\nfn main() {}\n")],
+        "slow_init",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let old_path = fx.root.join("main.rs");
+    let new_path = fx.root.join("renamed.rs");
+    let doc = app.open_document(p, &old_path).expect("open doc");
+    let range = LineColRange {
+        start: LineCol::new(0, 0),
+        end: LineCol::new(0, 5),
+    };
+    let pend = app.code_actions(doc, range).expect("issue code_actions");
+    std::thread::sleep(Duration::from_millis(60));
+    std::fs::rename(&old_path, &new_path).expect("external rename");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = app.poll_events(Duration::from_millis(50));
+        if app.document(doc).expect("info").path == new_path {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "setup: external rename never re-pathed the doc (path {:?})",
+            app.document(doc).expect("info").path
+        );
+    }
+    std::fs::write(&old_path, "SENTINEL\n").expect("sentinel at old path");
+    let (completed, stale) = await_request(&app, pend.id(), Duration::from_secs(15));
+    assert!(
+        completed.is_none() && stale,
+        "W26-L1 regression: path-stale in-flight code-actions surfaced as Completed({completed:?}) instead of StaleDropped (stale={stale})"
+    );
+    let waited = pend
+        .wait(Duration::from_secs(5))
+        .expect("wait result must be delivered");
+    assert_eq!(
+        waited.unwrap_err().code,
+        ErrorCode::Cancelled,
+        "W26-L1 regression: wait() must agree with poll (Err(Cancelled))"
+    );
+    let applied = app.apply_code_action(doc, 0);
+    assert!(
+        applied.is_err(),
+        "W26-L1 regression: apply_code_action(0) after path-stale completion returned Ok({applied:?})"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&old_path).expect("sentinel"),
+        "SENTINEL\n",
+        "W26-L1 regression: apply mutated the sentinel at the old path"
+    );
+    assert_eq!(
+        app.document_text(doc).expect("text"),
+        "hello world\nfn main() {}\n",
+        "W26-L1 regression: apply mutated the re-pathed mirror"
+    );
+    let _ = fx;
+}
+
+/// W26-L2 regression (red on pre-fix code): delete_file with
+/// DirtyPolicy::Prompt on a folder holding a clean doc
+/// (opened first) and a dirty doc is refused, but pre-fix the
+/// loop closed the clean doc before reaching the dirty one.
+/// Post-fix the refusal is pre-scanned (mirroring
+/// close_project): both docs stay open and the folder intact.
+#[test]
+fn w26_l2_delete_file_prompt_refusal_closes_nothing_regression() {
+    let (app, fx) = make_fixture(
+        "w26-l2-",
+        &[
+            ("sub/clean.rs", "fn clean() {}\n"),
+            ("sub/dirty.rs", "fn dirty() {}\n"),
+        ],
+        "default",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let clean_path = fx.root.join("sub/clean.rs");
+    let dirty_path = fx.root.join("sub/dirty.rs");
+    let clean_doc = app.open_document(p, &clean_path).expect("open clean first");
+    let dirty_doc = app.open_document(p, &dirty_path).expect("open dirty");
+    app.document_edited(dirty_doc, "fn dirty() {}\n// edit\n")
+        .expect("dirty the second doc");
+    assert!(
+        app.document(dirty_doc).expect("info").dirty,
+        "setup: second doc must be dirty"
+    );
+    let res = app.delete_file(p, &fx.root.join("sub"), DirtyPolicy::Prompt);
+    assert!(
+        res.is_err(),
+        "setup: Prompt delete of a folder with a dirty doc must be refused, got {res:?}"
+    );
+    assert!(
+        app.document(clean_doc).is_ok(),
+        "W26-L2 regression: clean doc was closed by the refused Prompt delete_file"
+    );
+    assert!(
+        app.document(dirty_doc).is_ok(),
+        "W26-L2 regression: dirty doc was closed by the refused Prompt delete_file"
+    );
+    assert!(
+        fx.root.join("sub").exists() && clean_path.exists() && dirty_path.exists(),
+        "W26-L2 regression: folder contents removed despite Prompt refusal"
+    );
+    let _ = fx;
+}

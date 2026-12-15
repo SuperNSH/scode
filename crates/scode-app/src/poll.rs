@@ -289,6 +289,15 @@ pub(crate) fn process_fs_event(
                 .map(|d| (d.path.clone(), d.handle))
                 .collect();
             descendants.sort_by(|a, b| a.0.cmp(&b.0));
+            // W26-M1 (split emission): the overwritten-inode
+            // Removed(dest) can arrive in a later batch than the
+            // Renamed(src->dest) that already re-pathed these docs
+            // (captured lines: Renamed batch, then a separate
+            // Removed(dest) batch). Files present at dest are not
+            // deleted; only genuinely missing descendants are
+            // marked. A genuine delete+recreate split across
+            // batches is covered by the following Created batch.
+            descendants.retain(|(path, _)| state.fs.metadata(path).is_err());
             if !descendants.is_empty() {
                 for (_, descendant) in descendants {
                     if let Some(e) = state.docs.get_mut(&descendant) {
@@ -316,7 +325,20 @@ pub(crate) fn process_fs_event(
         // W20-L2: the Renamed zero-affected fall-through
         // above (api+external rename chains) reuses this same
         // pairing routine for its destination.
-        if kind == FsEventKind::Created || kind == FsEventKind::Renamed {
+        // W26-M1 (lone Removed shape): a folder/file rename onto
+        // a pre-existing dest can emit only Removed(dest) -- the
+        // debouncer loses the whole rename pair (captured in
+        // fuzz: raw=[Removed(emptydest)] alone, doc stranded
+        // Clean at the old path). When the Removed subject still
+        // exists, run the same pairing rescue below against it:
+        // missing/deleted docs whose content hash (and identity,
+        // when known) matches at the proposed dest path re-path.
+        // Genuine removals have the subject missing, so they
+        // never reach this rescue.
+        if kind == FsEventKind::Created
+            || kind == FsEventKind::Renamed
+            || (kind == FsEventKind::Removed && state.fs.metadata(&path_c).is_ok())
+        {
             // Directory form: an unpaired folder rename arrives
             // as Removed(old dir)+Created(new dir) with no
             // per-file events (re-fuzz sequence probe: dir-only
@@ -538,6 +560,19 @@ pub(crate) fn process_fs_event(
             }
         }
         FsEventKind::Removed => {
+            // W26-M1 (split emission): same guard as the folder
+            // branch above -- a Removed(dest) arriving after the
+            // rename that re-pathed this doc, while the file
+            // exists at dest, is the overwritten inode (or a
+            // recreate whose Created batch follows), not a
+            // deletion. Genuine removals have the path missing.
+            if state.fs.metadata(&path_c).is_ok() {
+                out.push(AppEvent::FileChanged {
+                    project,
+                    path: path_c,
+                });
+                return;
+            }
             let e = state.docs.get_mut(&doc).expect("doc present");
             e.file_state.deleted_on_disk();
             out.push(AppEvent::Conflict {
@@ -846,5 +881,224 @@ impl App {
             let remaining = deadline - now;
             std::thread::sleep(remaining.min(Duration::from_millis(3)));
         }
+    }
+}
+
+#[cfg(test)]
+mod w26_tests {
+    use super::*;
+    use crate::{App, AppConfig, TrustDecision};
+    use std::path::PathBuf;
+
+    fn w26_fixture() -> (App, PathBuf, ProjectHandle) {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("cache/tmp"));
+        std::fs::create_dir_all(&base).unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = base.join(format!("w26-poll-{}-{nanos}", std::process::id()));
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let app = App::new(AppConfig::with_storage_root(dir.join("storage"))).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open project");
+        (app, root, project)
+    }
+
+    /// W26-M1 (split emission, red on pre-fix code): the
+    /// overwritten-inode Removed(dest) can arrive in a later
+    /// watcher batch than the Renamed(src->dest) that re-pathed
+    /// the docs. Processing that Removed while the files exist
+    /// at dest must not mark the docs DeletedOnDisk. Genuine
+    /// removals (paths actually missing) still mark.
+    #[test]
+    fn w26_m1_split_batch_removed_dest_exists_does_not_strand() {
+        let (app, root, project) = w26_fixture();
+        for rel in [
+            "g1/a.rs", "g2/b.rs", "g3/c.rs", "g4/d.rs", "g5/e.rs", "g6/f.rs", "g7/g.rs",
+        ] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("content-{rel}\n")).unwrap();
+        }
+        let doc1 = app
+            .open_document(project, &root.join("g1/a.rs"))
+            .expect("doc1");
+        let doc2 = app
+            .open_document(project, &root.join("g2/b.rs"))
+            .expect("doc2");
+        let doc3 = app
+            .open_document(project, &root.join("g3/c.rs"))
+            .expect("doc3");
+        let doc4 = app
+            .open_document(project, &root.join("g4/d.rs"))
+            .expect("doc4");
+        let doc5 = app
+            .open_document(project, &root.join("g5/e.rs"))
+            .expect("doc5");
+        let doc6 = app
+            .open_document(project, &root.join("g6/f.rs"))
+            .expect("doc6");
+        let doc7 = app
+            .open_document(project, &root.join("g7/g.rs"))
+            .expect("doc7");
+        {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            process_fs_event(
+                &mut state,
+                project,
+                FsEventKind::Removed,
+                &root.join("g1"),
+                None,
+                &mut out,
+            );
+            assert!(
+                out.iter()
+                    .all(|ev| !matches!(ev, AppEvent::Conflict { doc, .. } if *doc == doc1)),
+                "split-batch folder Removed emitted Conflict for doc1: {out:?}"
+            );
+        }
+        assert_eq!(
+            app.document(doc1).expect("info").conflict,
+            ConflictView::Clean,
+            "W26-M1 regression (split batch): Removed(dest dir) with moved files present at dest marked doc DeletedOnDisk"
+        );
+        {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            process_fs_event(
+                &mut state,
+                project,
+                FsEventKind::Removed,
+                &root.join("g2/b.rs"),
+                None,
+                &mut out,
+            );
+            assert!(
+                out.iter()
+                    .all(|ev| !matches!(ev, AppEvent::Conflict { doc, .. } if *doc == doc2)),
+                "split-batch file Removed emitted Conflict for doc2: {out:?}"
+            );
+        }
+        assert_eq!(
+            app.document(doc2).expect("info").conflict,
+            ConflictView::Clean,
+            "W26-M1 regression (split batch): Removed(dest file) with the file present at dest marked doc DeletedOnDisk"
+        );
+        std::fs::remove_file(root.join("g3/c.rs")).unwrap();
+        {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            process_fs_event(
+                &mut state,
+                project,
+                FsEventKind::Removed,
+                &root.join("g3/c.rs"),
+                None,
+                &mut out,
+            );
+        }
+        assert_eq!(
+            app.document(doc3).expect("info").conflict,
+            ConflictView::DeletedOnDisk,
+            "control: genuine file removal (path missing) must mark DeletedOnDisk"
+        );
+        std::fs::remove_file(root.join("g4/d.rs")).unwrap();
+        {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            process_fs_event(
+                &mut state,
+                project,
+                FsEventKind::Removed,
+                &root.join("g4"),
+                None,
+                &mut out,
+            );
+        }
+        assert_eq!(
+            app.document(doc4).expect("info").conflict,
+            ConflictView::DeletedOnDisk,
+            "control: genuine folder removal with descendant missing must mark DeletedOnDisk"
+        );
+        // Lone Removed(dest) folder shape (captured in fuzz):
+        // the debouncer emitted only Removed(emptydest) for a
+        // folder rename onto a pre-existing empty dir -- no
+        // Renamed, no Removed(src). The doc must still be
+        // rescued to the dest path by pairing (hash + suffix).
+        std::fs::create_dir(root.join("g5dest")).unwrap();
+        std::fs::rename(root.join("g5"), root.join("g5dest")).unwrap();
+        {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            process_fs_event(
+                &mut state,
+                project,
+                FsEventKind::Removed,
+                &root.join("g5dest"),
+                None,
+                &mut out,
+            );
+        }
+        assert_eq!(
+            app.document(doc5).expect("info").path,
+            root.join("g5dest/e.rs"),
+            "W26-M1 regression (lone Removed): folder rename onto existing empty dir emitted only Removed(dest); doc stranded at the old path"
+        );
+        assert_eq!(
+            app.document(doc5).expect("info").conflict,
+            ConflictView::Clean,
+            "W26-M1 regression (lone Removed): rescued doc must be Clean at the dest path"
+        );
+        // Control: a lone Removed(existing empty dir) must not
+        // rescue a genuinely missing doc to a path that does
+        // not hold its content.
+        std::fs::remove_file(root.join("g6/f.rs")).unwrap();
+        std::fs::create_dir(root.join("g6dest")).unwrap();
+        {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            process_fs_event(
+                &mut state,
+                project,
+                FsEventKind::Removed,
+                &root.join("g6dest"),
+                None,
+                &mut out,
+            );
+        }
+        assert_eq!(
+            app.document(doc6).expect("info").path,
+            root.join("g6/f.rs"),
+            "control: lone Removed(existing dir) must not repath a genuinely missing doc whose content is not at dest"
+        );
+        // Lone Removed(dest file) shape: file renamed onto a
+        // pre-existing same-dir file, only Removed(dest)
+        // emitted. Pairing (same parent + hash) rescues.
+        std::fs::write(root.join("g7/dest.rs"), "pre-existing\n").unwrap();
+        std::fs::rename(root.join("g7/g.rs"), root.join("g7/dest.rs")).unwrap();
+        {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            process_fs_event(
+                &mut state,
+                project,
+                FsEventKind::Removed,
+                &root.join("g7/dest.rs"),
+                None,
+                &mut out,
+            );
+        }
+        assert_eq!(
+            app.document(doc7).expect("info").path,
+            root.join("g7/dest.rs"),
+            "W26-M1 regression (lone Removed file): doc stranded at the old path after overwrite rename emitted only Removed(dest)"
+        );
     }
 }
