@@ -1,0 +1,284 @@
+//! Find/replace in a document, workspace + structural search,
+//! quick open and the command palette.
+
+use crate::App;
+use crate::project::doc_locked;
+use crate::state::AppState;
+use crate::types::{DocHandle, FindCase, FindMatch, FindQuery, ProjectHandle, ReplaceScope};
+use scode_proto::{ErrorCode, LineColRange, ScodeError, ScodeResult, TextEdit, Utf16Range};
+use scode_search::{
+    CancelToken, CollectSink, FileMatch, PaletteMatcher, SearchReport, StructuralMatch,
+    StructuralQuery, StructuralSink, TextQuery, search_structural, search_text,
+};
+use std::path::Path;
+
+pub(crate) const MAX_FIND_MATCHES: usize = 10_000;
+
+/// Outcome of a workspace text search.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceSearchOutcome {
+    /// Engine counters (includes the `partial` index flag).
+    pub report: SearchReport,
+    /// Matches in emission order.
+    pub matches: Vec<FileMatch>,
+}
+
+/// Outcome of a structural search.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructuralSearchOutcome {
+    /// Engine counters.
+    pub report: SearchReport,
+    /// Matches in emission order.
+    pub matches: Vec<StructuralMatch>,
+}
+
+struct CollectStructural {
+    matches: Vec<StructuralMatch>,
+}
+
+impl StructuralSink for CollectStructural {
+    fn on_file(&mut self, _path: &Path) -> bool {
+        true
+    }
+    fn on_match(&mut self, m: StructuralMatch) -> bool {
+        self.matches.push(m);
+        true
+    }
+    fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
+}
+
+fn build_regex(q: &FindQuery) -> ScodeResult<regex::Regex> {
+    if q.pattern.is_empty() {
+        return Err(ScodeError::new(
+            ErrorCode::Parse,
+            "find pattern must not be empty",
+        ));
+    }
+    if q.pattern.len() > 4096 {
+        return Err(ScodeError::new(
+            ErrorCode::Parse,
+            "find pattern exceeds 4096 bytes",
+        ));
+    }
+    let insensitive = match q.case {
+        FindCase::Sensitive => false,
+        FindCase::Insensitive => true,
+        FindCase::Smart => !q.pattern.chars().any(char::is_uppercase),
+    };
+    let body = if q.is_regex {
+        q.pattern.clone()
+    } else {
+        regex::escape(&q.pattern)
+    };
+    let wrapped = if q.whole_word {
+        format!(r"\b(?:{body})\b")
+    } else {
+        body
+    };
+    let mut builder = regex::RegexBuilder::new(&wrapped);
+    builder.case_insensitive(insensitive);
+    builder.build().map_err(|e| {
+        ScodeError::new(
+            ErrorCode::Parse,
+            format!("invalid find pattern {:?}: {e}", q.pattern),
+        )
+    })
+}
+
+fn find_locked(state: &AppState, doc: DocHandle, q: &FindQuery) -> ScodeResult<Vec<FindMatch>> {
+    let entry = state
+        .docs
+        .get(&doc)
+        .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "document not found"))?;
+    let re = build_regex(q)?;
+    let text = entry.shadow.text();
+    let mut out = Vec::new();
+    for cap in re.captures_iter(&text) {
+        if out.len() >= MAX_FIND_MATCHES {
+            break;
+        }
+        let m = match cap.get(0) {
+            Some(m) => m,
+            None => continue,
+        };
+        let s_byte = u32::try_from(m.start()).unwrap_or(u32::MAX);
+        let e_byte = u32::try_from(m.end()).unwrap_or(u32::MAX);
+        out.push(FindMatch {
+            range: Utf16Range {
+                start: entry.shadow.byte_to_utf16(s_byte)?,
+                end: entry.shadow.byte_to_utf16(e_byte)?,
+            },
+            line_col: LineColRange {
+                start: entry.shadow.byte_to_line_col(s_byte)?,
+                end: entry.shadow.byte_to_line_col(e_byte)?,
+            },
+            matched_text: m.as_str().into(),
+        });
+    }
+    Ok(out)
+}
+
+impl App {
+    /// Finds matches in one document (regex or literal, UTF-16
+    /// ranges, sorted, capped at 10 000). `$1`-style group
+    /// expansion applies only to regex *replacement* (see
+    /// `replace_in_document`).
+    pub fn find_in_document(&self, doc: DocHandle, q: &FindQuery) -> ScodeResult<Vec<FindMatch>> {
+        let state = self.state.lock();
+        find_locked(&state, doc, q)
+    }
+
+    /// Replaces matches in one document and applies the edits
+    /// to the mirror (returned for the Editor). Regex
+    /// replacements expand `$1`/`${name}`/`$$` (regex crate
+    /// semantics); literal replacements are verbatim.
+    pub fn replace_in_document(
+        &self,
+        doc: DocHandle,
+        q: &FindQuery,
+        replacement: &str,
+        scope: ReplaceScope,
+    ) -> ScodeResult<Vec<TextEdit>> {
+        let mut state = self.state.lock();
+        let entry = doc_locked(&mut state, doc)?;
+        let re = build_regex(q)?;
+        let text = entry.shadow.text();
+        let mut edits: Vec<TextEdit> = Vec::new();
+        for (count, cap) in re.captures_iter(&text).enumerate() {
+            if count >= MAX_FIND_MATCHES {
+                break;
+            }
+            let m = match cap.get(0) {
+                Some(m) => m,
+                None => continue,
+            };
+            let s_byte = u32::try_from(m.start())
+                .map_err(|_| ScodeError::new(ErrorCode::Parse, "match offset overflow"))?;
+            let e_byte = u32::try_from(m.end())
+                .map_err(|_| ScodeError::new(ErrorCode::Parse, "match offset overflow"))?;
+            let s16 = entry.shadow.byte_to_utf16(s_byte)?;
+            let e16 = entry.shadow.byte_to_utf16(e_byte)?;
+            let wanted = match scope {
+                ReplaceScope::All => true,
+                ReplaceScope::One { range } => range.start == s16 && range.end == e16,
+            };
+            if !wanted {
+                continue;
+            }
+            let new_text: String = if q.is_regex {
+                let mut dst = String::new();
+                cap.expand(replacement, &mut dst);
+                dst
+            } else {
+                replacement.to_string()
+            };
+            edits.push(TextEdit {
+                start_utf16: s16,
+                end_utf16: e16,
+                new_text: new_text.into(),
+            });
+            if matches!(scope, ReplaceScope::One { .. }) {
+                break;
+            }
+        }
+        if edits.is_empty() {
+            return Err(ScodeError::new(
+                ErrorCode::NotFound,
+                "no match in scope to replace",
+            ));
+        }
+        crate::project::apply_edits_locked(
+            &mut state,
+            doc,
+            &edits,
+            crate::types::EditOrigin::Replace,
+        )
+    }
+
+    /// Workspace text search over the project (index-backed when
+    /// ready; `report.partial` surfaces incomplete index scans).
+    /// Searches on-disk content (open dirty buffers are searched
+    /// as saved — save first for mirror-accurate results).
+    pub fn search_workspace(
+        &self,
+        p: ProjectHandle,
+        q: &TextQuery,
+        cancel: CancelToken,
+    ) -> ScodeResult<WorkspaceSearchOutcome> {
+        let state = self.state.lock();
+        let proj = state
+            .projects
+            .get(&p)
+            .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
+        let root = proj.root.clone();
+        let mut sink = CollectSink::new();
+        let report = match &proj.index {
+            Some(index) => search_text(Some(index.as_ref()), &root, q, &mut sink, &cancel, 0)?,
+            None => search_text(None, &root, q, &mut sink, &cancel, 0)?,
+        };
+        Ok(WorkspaceSearchOutcome {
+            report,
+            matches: sink.matches,
+        })
+    }
+
+    /// ast-grep structural search over the project.
+    pub fn structural_search(
+        &self,
+        p: ProjectHandle,
+        q: &StructuralQuery,
+        cancel: CancelToken,
+    ) -> ScodeResult<StructuralSearchOutcome> {
+        let state = self.state.lock();
+        let proj = state
+            .projects
+            .get(&p)
+            .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
+        let root = proj.root.clone();
+        let mut sink = CollectStructural {
+            matches: Vec::new(),
+        };
+        let report = match &proj.index {
+            Some(index) => search_structural(
+                Some(index.as_ref()),
+                &root,
+                &state.registry,
+                q,
+                &mut sink,
+                &cancel,
+                0,
+            )?,
+            None => search_structural(None, &root, &state.registry, q, &mut sink, &cancel, 0)?,
+        };
+        Ok(StructuralSearchOutcome {
+            report,
+            matches: sink.matches,
+        })
+    }
+
+    /// Quick-open scored file search (index-backed).
+    pub fn quick_open(
+        &self,
+        p: ProjectHandle,
+        query: &str,
+        limit: usize,
+    ) -> ScodeResult<Vec<scode_index::PathMatch>> {
+        let state = self.state.lock();
+        let proj = state
+            .projects
+            .get(&p)
+            .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
+        match &proj.index {
+            Some(index) => index.search_paths(query, limit),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Fuzzy palette scoring over `commands` (indices + scores,
+    /// best first). The matcher is built per call (the command
+    /// list is caller-owned); empty query lists in order.
+    #[must_use]
+    pub fn palette(&self, commands: &[&str], query: &str, limit: usize) -> Vec<(usize, f32)> {
+        PaletteMatcher::new(commands).match_query(query, limit)
+    }
+}

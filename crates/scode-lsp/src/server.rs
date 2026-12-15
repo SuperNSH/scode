@@ -116,6 +116,14 @@ pub struct CapabilityCache {
     pub formatting: bool,
     /// textDocument/codeAction advertised.
     pub code_action: bool,
+    /// workspace/fileOperations willRename advertised.
+    pub will_rename_files: bool,
+    /// workspace/fileOperations didRename advertised.
+    pub did_rename_files: bool,
+    /// workspace/fileOperations willDelete advertised.
+    pub will_delete_files: bool,
+    /// workspace/fileOperations didDelete advertised.
+    pub did_delete_files: bool,
 }
 
 impl Default for CapabilityCache {
@@ -133,6 +141,10 @@ impl Default for CapabilityCache {
             rename: false,
             formatting: false,
             code_action: false,
+            will_rename_files: false,
+            did_rename_files: false,
+            will_delete_files: false,
+            did_delete_files: false,
         }
     }
 }
@@ -903,6 +915,7 @@ impl ServerSupervisor {
                 "workspace": {
                     "workspaceFolders": true,
                     "configuration": false,
+                    "fileOperations": { "dynamicRegistration": false, "didCreate": true, "willRename": true, "didRename": true, "willDelete": true, "didDelete": true },
                     "applyEdit": false,
                     "symbol": { "dynamicRegistration": false }
                 },
@@ -1484,6 +1497,18 @@ fn parse_capabilities(value: &serde_json::Value) -> CapabilityCache {
     caps.rename = has("renameProvider");
     caps.formatting = has("documentFormattingProvider");
     caps.code_action = has("codeActionProvider");
+    // W13 file operations: capabilities.workspace.fileOperations.*
+    // (true or object both count as advertised; false/null absent).
+    let fo_present = |key: &str| -> bool {
+        sc.get("workspace")
+            .and_then(|w| w.get("fileOperations"))
+            .and_then(|f| f.get(key))
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+    };
+    caps.will_rename_files = fo_present("willRename");
+    caps.did_rename_files = fo_present("didRename");
+    caps.will_delete_files = fo_present("willDelete");
+    caps.did_delete_files = fo_present("didDelete");
     caps
 }
 

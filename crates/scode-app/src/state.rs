@@ -1,0 +1,110 @@
+//! Internal single-writer state: one `parking_lot::Mutex<AppState>`;
+//! the tokio runtime is owned by `App` for LSP only. The app never
+//! owns document text beyond the `scode-doc` mirror: the Editor
+//! owns the buffer and undo (030 section 4, 040 section 9).
+
+use crate::types::{AppEvent, DocHandle, ProjectHandle};
+use scode_doc::ShadowDoc;
+use scode_index::{EngineId, FileIndex, WatchHandle};
+use scode_lsp::client::Client;
+use scode_lsp::router::Recipes;
+use scode_lsp::server::ServerStatus;
+use scode_proto::DocId;
+use scode_syntax::{Document, Registry};
+use scode_workspace::{
+    Decoded, DocFileState, Encoding, Eol, FileSystem, StoragePaths, TrustStore, Watcher,
+};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Encoding/EOL template of a decoded file, preserved across saves.
+#[derive(Clone, Debug)]
+pub(crate) struct EncodingInfo {
+    pub encoding: Encoding,
+    pub bom: bool,
+    pub lossy: bool,
+    pub eol: Eol,
+    pub dominant_eol: Eol,
+    pub guessed_label: Option<String>,
+}
+
+impl EncodingInfo {
+    pub(crate) fn from_decoded(d: &Decoded) -> Self {
+        Self {
+            encoding: d.encoding,
+            bom: d.bom,
+            lossy: d.lossy,
+            eol: d.eol,
+            dominant_eol: d.dominant_eol,
+            guessed_label: d.guessed_label.clone(),
+        }
+    }
+    /// Decoded template carrying `text` for re-encoding on save.
+    pub(crate) fn decoded_with(&self, text: String) -> Decoded {
+        Decoded {
+            text,
+            encoding: self.encoding,
+            lossy: self.lossy,
+            bom: self.bom,
+            eol: self.eol,
+            dominant_eol: self.dominant_eol,
+            guessed_label: self.guessed_label.clone(),
+        }
+    }
+    /// The concrete EOL used on save (dominant for `Mixed`).
+    pub(crate) fn save_eol(&self) -> Eol {
+        if self.dominant_eol == Eol::Mixed {
+            Eol::Lf
+        } else {
+            self.dominant_eol
+        }
+    }
+}
+
+pub(crate) struct DocEntry {
+    pub handle: DocHandle,
+    pub doc_id: DocId,
+    pub project: ProjectHandle,
+    pub path: PathBuf,
+    pub shadow: ShadowDoc,
+    pub file_state: DocFileState,
+    pub encoding: EncodingInfo,
+    pub language_name: Option<String>,
+    pub syntax: Option<Document>,
+    pub syntax_stale: bool,
+    pub open_seq: u64,
+    pub last_diagnostics: Vec<scode_lsp::features::DiagnosticOut>,
+    pub last_code_actions: Vec<scode_lsp::features::CodeActionOut>,
+}
+
+pub(crate) struct ProjectState {
+    pub handle: ProjectHandle,
+    pub root: PathBuf,
+    pub trusted: bool,
+    pub index: Option<Box<dyn FileIndex>>,
+    pub engine: EngineId,
+    pub watcher: Option<Watcher>,
+    pub index_watch: Option<WatchHandle>,
+    pub client: Option<Arc<Client>>,
+    pub recipes: Recipes,
+    pub index_partial_emitted: bool,
+    pub index_complete_emitted: bool,
+    pub last_status: Option<Vec<ServerStatus>>,
+}
+
+pub(crate) struct AppState {
+    pub fs: Arc<dyn FileSystem>,
+    pub paths: StoragePaths,
+    pub trust: TrustStore,
+    pub registry: Arc<Registry>,
+    pub projects: HashMap<ProjectHandle, ProjectState>,
+    pub docs: HashMap<DocHandle, DocEntry>,
+    pub events: VecDeque<AppEvent>,
+    pub next_project: u64,
+    pub next_doc_handle: u64,
+    pub next_doc_id: u32,
+    pub next_request: u64,
+    pub next_open_seq: u64,
+    pub request_timeout: std::time::Duration,
+}

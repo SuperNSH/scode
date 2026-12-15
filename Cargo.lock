@@ -1717,6 +1717,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "scode-app"
+version = "0.1.0"
+dependencies = [
+ "divan",
+ "parking_lot 0.13.0",
+ "regex",
+ "scode-doc",
+ "scode-index",
+ "scode-languages",
+ "scode-lsp",
+ "scode-proto",
+ "scode-search",
+ "scode-syntax",
+ "scode-workspace",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "scode-bench"
 version = "0.1.0"
 dependencies = [
@@ -1782,6 +1801,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "proptest",
  "scode-doc",
+ "scode-lsp",
  "scode-proto",
  "serde",
  "serde_json",

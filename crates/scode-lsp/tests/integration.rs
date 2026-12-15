@@ -1,14 +1,13 @@
 //! Mock-server integration tests (060 section 11). The mock is
 //! this same test binary spawned via current_exe (see
-//! common/mod.rs). A counting global allocator backs the
-//! oversized-frame and 10k-request leak assertions.
+//! `scode_lsp::mock_server`, feature `mock-server`). A counting
+//! global allocator backs the oversized-frame and 10k-request
+//! leak assertions.
 
-mod common;
-
-use common::{mock_args, mock_exe, read_record, wait_for_record};
 use scode_lsp::features::{
     FileOps, IncomingEditOp, PathPolicy, execute_plan, path_to_file_uri, plan_workspace_edit,
 };
+use scode_lsp::mock_server::{mock_args, mock_exe, read_record, wait_for_record};
 use scode_lsp::router::{Recipe, Recipes};
 use scode_lsp::server::{
     DiagnosticsStore, HookSlot, ServerState, ServerSupervisor, SupervisorConfig,
@@ -23,7 +22,7 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn mock_server_entry() {
-    common::maybe_run_mock_server();
+    scode_lsp::mock_server::maybe_run_mock_server();
 }
 
 // ---------- counting allocator (oversized + leak evidence) ----------

@@ -1,0 +1,309 @@
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+//! `scode-app`: the headless application core the UI binds to.
+//!
+//! Every operation a UI needs, composed from the eight cores
+//! (`scode-proto`, `-doc`, `-syntax`, `-languages`, `-workspace`,
+//! `-index`, `-lsp`, `-search`), typed, sync-friendly and
+//! end-to-end tested headlessly. The nshm bridge
+//! (`ext/scode-native`, out of scope) should be a thin typed
+//! wrapper over this crate with no logic.
+//!
+//! Architecture (PRD 030 sections 2/4/6, skills
+//! rust-fast-architecture / rust-shared-work):
+//! - One tokio multithread runtime (2 workers) owned by `App`,
+//!   used only for LSP. Everything else is synchronous behind a
+//!   single-writer `parking_lot::Mutex<AppState>`.
+//! - Async results (completion, hover, ...) run as tokio tasks
+//!   tagged `(DocHandle, Revision)`; `poll_events` drops stale
+//!   results (`AppEvent::StaleDropped`) and delivers the rest as
+//!   `AppEvent::Completed`.
+//! - Editor ownership invariant: the app never owns document
+//!   text. The UI/Editor pushes `document_edited(doc, value)`;
+//!   programmatic edits (`apply_edits`) go through
+//!   `ShadowDoc::apply_local` and are returned as `Vec<TextEdit>`
+//!   (UTF-16) for the Editor; the next echo reconciles. Undo is
+//!   the Editor's (`undo_boundary` is a documented no-op marker).
+//! - Trust: untrusted projects get no LSP spawn and no
+//!   auto-save outside the workspace (`scode-workspace` trust
+//!   capabilities + `scode-lsp` `WorkspaceTrust`).
+//! - Syntax documents resync lazily (see `features`): edits mark
+//!   the tree stale and the next highlight/fold/bracket query
+//!   reparses once — the edit echo stays diff-only.
+
+mod features;
+mod poll;
+mod project;
+mod search;
+mod state;
+mod types;
+
+pub use search::{StructuralSearchOutcome, WorkspaceSearchOutcome};
+pub use types::{
+    AppEvent, CloseReport, Completed, CompletedResult, ConflictResolution, DirtyPolicy, DocHandle,
+    DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery, HighlightRange, PendingRequest,
+    ProjectHandle, RenameReport, ReplaceScope, SaveAllReport, SaveReport, TrustDecision,
+};
+
+use scode_lsp::client::{Client, ClientConfig, WorkspaceTrust};
+use scode_lsp::router::Recipes;
+use scode_proto::{ErrorCode, ScodeError, ScodeResult};
+use scode_workspace::trust::canonical_ish;
+use scode_workspace::{FileSystem, LocalFs, StoragePaths, TrustStore};
+use state::{AppState, DocEntry};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use types::CompletedHub;
+
+/// Application configuration.
+#[derive(Clone)]
+pub struct AppConfig {
+    /// Storage root override (tests); default is the platform
+    /// data root (`scode_workspace::StoragePaths::from_env`).
+    pub storage_root: Option<PathBuf>,
+    /// LSP recipes; `None` = builtins (rust-analyzer etc.).
+    pub recipes: Option<Recipes>,
+    /// File-service override (fault injection in tests);
+    /// `None` = `LocalFs` with trash under the storage root.
+    pub fs: Option<Arc<dyn FileSystem>>,
+    /// Per-request LSP timeout used by feature tasks.
+    pub request_timeout: Duration,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            storage_root: None,
+            recipes: None,
+            fs: None,
+            request_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Config with an explicit storage root (tests).
+    #[must_use]
+    pub fn with_storage_root(root: impl Into<PathBuf>) -> Self {
+        Self {
+            storage_root: Some(root.into()),
+            ..Self::default()
+        }
+    }
+    /// Overrides the LSP recipe set (e.g. the mock server).
+    #[must_use]
+    pub fn with_recipes(mut self, recipes: Recipes) -> Self {
+        self.recipes = Some(recipes);
+        self
+    }
+    /// Overrides the file service (fault injection).
+    #[must_use]
+    pub fn with_fs(mut self, fs: Arc<dyn FileSystem>) -> Self {
+        self.fs = Some(fs);
+        self
+    }
+}
+
+/// The headless application core. All methods take `&self`;
+/// state is interior behind the single-writer mutex.
+pub struct App {
+    pub(crate) state: Arc<parking_lot::Mutex<AppState>>,
+    pub(crate) runtime: tokio::runtime::Runtime,
+    pub(crate) hub: Arc<CompletedHub>,
+    recipes: Option<Recipes>,
+}
+
+impl App {
+    /// Creates an app: storage dirs, trust store (fail-closed on
+    /// a corrupt file), builtin language packs, and the owned
+    /// 2-worker tokio runtime for LSP.
+    pub fn new(config: AppConfig) -> ScodeResult<Self> {
+        let paths = match &config.storage_root {
+            Some(root) => StoragePaths::with_root(root.clone()),
+            None => StoragePaths::from_env(),
+        };
+        let fs: Arc<dyn FileSystem> = match config.fs.clone() {
+            Some(fs) => fs,
+            None => Arc::new(LocalFs::with_trash_root(paths.trash_dir())),
+        };
+        let _ = fs.create_dir_all(paths.root());
+        let _ = fs.create_dir_all(&paths.sessions_dir());
+        let trust = match TrustStore::load(fs.as_ref(), &paths.trust_file()) {
+            Ok(store) => store,
+            // Fail closed: a corrupt trust file means untrusted,
+            // never a silent grant (090 section 11).
+            Err(_) => TrustStore::new(),
+        };
+        let mut registry = scode_syntax::Registry::new();
+        scode_languages::register_all(&mut registry)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| ScodeError::new(ErrorCode::Internal, format!("tokio runtime: {e}")))?;
+        let state = AppState {
+            fs,
+            paths,
+            trust,
+            registry: Arc::new(registry),
+            projects: std::collections::HashMap::new(),
+            docs: std::collections::HashMap::new(),
+            events: VecDeque::new(),
+            next_project: 1,
+            next_doc_handle: 1,
+            next_doc_id: 1,
+            next_request: 1,
+            next_open_seq: 1,
+            request_timeout: config.request_timeout,
+        };
+        Ok(Self {
+            state: Arc::new(parking_lot::Mutex::new(state)),
+            runtime,
+            hub: Arc::new(CompletedHub::new()),
+            recipes: config.recipes,
+        })
+    }
+
+    /// Builds an LSP client for a trusted project root.
+    pub(crate) fn make_client(&self, root: &Path, recipes: &Recipes) -> ScodeResult<Arc<Client>> {
+        let mut cfg = ClientConfig::new(root.to_path_buf());
+        cfg.recipes = recipes.clone();
+        cfg.request_timeout = self.state.lock().request_timeout;
+        let client = Client::start(cfg, WorkspaceTrust::Trusted, self.runtime.handle().clone())?;
+        Ok(Arc::new(client))
+    }
+
+    pub(crate) fn default_recipes(&self) -> Recipes {
+        match &self.recipes {
+            Some(r) => r.clone(),
+            None => Recipes::builtins(),
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // Best-effort graceful LSP shutdown so dropping an app
+        // (session tests) does not leak server processes. The
+        // runtime itself drops after this; Client::drop also
+        // spawns shutdowns as a second belt.
+        let clients: Vec<Arc<Client>> = {
+            let mut st = self.state.lock();
+            st.projects
+                .values_mut()
+                .filter_map(|p| p.client.take())
+                .collect()
+        };
+        if clients.is_empty() {
+            return;
+        }
+        let runtime = &self.runtime;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async move {
+                for c in &clients {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), c.shutdown()).await;
+                }
+            });
+        }));
+    }
+}
+
+/// `scode_workspace::trust::canonical_ish` under a short alias.
+pub(crate) fn canon(path: &Path) -> PathBuf {
+    canonical_ish(path)
+}
+
+/// Resolves `path` against `root` (relative paths join the root),
+/// canonicalises best-effort, and requires containment in `root`.
+pub(crate) fn resolve_inside(root: &Path, path: &Path) -> ScodeResult<PathBuf> {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    let resolved = canon(&joined);
+    let root_c = canon(root);
+    if !resolved.starts_with(&root_c) {
+        return Err(ScodeError::new(
+            ErrorCode::Permission,
+            format!(
+                "path {} is outside workspace {}",
+                joined.display(),
+                root.display()
+            ),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Persists the session for one project from its open tabs.
+/// Best-effort (errors are swallowed: a lost session must never
+/// fail an edit; the next open reports `recovered` honestly).
+pub(crate) fn persist_session_locked(state: &mut AppState, project: ProjectHandle) {
+    let Some(proj) = state.projects.get(&project) else {
+        return;
+    };
+    let root = proj.root.clone();
+    let mut docs: Vec<&DocEntry> = state
+        .docs
+        .values()
+        .filter(|d| d.project == project)
+        .collect();
+    docs.sort_by_key(|d| d.open_seq);
+    let tabs: Vec<scode_workspace::TabState> = docs
+        .iter()
+        .map(|d| scode_workspace::TabState::new(d.path.clone()))
+        .collect();
+    let active = tabs.len().checked_sub(1);
+    let recents: Vec<PathBuf> = tabs.iter().rev().map(|t| t.path.clone()).collect();
+    let session = scode_workspace::Session {
+        window: scode_workspace::WindowState {
+            open_tabs: tabs,
+            active_tab: active,
+            recent_files: recents,
+            ..scode_workspace::WindowState::default()
+        },
+        workspace_path: Some(root.clone()),
+        ..scode_workspace::Session::default()
+    };
+    let path = state.paths.session_file(&root);
+    let _ = session.save(state.fs.as_ref(), &path);
+}
+
+/// Forwards a shadow delta to the project's LSP client (when the
+/// document is LSP-open). On a revision-gap conflict the client
+/// document is closed/reopened at the current text and realigned
+/// with a synthetic empty delta (see module docs).
+pub(crate) fn lsp_forward_delta(state: &AppState, entry: &DocEntry, delta: &scode_proto::DocDelta) {
+    let Some(proj) = state.projects.get(&entry.project) else {
+        return;
+    };
+    let Some(client) = &proj.client else {
+        return;
+    };
+    let Some(lang) = &entry.language_name else {
+        return;
+    };
+    match client.did_change(delta) {
+        Ok(()) => {}
+        Err(e) if e.code == ErrorCode::Conflict => {
+            let uri = scode_lsp::features::path_to_file_uri(&entry.path);
+            let text = entry.shadow.text();
+            let _ = client.close_document(entry.doc_id);
+            let _ = client.open_document(entry.doc_id, &uri, lang, &text);
+            let realign = scode_proto::DocDelta::new(
+                entry.doc_id,
+                scode_proto::Revision::ZERO,
+                delta.to,
+                scode_proto::ChangeOrigin::Resync,
+                scode_proto::EditList::new(),
+                entry.shadow.len_utf16(),
+            );
+            let _ = client.did_change(&realign);
+        }
+        Err(_) => {}
+    }
+}

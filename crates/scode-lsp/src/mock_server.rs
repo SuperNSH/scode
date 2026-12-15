@@ -1,4 +1,7 @@
-//! Shared mock-LSP harness for integration tests.
+//! Shared mock-LSP harness for integration tests (moved here
+//! from `tests/common/mod.rs` under the `mock-server` feature,
+//! W13-app allowed edit, so `scode-app` dev tests spawn the
+//! same mock).
 //!
 //! Pattern (per brief): the integration test binary is spawned
 //! as the child process via std::env::current_exe() with env
@@ -227,6 +230,12 @@ pub fn maybe_run_mock_server() {
                         serde_json::json!(true),
                     );
                     obj.insert("codeActionProvider".to_string(), serde_json::json!({}));
+                    if script != "nocaps" {
+                        obj.insert(
+                            "workspace".to_string(),
+                            serde_json::json!({"fileOperations": {"didCreate": true, "willRename": true, "didRename": true, "willDelete": true, "didDelete": true}}),
+                        );
+                    }
                 }
                 if script == "slow_init" {
                     // Delay BEFORE the initialize reply (F3/F4 probes).
@@ -364,6 +373,23 @@ pub fn maybe_run_mock_server() {
             "textDocument/willSave" => {
                 record_line(&record, "frame method=willSave");
             }
+            "workspace/willRenameFiles" => {
+                record_line(&record, "frame method=willRenameFiles");
+                reply(serde_json::Value::Null);
+            }
+            "workspace/didRenameFiles" => {
+                record_line(&record, "frame method=didRenameFiles");
+            }
+            "workspace/willDeleteFiles" => {
+                record_line(&record, "frame method=willDeleteFiles");
+                reply(serde_json::Value::Null);
+            }
+            "workspace/didDeleteFiles" => {
+                record_line(&record, "frame method=didDeleteFiles");
+            }
+            "workspace/didChangeWatchedFiles" => {
+                record_line(&record, "frame method=didChangeWatchedFiles");
+            }
             "$/cancelRequest" => {
                 let cid = params.get("id").cloned().unwrap_or(serde_json::Value::Null);
                 record_line(&record, &format!("frame method=cancel id={cid}"));
@@ -487,13 +513,44 @@ pub fn maybe_run_mock_server() {
                     .and_then(|u| u.as_str())
                     .unwrap_or("")
                     .to_string();
+                let new_name = params
+                    .pointer("/newName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("renamed")
+                    .to_string();
                 let version = versions.get(&uri).copied().unwrap_or(1);
-                reply(serde_json::json!({
-                    "documentChanges": [{
-                        "textDocument": {"uri": uri, "version": version},
-                        "edits": [{ "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "newText": "renamed" }]
-                    }]
-                }));
+                let edit = |u: &str, ver: Option<i32>| {
+                    let td = match ver {
+                        Some(v) => serde_json::json!({"uri": u, "version": v}),
+                        None => serde_json::json!({"uri": u}),
+                    };
+                    serde_json::json!({
+                        "textDocument": td,
+                        "edits": [{ "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "newText": new_name.clone() }]
+                    })
+                };
+                if script == "rename_multi" {
+                    // W13 D1: also touch the sibling file main.rs <->
+                    // lib.rs (else other.rs) in the same directory,
+                    // one open doc (versioned) + one closed (unversioned).
+                    let sibling = {
+                        let base = uri.rsplit('/').next().unwrap_or("");
+                        let dir = uri.strip_suffix(base).unwrap_or("");
+                        let other = match base {
+                            "main.rs" => "lib.rs",
+                            "lib.rs" => "main.rs",
+                            _ => "other.rs",
+                        };
+                        format!("{dir}{other}")
+                    };
+                    reply(serde_json::json!({
+                        "documentChanges": [edit(&uri, Some(version)), edit(&sibling, None)]
+                    }));
+                } else {
+                    reply(serde_json::json!({
+                        "documentChanges": [edit(&uri, Some(version))]
+                    }));
+                }
             }
             _ => {
                 record_line(&record, &format!("frame method=other:{method}"));
