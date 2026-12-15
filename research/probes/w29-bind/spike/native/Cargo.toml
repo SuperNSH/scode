@@ -1,0 +1,45 @@
+
+[package]
+name = "scode-native"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = { path = "../../../../../references/nsh/crates/nsh-core" }
+scode-app = { path = "../../../../../crates/scode-app" }
+scode-proto = { path = "../../../../../crates/scode-proto" }
+scode-search = { path = "../../../../../crates/scode-search" }
+scode-index = { path = "../../../../../crates/scode-index" }
+scode-workspace = { path = "../../../../../crates/scode-workspace" }
+scode-syntax = { path = "../../../../../crates/scode-syntax" }
+scode-lsp = { path = "../../../../../crates/scode-lsp" }
+
+[dev-dependencies]
+nsh-base = { path = "../../../../../references/nsh/crates/nsh-base" }
+nsh-engine = { path = "../../../../../references/nsh/crates/nsh-engine" }
+nsh-testing = { path = "../../../../../references/nsh/crates/nsh-testing", features = ["bundle"] }
+
+[profile.dev]
+debug = false
+
+[profile.dev.package.nsh-base]
+debug = false
+
+[profile.dev.package.nsh-core]
+debug = false
+
+[profile.dev.package.nsh-engine]
+debug = false
+
+[profile.dev.package.nsh-testing]
+debug = false
+
+[profile.dev.package.nsh-bundler]
+debug = false
+
+[profile.dev.package.nsh-js]
+debug = false

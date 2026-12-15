@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "w29-perf-syntax-probe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+scode-syntax = { path = "/home/thragg/nsh/scode/crates/scode-syntax" }
+scode-languages = { path = "/home/thragg/nsh/scode/crates/scode-languages" }
+scode-proto = { path = "/home/thragg/nsh/scode/crates/scode-proto" }
+tree-sitter = "=0.27.3"
+tree-sitter-highlight = "=0.27.3"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-json = "=0.24.8"
+memchr = "=2.8.4"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
