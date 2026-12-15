@@ -43,6 +43,24 @@ pub fn sync_enabled_for_size(byte_len: usize, large_file_opt_in: bool) -> bool {
     }
 }
 
+pub(crate) fn canonical_document_uri(uri: &str) -> ScodeResult<Box<str>> {
+    match uri.parse::<lsp_types::Url>() {
+        Ok(parsed) => Ok(parsed.to_string().into_boxed_str()),
+        Err(err) => Err(ScodeError::new(
+            ErrorCode::Lsp,
+            format!("invalid document uri {uri}: {err}"),
+        )
+        .with_detail(err.to_string())),
+    }
+}
+
+pub(crate) fn canonical_or_verbatim_uri(uri: &str) -> String {
+    match uri.parse::<lsp_types::Url>() {
+        Ok(parsed) => parsed.to_string(),
+        Err(_) => uri.to_string(),
+    }
+}
+
 /// Server-declared document sync kind (subset we act on).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SyncKind {
@@ -230,7 +248,9 @@ impl DocumentSync {
 
     /// Opens a document at LSP version 1 (client revision zero).
     /// Re-opening a live DocId is E_CONFLICT. An invalid document
-    /// URI is E_LSP and leaves no document state behind.
+    /// URI is E_LSP and leaves no document state behind. A
+    /// parseable URI is stored in its canonical serialized form,
+    /// so didOpen, didChange and didClose carry the same string.
     pub fn did_open(
         &self,
         doc: DocId,
@@ -238,16 +258,10 @@ impl DocumentSync {
         language_id: &str,
         text: &str,
     ) -> ScodeResult<DidOpenOut> {
-        if let Err(err) = uri.parse::<lsp_types::Url>() {
-            return Err(ScodeError::new(
-                ErrorCode::Lsp,
-                format!("invalid document uri {uri}: {err}"),
-            )
-            .with_detail(err.to_string()));
-        }
+        let canonical = canonical_document_uri(uri)?;
         let enabled = sync_enabled_for_size(text.len(), self.config.large_file_opt_in);
         let state = DocState {
-            uri: uri.into(),
+            uri: canonical.clone(),
             language_id: language_id.into(),
             coords: Arc::new(DocCoords::new(text)),
             client_rev: Revision::ZERO,
@@ -271,9 +285,9 @@ impl DocumentSync {
         }
         guard.insert(doc, state);
         drop(guard);
-        self.uri_index.lock().insert(uri.into(), doc);
+        self.uri_index.lock().insert(canonical.clone(), doc);
         Ok(DidOpenOut {
-            uri: uri.into(),
+            uri: canonical,
             language_id: language_id.into(),
             version: 1,
             text: text.into(),
@@ -624,22 +638,42 @@ impl DocumentSync {
         lsp_version_of(rev).ok()
     }
 
+    pub(crate) fn validate_rename_uri(&self, doc: DocId, new_uri: &str) -> ScodeResult<Box<str>> {
+        let canonical = canonical_document_uri(new_uri)?;
+        let index = self.uri_index.lock();
+        if let Some(other) = index.get(canonical.as_ref())
+            && *other != doc
+        {
+            return Err(ScodeError::conflict(format!(
+                "uri {canonical} already open as {other}"
+            )));
+        }
+        let known = self.docs.lock().contains_key(&doc);
+        if !known {
+            return Err(ScodeError::new(
+                ErrorCode::NotFound,
+                format!("rename_uri for unopened document {doc}"),
+            ));
+        }
+        Ok(canonical)
+    }
+
     /// Re-points an open document at a new URI (rename), preserving
     /// revision/version state (W13 `didRenameFiles` wrapper). The
     /// caller sends the notification; this updates the mirrors.
     /// Unknown docs are `E_NOT_FOUND`; a new URI held by another
-    /// open doc is `E_CONFLICT`.
+    /// open doc is `E_CONFLICT`; an unparseable new URI is
+    /// `E_LSP` exactly as at open. A parseable new URI is stored
+    /// in its canonical serialized form. On any error nothing is
+    /// mutated.
     pub fn rename_uri(&self, doc: DocId, new_uri: &str) -> ScodeResult<()> {
-        // W15 M4: validate BEFORE mutating (lock order:
-        // uri_index before docs). Pre-fix, `st.uri` was set
-        // before the held-URI check, so a conflicted rename
-        // returned Err with the doc corrupted to the new URI.
+        let canonical = canonical_document_uri(new_uri)?;
         let mut index = self.uri_index.lock();
-        if let Some(other) = index.get(new_uri)
+        if let Some(other) = index.get(canonical.as_ref())
             && *other != doc
         {
             return Err(ScodeError::conflict(format!(
-                "uri {new_uri} already open as {other}"
+                "uri {canonical} already open as {other}"
             )));
         }
         let mut guard = self.docs.lock();
@@ -650,9 +684,9 @@ impl DocumentSync {
             ));
         };
         let old_uri = st.uri.clone();
-        st.uri = new_uri.into();
+        st.uri = canonical.clone();
         index.remove(old_uri.as_ref());
-        index.insert(new_uri.into(), doc);
+        index.insert(canonical, doc);
         Ok(())
     }
 
