@@ -110,6 +110,10 @@ enum PreparedAction {
     EditOpen {
         doc: DocHandle,
         edits: Vec<TextEdit>,
+        /// Pre-edit mirror text + dirty flag, for inverse-edit
+        /// rollback (W15 M2).
+        pre_text: String,
+        was_dirty: bool,
     },
     EditClosed {
         path: PathBuf,
@@ -129,14 +133,16 @@ enum PreparedAction {
     },
 }
 
-/// Applies an LSP `ApplyPlan` atomically from the app's side:
-/// open documents through the mirror (`apply_edits`), closed
-/// files through the workspace fs (encoding-preserving). All
-/// validation happens before the first mutation; a mid-apply
-/// failure rolls back closed-file actions (open-mirror edits are
-/// pre-validated so they do not fail in the apply phase).
+/// Applies an LSP `ApplyPlan` atomically from the app's side,
+/// scoped to `project` (W15 L8): open documents through the
+/// mirror (`apply_edits`), closed files through the workspace
+/// fs (encoding-preserving). All validation happens before
+/// the first mutation; a mid-apply failure rolls back every
+/// applied action in reverse, including open mirrors via
+/// inverse edits (W15 M2).
 pub(crate) fn apply_plan_locked(
     state: &mut AppState,
+    project: crate::types::ProjectHandle,
     plan: &scode_lsp::features::ApplyPlan,
     origin: EditOrigin,
 ) -> ScodeResult<RenameReport> {
@@ -151,10 +157,15 @@ pub(crate) fn apply_plan_locked(
             } => {
                 let path = uri_to_path(uri)?;
                 let path_c = crate::canon(&path);
+                // W15 L8: scope the open-doc lookup to the
+                // issuing project. Pre-fix this searched ALL
+                // projects by path, so nested/overlapping
+                // projects could apply a plan to the wrong
+                // project's document.
                 let open = state
                     .docs
                     .values()
-                    .find(|d| d.path == path_c)
+                    .find(|d| d.project == project && d.path == path_c)
                     .map(|d| d.handle);
                 if let Some(doc) = open {
                     let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
@@ -195,7 +206,12 @@ pub(crate) fn apply_plan_locked(
                             new_text: new_text.clone().into(),
                         });
                     }
-                    prepared.push(PreparedAction::EditOpen { doc, edits });
+                    prepared.push(PreparedAction::EditOpen {
+                        doc,
+                        edits,
+                        pre_text: entry.shadow.text(),
+                        was_dirty: entry.shadow.is_dirty(),
+                    });
                 } else {
                     if version.is_some() {
                         return Err(ScodeError::conflict(format!(
@@ -271,14 +287,17 @@ pub(crate) fn apply_plan_locked(
             }
         }
     }
-    // Apply phase with rollback of closed-file actions.
-    let mut applied_closed: Vec<usize> = Vec::new();
+    // Apply phase with rollback of ALL applied actions in
+    // reverse order (W15 M2). Pre-fix, rollback covered
+    // closed-file actions only (`EditOpen` was a no-op), so a
+    // mid-plan failure left open mirrors half-renamed.
+    let mut applied: Vec<usize> = Vec::new();
     for (idx, action) in prepared.iter().enumerate() {
         let result: ScodeResult<()> = (|| match action {
-            PreparedAction::EditOpen { doc, edits } => {
-                let applied = apply_edits_locked(state, *doc, edits, origin)?;
-                report.open_edits.push((*doc, applied.clone()));
-                report.edits_applied = report.edits_applied.saturating_add(applied.len());
+            PreparedAction::EditOpen { doc, edits, .. } => {
+                let applied_edits = apply_edits_locked(state, *doc, edits, origin)?;
+                report.open_edits.push((*doc, applied_edits.clone()));
+                report.edits_applied = report.edits_applied.saturating_add(applied_edits.len());
                 Ok(())
             }
             PreparedAction::EditClosed {
@@ -287,7 +306,6 @@ pub(crate) fn apply_plan_locked(
                 state
                     .fs
                     .write_atomic(path, new_bytes, scode_workspace::WriteOptions::default())?;
-                applied_closed.push(idx);
                 report.files_edited.push(path.clone());
                 Ok(())
             }
@@ -295,23 +313,20 @@ pub(crate) fn apply_plan_locked(
                 state
                     .fs
                     .create_new(path, b"", scode_workspace::WriteOptions::default())?;
-                applied_closed.push(idx);
                 Ok(())
             }
             PreparedAction::Delete { path, .. } => {
                 state.fs.remove(path, true)?;
-                applied_closed.push(idx);
                 Ok(())
             }
             PreparedAction::Rename { from, to } => {
                 state.fs.rename(from, to)?;
-                applied_closed.push(idx);
                 Ok(())
             }
         })();
         if let Err(e) = result {
-            // Roll back closed-file actions applied so far, in reverse.
-            for done in applied_closed.iter().rev() {
+            // Roll back everything applied so far, in reverse.
+            for done in applied.iter().rev() {
                 match &prepared[*done] {
                     PreparedAction::EditClosed { path, original, .. } => {
                         let _ = state.fs.write_atomic(
@@ -333,13 +348,72 @@ pub(crate) fn apply_plan_locked(
                     PreparedAction::Rename { from, to } => {
                         let _ = state.fs.rename(to, from);
                     }
-                    PreparedAction::EditOpen { .. } => {}
+                    PreparedAction::EditOpen {
+                        doc,
+                        edits,
+                        pre_text,
+                        was_dirty,
+                    } => {
+                        if let Ok(inverse) = inverse_edits(pre_text, edits)
+                            && apply_edits_locked(state, *doc, &inverse, origin).is_ok()
+                            && !was_dirty
+                            && let Some(entry) = state.docs.get_mut(doc)
+                        {
+                            // The Editor never saw the failed
+                            // plan's edits; restore the clean
+                            // saved state too (text-identical,
+                            // revision advanced by apply+undo).
+                            let rev = entry.shadow.rev;
+                            entry.shadow.mark_saved(rev);
+                        }
+                    }
                 }
             }
             return Err(e);
         }
+        applied.push(idx);
     }
     Ok(report)
+}
+
+/// Inverse edits for `edits` applied to `pre_text`, expressed
+/// in post-edit UTF-16 coordinates (ascending) so
+/// `apply_edits_locked` can undo the batch (W15 M2).
+fn inverse_edits(pre_text: &str, edits: &[TextEdit]) -> ScodeResult<Vec<TextEdit>> {
+    let mut out: Vec<TextEdit> = Vec::new();
+    let mut shift: i64 = 0;
+    for edit in edits {
+        if edit.is_noop() {
+            continue;
+        }
+        let post_start = i64::from(edit.start_utf16) + shift;
+        let new_len = i64::try_from(edit.new_text.encode_utf16().count()).unwrap_or(i64::MAX);
+        let post_end = post_start + new_len;
+        let start16 = u32::try_from(post_start)
+            .map_err(|_| ScodeError::new(ErrorCode::Parse, "inverse edit offset overflow"))?;
+        let end16 = u32::try_from(post_end)
+            .map_err(|_| ScodeError::new(ErrorCode::Parse, "inverse edit offset overflow"))?;
+        let orig_start = scode_doc::utf16_to_byte_in_str(
+            pre_text,
+            usize::try_from(edit.start_utf16)
+                .map_err(|_| ScodeError::new(ErrorCode::Parse, "inverse edit offset overflow"))?,
+        )?;
+        let orig_end = scode_doc::utf16_to_byte_in_str(
+            pre_text,
+            usize::try_from(edit.end_utf16)
+                .map_err(|_| ScodeError::new(ErrorCode::Parse, "inverse edit offset overflow"))?,
+        )?;
+        let original = pre_text
+            .get(orig_start..orig_end)
+            .ok_or_else(|| ScodeError::invalid_range("inverse edit slice out of bounds"))?;
+        out.push(TextEdit {
+            start_utf16: start16,
+            end_utf16: end16,
+            new_text: original.into(),
+        });
+        shift += new_len - (i64::from(edit.end_utf16) - i64::from(edit.start_utf16));
+    }
+    Ok(out)
 }
 
 async fn wait_ready(
@@ -398,14 +472,10 @@ impl App {
             id
         };
         let flag = Arc::new(AtomicBool::new(false));
-        self.hub
-            .cancels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, flag.clone());
+        self.hub.register_cancel(id, doc, flag.clone());
         let (tx, rx) = mpsc::channel();
         Registration {
-            pending: PendingRequest::new(id, doc, rev, rx),
+            pending: PendingRequest::with_hub(id, doc, rev, rx, Some(self.hub.clone())),
             tx,
             flag,
         }
@@ -493,14 +563,24 @@ impl App {
         }
     }
 
-    /// Latest diagnostics for a document (empty when none/LSP off).
+    /// Latest diagnostics for a document (empty when none/LSP
+    /// off). W15 L4: reads the live client store directly
+    /// (like `has_diagnostics`), so results are visible
+    /// without waiting for a `poll_events` refresh; the
+    /// poll-refreshed cache is only the fallback when no
+    /// client exists.
     #[must_use]
     pub fn diagnostics(&self, doc: DocHandle) -> Vec<DiagnosticOut> {
         let state = self.state.lock();
-        match state.docs.get(&doc) {
-            Some(e) => e.last_diagnostics.clone(),
-            None => Vec::new(),
+        let Some(entry) = state.docs.get(&doc) else {
+            return Vec::new();
+        };
+        if let Some(proj) = state.projects.get(&entry.project)
+            && let Some(client) = &proj.client
+        {
+            return client.diagnostics(&scode_lsp::features::path_to_file_uri(&entry.path));
         }
+        entry.last_diagnostics.clone()
     }
 
     fn lsp_for(
@@ -519,6 +599,15 @@ impl App {
             .projects
             .get(&entry.project)
             .ok_or_else(|| not_found("project"))?;
+        // W15 H1: live trust gate — a revoked project must
+        // never issue features even if a client handle
+        // somehow survives (revoke_trust also takes it).
+        if !proj.trusted {
+            return Err(ScodeError::new(
+                ErrorCode::Permission,
+                "LSP disabled (untrusted project)",
+            ));
+        }
         let client = proj.client.clone().ok_or_else(|| {
             if proj.trusted {
                 ScodeError::new(ErrorCode::Unsupported, "no LSP client configured")
@@ -555,7 +644,7 @@ impl App {
         let req_id = pending.id();
         let hub = self.hub.clone();
         let state_arc = self.state.clone();
-        self.runtime.spawn(async move {
+        self.runtime().spawn(async move {
             let mut result: ScodeResult<Vec<CompletionItemOut>> = async {
                 wait_ready(&client, &recipes, &lang, timeout).await?;
                 let fut = client.completion(doc_id, pos);
@@ -603,7 +692,7 @@ impl App {
         let req_id = pending.id();
         let hub = self.hub.clone();
         let state_arc = self.state.clone();
-        self.runtime.spawn(async move {
+        self.runtime().spawn(async move {
             let mut result: ScodeResult<Option<HoverOut>> = async {
                 wait_ready(&client, &recipes, &lang, timeout).await?;
                 let fut = client.hover(doc_id, pos);
@@ -651,7 +740,7 @@ impl App {
         let req_id = pending.id();
         let hub = self.hub.clone();
         let state_arc = self.state.clone();
-        self.runtime.spawn(async move {
+        self.runtime().spawn(async move {
             let mut result: ScodeResult<Vec<LocationOut>> = async {
                 wait_ready(&client, &recipes, &lang, timeout).await?;
                 let fut = client.definition(doc_id, pos);
@@ -699,7 +788,7 @@ impl App {
         let req_id = pending.id();
         let hub = self.hub.clone();
         let state_arc = self.state.clone();
-        self.runtime.spawn(async move {
+        self.runtime().spawn(async move {
             let mut result: ScodeResult<Vec<LocationOut>> = async {
                 wait_ready(&client, &recipes, &lang, timeout).await?;
                 let fut = client.references(doc_id, pos);
@@ -750,7 +839,7 @@ impl App {
         let hub = self.hub.clone();
         let state_arc = self.state.clone();
         let new_name = new_name.to_string();
-        self.runtime.spawn(async move {
+        self.runtime().spawn(async move {
             let mut result: ScodeResult<RenameReport> = async {
                 wait_ready(&client, &recipes, &lang, timeout).await?;
                 let fut = client.rename(doc_id, pos, &new_name);
@@ -763,10 +852,28 @@ impl App {
                     return Err(ScodeError::cancelled());
                 }
                 let mut state = state_arc.lock();
-                apply_plan_locked(&mut state, &plan, EditOrigin::Rename)
+                // W15 L10: app-level rev recheck under the
+                // lock before applying anything (backstop to
+                // the scode-lsp Pending rev guard).
+                let project = {
+                    let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+                    if entry.shadow.rev != rev {
+                        return Err(ScodeError::cancelled());
+                    }
+                    entry.project
+                };
+                apply_plan_locked(&mut state, project, &plan, EditOrigin::Rename)
             }
             .await;
-            let effective_rev = if result.is_ok() {
+            // W15 M2: a non-cancellation error (e.g. an apply
+            // failure after rollback) must surface as
+            // Completed(Error), not be masked as StaleDropped
+            // by poll's rev check. Pinning effective_rev to
+            // the current rev for such errors delivers it;
+            // cancelled/stale errors keep the issue rev and
+            // stale-drop as before.
+            let surface_error = matches!(&result, Err(e) if e.code != ErrorCode::Cancelled);
+            let effective_rev = if result.is_ok() || surface_error {
                 state_arc
                     .lock()
                     .docs
@@ -809,7 +916,7 @@ impl App {
         let req_id = pending.id();
         let hub = self.hub.clone();
         let state_arc = self.state.clone();
-        self.runtime.spawn(async move {
+        self.runtime().spawn(async move {
             let mut result: ScodeResult<Vec<TextEdit>> = async {
                 wait_ready(&client, &recipes, &lang, timeout).await?;
                 let fut = client.formatting(doc_id);
@@ -833,6 +940,13 @@ impl App {
                 let mut edits: Vec<TextEdit> = Vec::new();
                 {
                     let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+                    // W15 L10: app-level rev recheck under the
+                    // lock before applying (the scode-lsp
+                    // Pending guard backstops, but the app must
+                    // not apply edits computed for a stale rev).
+                    if entry.shadow.rev != rev {
+                        return Err(ScodeError::cancelled());
+                    }
                     for (range, new_text) in &pairs {
                         edits.push(TextEdit {
                             start_utf16: entry.shadow.line_col_to_utf16(range.start)?,
@@ -844,7 +958,15 @@ impl App {
                 apply_edits_locked(&mut state, doc, &edits, EditOrigin::Format)
             }
             .await;
-            let effective_rev = if result.is_ok() {
+            // W15 M2: a non-cancellation error (e.g. an apply
+            // failure after rollback) must surface as
+            // Completed(Error), not be masked as StaleDropped
+            // by poll's rev check. Pinning effective_rev to
+            // the current rev for such errors delivers it;
+            // cancelled/stale errors keep the issue rev and
+            // stale-drop as before.
+            let surface_error = matches!(&result, Err(e) if e.code != ErrorCode::Cancelled);
+            let effective_rev = if result.is_ok() || surface_error {
                 state_arc
                     .lock()
                     .docs
@@ -891,7 +1013,7 @@ impl App {
         let req_id = pending.id();
         let hub = self.hub.clone();
         let state_arc = self.state.clone();
-        self.runtime.spawn(async move {
+        self.runtime().spawn(async move {
             let mut result: ScodeResult<Vec<CodeActionOut>> = async {
                 wait_ready(&client, &recipes, &lang, timeout).await?;
                 let fut = client.code_action(doc_id, range, range.start);
@@ -953,15 +1075,16 @@ impl App {
         doc: DocHandle,
         index: usize,
     ) -> ScodeResult<crate::types::ApplyCodeAction> {
-        let action = {
+        let (action, project) = {
             let state = self.state.lock();
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-            entry.last_code_actions.get(index).cloned().ok_or_else(|| {
+            let action = entry.last_code_actions.get(index).cloned().ok_or_else(|| {
                 ScodeError::invalid_range(format!(
                     "code action index {index} out of range ({} offered)",
                     entry.last_code_actions.len()
                 ))
-            })?
+            })?;
+            (action, entry.project)
         };
         let target_edits = |report: &RenameReport| -> Vec<TextEdit> {
             report
@@ -974,7 +1097,7 @@ impl App {
         match (action.edit, action.command) {
             (Some(plan), Some(command)) => {
                 let mut state = self.state.lock();
-                let report = apply_plan_locked(&mut state, &plan, EditOrigin::Lsp)?;
+                let report = apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp)?;
                 Ok(crate::types::ApplyCodeAction::EditAndCommand {
                     edits: target_edits(&report),
                     command,
@@ -982,7 +1105,7 @@ impl App {
             }
             (Some(plan), None) => {
                 let mut state = self.state.lock();
-                let report = apply_plan_locked(&mut state, &plan, EditOrigin::Lsp)?;
+                let report = apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp)?;
                 Ok(crate::types::ApplyCodeAction::Edits(target_edits(&report)))
             }
             (None, Some(command)) => Ok(crate::types::ApplyCodeAction::Command(command)),

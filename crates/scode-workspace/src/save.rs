@@ -274,6 +274,16 @@ impl DocFileState {
     /// The UI-facing conflict view (090 §6 banners).
     #[must_use]
     pub fn conflict(&self) -> ConflictView {
+        // W15 L6: once the user consented (KeepMine), the banner
+        // clears even when the file is still deleted on disk —
+        // the next save recreates it. Pre-fix `deleted` was
+        // checked first, so DeletedOnDisk persisted forever
+        // after consent and the UI could not tell consent was
+        // recorded. (State-machine fields are unchanged; this
+        // is the view only.)
+        if self.consented && !self.conflict {
+            return ConflictView::Clean;
+        }
         if self.deleted {
             ConflictView::DeletedOnDisk
         } else if self.conflict {
@@ -717,6 +727,30 @@ mod tests {
         assert!(state.consented, "keep_mine after clean delete must consent");
         state.save(&fs, b"mine").unwrap();
         assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"mine");
+        state.assert_invariants().unwrap();
+    }
+
+    /// W15 L6 regression (red on pre-fix code): after KeepMine
+    /// consent on a deleted-on-disk file, the UI view must be
+    /// Clean (banner clears) while `deleted`/`consented` state
+    /// fields still record the consent for the next save.
+    #[test]
+    fn w15_l6_keep_mine_on_deleted_clears_view() {
+        let mut state = DocFileState::new("/x.txt");
+        state.type_edit();
+        state.deleted_on_disk();
+        assert_eq!(state.conflict(), ConflictView::DeletedOnDisk);
+        state.keep_mine();
+        assert!(state.consented);
+        assert!(
+            state.deleted,
+            "deleted bookkeeping must remain for save guard"
+        );
+        assert_eq!(
+            state.conflict(),
+            ConflictView::Clean,
+            "W15 L6 regression: view stays DeletedOnDisk after KeepMine consent"
+        );
         state.assert_invariants().unwrap();
     }
 

@@ -86,7 +86,11 @@ pub(crate) struct ProjectState {
     pub handle: ProjectHandle,
     pub root: PathBuf,
     pub trusted: bool,
-    pub index: Option<Box<dyn FileIndex>>,
+    /// Shared so searches can clone the `Arc` and drop the
+    /// app lock before scanning (W15 M7). Installed by the
+    /// background installer thread after `open_project`
+    /// returns (W15 M6); `None` until then.
+    pub index: Option<Arc<dyn FileIndex>>,
     pub engine: EngineId,
     pub watcher: Option<Watcher>,
     pub index_watch: Option<WatchHandle>,
@@ -95,6 +99,10 @@ pub(crate) struct ProjectState {
     pub index_partial_emitted: bool,
     pub index_complete_emitted: bool,
     pub last_status: Option<Vec<ServerStatus>>,
+    /// Watcher events not yet processed (W15 L9: `poll_events`
+    /// bounds work per call and defers the remainder here
+    /// instead of holding the lock through a whole batch).
+    pub pending_fs_events: std::collections::VecDeque<scode_workspace::FsEvent>,
 }
 
 pub(crate) struct AppState {

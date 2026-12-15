@@ -158,7 +158,13 @@ fn close_document_locked(
 }
 
 /// Saves one document (090 section 6 flow). Caller holds the lock.
-pub(crate) fn save_locked(state: &mut AppState, doc: DocHandle) -> ScodeResult<SaveReport> {
+/// `allow_lossy` is the explicit U+FFFD consent for lossy
+/// documents (W15 M5); every non-consent call site passes false.
+pub(crate) fn save_locked(
+    state: &mut AppState,
+    doc: DocHandle,
+    allow_lossy: bool,
+) -> ScodeResult<SaveReport> {
     let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
     if entry.shadow.pending {
         return Err(ScodeError::conflict(
@@ -192,13 +198,18 @@ pub(crate) fn save_locked(state: &mut AppState, doc: DocHandle) -> ScodeResult<S
         e.encoding.save_eol()
     };
     let encoded: Decoded = template;
-    let bytes = encode_checked(&encoded, save_eol, false)?;
+    let bytes = encode_checked(&encoded, save_eol, allow_lossy)?;
     let entry = state
         .docs
         .get_mut(&doc)
         .ok_or_else(|| not_found("document"))?;
     let report = entry.file_state.save(state.fs.as_ref(), &bytes)?;
     entry.shadow.mark_saved(rev);
+    if allow_lossy {
+        // The consented U+FFFD bytes are now validly encoded
+        // on disk; later saves need no renewed consent (W15 M5).
+        entry.encoding.lossy = false;
+    }
     let overwrote = entry.file_state.last_overwrote;
     let consented = entry.file_state.last_consented;
     let doc_id = entry.doc_id;
@@ -265,6 +276,26 @@ fn is_dirty_entry(entry: &DocEntry) -> bool {
     entry.shadow.is_dirty()
 }
 
+fn document_info(e: &DocEntry) -> DocumentInfo {
+    DocumentInfo {
+        handle: e.handle,
+        doc_id: e.doc_id,
+        project: e.project,
+        path: e.path.clone(),
+        revision: e.shadow.rev,
+        dirty: e.shadow.is_dirty(),
+        language: e.language_name.clone(),
+        encoding: e.encoding.encoding,
+        eol: e.encoding.dominant_eol,
+        lossy: e.encoding.lossy,
+        bom: e.encoding.bom,
+        consented: e.file_state.consented,
+        len_bytes: e.shadow.len_bytes(),
+        len_utf16: e.shadow.len_utf16(),
+        conflict: e.file_state.conflict(),
+    }
+}
+
 impl App {
     /// Opens a project: trust check, index, watcher, lazy LSP,
     /// session restore. Emits `SessionRestored` now and
@@ -279,7 +310,7 @@ impl App {
         }
         let root_c = canon(root);
         let recipes = self.default_recipes();
-        let (handle, root_for_session) = {
+        let (handle, root_for_session, index_storage) = {
             let mut state = self.state.lock();
             if state.projects.values().any(|p| p.root == root_c) {
                 return Err(ScodeError::conflict(format!(
@@ -306,30 +337,105 @@ impl App {
             };
             let handle = ProjectHandle::new(state.next_project);
             state.next_project = state.next_project.saturating_add(1);
-            // Index (persistent state under the storage root).
+            // W15 M6: insert a placeholder WITHOUT the index.
+            // Pre-fix `open_best` + `index.watch()` (measured
+            // 0.84-0.95s at 100k: the watcher-ready wait lags
+            // scan completion) ran under this lock, so polls
+            // stalled and the first IndexReady was already
+            // complete — first-rows <100ms unobservable. The
+            // installer thread below opens the index + watches
+            // off-lock and fills these fields in.
             let hash = scode_workspace::storage::workspace_hash(&root_c);
-            let index_storage = IndexStorage::new(state.paths.root().join("index").join(hash));
-            let _ = index_storage.ensure();
-            let (index, engine) = scode_index::open_best(&root_c, &index_storage)?;
-            let index_watch = index.watch().ok();
-            let watcher = Watcher::new(&root_c, &[]).ok();
+            let index_storage = IndexStorage::new(state.paths.root().join("index").join(&hash));
             let proj = ProjectState {
                 handle,
                 root: root_c.clone(),
                 trusted,
-                index: Some(index),
-                engine,
-                watcher,
-                index_watch,
+                index: None,
+                engine: scode_index::EngineId::Ignore,
+                watcher: None,
+                index_watch: None,
                 client: None,
                 recipes: recipes.clone(),
                 index_partial_emitted: false,
                 index_complete_emitted: false,
                 last_status: None,
+                pending_fs_events: std::collections::VecDeque::new(),
             };
             state.projects.insert(handle, proj);
-            (handle, root_c)
+            (handle, root_c, index_storage)
         };
+        // Background installer: index open + index/workspace
+        // watchers, entirely off the app lock (W15 M6/L7).
+        // Failures queue `RescanNeeded` instead of the pre-fix
+        // silent `.ok()` drops.
+        {
+            let (handle, root_c2, index_storage) =
+                (handle, root_for_session.clone(), index_storage);
+            let state_arc = self.state.clone();
+            std::thread::spawn(move || {
+                let _ = index_storage.ensure();
+                let opened = scode_index::open_best(&root_c2, &index_storage);
+                match opened {
+                    Ok((boxed, engine)) => {
+                        let index: Arc<dyn scode_index::FileIndex> = Arc::from(boxed);
+                        // Publish the index FIRST (off-lock
+                        // work above aside, this lock hold is
+                        // O(1)) so `poll_events` can emit
+                        // partial IndexReady rows while the
+                        // slow watcher-ready wait below runs.
+                        // Publishing only after `index.watch()`
+                        // would delay first rows by ~1s at 100k
+                        // (watcher-ready lags scan completion).
+                        {
+                            let mut st = state_arc.lock();
+                            if let Some(proj) = st.projects.get_mut(&handle)
+                                && proj.index.is_none()
+                            {
+                                proj.index = Some(index.clone());
+                                proj.engine = engine;
+                            }
+                        }
+                        let index_watch = index.watch();
+                        let watcher = Watcher::new(&root_c2, &[]);
+                        let failed = index_watch.is_err() || watcher.is_err();
+                        let mut st = state_arc.lock();
+                        let doc_paths: Vec<PathBuf> = st
+                            .docs
+                            .values()
+                            .filter(|d| d.project == handle)
+                            .map(|d| d.path.clone())
+                            .collect();
+                        if let Some(proj) = st.projects.get_mut(&handle) {
+                            if proj.index_watch.is_none() {
+                                proj.index_watch = index_watch.ok();
+                            }
+                            if proj.watcher.is_none() {
+                                proj.watcher = watcher.ok();
+                            }
+                        }
+                        if failed {
+                            st.events.push_back(crate::types::AppEvent::RescanNeeded {
+                                project: handle,
+                                root: root_c2.clone(),
+                            });
+                        }
+                        if let Some(idx) = st.projects.get(&handle).and_then(|p| p.index.clone()) {
+                            for path in doc_paths {
+                                idx.record_open(&path);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        let mut st = state_arc.lock();
+                        st.events.push_back(crate::types::AppEvent::RescanNeeded {
+                            project: handle,
+                            root: root_c2.clone(),
+                        });
+                    }
+                }
+            });
+        }
         // Client creation outside the first lock (Client::start
         // only reads config; still, keep the critical section
         // small) then attach + open docs under the lock.
@@ -437,7 +543,7 @@ impl App {
             for (doc, path) in &dirty_docs {
                 match dirty {
                     DirtyPolicy::SaveAll => {
-                        save_locked(&mut state, *doc)?;
+                        save_locked(&mut state, *doc, false)?;
                         saved.push(path.clone());
                     }
                     DirtyPolicy::Discard => discarded.push(path.clone()),
@@ -482,7 +588,7 @@ impl App {
             (client_arc, closed_paths)
         };
         if let Some(client) = &client {
-            let runtime = &self.runtime;
+            let runtime = self.runtime();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 runtime.block_on(async move {
                     let _ = tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await;
@@ -580,25 +686,75 @@ impl App {
         Ok(())
     }
 
-    /// Revokes trust at `root` (immediate for future opens).
+    /// Revokes trust at `root`, effective immediately (PRD 090
+    /// section 11, W15 H1): any open project at `root` loses
+    /// its LSP client (pending requests for its documents are
+    /// cancelled, then the client is shut down), so
+    /// `completion()` etc. fail with `E_PERMISSION` from this
+    /// call on. Pre-fix only the store was updated and an open
+    /// project's server kept serving features.
     pub fn revoke_trust(&self, root: &Path) -> ScodeResult<()> {
         let target = canon(root);
-        let state = self.state.lock();
-        state.trust.revoke(&target);
-        let _ = state.fs.create_dir_all(state.paths.root());
-        state
-            .trust
-            .save(state.fs.as_ref(), &state.paths.trust_file())
-            .map(|_| ())
+        let (client, docs) = {
+            let mut state = self.state.lock();
+            state.trust.revoke(&target);
+            let _ = state.fs.create_dir_all(state.paths.root());
+            state
+                .trust
+                .save(state.fs.as_ref(), &state.paths.trust_file())?;
+            let mut client = None;
+            for proj in state.projects.values_mut() {
+                if proj.root == target {
+                    proj.trusted = false;
+                    client = proj.client.take();
+                }
+            }
+            let handles: Vec<ProjectHandle> = state
+                .projects
+                .values()
+                .filter(|p| p.root == target)
+                .map(|p| p.handle)
+                .collect();
+            let docs: Vec<DocHandle> = state
+                .docs
+                .values()
+                .filter(|d| handles.contains(&d.project))
+                .map(|d| d.handle)
+                .collect();
+            (client, docs)
+        };
+        if !docs.is_empty() {
+            self.hub.cancel_for_docs(&docs);
+        }
+        if let Some(client) = &client {
+            let runtime = self.runtime();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                runtime.block_on(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), client.shutdown()).await;
+                });
+            }));
+        }
+        Ok(())
     }
 
-    /// Capabilities for `root` from the live trust store
-    /// (090 section 11): all false when untrusted. Note an
-    /// already-open project keeps its open-time LSP snapshot;
-    /// `trust()` upgrades it, `revoke_trust` applies on reopen.
+    /// Capabilities for `root` (090 section 11): all false
+    /// when untrusted. For an open project the live state
+    /// wins (W15 H1/L7): `lsp` is true only when the project
+    /// is trusted AND a client is actually running (revoked
+    /// or never-started clients report false, never a stale
+    /// trust-store snapshot).
     #[must_use]
     pub fn capabilities(&self, root: &Path) -> Capabilities {
-        self.state.lock().trust.capabilities(root)
+        let state = self.state.lock();
+        let mut caps = state.trust.capabilities(root);
+        let target = canon(root);
+        if let Some(proj) = state.projects.values().find(|p| p.root == target) {
+            caps.lsp = proj.trusted && proj.client.is_some();
+            if !proj.trusted {
+                caps = Capabilities::none();
+            }
+        }
+        caps
     }
 
     /// Creates a file exclusively on disk and opens it.
@@ -617,8 +773,20 @@ impl App {
                 scode_workspace::WriteOptions::default(),
             )?;
         }
-        let mut state = self.state.lock();
-        open_document_locked(&mut state, p, &resolved, true)
+        let handle = {
+            let mut state = self.state.lock();
+            open_document_locked(&mut state, p, &resolved, true)?
+        };
+        // W15 L2: didCreateFiles (best-effort to Ready servers;
+        // the doc open above lazily starts the server, so a
+        // just-started server may miss this one event).
+        {
+            let state = self.state.lock();
+            if let Some(client) = state.projects.get(&p).and_then(|proj| proj.client.clone()) {
+                let _ = client.did_create_files(&[path_to_file_uri(&resolved).as_str()]);
+            }
+        }
+        Ok(handle)
     }
 
     /// Creates a folder (and parents) inside the project.
@@ -628,7 +796,13 @@ impl App {
         if let Some(name) = resolved.file_name() {
             scode_workspace::validate_name(&name.to_string_lossy())?;
         }
-        self.state.lock().fs.create_dir_all(&resolved)
+        self.state.lock().fs.create_dir_all(&resolved)?;
+        // W15 L2: notify workspace servers of the creation.
+        let state = self.state.lock();
+        if let Some(client) = state.projects.get(&p).and_then(|proj| proj.client.clone()) {
+            let _ = client.did_create_files(&[path_to_file_uri(&resolved).as_str()]);
+        }
+        Ok(())
     }
 
     /// Renames a file or folder inside the project: validates,
@@ -665,7 +839,11 @@ impl App {
                             state
                                 .docs
                                 .values()
-                                .find(|d| d.project == p && d.path == from_resolved)
+                                .find(|d| {
+                                    d.project == p
+                                        && (d.path == from_resolved
+                                            || d.path.starts_with(&from_resolved))
+                                })
                                 .and_then(|d| d.language_name.clone())
                         }),
                 );
@@ -674,7 +852,7 @@ impl App {
                 let old_uri = path_to_file_uri(&from_resolved);
                 let new_uri = path_to_file_uri(&target);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.runtime.block_on(async move {
+                    self.runtime().block_on(async move {
                         tokio::time::timeout(
                             Duration::from_secs(3),
                             client.will_rename_files(&lang, &old_uri, &new_uri),
@@ -689,6 +867,7 @@ impl App {
                         let mut state2 = self.state.lock();
                         let rep = crate::features::apply_plan_locked(
                             &mut state2,
+                            p,
                             &plan,
                             EditOrigin::Rename,
                         )?;
@@ -714,57 +893,92 @@ impl App {
             edits_applied: will_report.edits_applied,
             ..RenameReport::default()
         };
-        // Re-path open docs + LSP notification.
+        // Re-path open docs + LSP notification. W15 H3:
+        // every descendant of a renamed folder is re-pathed
+        // (component-wise prefix), with a per-document LSP
+        // rename (or didClose/didOpen fallback). Pre-fix only
+        // an exact `path == from` doc was re-pathed.
         let mut state = self.state.lock();
-        let open_docs: Vec<DocHandle> = state
+        let affected: Vec<(DocHandle, PathBuf, PathBuf)> = state
             .docs
             .values()
-            .filter(|d| d.project == p && d.path == from_resolved)
-            .map(|d| d.handle)
+            .filter(|d| {
+                d.project == p && (d.path == from_resolved || d.path.starts_with(&from_resolved))
+            })
+            .map(|d| {
+                let suffix = d.path.strip_prefix(&from_resolved).unwrap_or(Path::new(""));
+                // NB: `join("")` would append a trailing `/`.
+                let new_path = if suffix.as_os_str().is_empty() {
+                    moved_to.clone()
+                } else {
+                    moved_to.join(suffix)
+                };
+                (d.handle, d.path.clone(), new_path)
+            })
             .collect();
         let client = state.projects.get(&p).and_then(|proj| proj.client.clone());
         let mut notified = false;
-        if let Some(client) = &client {
+        if affected.is_empty()
+            && let Some(client) = &client
+        {
+            // Folder/file with no open docs: still send the
+            // workspace-level notification.
             let old_uri = path_to_file_uri(&from_resolved);
             let new_uri = path_to_file_uri(&moved_to);
             notified = client.did_rename_files(&old_uri, &new_uri).unwrap_or(false);
         }
-        report.did_rename_notified = notified;
-        for doc in open_docs {
-            let entry = state
-                .docs
-                .get_mut(&doc)
-                .ok_or_else(|| not_found("document"))?;
-            entry.path = moved_to.clone();
-            entry.file_state.path = moved_to.clone();
-            if !notified && let Some(client) = &client {
-                let lang = entry.language_name.clone();
-                let text = entry.shadow.text();
-                let doc_id = entry.doc_id;
-                let rev = entry.shadow.rev;
+        for (doc, old_path, new_path) in affected {
+            let (lang, text, doc_id, rev, len16) = {
+                let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+                (
+                    e.language_name.clone(),
+                    e.shadow.text(),
+                    e.doc_id,
+                    e.shadow.rev,
+                    e.shadow.len_utf16(),
+                )
+            };
+            let doc_notified = match &client {
+                Some(c) => {
+                    let old_uri = path_to_file_uri(&old_path);
+                    let new_uri = path_to_file_uri(&new_path);
+                    c.did_rename_files(&old_uri, &new_uri).unwrap_or(false)
+                }
+                None => false,
+            };
+            notified |= doc_notified;
+            if let Some(entry) = state.docs.get_mut(&doc) {
+                entry.path = new_path.clone();
+                entry.file_state.path = new_path.clone();
+            }
+            if !doc_notified && let Some(client) = &client {
                 let _ = client.close_document(doc_id);
                 if let Some(lang) = lang {
                     let _ =
-                        client.open_document(doc_id, &path_to_file_uri(&moved_to), &lang, &text);
+                        client.open_document(doc_id, &path_to_file_uri(&new_path), &lang, &text);
                     let realign = DocDelta::new(
                         doc_id,
                         scode_proto::Revision::ZERO,
                         rev,
                         scode_proto::ChangeOrigin::Resync,
                         scode_proto::EditList::new(),
-                        entry.shadow.len_utf16(),
+                        len16,
                     );
                     let _ = client.did_change(&realign);
                 }
             }
         }
+        report.did_rename_notified = notified;
         persist_session_locked(&mut state, p);
         Ok(report)
     }
 
-    /// Deletes a file to trash, closing its open document first
-    /// (dirty handled by `dirty` policy). Notifies LSP
-    /// (didClose for the open doc, didDeleteFiles when supported).
+    /// Deletes a file (or folder tree) to trash, closing open
+    /// documents at/under the path first (dirty handled by
+    /// `dirty` policy). Notifies LSP (`didClose` for open docs,
+    /// `didDeleteFiles` for the target and every closed doc —
+    /// W15 H3/L2; pre-fix closed files were silent and folder
+    /// deletes left descendant docs open at stale paths).
     pub fn delete_file(
         &self,
         p: ProjectHandle,
@@ -774,13 +988,15 @@ impl App {
         let root = project_root(&self.state.lock(), p)?;
         let resolved = resolve_inside(&root, path)?;
         let mut state = self.state.lock();
-        let open_doc = state
+        let mut affected: Vec<DocHandle> = state
             .docs
             .values()
-            .find(|d| d.project == p && d.path == resolved)
-            .map(|d| d.handle);
-        let mut uri_to_notify: Option<String> = None;
-        if let Some(doc) = open_doc {
+            .filter(|d| d.project == p && (d.path == resolved || d.path.starts_with(&resolved)))
+            .map(|d| d.handle)
+            .collect();
+        affected.sort_by_key(|h| state.docs.get(h).map(|d| d.open_seq).unwrap_or(u64::MAX));
+        let mut uris_to_notify: Vec<String> = vec![path_to_file_uri(&resolved)];
+        for doc in affected {
             let is_dirty = state.docs.get(&doc).map(is_dirty_entry).unwrap_or(false);
             if is_dirty {
                 match dirty {
@@ -791,21 +1007,25 @@ impl App {
                         )));
                     }
                     DirtyPolicy::SaveAll => {
-                        save_locked(&mut state, doc)?;
+                        save_locked(&mut state, doc, false)?;
                     }
                     DirtyPolicy::Discard => {}
                 }
             }
-            uri_to_notify = Some(path_to_file_uri(&resolved));
+            if let Some(e) = state.docs.get(&doc) {
+                let uri = path_to_file_uri(&e.path);
+                if !uris_to_notify.contains(&uri) {
+                    uris_to_notify.push(uri);
+                }
+            }
             close_document_locked(&mut state, doc, false)?;
         }
         let client = state.projects.get(&p).and_then(|proj| proj.client.clone());
         state.fs.remove(&resolved, true)?;
         persist_session_locked(&mut state, p);
-        if let Some(client) = &client
-            && let Some(uri) = &uri_to_notify
-        {
-            let _ = client.did_delete_files(&[uri.as_str()]);
+        if let Some(client) = &client {
+            let refs: Vec<&str> = uris_to_notify.iter().map(String::as_str).collect();
+            let _ = client.did_delete_files(&refs);
         }
         Ok(())
     }
@@ -839,7 +1059,7 @@ impl App {
                     )));
                 }
                 DirtyPolicy::SaveAll => {
-                    save_locked(&mut state, doc)?;
+                    save_locked(&mut state, doc, false)?;
                 }
                 DirtyPolicy::Discard => {}
             }
@@ -901,22 +1121,42 @@ impl App {
     /// `resolve_conflict`.
     pub fn save_document(&self, doc: DocHandle) -> ScodeResult<SaveReport> {
         let mut state = self.state.lock();
-        save_locked(&mut state, doc)
+        save_locked(&mut state, doc, false)
     }
 
-    /// Saves every dirty (and clean, rewritten) document in the
-    /// project; failures are collected, not fatal.
+    /// Saves one document with explicit lossy consent (W15
+    /// M5): a document whose open-time decode was lossy
+    /// (`DocumentInfo::lossy`) refuses `save_document` with
+    /// `E_ENCODING`; pass `allow_lossy=true` only after the
+    /// user consents to writing U+FFFD replacements. After a
+    /// consented save the document is no longer lossy.
+    pub fn save_document_allow_lossy(
+        &self,
+        doc: DocHandle,
+        allow_lossy: bool,
+    ) -> ScodeResult<SaveReport> {
+        let mut state = self.state.lock();
+        save_locked(&mut state, doc, allow_lossy)
+    }
+
+    /// Saves every dirty document in the project (W15 L3:
+    /// clean documents are not rewritten); failures are
+    /// collected, not fatal.
     pub fn save_all(&self, p: ProjectHandle) -> ScodeResult<SaveAllReport> {
         let _ = project_root(&self.state.lock(), p)?;
         let mut state = self.state.lock();
         let handles: Vec<DocHandle> = {
-            let mut v: Vec<&DocEntry> = state.docs.values().filter(|d| d.project == p).collect();
+            let mut v: Vec<&DocEntry> = state
+                .docs
+                .values()
+                .filter(|d| d.project == p && is_dirty_entry(d))
+                .collect();
             v.sort_by_key(|d| d.open_seq);
             v.iter().map(|d| d.handle).collect()
         };
         let mut report = SaveAllReport::default();
         for doc in handles {
-            match save_locked(&mut state, doc) {
+            match save_locked(&mut state, doc, false) {
                 Ok(rep) => report.saved.push(rep),
                 Err(e) => {
                     let path = state
@@ -935,16 +1175,18 @@ impl App {
     /// setValue-style mutation of the old entry): the old handle
     /// becomes invalid and a new one is returned.
     pub fn reload_document(&self, doc: DocHandle) -> ScodeResult<DocHandle> {
+        // W15 H2: read FIRST, under one lock hold. Pre-fix this
+        // closed first and read second, so a missing/deleted
+        // file returned Err AND destroyed the doc+buffer.
+        // `Reload` on DeletedOnDisk therefore keeps the buffer
+        // (PRD 090 section 6) instead of losing it.
+        let mut state = self.state.lock();
         let (project, path) = {
-            let state = self.state.lock();
             let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             (e.project, e.path.clone())
         };
-        {
-            let mut state = self.state.lock();
-            close_document_locked(&mut state, doc, false)?;
-        }
-        let mut state = self.state.lock();
+        state.fs.read(&path, MAX_DOC_BYTES)?;
+        close_document_locked(&mut state, doc, false)?;
         open_document_locked(&mut state, project, &path, true)
     }
 
@@ -976,20 +1218,7 @@ impl App {
     pub fn document(&self, doc: DocHandle) -> ScodeResult<DocumentInfo> {
         let state = self.state.lock();
         let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-        Ok(DocumentInfo {
-            handle: e.handle,
-            doc_id: e.doc_id,
-            project: e.project,
-            path: e.path.clone(),
-            revision: e.shadow.rev,
-            dirty: e.shadow.is_dirty(),
-            language: e.language_name.clone(),
-            encoding: e.encoding.encoding,
-            eol: e.encoding.dominant_eol,
-            len_bytes: e.shadow.len_bytes(),
-            len_utf16: e.shadow.len_utf16(),
-            conflict: e.file_state.conflict(),
-        })
+        Ok(document_info(e))
     }
 
     /// All open documents of a project, in tab order.
@@ -999,23 +1228,7 @@ impl App {
         let state = self.state.lock();
         let mut entries: Vec<&DocEntry> = state.docs.values().filter(|d| d.project == p).collect();
         entries.sort_by_key(|d| d.open_seq);
-        entries
-            .iter()
-            .map(|e| DocumentInfo {
-                handle: e.handle,
-                doc_id: e.doc_id,
-                project: e.project,
-                path: e.path.clone(),
-                revision: e.shadow.rev,
-                dirty: e.shadow.is_dirty(),
-                language: e.language_name.clone(),
-                encoding: e.encoding.encoding,
-                eol: e.encoding.dominant_eol,
-                len_bytes: e.shadow.len_bytes(),
-                len_utf16: e.shadow.len_utf16(),
-                conflict: e.file_state.conflict(),
-            })
-            .collect()
+        entries.iter().map(|e| document_info(e)).collect()
     }
 
     /// Mirror text (headless tests and save path).

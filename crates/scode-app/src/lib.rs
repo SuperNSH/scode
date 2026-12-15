@@ -114,9 +114,28 @@ impl AppConfig {
 /// state is interior behind the single-writer mutex.
 pub struct App {
     pub(crate) state: Arc<parking_lot::Mutex<AppState>>,
-    pub(crate) runtime: tokio::runtime::Runtime,
+    /// `Option` so `Drop` can take the runtime and shut it
+    /// down explicitly (`shutdown_timeout`) instead of letting
+    /// the field drop implicitly after `Drop::drop` (W15 L11:
+    /// implicit runtime teardown from TLS/thread exit raced
+    /// parked worker threads and printed tokio panics).
+    pub(crate) runtime: Option<tokio::runtime::Runtime>,
     pub(crate) hub: Arc<CompletedHub>,
     recipes: Option<Recipes>,
+}
+
+impl App {
+    /// The owned tokio runtime. Only `None` while `Drop` runs
+    /// (which holds `&mut self`, so no concurrent call is
+    /// possible); the unreachable arm keeps the no-panic rule
+    /// for every live `&self` call site.
+    pub(crate) fn runtime(&self) -> &tokio::runtime::Runtime {
+        // Invariant (see field docs): `None` only inside
+        // `Drop`, which holds `&mut self`, so no `&self` call
+        // site can observe it. Same internal-invariant style
+        // as the `expect`s in poll.rs.
+        self.runtime.as_ref().expect("App runtime taken by Drop")
+    }
 }
 
 impl App {
@@ -164,7 +183,7 @@ impl App {
         };
         Ok(Self {
             state: Arc::new(parking_lot::Mutex::new(state)),
-            runtime,
+            runtime: Some(runtime),
             hub: Arc::new(CompletedHub::new()),
             recipes: config.recipes,
         })
@@ -175,7 +194,11 @@ impl App {
         let mut cfg = ClientConfig::new(root.to_path_buf());
         cfg.recipes = recipes.clone();
         cfg.request_timeout = self.state.lock().request_timeout;
-        let client = Client::start(cfg, WorkspaceTrust::Trusted, self.runtime.handle().clone())?;
+        let client = Client::start(
+            cfg,
+            WorkspaceTrust::Trusted,
+            self.runtime().handle().clone(),
+        )?;
         Ok(Arc::new(client))
     }
 
@@ -190,9 +213,7 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         // Best-effort graceful LSP shutdown so dropping an app
-        // (session tests) does not leak server processes. The
-        // runtime itself drops after this; Client::drop also
-        // spawns shutdowns as a second belt.
+        // (session tests) does not leak server processes.
         let clients: Vec<Arc<Client>> = {
             let mut st = self.state.lock();
             st.projects
@@ -200,17 +221,23 @@ impl Drop for App {
                 .filter_map(|p| p.client.take())
                 .collect()
         };
-        if clients.is_empty() {
+        // W15 L11: take the runtime and shut it down explicitly
+        // (bounded) instead of an implicit field drop racing
+        // parked workers at thread/TLS teardown.
+        let Some(runtime) = self.runtime.take() else {
             return;
+        };
+        if !clients.is_empty() {
+            let runtime_ref = &runtime;
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                runtime_ref.block_on(async move {
+                    for c in &clients {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), c.shutdown()).await;
+                    }
+                });
+            }));
         }
-        let runtime = &self.runtime;
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            runtime.block_on(async move {
-                for c in &clients {
-                    let _ = tokio::time::timeout(Duration::from_secs(2), c.shutdown()).await;
-                }
-            });
-        }));
+        runtime.shutdown_timeout(Duration::from_secs(2));
     }
 }
 

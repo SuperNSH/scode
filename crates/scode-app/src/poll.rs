@@ -7,7 +7,7 @@ use crate::state::{AppState, DocEntry, EncodingInfo};
 use crate::types::{AppEvent, DocHandle, ProjectHandle};
 use crate::{App, canon, lsp_forward_delta};
 use scode_index::IndexEventKind;
-use scode_proto::{ChangeOrigin, ErrorCode, ScodeError};
+use scode_proto::ChangeOrigin;
 use scode_workspace::{ConflictView, FsEventKind, WatchEvent, decode, hash_bytes};
 use std::time::{Duration, Instant};
 
@@ -31,16 +31,32 @@ fn process_fs_event(
     out: &mut Vec<AppEvent>,
 ) {
     let path_c = canon(path);
-    // Rename: re-path an open doc at the old location.
+    // Rename: re-path every open doc at/under the old location
+    // (W15 H3: folder renames observed via the watcher were
+    // previously exact-match only, leaving descendants stale).
     if kind == FsEventKind::Renamed {
         if let Some(old) = old_path {
             let old_c = canon(old);
-            let doc = state
+            let affected: Vec<(DocHandle, std::path::PathBuf, std::path::PathBuf)> = state
                 .docs
                 .values()
-                .find(|d| d.project == project && d.path == old_c)
-                .map(|d| d.handle);
-            if let Some(doc) = doc {
+                .filter(|d| d.project == project && (d.path == old_c || d.path.starts_with(&old_c)))
+                .map(|d| {
+                    let suffix = d
+                        .path
+                        .strip_prefix(&old_c)
+                        .unwrap_or(std::path::Path::new(""));
+                    // NB: `join("")` would append a trailing `/`.
+                    let new_path = if suffix.as_os_str().is_empty() {
+                        path_c.clone()
+                    } else {
+                        path_c.join(suffix)
+                    };
+                    (d.handle, d.path.clone(), new_path)
+                })
+                .collect();
+            let had_docs = !affected.is_empty();
+            for (doc, old_doc_path, new_doc_path) in affected {
                 let (client, lang, text, rev, doc_id) = {
                     let e = state.docs.get(&doc).expect("doc present");
                     let client = state.projects.get(&project).and_then(|p| p.client.clone());
@@ -53,12 +69,12 @@ fn process_fs_event(
                     )
                 };
                 if let Some(e) = state.docs.get_mut(&doc) {
-                    e.path = path_c.clone();
-                    e.file_state.path = path_c.clone();
+                    e.path = new_doc_path.clone();
+                    e.file_state.path = new_doc_path.clone();
                 }
                 if let Some(client) = &client {
-                    let old_uri = scode_lsp::features::path_to_file_uri(&old_c);
-                    let new_uri = scode_lsp::features::path_to_file_uri(&path_c);
+                    let old_uri = scode_lsp::features::path_to_file_uri(&old_doc_path);
+                    let new_uri = scode_lsp::features::path_to_file_uri(&new_doc_path);
                     let notified = client.did_rename_files(&old_uri, &new_uri).unwrap_or(false);
                     if !notified && let Some(lang) = &lang {
                         let _ = client.close_document(doc_id);
@@ -76,10 +92,16 @@ fn process_fs_event(
                 }
                 out.push(AppEvent::FileChanged {
                     project,
+                    path: new_doc_path,
+                });
+            }
+            if !had_docs {
+                out.push(AppEvent::FileChanged {
+                    project,
                     path: path_c,
                 });
-                return;
             }
+            return;
         }
         out.push(AppEvent::FileChanged {
             project,
@@ -181,6 +203,22 @@ impl App {
                 while let Some(ev) = state.events.pop_front() {
                     out.push(ev);
                 }
+                // W15 L5: hub-overflow evictions surface as
+                // StaleDropped instead of vanishing silently.
+                for item in self.hub.drain_dropped() {
+                    let current_rev = state
+                        .docs
+                        .get(&item.doc)
+                        .map(|e| e.shadow.rev)
+                        .unwrap_or(item.rev);
+                    self.hub.forget(item.request);
+                    out.push(AppEvent::StaleDropped {
+                        request: item.request,
+                        doc: item.doc,
+                        rev: item.rev,
+                        current_rev,
+                    });
+                }
                 // Completed / stale LSP requests.
                 let mut raw: Vec<crate::types::RawCompleted> = Vec::new();
                 {
@@ -249,15 +287,21 @@ impl App {
                             .get(&handle)
                             .map(|p| p.engine)
                             .unwrap_or(scode_index::EngineId::Ignore);
+                        // W15 L1: emit BOTH events when a slow
+                        // poller first observes a completed
+                        // scan (pre-fix `else if` coalesced the
+                        // pair into a single complete=true and
+                        // the partial was never delivered).
                         if emit_partial {
                             out.push(AppEvent::IndexReady {
                                 project: handle,
                                 root: root.clone(),
                                 files: stats.files,
-                                complete: stats.complete,
+                                complete: false,
                                 engine,
                             });
-                        } else if emit_complete {
+                        }
+                        if emit_complete {
                             out.push(AppEvent::IndexReady {
                                 project: handle,
                                 root,
@@ -282,41 +326,69 @@ impl App {
                             }
                         }
                     }
-                    // Watcher batch (non-blocking poll).
-                    let watch_ev = {
-                        match state.projects.get_mut(&handle) {
-                            Some(proj) => match &mut proj.watcher {
-                                Some(w) => w.poll().ok().flatten(),
+                    // Watcher batch (non-blocking poll), bounded
+                    // per call (W15 L9): at most
+                    // `MAX_FS_EVENTS_PER_POLL` events are
+                    // processed per project per poll_events
+                    // call; the remainder stays queued in
+                    // `pending_fs_events` for the next call
+                    // instead of holding the lock (and blowing
+                    // the caller's timeout) for a whole batch.
+                    const MAX_FS_EVENTS_PER_POLL: usize = 256;
+                    if state
+                        .projects
+                        .get(&handle)
+                        .is_some_and(|p| p.pending_fs_events.is_empty())
+                    {
+                        let watch_ev = {
+                            match state.projects.get_mut(&handle) {
+                                Some(proj) => match &mut proj.watcher {
+                                    Some(w) => w.poll().ok().flatten(),
+                                    None => None,
+                                },
                                 None => None,
-                            },
-                            None => None,
-                        }
-                    };
-                    match watch_ev {
-                        Some(WatchEvent::Batch(events)) => {
-                            for ev in events {
-                                process_fs_event(
-                                    &mut state,
-                                    handle,
-                                    ev.kind,
-                                    &ev.path,
-                                    ev.old_path.as_deref(),
-                                    &mut out,
-                                );
                             }
+                        };
+                        match watch_ev {
+                            Some(WatchEvent::Batch(events)) => {
+                                if let Some(proj) = state.projects.get_mut(&handle) {
+                                    proj.pending_fs_events.extend(events);
+                                }
+                            }
+                            Some(WatchEvent::RescanNeeded) => {
+                                let root = state
+                                    .projects
+                                    .get(&handle)
+                                    .map(|p| p.root.clone())
+                                    .unwrap_or_default();
+                                out.push(AppEvent::RescanNeeded {
+                                    project: handle,
+                                    root,
+                                });
+                            }
+                            None => {}
                         }
-                        Some(WatchEvent::RescanNeeded) => {
-                            let root = state
+                    }
+                    {
+                        let mut budget = MAX_FS_EVENTS_PER_POLL;
+                        while budget > 0 {
+                            let next = state
                                 .projects
-                                .get(&handle)
-                                .map(|p| p.root.clone())
-                                .unwrap_or_default();
-                            out.push(AppEvent::RescanNeeded {
-                                project: handle,
-                                root,
-                            });
+                                .get_mut(&handle)
+                                .and_then(|p| p.pending_fs_events.pop_front());
+                            let Some(ev) = next else {
+                                break;
+                            };
+                            budget -= 1;
+                            process_fs_event(
+                                &mut state,
+                                handle,
+                                ev.kind,
+                                &ev.path,
+                                ev.old_path.as_deref(),
+                                &mut out,
+                            );
                         }
-                        None => {}
                     }
                     // Diagnostics + LSP status diffs.
                     let client = state.projects.get(&handle).and_then(|p| p.client.clone());
@@ -346,15 +418,24 @@ impl App {
                                 let e = state.docs.get(&doc).expect("doc present");
                                 scode_lsp::features::path_to_file_uri(&e.path)
                             };
-                            let diags = client.diagnostics(&uri);
+                            // W15 L9: check the generation
+                            // FIRST; only clone the diagnostics
+                            // snapshot when it actually moved
+                            // (the 3ms poll loop previously
+                            // re-cloned every doc's diagnostics
+                            // on every iteration).
                             let generation = client.diagnostics_generation(&uri);
+                            let known_generation =
+                                state.docs.get(&doc).map(|e| e.last_diagnostics_generation);
+                            if known_generation == Some(generation) {
+                                continue;
+                            }
+                            let diags = client.diagnostics(&uri);
                             // W14 task 2: emit on every arrival
                             // (generation moved), dedup only the
                             // `changed` flag (snapshot compare).
                             let mut emit: Option<bool> = None;
-                            if let Some(e) = state.docs.get_mut(&doc)
-                                && generation != e.last_diagnostics_generation
-                            {
+                            if let Some(e) = state.docs.get_mut(&doc) {
                                 let changed = e.last_diagnostics != diags;
                                 e.last_diagnostics = diags.clone();
                                 e.last_diagnostics_generation = generation;
@@ -384,7 +465,3 @@ impl App {
         }
     }
 }
-
-// Silence unused-import warnings for helpers kept for parity.
-#[allow(dead_code)]
-fn _parity(_e: ErrorCode, _s: ScodeError) {}

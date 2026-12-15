@@ -1598,3 +1598,577 @@ fn w14_fallback_rename_realign_without_did_rename_support() {
     );
     let _ = fx;
 }
+
+// ---- W15-fix regressions (red on pre-fix code; see
+// research/notes/W15-fix-app.md for the failing assertions) ----
+
+/// H1: revoke_trust must stop an open project's LSP immediately
+/// (PRD 090 section 11). Pre-fix it only updated the store, so
+/// completion() still issued against the live client.
+#[test]
+fn w15_h1_revoke_trust_stops_open_lsp_regression() {
+    let (app, fx) = make_fixture("w15-h1-", &[("main.rs", "fn main() {}\n")], "default");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    app.revoke_trust(&fx.root).expect("revoke");
+    match app.completion(doc, LineCol::new(0, 3)) {
+        Ok(_) => panic!("W15 H1 regression: completion() issued after revoke_trust"),
+        Err(e) => assert_eq!(e.code, ErrorCode::Permission, "{e:?}"),
+    }
+    assert!(!app.capabilities(&fx.root).lsp, "capabilities must be off");
+    let _ = fx;
+}
+
+/// H2: reload of a deleted file must fail AND keep the buffer.
+/// Pre-fix it closed first, so the doc (and buffer) vanished.
+#[test]
+fn w15_h2_reload_deleted_keeps_buffer_regression() {
+    let (app, fx) = make_fixture("w15-h2-", &[("a.rs", "hello\n")], "default");
+    let path = fx.root.join("a.rs");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app.open_document(p, &path).expect("open doc");
+    std::fs::remove_file(&path).expect("delete on disk");
+    let res = app.reload_document(doc);
+    assert!(res.is_err(), "reload of deleted file must err: {res:?}");
+    assert!(
+        app.document(doc).is_ok(),
+        "W15 H2 regression: document gone after failed reload of deleted file"
+    );
+    assert_eq!(app.document_text(doc).expect("text kept"), "hello\n");
+    // resolve_conflict Reload on DeletedOnDisk keeps the buffer too.
+    let res2 = app.resolve_conflict(doc, ConflictResolution::Reload);
+    assert!(res2.is_err(), "Reload on deleted file must err: {res2:?}");
+    assert!(
+        app.document(doc).is_ok(),
+        "W15 H2 regression: document gone after failed conflict Reload"
+    );
+    assert_eq!(app.document_text(doc).expect("text kept2"), "hello\n");
+    let _ = fx;
+}
+
+/// H3: renaming a folder must re-path descendant open documents.
+/// Pre-fix only an exact path match was re-pathed.
+#[test]
+fn w15_h3_folder_rename_repaths_descendants_regression() {
+    let (app, fx) = make_fixture(
+        "w15-h3-",
+        &[("sub/a.rs", "fn a() {}\n"), ("sub/b.rs", "fn b() {}\n")],
+        "default",
+    );
+    let sub = fx.root.join("sub");
+    let sub2 = fx.root.join("sub2");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &sub.join("a.rs"))
+        .expect("open descendant");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    app.rename_file(p, &sub, &sub2).expect("folder rename");
+    assert_eq!(
+        app.document(doc).expect("info").path,
+        sub2.join("a.rs"),
+        "W15 H3 regression: descendant doc kept stale path after folder rename"
+    );
+    assert!(sub2.join("a.rs").exists());
+    let edited = format!(
+        "{}// after folder rename\n",
+        app.document_text(doc).expect("t")
+    );
+    app.document_edited(doc, &edited).expect("edit");
+    app.save_document(doc).expect("save");
+    assert_eq!(
+        std::fs::read_to_string(sub2.join("a.rs")).expect("saved at new path"),
+        edited,
+        "save must write under the renamed folder, not resurrect the old tree"
+    );
+    assert!(!sub.exists(), "old folder must not be resurrected");
+    let _ = fx;
+}
+
+/// H3 (delete side): deleting a folder closes descendant docs.
+#[test]
+fn w15_h3_folder_delete_closes_descendants_regression() {
+    let (app, fx) = make_fixture("w15-h3d-", &[("sub/a.rs", "fn a() {}\n")], "default");
+    let sub = fx.root.join("sub");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &sub.join("a.rs"))
+        .expect("open descendant");
+    app.delete_file(p, &sub, DirtyPolicy::Discard)
+        .expect("folder delete");
+    assert!(
+        app.document(doc).is_err(),
+        "W15 H3 regression: descendant doc still open after folder delete"
+    );
+    assert!(!sub.exists());
+    let _ = fx;
+}
+
+/// M1: PendingRequest results are repeatable (try_result then
+/// wait, and again). Pre-fix the mpsc was consumed one-shot.
+#[test]
+fn w15_m1_pending_request_repeatable_regression() {
+    let (app, fx) = make_fixture("w15-m1-", &[("main.rs", "fn main() {}\n")], "default");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let pend = app.completion(doc, LineCol::new(0, 3)).expect("issue");
+    // First poll via try_result.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let first = loop {
+        if let Some(r) = pend.try_result() {
+            break r;
+        }
+        assert!(Instant::now() < deadline, "try_result never ready");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let first_items = first.expect("first try_result ok").len();
+    // wait() after try_result() must return the same result.
+    let waited = pend.wait(Duration::from_millis(500));
+    assert!(
+        waited.is_some(),
+        "W15 M1 regression: wait() after try_result() returned None (one-shot consumed)"
+    );
+    assert_eq!(waited.expect("waited").expect("wait ok").len(), first_items);
+    // And try_result() again must not yield a bogus disconnected Err.
+    let again = pend.try_result();
+    assert!(
+        again.is_some(),
+        "W15 M1 regression: second try_result() returned None"
+    );
+    let again = again
+        .expect("again")
+        .expect("second try_result must be the cached Ok, not a bogus task-dropped Err");
+    assert_eq!(again.len(), first_items);
+    let _ = fx;
+}
+
+/// M2: a rename plan whose closed-file write fails must roll
+/// back the already-applied open-doc edit and surface as
+/// Completed(Error), not StaleDropped. Pre-fix the open text
+/// was left renamed and poll masked the error as stale.
+#[test]
+fn w15_m2_rename_partial_failure_rolls_back_regression() {
+    let (app, fx) = make_fixture(
+        "w15-m2-",
+        &[
+            ("ro/main.rs", "fn main() {}\n"),
+            ("ro/lib.rs", "fn lib() {}\n"),
+        ],
+        "rename_multi",
+    );
+    let ro = fx.root.join("ro");
+    let main_path = ro.join("main.rs");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555))
+            .expect("make sibling dir read-only");
+    }
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app.open_document(p, &main_path).expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let pend = app
+        .rename_symbol(doc, LineCol::new(0, 0), "RENAMED")
+        .expect("rename issue");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_completed_error = false;
+    let mut saw_stale = false;
+    loop {
+        let batch = app.poll_events(Duration::from_millis(50));
+        for ev in &batch {
+            if let AppEvent::Completed(c) = ev
+                && c.request == pend.id()
+                && matches!(c.result, CompletedResult::Error(_))
+            {
+                saw_completed_error = true;
+            }
+            if let AppEvent::StaleDropped { request, .. } = ev
+                && *request == pend.id()
+            {
+                saw_stale = true;
+            }
+        }
+        if saw_completed_error || saw_stale {
+            break;
+        }
+        assert!(Instant::now() < deadline, "rename never resolved");
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
+    }
+    assert_eq!(
+        app.document_text(doc)
+            .expect("open text after failed rename"),
+        "fn main() {}\n",
+        "W15 M2 regression: open-doc edit left applied after closed-file write failed (no rollback)"
+    );
+    assert!(
+        saw_completed_error && !saw_stale,
+        "W15 M2 regression: rename apply error masked (completed_error={saw_completed_error} stale={saw_stale})"
+    );
+    let _ = fx;
+}
+
+/// M3: without didRenameFiles support the fallback must close
+/// by the OLD uri. Pre-fix the sync mirror was repointed
+/// unconditionally, so didClose carried the new uri (never
+/// opened) and the old uri stayed open in the server.
+#[test]
+fn w15_m3_fallback_rename_closes_old_uri_regression() {
+    let (app, fx) = make_fixture("w15-m3-", &[("main.rs", "fn main() {}\n")], "no_did_rename");
+    let main_path = fx.root.join("main.rs");
+    let moved = fx.root.join("moved.rs");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app.open_document(p, &main_path).expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let rep = app
+        .rename_file(p, &main_path, &moved)
+        .expect("fallback rename");
+    assert!(!rep.did_rename_notified, "{rep:?}");
+    assert!(
+        wait_for_record(&fx.record, "moved.rs", Duration::from_secs(10)),
+        "fallback reopen never reached mock: {}",
+        read_record(&fx.record)
+    );
+    let record = read_record(&fx.record);
+    assert!(
+        record.lines().any(|l| l.contains("method=didClose")
+            && l.contains("main.rs")
+            && !l.contains("moved.rs")),
+        "W15 M3 regression: fallback didClose must carry the OLD uri (main.rs); record:\n{record}"
+    );
+    let _ = fx;
+}
+
+/// L2: delete_file on a closed file still notifies
+/// didDeleteFiles; new_file sends didCreateFiles.
+#[test]
+fn w15_l2_delete_closed_and_create_notify_regression() {
+    let (app, fx) = make_fixture("w15-l2-", &[("main.rs", "fn main() {}\n")], "default");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10)); // server Ready now
+    // new_file -> didCreateFiles
+    let created = fx.root.join("created.rs");
+    let _cdot = app
+        .new_file(p, &created, "fn created() {}\n")
+        .expect("new_file");
+    assert!(
+        wait_for_record(&fx.record, "didCreateFiles", Duration::from_secs(5)),
+        "W15 L2 regression: new_file sent no didCreateFiles; record:\n{}",
+        read_record(&fx.record)
+    );
+    // delete closed file -> didDeleteFiles (file was opened by
+    // new_file, so close it first, then delete while closed)
+    app.close_document(p, _cdot, DirtyPolicy::Discard)
+        .expect("close created");
+    let _ = app.poll_events(Duration::from_millis(100));
+    let before = read_record(&fx.record).len();
+    app.delete_file(p, &created, DirtyPolicy::Discard)
+        .expect("delete closed");
+    assert!(
+        wait_for_record(&fx.record, "didDeleteFiles", Duration::from_secs(5)),
+        "W15 L2 regression: delete of closed file sent no didDeleteFiles; record:\n{}",
+        read_record(&fx.record)
+    );
+    let after = read_record(&fx.record);
+    assert!(after.len() > before, "no new frames recorded");
+    let _ = fx;
+}
+
+/// L3: save_all must not rewrite clean documents.
+#[test]
+fn w15_l3_save_all_dirty_only_regression() {
+    let (app, fx) = make_fixture(
+        "w15-l3-",
+        &[("clean.rs", "clean\n"), ("dirty.rs", "dirty\n")],
+        "default",
+    );
+    let clean_path = fx.root.join("clean.rs");
+    let dirty_path = fx.root.join("dirty.rs");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let _clean = app.open_document(p, &clean_path).expect("open clean");
+    let dirty_doc = app.open_document(p, &dirty_path).expect("open dirty");
+    let edited = format!("{}// edit\n", app.document_text(dirty_doc).expect("t"));
+    app.document_edited(dirty_doc, &edited).expect("make dirty");
+    let rep = app.save_all(p).expect("save_all");
+    assert!(
+        rep.saved.iter().any(|r| r.path == dirty_path),
+        "dirty doc must be saved: {rep:?}"
+    );
+    assert!(
+        !rep.saved.iter().any(|r| r.path == clean_path),
+        "W15 L3 regression: save_all rewrote the clean document: {rep:?}"
+    );
+    let _ = fx;
+}
+
+/// L4: diagnostics() must reflect the live client store, not
+/// only what poll_events has refreshed into the cache.
+#[test]
+fn w15_l4_diagnostics_without_poll_regression() {
+    let (app, fx) = make_fixture("w15-l4-", &[("main.rs", "fn main() {}\n")], "default");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    // NO poll_events calls before this point.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !app.has_diagnostics(doc) {
+        assert!(Instant::now() < deadline, "diagnostics never arrived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let diags = app.diagnostics(doc);
+    assert!(
+        !diags.is_empty(),
+        "W15 L4 regression: has_diagnostics=true but diagnostics() empty without poll"
+    );
+    let _ = fx;
+}
+
+/// L6: after KeepMine on DeletedOnDisk the banner view clears
+/// (consent given). Pre-fix the view stayed DeletedOnDisk.
+#[test]
+fn w15_l6_keepmine_deleted_view_clears_regression() {
+    let (app, fx) = make_fixture("w15-l6-", &[("a.rs", "v1\n")], "default");
+    let path = fx.root.join("a.rs");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app.open_document(p, &path).expect("open doc");
+    // W15 M6: watchers install on a background thread; wait
+    // for index readiness (same critical section installs the
+    // workspace watcher) before mutating files externally.
+    wait_index_ready(&app, Duration::from_secs(15));
+    let mine = format!("{}// mine\n", app.document_text(doc).expect("t"));
+    app.document_edited(doc, &mine).expect("make dirty");
+    let _ = app.poll_events(Duration::from_millis(300));
+    std::fs::remove_file(&path).expect("external delete");
+    collect_until(
+        &app,
+        Duration::from_secs(15),
+        "Conflict DeletedOnDisk",
+        |ev| matches!(ev, AppEvent::Conflict { doc: d, view: scode_workspace::ConflictView::DeletedOnDisk } if *d == doc),
+    );
+    app.resolve_conflict(doc, ConflictResolution::KeepMine)
+        .expect("keep mine");
+    assert_eq!(
+        app.document(doc).expect("info").conflict,
+        scode_workspace::ConflictView::Clean,
+        "W15 L6 regression: DeletedOnDisk view persists after KeepMine consent"
+    );
+    assert!(
+        app.document(doc).expect("info2").consented,
+        "W15 L6/M5: consented flag must be visible in DocumentInfo after KeepMine"
+    );
+    app.save_document(doc)
+        .expect("save recreates after consent");
+    assert_eq!(std::fs::read_to_string(&path).expect("recreated"), mine);
+    let _ = fx;
+}
+
+/// L8: a rename plan must apply to the doc in the issuing
+/// project, not whichever project a global path search finds
+/// first (overlapping/nested projects).
+#[test]
+fn w15_l8_rename_scoped_to_project_regression() {
+    let (app, fx) = make_fixture("w15-l8-", &[("sub/main.rs", "fn main() {}\n")], "default");
+    let main_path = fx.root.join("sub/main.rs");
+    let pa = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open outer");
+    let doc_a = app.open_document(pa, &main_path).expect("open in outer");
+    let pb = app
+        .open_project(&fx.root.join("sub"), TrustDecision::Trusted)
+        .expect("open nested");
+    let doc_b = app.open_document(pb, &main_path).expect("open in nested");
+    assert_ne!(doc_a, doc_b);
+    wait_diagnostics(&app, doc_b, Duration::from_secs(10));
+    let pend = app
+        .rename_symbol(doc_b, LineCol::new(0, 0), "RENAMED")
+        .expect("rename in nested");
+    let _ = wait_completed(&app, pend.id(), Duration::from_secs(15));
+    assert!(
+        app.document_text(doc_b)
+            .expect("nested text")
+            .starts_with("RENAMED"),
+        "nested project's doc must receive its own rename"
+    );
+    assert_eq!(
+        app.document_text(doc_a).expect("outer text"),
+        "fn main() {}\n",
+        "W15 L8 regression: rename applied to the WRONG project's document (global path lookup)"
+    );
+    let _ = fx;
+}
+
+/// M6/L1: IndexReady must emit a partial (complete=false)
+/// event before the complete one. Pre-fix open_project blocked
+/// on watch() under the lock so the first event was already
+/// complete (and the else-if coalescing dropped the pair).
+#[test]
+fn w15_m6_partial_index_ready_before_complete_regression() {
+    let (app, fx) = make_fixture("w15-m6-", &[], "default");
+    // 80 dirs x 75 files = 6000 files: scan takes long enough
+    // for partial rows to be observable.
+    for d in 0..80 {
+        let dir = fx.root.join(format!("pkg{d}"));
+        std::fs::create_dir_all(&dir).expect("dir");
+        for f in 0..75 {
+            std::fs::write(dir.join(format!("m{f}.rs")), "fn f() {}\n").expect("file");
+        }
+    }
+    let started = Instant::now();
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let open_elapsed = started.elapsed();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut saw_partial_false = false;
+    let mut saw_complete = false;
+    while !saw_complete {
+        let batch = app.poll_events(Duration::from_millis(5));
+        for ev in &batch {
+            if let AppEvent::IndexReady {
+                complete: false,
+                project,
+                ..
+            } = ev
+                && *project == p
+            {
+                saw_partial_false = true;
+            }
+            if let AppEvent::IndexReady {
+                complete: true,
+                project,
+                ..
+            } = ev
+                && *project == p
+            {
+                saw_complete = true;
+            }
+        }
+        assert!(Instant::now() < deadline, "index never completed");
+    }
+    assert!(
+        saw_partial_false,
+        "W15 M6/L1 regression: no partial IndexReady (complete=false) before complete \
+         (open_elapsed={open_elapsed:?}); first-rows unobservable"
+    );
+    let _ = fx;
+}
+
+/// M7: workspace search must not hold the app lock for the
+/// whole scan (poll_events/typing stall). Poll during a long
+/// search must return promptly.
+#[test]
+fn w15_m7_search_does_not_block_poll_regression() {
+    let (app, fx) = make_fixture("w15-m7-", &[], "default");
+    // 400 files x ~64KB so a full scan takes well over 300ms.
+    let filler = "x".repeat(64 * 1024);
+    for i in 0..400 {
+        std::fs::write(
+            fx.root.join(format!("f{i}.txt")),
+            format!("{filler}\nneedle_m7\n"),
+        )
+        .expect("search fixture file");
+    }
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    wait_index_ready(&app, Duration::from_secs(15));
+    let app2 = std::sync::Arc::new(app);
+    let handle = {
+        let app2 = app2.clone();
+        std::thread::spawn(move || {
+            let q = TextQuery {
+                pattern: "needle_m7".to_string(),
+                ..TextQuery::default()
+            };
+            let _ = app2.search_workspace(p, &q, CancelToken::new());
+        })
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    let started = Instant::now();
+    let _ = app2.poll_events(Duration::from_millis(5));
+    let poll_elapsed = started.elapsed();
+    handle.join().expect("search thread");
+    assert!(
+        poll_elapsed < Duration::from_millis(300),
+        "W15 M7 regression: poll_events blocked {poll_elapsed:?} behind workspace search (app lock held for whole scan)"
+    );
+    let _ = fx;
+}
+
+/// M5: a lossy document is visible (`lossy`/`bom` in
+/// DocumentInfo), plain save refuses `E_ENCODING`, and the
+/// consent-parameter save writes U+FFFD. Pre-fix there was no
+/// lossy visibility and no consent path at all (save failed
+/// forever).
+#[test]
+fn w15_m5_lossy_info_and_consent_save_regression() {
+    let (app, fx) = make_fixture("w15-m5-", &[("plain.txt", "placeholder\n")], "default");
+    let path = fx.root.join("plain.txt");
+    // UTF-16LE+BOM "ab\n" plus one dangling byte: lossy decode.
+    let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
+    for unit in "ab\n".encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes.push(0xFF);
+    std::fs::write(&path, &bytes).expect("write lossy fixture");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app.open_document(p, &path).expect("open lossy doc");
+    let info = app.document(doc).expect("info");
+    assert!(
+        info.lossy,
+        "W15 M5 regression: lossy not visible in DocumentInfo"
+    );
+    assert!(info.bom, "BOM must be visible in DocumentInfo");
+    let err = app.save_document(doc).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Encoding, "{err:?}");
+    let err2 = app.save_document_allow_lossy(doc, false).unwrap_err();
+    assert_eq!(err2.code, ErrorCode::Encoding, "{err2:?}");
+    app.save_document_allow_lossy(doc, true)
+        .expect("consented lossy save");
+    let saved = std::fs::read(&path).expect("read saved");
+    let decoded = scode_workspace::decode(&saved);
+    assert!(
+        decoded.text.contains('\u{FFFD}'),
+        "consented save must write U+FFFD replacements: {:?}",
+        decoded.text
+    );
+    assert!(
+        !app.document(doc).expect("info2").lossy,
+        "after a consented save the document must no longer be lossy"
+    );
+    let _ = fx;
+}

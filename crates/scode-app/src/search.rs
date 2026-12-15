@@ -210,24 +210,29 @@ impl App {
         q: &TextQuery,
         cancel: CancelToken,
     ) -> ScodeResult<WorkspaceSearchOutcome> {
-        let state = self.state.lock();
-        let proj = state
-            .projects
-            .get(&p)
-            .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
-        let root = proj.root.clone();
-        // Snapshot dirty mirrors (path-sorted for determinism).
-        let mut dirty: Vec<(PathBuf, String)> = state
-            .docs
-            .values()
-            .filter(|d| d.project == p && d.shadow.is_dirty())
-            .map(|d| (d.path.clone(), d.shadow.text()))
-            .collect();
-        dirty.sort_by(|a, b| a.0.cmp(&b.0));
+        // W15 M7: snapshot under the lock, then DROP it before
+        // the (potentially multi-second) synchronous scan.
+        // Pre-fix the app mutex was held for the whole search,
+        // stalling poll/events/every other operation.
+        let (index, root, dirty) = {
+            let state = self.state.lock();
+            let proj = state
+                .projects
+                .get(&p)
+                .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
+            let mut dirty: Vec<(PathBuf, String)> = state
+                .docs
+                .values()
+                .filter(|d| d.project == p && d.shadow.is_dirty())
+                .map(|d| (d.path.clone(), d.shadow.text()))
+                .collect();
+            dirty.sort_by(|a, b| a.0.cmp(&b.0));
+            (proj.index.clone(), proj.root.clone(), dirty)
+        };
         let dirty_paths: Vec<PathBuf> = dirty.iter().map(|(path, _)| path.clone()).collect();
         let mut sink = CollectSink::new();
-        let mut report = match &proj.index {
-            Some(index) => search_text(Some(index.as_ref()), &root, q, &mut sink, &cancel, 0)?,
+        let mut report = match index.as_deref() {
+            Some(idx) => search_text(Some(idx), &root, q, &mut sink, &cancel, 0)?,
             None => search_text(None, &root, q, &mut sink, &cancel, 0)?,
         };
         let disk_seen = sink.files.clone();
@@ -266,26 +271,26 @@ impl App {
         q: &StructuralQuery,
         cancel: CancelToken,
     ) -> ScodeResult<StructuralSearchOutcome> {
-        let state = self.state.lock();
-        let proj = state
-            .projects
-            .get(&p)
-            .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
-        let root = proj.root.clone();
+        // W15 M7: clone the Arc index + registry, drop the
+        // lock, then scan (see `search_workspace`).
+        let (index, root, registry) = {
+            let state = self.state.lock();
+            let proj = state
+                .projects
+                .get(&p)
+                .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
+            (
+                proj.index.clone(),
+                proj.root.clone(),
+                state.registry.clone(),
+            )
+        };
         let mut sink = CollectStructural {
             matches: Vec::new(),
         };
-        let report = match &proj.index {
-            Some(index) => search_structural(
-                Some(index.as_ref()),
-                &root,
-                &state.registry,
-                q,
-                &mut sink,
-                &cancel,
-                0,
-            )?,
-            None => search_structural(None, &root, &state.registry, q, &mut sink, &cancel, 0)?,
+        let report = match index.as_deref() {
+            Some(idx) => search_structural(Some(idx), &root, &registry, q, &mut sink, &cancel, 0)?,
+            None => search_structural(None, &root, &registry, q, &mut sink, &cancel, 0)?,
         };
         Ok(StructuralSearchOutcome {
             report,
@@ -300,13 +305,16 @@ impl App {
         query: &str,
         limit: usize,
     ) -> ScodeResult<Vec<scode_index::PathMatch>> {
-        let state = self.state.lock();
-        let proj = state
-            .projects
-            .get(&p)
-            .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
-        match &proj.index {
-            Some(index) => index.search_paths(query, limit),
+        let index = {
+            let state = self.state.lock();
+            let proj = state
+                .projects
+                .get(&p)
+                .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
+            proj.index.clone()
+        };
+        match index.as_deref() {
+            Some(idx) => idx.search_paths(query, limit),
             None => Ok(Vec::new()),
         }
     }
