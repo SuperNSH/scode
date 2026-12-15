@@ -9,6 +9,7 @@ use crate::{App, canon, lsp_forward_delta};
 use scode_index::IndexEventKind;
 use scode_proto::ChangeOrigin;
 use scode_workspace::{ConflictView, FsEventKind, WatchEvent, decode, hash_bytes};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 fn doc_info_conflict(entry: &DocEntry) -> ConflictView {
@@ -22,6 +23,82 @@ fn read_doc_bytes(state: &AppState, path: &std::path::Path) -> Option<Vec<u8>> {
     }
 }
 
+/// After a watcher rename re-paths a doc, a `deleted` flag
+/// set by an earlier Removed/replay observation in the same
+/// batch would otherwise stick forever (the next save then
+/// refuses "file was deleted on disk" at the NEW path). When
+/// the file is present at the new path, settle the disk
+/// state: hash-equal content just clears `deleted` (a
+/// conflict remains only if an external write is still
+/// unseen, `disk_rev != base_rev`); dirty+changed keeps a
+/// ChangedOnDisk conflict; clean+changed resyncs like the
+/// Modified-clean path. No-op when not deleted or still gone.
+fn settle_deleted_after_repath(
+    state: &mut AppState,
+    doc: DocHandle,
+    new_path: &std::path::Path,
+    out: &mut Vec<AppEvent>,
+) {
+    let (hash, mtime, decoded_text) = {
+        let Some(entry) = state.docs.get(&doc) else {
+            return;
+        };
+        if !entry.file_state.deleted {
+            return;
+        }
+        let Some(bytes) = read_doc_bytes(state, new_path) else {
+            return;
+        };
+        let hash = hash_bytes(&bytes);
+        let mtime = state.fs.metadata(new_path).ok().and_then(|m| m.modified);
+        let decoded_text = if !entry.shadow.is_dirty() && hash != entry.file_state.disk_hash {
+            Some(decode(&bytes).text)
+        } else {
+            None
+        };
+        (hash, mtime, decoded_text)
+    };
+    let mut resync_delta = None;
+    {
+        let Some(entry) = state.docs.get_mut(&doc) else {
+            return;
+        };
+        entry.file_state.deleted = false;
+        if let Some(text) = decoded_text {
+            let pre_text = if entry.syntax.is_some() {
+                entry.shadow.text()
+            } else {
+                String::new()
+            };
+            let delta = entry.shadow.resync(&text, ChangeOrigin::ExternalReload);
+            if entry.syntax.is_some()
+                && let Ok(ies) =
+                    crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
+                && let Some(syntax) = &mut entry.syntax
+            {
+                syntax.edited(&ies);
+            }
+            entry.syntax_stale = true;
+            entry.file_state.external_write_observed(hash, mtime);
+            entry.shadow.mark_saved(entry.shadow.rev);
+            let rev = entry.shadow.rev;
+            resync_delta = Some(delta);
+            out.push(AppEvent::DocumentReloaded { doc, rev });
+        } else if hash == entry.file_state.disk_hash {
+            entry.file_state.disk_mtime = mtime;
+            entry.file_state.conflict = entry.file_state.disk_rev != entry.file_state.base_rev;
+        } else {
+            entry.file_state.disk_hash = hash;
+            entry.file_state.disk_mtime = mtime;
+            entry.file_state.conflict = true;
+            entry.file_state.consented = false;
+        }
+    }
+    if let Some(delta) = resync_delta {
+        let entry_ref = state.docs.get(&doc).expect("doc present");
+        lsp_forward_delta(state, entry_ref, &delta);
+    }
+}
 pub(crate) fn process_fs_event(
     state: &mut AppState,
     project: ProjectHandle,
@@ -57,6 +134,11 @@ pub(crate) fn process_fs_event(
                 .collect();
             let had_docs = !affected.is_empty();
             for (doc, old_doc_path, new_doc_path) in affected {
+                if let Some(e) = state.docs.get_mut(&doc) {
+                    e.path = new_doc_path.clone();
+                    e.file_state.path = new_doc_path.clone();
+                }
+                settle_deleted_after_repath(state, doc, &new_doc_path, out);
                 let (client, lang, text, rev, doc_id) = {
                     let e = state.docs.get(&doc).expect("doc present");
                     let client = state.live_client(project);
@@ -68,10 +150,6 @@ pub(crate) fn process_fs_event(
                         e.doc_id,
                     )
                 };
-                if let Some(e) = state.docs.get_mut(&doc) {
-                    e.path = new_doc_path.clone();
-                    e.file_state.path = new_doc_path.clone();
-                }
                 if let Some(client) = &client {
                     let old_uri = scode_lsp::features::path_to_file_uri(&old_doc_path);
                     let new_uri = scode_lsp::features::path_to_file_uri(&new_doc_path);
@@ -121,6 +199,194 @@ pub(crate) fn process_fs_event(
         .find(|d| d.project == project && d.path == path_c)
         .map(|d| d.handle);
     let Some(doc) = doc else {
+        // W19 (re-fuzz): an unpaired rename surfaces as
+        // Removed+Created (debouncer pairing is best-effort; a
+        // save's temp-rename inside the same debounce window
+        // breaks it deterministically — probe: save+rename
+        // missed 10/10, plain/save+400ms re-pathed). Pair this
+        // Created with a deleted-flagged doc only when exactly
+        // one candidate matches on content hash and (same
+        // parent dir or same file name), then re-path like the
+        // Renamed branch; anything else stays a plain
+        // FileChanged and the DeletedOnDisk banner stands.
+        if kind == FsEventKind::Created {
+            // Directory form: an unpaired folder rename arrives
+            // as Removed(old dir)+Created(new dir) with no
+            // per-file events (re-fuzz sequence probe: dir-only
+            // FCs, docs stranded under the old dir). Pair each
+            // missing/deleted doc under a missing ancestor dir
+            // by suffix + content hash at the proposed path;
+            // ambiguous proposals (two docs claiming one path)
+            // are skipped.
+            if state
+                .fs
+                .metadata(&path_c)
+                .map(|m| m.is_dir)
+                .unwrap_or(false)
+            {
+                let candidates: Vec<(DocHandle, PathBuf, u64)> = state
+                    .docs
+                    .values()
+                    .filter(|d| {
+                        d.project == project
+                            && (d.file_state.deleted || state.fs.metadata(&d.path).is_err())
+                    })
+                    .map(|d| (d.handle, d.path.clone(), d.file_state.disk_hash))
+                    .collect();
+                let mut matches: Vec<(DocHandle, PathBuf)> = Vec::new();
+                for (handle, old_path, disk_hash) in candidates {
+                    let mut anc = old_path.parent();
+                    let mut old_dir: Option<PathBuf> = None;
+                    while let Some(p) = anc {
+                        if state.fs.metadata(p).is_err() {
+                            old_dir = Some(p.to_path_buf());
+                            break;
+                        }
+                        anc = p.parent();
+                    }
+                    let Some(old_dir) = old_dir else {
+                        continue;
+                    };
+                    let Ok(suffix) = old_path.strip_prefix(&old_dir) else {
+                        continue;
+                    };
+                    if suffix.as_os_str().is_empty() {
+                        continue;
+                    }
+                    let proposed = path_c.join(suffix);
+                    if let Some(bytes) = read_doc_bytes(state, &proposed)
+                        && hash_bytes(&bytes) == disk_hash
+                    {
+                        matches.push((handle, proposed));
+                    }
+                }
+                let paired: Vec<(DocHandle, PathBuf)> = matches
+                    .iter()
+                    .filter(|(_, proposed)| {
+                        matches.iter().filter(|(_, p)| p == proposed).count() == 1
+                    })
+                    .map(|(h, p)| (*h, p.clone()))
+                    .collect();
+                if !paired.is_empty() {
+                    for (doc, new_doc_path) in paired {
+                        let old_doc_path = state
+                            .docs
+                            .get(&doc)
+                            .expect("candidate present")
+                            .path
+                            .clone();
+                        if let Some(e) = state.docs.get_mut(&doc) {
+                            e.path = new_doc_path.clone();
+                            e.file_state.path = new_doc_path.clone();
+                        }
+                        settle_deleted_after_repath(state, doc, &new_doc_path, out);
+                        let (client, lang, text, rev, doc_id) = {
+                            let e = state.docs.get(&doc).expect("doc present");
+                            let client = state.live_client(project);
+                            (
+                                client,
+                                e.language_name.clone(),
+                                e.shadow.text(),
+                                e.shadow.rev,
+                                e.doc_id,
+                            )
+                        };
+                        if let Some(client) = &client {
+                            let old_uri = scode_lsp::features::path_to_file_uri(&old_doc_path);
+                            let new_uri = scode_lsp::features::path_to_file_uri(&new_doc_path);
+                            let notified =
+                                client.did_rename_files(&old_uri, &new_uri).unwrap_or(false);
+                            if !notified && let Some(lang) = &lang {
+                                let _ = client.close_document(doc_id);
+                                let _ = client.open_document(doc_id, &new_uri, lang, &text);
+                                let realign = scode_proto::DocDelta::new(
+                                    doc_id,
+                                    scode_proto::Revision::ZERO,
+                                    rev,
+                                    ChangeOrigin::Resync,
+                                    scode_proto::EditList::new(),
+                                    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX),
+                                );
+                                let _ = client.did_change(&realign);
+                            }
+                        }
+                        out.push(AppEvent::FileChanged {
+                            project,
+                            path: new_doc_path,
+                        });
+                    }
+                    crate::persist_session_locked(state, project);
+                    return;
+                }
+            }
+            if let Some(hash) = read_doc_bytes(state, &path_c).map(|b| hash_bytes(&b)) {
+                // Candidates: deleted-flagged (Removed processed
+                // first) OR old path already gone from disk
+                // (Created processed first in the batch — the
+                // deterministic save-adjacent ordering).
+                let candidates: Vec<DocHandle> = state
+                    .docs
+                    .values()
+                    .filter(|d| {
+                        d.project == project
+                            && (d.file_state.deleted || state.fs.metadata(&d.path).is_err())
+                            && d.file_state.disk_hash == hash
+                            && (d.path.parent() == path_c.parent()
+                                || d.path.file_name() == path_c.file_name())
+                    })
+                    .map(|d| d.handle)
+                    .collect();
+                if candidates.len() == 1 {
+                    let doc = candidates[0];
+                    let old_doc_path = state
+                        .docs
+                        .get(&doc)
+                        .expect("candidate present")
+                        .path
+                        .clone();
+                    if let Some(e) = state.docs.get_mut(&doc) {
+                        e.path = path_c.clone();
+                        e.file_state.path = path_c.clone();
+                    }
+                    settle_deleted_after_repath(state, doc, &path_c, out);
+                    let (client, lang, text, rev, doc_id) = {
+                        let e = state.docs.get(&doc).expect("doc present");
+                        let client = state.live_client(project);
+                        (
+                            client,
+                            e.language_name.clone(),
+                            e.shadow.text(),
+                            e.shadow.rev,
+                            e.doc_id,
+                        )
+                    };
+                    if let Some(client) = &client {
+                        let old_uri = scode_lsp::features::path_to_file_uri(&old_doc_path);
+                        let new_uri = scode_lsp::features::path_to_file_uri(&path_c);
+                        let notified = client.did_rename_files(&old_uri, &new_uri).unwrap_or(false);
+                        if !notified && let Some(lang) = &lang {
+                            let _ = client.close_document(doc_id);
+                            let _ = client.open_document(doc_id, &new_uri, lang, &text);
+                            let realign = scode_proto::DocDelta::new(
+                                doc_id,
+                                scode_proto::Revision::ZERO,
+                                rev,
+                                ChangeOrigin::Resync,
+                                scode_proto::EditList::new(),
+                                u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX),
+                            );
+                            let _ = client.did_change(&realign);
+                        }
+                    }
+                    out.push(AppEvent::FileChanged {
+                        project,
+                        path: path_c.clone(),
+                    });
+                    crate::persist_session_locked(state, project);
+                    return;
+                }
+            }
+        }
         out.push(AppEvent::FileChanged {
             project,
             path: path_c,
@@ -242,7 +508,12 @@ impl App {
                 }
                 for item in raw {
                     let req = item.request;
-                    let cancelled = self.hub.is_cancelled(req);
+                    // W18-L2/L3: consume-order-independent
+                    // stamps captured at push time. The live
+                    // flag may already be forgotten by the wait
+                    // path (`PendingRequest::store_result`);
+                    // `forget` below only cleans the map.
+                    let cancelled = item.cancelled;
                     let current_rev = state
                         .docs
                         .get(&item.doc)
@@ -250,7 +521,8 @@ impl App {
                         .unwrap_or(item.rev);
                     let doc_gone = !state.docs.contains_key(&item.doc);
                     self.hub.forget(req);
-                    if cancelled || doc_gone || current_rev != item.effective_rev {
+                    if cancelled || doc_gone || (!item.applied && current_rev != item.effective_rev)
+                    {
                         out.push(AppEvent::StaleDropped {
                             request: req,
                             doc: item.doc,

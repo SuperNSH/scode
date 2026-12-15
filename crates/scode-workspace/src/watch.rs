@@ -973,6 +973,25 @@ fn scan_created_dir(
 /// before coalescing. Unpaired rename-from becomes Removed and
 /// unpaired rename-to becomes Created.
 fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
+    // W19 (re-fuzz): notify-debouncer-full also emits duplicate
+    // unpaired From/To events for paths already covered by a
+    // paired Both rename in the same emission (raw capture:
+    // every folder rename arrives as Both + From(from), and
+    // sometimes Both + From(to)). Downstream, the coalescer
+    // can then eat the Renamed (Removed on the rename slot),
+    // stranding open docs at the old path. Drop From/To paths
+    // that a Both rename in this emission already covers;
+    // genuinely unpaired From/To events pass through.
+    let both_paths: HashSet<PathBuf> = events
+        .iter()
+        .filter_map(|d| match &d.event.kind {
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if d.event.paths.len() >= 2 => {
+                Some([d.event.paths[0].clone(), d.event.paths[1].clone()])
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
     let mut out = Vec::new();
     for debounced in events {
         let event = &debounced.event;
@@ -994,12 +1013,16 @@ fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
                 for path in &event.paths {
-                    out.push(FsEvent::removed(path.clone()));
+                    if !both_paths.contains(path) {
+                        out.push(FsEvent::removed(path.clone()));
+                    }
                 }
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
                 for path in &event.paths {
-                    out.push(FsEvent::created(path.clone()));
+                    if !both_paths.contains(path) {
+                        out.push(FsEvent::created(path.clone()));
+                    }
                 }
             }
             EventKind::Modify(ModifyKind::Name(_)) => {
@@ -1036,6 +1059,51 @@ mod tests {
 
     fn p(name: &str) -> PathBuf {
         PathBuf::from(name)
+    }
+
+    /// W19 (re-fuzz): debouncer-full emits duplicate unpaired
+    /// From/To events for paths covered by a Both rename in
+    /// the same emission; translate must drop those duplicates
+    /// (the coalescer otherwise eats the Renamed and strands
+    /// open docs) while passing genuinely unpaired events.
+    #[test]
+    fn w19_translate_drops_duplicate_from_to_of_both_rename() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let both = deb(
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            &["/w/sub", "/w/sub_r"],
+        );
+        let dup_from_src = deb(
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            &["/w/sub"],
+        );
+        let dup_from_dst = deb(
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            &["/w/sub_r"],
+        );
+        let genuine_from = deb(
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            &["/w/other"],
+        );
+        let out = translate(&[both, dup_from_src, dup_from_dst, genuine_from]);
+        assert_eq!(
+            out,
+            vec![
+                FsEvent::renamed(p("/w/sub"), p("/w/sub_r")),
+                FsEvent::removed(p("/w/other")),
+            ],
+            "W19 regression: duplicate From events of a Both rename must be dropped by translate"
+        );
     }
 
     #[test]
