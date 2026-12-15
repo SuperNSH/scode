@@ -804,14 +804,24 @@ impl App {
                 }
             }
             .await;
-            if result.is_ok() {
-                let fresh = !hub.is_cancelled(req_id)
-                    && state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
-                if !fresh {
+            // W20-L1: ONE flag read, after the rev check,
+            // used for both the Ok->Cancelled conversion
+            // and the push stamp. Pre-fix the flag was read
+            // before the state lock and re-read after it as
+            // the stamp: revoke_trust sets the flag only
+            // after releasing that lock, so a task parked on
+            // it read false pre-lock and true as the stamp --
+            // wait() delivered Ok while poll stale-dropped.
+            let cancelled_stamp = if result.is_ok() {
+                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let cancelled_now = hub.is_cancelled(req_id);
+                if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
                 }
-            }
-            let cancelled_stamp = hub.is_cancelled(req_id);
+                cancelled_now
+            } else {
+                hub.is_cancelled(req_id)
+            };
             let completed = match &result {
                 Ok(v) => CompletedResult::Completion(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -855,14 +865,24 @@ impl App {
                 }
             }
             .await;
-            if result.is_ok() {
-                let fresh = !hub.is_cancelled(req_id)
-                    && state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
-                if !fresh {
+            // W20-L1: ONE flag read, after the rev check,
+            // used for both the Ok->Cancelled conversion
+            // and the push stamp. Pre-fix the flag was read
+            // before the state lock and re-read after it as
+            // the stamp: revoke_trust sets the flag only
+            // after releasing that lock, so a task parked on
+            // it read false pre-lock and true as the stamp --
+            // wait() delivered Ok while poll stale-dropped.
+            let cancelled_stamp = if result.is_ok() {
+                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let cancelled_now = hub.is_cancelled(req_id);
+                if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
                 }
-            }
-            let cancelled_stamp = hub.is_cancelled(req_id);
+                cancelled_now
+            } else {
+                hub.is_cancelled(req_id)
+            };
             let completed = match &result {
                 Ok(v) => CompletedResult::Hover(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -906,14 +926,24 @@ impl App {
                 }
             }
             .await;
-            if result.is_ok() {
-                let fresh = !hub.is_cancelled(req_id)
-                    && state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
-                if !fresh {
+            // W20-L1: ONE flag read, after the rev check,
+            // used for both the Ok->Cancelled conversion
+            // and the push stamp. Pre-fix the flag was read
+            // before the state lock and re-read after it as
+            // the stamp: revoke_trust sets the flag only
+            // after releasing that lock, so a task parked on
+            // it read false pre-lock and true as the stamp --
+            // wait() delivered Ok while poll stale-dropped.
+            let cancelled_stamp = if result.is_ok() {
+                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let cancelled_now = hub.is_cancelled(req_id);
+                if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
                 }
-            }
-            let cancelled_stamp = hub.is_cancelled(req_id);
+                cancelled_now
+            } else {
+                hub.is_cancelled(req_id)
+            };
             let completed = match &result {
                 Ok(v) => CompletedResult::Definition(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -957,14 +987,24 @@ impl App {
                 }
             }
             .await;
-            if result.is_ok() {
-                let fresh = !hub.is_cancelled(req_id)
-                    && state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
-                if !fresh {
+            // W20-L1: ONE flag read, after the rev check,
+            // used for both the Ok->Cancelled conversion
+            // and the push stamp. Pre-fix the flag was read
+            // before the state lock and re-read after it as
+            // the stamp: revoke_trust sets the flag only
+            // after releasing that lock, so a task parked on
+            // it read false pre-lock and true as the stamp --
+            // wait() delivered Ok while poll stale-dropped.
+            let cancelled_stamp = if result.is_ok() {
+                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let cancelled_now = hub.is_cancelled(req_id);
+                if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
                 }
-            }
-            let cancelled_stamp = hub.is_cancelled(req_id);
+                cancelled_now
+            } else {
+                hub.is_cancelled(req_id)
+            };
             let completed = match &result {
                 Ok(v) => CompletedResult::References(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -1062,7 +1102,10 @@ impl App {
             } else {
                 rev
             };
-            if result.is_ok() && applied {
+            // W20-L1: single flag read after the rev check
+            // (see the non-mutating tasks); the applied arm
+            // forgets the flag and stamps false directly.
+            let cancelled_stamp = if result.is_ok() && applied {
                 // W16-M1: cancel/revoke only gates PRE-apply. The
                 // mutation has landed (mirror and, for rename,
                 // closed files on disk), so deliver Ok and forget
@@ -1070,13 +1113,17 @@ impl App {
                 // instead of StaleDropped. Converting to
                 // Err(Cancelled) here left mirror/Editor diverged.
                 hub.forget(req_id);
+                false
             } else if result.is_ok() {
                 let cur = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev);
-                if hub.is_cancelled(req_id) || cur != Some(effective_rev) {
+                let cancelled_now = hub.is_cancelled(req_id);
+                if cancelled_now || cur != Some(effective_rev) {
                     result = Err(ScodeError::cancelled());
                 }
-            }
-            let cancelled_stamp = hub.is_cancelled(req_id);
+                cancelled_now
+            } else {
+                hub.is_cancelled(req_id)
+            };
             let applied_stamp = applied && result.is_ok();
             let completed = match &result {
                 Ok(v) => CompletedResult::Rename(v.clone()),
@@ -1181,7 +1228,10 @@ impl App {
             } else {
                 rev
             };
-            if result.is_ok() && applied {
+            // W20-L1: single flag read after the rev check
+            // (see the non-mutating tasks); the applied arm
+            // forgets the flag and stamps false directly.
+            let cancelled_stamp = if result.is_ok() && applied {
                 // W16-M1: cancel/revoke only gates PRE-apply. The
                 // mutation has landed (mirror and, for rename,
                 // closed files on disk), so deliver Ok and forget
@@ -1189,13 +1239,17 @@ impl App {
                 // instead of StaleDropped. Converting to
                 // Err(Cancelled) here left mirror/Editor diverged.
                 hub.forget(req_id);
+                false
             } else if result.is_ok() {
                 let cur = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev);
-                if hub.is_cancelled(req_id) || cur != Some(effective_rev) {
+                let cancelled_now = hub.is_cancelled(req_id);
+                if cancelled_now || cur != Some(effective_rev) {
                     result = Err(ScodeError::cancelled());
                 }
-            }
-            let cancelled_stamp = hub.is_cancelled(req_id);
+                cancelled_now
+            } else {
+                hub.is_cancelled(req_id)
+            };
             let applied_stamp = applied && result.is_ok();
             let completed = match &result {
                 Ok(v) => CompletedResult::Format(v.clone()),
@@ -1247,19 +1301,30 @@ impl App {
                     if let Some(entry) = state.docs.get_mut(&doc) {
                         entry.last_code_actions = actions.clone();
                         entry.last_code_actions_rev = Some(rev);
+                        entry.last_code_actions_consumed = vec![false; actions.len()];
                     }
                 }
                 Ok(actions)
             }
             .await;
-            if result.is_ok() {
-                let fresh = !hub.is_cancelled(req_id)
-                    && state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
-                if !fresh {
+            // W20-L1: ONE flag read, after the rev check,
+            // used for both the Ok->Cancelled conversion
+            // and the push stamp. Pre-fix the flag was read
+            // before the state lock and re-read after it as
+            // the stamp: revoke_trust sets the flag only
+            // after releasing that lock, so a task parked on
+            // it read false pre-lock and true as the stamp --
+            // wait() delivered Ok while poll stale-dropped.
+            let cancelled_stamp = if result.is_ok() {
+                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let cancelled_now = hub.is_cancelled(req_id);
+                if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
                 }
-            }
-            let cancelled_stamp = hub.is_cancelled(req_id);
+                cancelled_now
+            } else {
+                hub.is_cancelled(req_id)
+            };
             let completed = match &result {
                 Ok(v) => CompletedResult::CodeActions(v.clone()),
                 Err(e) => CompletedResult::Error(e.clone()),
@@ -1297,7 +1362,10 @@ impl App {
     /// for every action kind, and a menu offered at an older
     /// revision than the document's current one is refused
     /// with `E_CONFLICT` — stored plans never apply over
-    /// revocation or in-flight user edits.
+    /// revocation or in-flight user edits. W20-L3: a
+    /// successfully applied index is consumed (one-shot);
+    /// replaying it is `E_CONFLICT` even though siblings
+    /// from the same offer stay applicable via the restamp.
     pub fn apply_code_action(
         &self,
         doc: DocHandle,
@@ -1312,7 +1380,7 @@ impl App {
         // Order: live trust (Permission) -> index (Parse) ->
         // issue-rev stamp (Conflict when the doc moved).
         let mut state = self.state.lock();
-        let (action, project, offered_rev, current_rev) = {
+        let (action, project, offered_rev, current_rev, consumed) = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if !state.project_live_trusted(entry.project) {
                 return Err(ScodeError::new(
@@ -1326,13 +1394,28 @@ impl App {
                     entry.last_code_actions.len()
                 ))
             })?;
+            let consumed = entry
+                .last_code_actions_consumed
+                .get(index)
+                .copied()
+                .unwrap_or(false);
             (
                 action,
                 entry.project,
                 entry.last_code_actions_rev,
                 entry.shadow.rev,
+                consumed,
             )
         };
+        // W20-L3: a successfully applied index is consumed
+        // (one-shot menu), even though the restamp below
+        // keeps sibling actions from the same offer
+        // applicable at the new rev.
+        if consumed {
+            return Err(ScodeError::conflict(format!(
+                "code action {index} already applied; re-request code actions"
+            )));
+        }
         if offered_rev != Some(current_rev) {
             return Err(ScodeError::conflict(format!(
                 "code actions stale: offered at rev {offered_rev:?}, document is at {current_rev:?}"
@@ -1349,10 +1432,15 @@ impl App {
         // A successful apply re-stamps the menu at the new rev
         // (our own edits moved it), so sibling actions from the
         // same offer stay applicable; user edits do not
-        // re-stamp and remain refused above.
+        // re-stamp and remain refused above. W20-L3: the
+        // applied index is additionally consumed so the
+        // restamp cannot make it replayable.
         let restamp = |state: &mut AppState| {
             if let Some(entry) = state.docs.get_mut(&doc) {
                 entry.last_code_actions_rev = Some(entry.shadow.rev);
+                if let Some(slot) = entry.last_code_actions_consumed.get_mut(index) {
+                    *slot = true;
+                }
             }
         };
         match (action.edit, action.command) {
@@ -1368,8 +1456,14 @@ impl App {
                 restamp(&mut state);
                 Ok(crate::types::ApplyCodeAction::Edits(edits))
             }
-            (None, Some(command)) => Ok(crate::types::ApplyCodeAction::Command(command)),
-            (None, None) => Ok(crate::types::ApplyCodeAction::Edits(Vec::new())),
+            (None, Some(command)) => {
+                restamp(&mut state);
+                Ok(crate::types::ApplyCodeAction::Command(command))
+            }
+            (None, None) => {
+                restamp(&mut state);
+                Ok(crate::types::ApplyCodeAction::Edits(Vec::new()))
+            }
         }
     }
 
@@ -1773,6 +1867,120 @@ mod w18_tests {
             outside_mv.exists(),
             stolen.exists()
         );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod w20_tests {
+    use super::*;
+    use crate::types::{AppEvent, TrustDecision};
+    use scode_lsp::mock_server::{mock_args, mock_exe};
+    use scode_lsp::router::{Recipe, Recipes};
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    fn w20_fixture(script: &str) -> (crate::App, PathBuf, PathBuf) {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("cache/tmp"))
+                    .unwrap_or_else(|| PathBuf::from("target/w20-unit-tests"))
+            });
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = base.join(format!("w20-unit-{}-{stamp}", std::process::id()));
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&storage).expect("storage");
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").expect("fixture");
+        let record = dir.join("record.txt");
+        let mut recipe = Recipe::new("mock", &mock_exe().to_string_lossy(), &["rust"]);
+        recipe.args = mock_args();
+        recipe.env.insert("SCODE_MOCK_LSP".into(), script.into());
+        recipe.env.insert(
+            "SCODE_MOCK_RECORD".into(),
+            record.to_string_lossy().into_owned().into_boxed_str(),
+        );
+        let mut recipes = Recipes::empty();
+        recipes.upsert(recipe);
+        let app =
+            crate::App::new(crate::AppConfig::with_storage_root(storage).with_recipes(recipes))
+                .expect("app");
+        (app, dir, root)
+    }
+
+    /// W20-L1 regression (red on pre-fix code): the completion
+    /// task reads is_cancelled BEFORE the state lock, then
+    /// re-reads it as the push stamp after. Holding the state
+    /// lock here parks the task between the two reads exactly
+    /// like revoke_trust does (it holds the lock, then sets
+    /// the flag via cancel_for_docs): setting the flag while
+    /// parked made wait() deliver Ok while poll stale-drops
+    /// the same result. Post-fix there is one flag read after
+    /// the rev check, so both channels agree (Cancelled +
+    /// StaleDropped).
+    #[test]
+    fn w20_l1_revoke_at_completion_channels_agree_regression() {
+        let (app, dir, root) = w20_fixture("delay_completion");
+        let project = app
+            .open_project(&root, TrustDecision::Trusted)
+            .expect("open");
+        let doc = app
+            .open_document(project, &root.join("main.rs"))
+            .expect("doc");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.diagnostics(doc).is_empty() {
+            assert!(Instant::now() < deadline, "diagnostics never arrived");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pend = app
+            .completion(doc, LineCol::new(0, 3))
+            .expect("issue completion");
+        std::thread::sleep(Duration::from_millis(150));
+        {
+            let _guard = app.state.lock();
+            std::thread::sleep(Duration::from_millis(1200));
+            assert!(app.cancel(pend.id()), "cancel not registered");
+        }
+        let res = pend.wait(Duration::from_secs(10)).expect("wait result");
+        assert_eq!(
+            res.unwrap_err().code,
+            ErrorCode::Cancelled,
+            "W20-L1 regression: wait() delivered Ok/items while poll stale-drops the same completion (flag read before the lock, stamp re-read after)"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let batch = app.poll_events(Duration::from_millis(50));
+            let mut stale = false;
+            for ev in &batch {
+                if let AppEvent::Completed(c) = ev
+                    && c.request == pend.id()
+                {
+                    panic!(
+                        "W20-L1 regression: poll delivered Completed({:?}) for a request wait() saw as Cancelled",
+                        c.result
+                    );
+                }
+                if let AppEvent::StaleDropped { request, .. } = ev
+                    && *request == pend.id()
+                {
+                    stale = true;
+                }
+            }
+            if stale {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "cancelled completion never surfaced in poll"
+            );
+        }
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

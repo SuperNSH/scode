@@ -99,6 +99,85 @@ fn settle_deleted_after_repath(
         lsp_forward_delta(state, entry_ref, &delta);
     }
 }
+/// W20-L4 identity veto for unpaired pairing: refuse when
+/// both sides know the file identity and it differs (a
+/// rename preserves dev/ino/birth; a different identity
+/// provably is not the renamed file). Unknown identity on
+/// either side (unsupported fs, metadata failure) falls
+/// back to the pre-W20 hash heuristic -- on such a
+/// filesystem a delete+create with identical bytes may
+/// still hijack, which is the documented trade-off (see
+/// research/notes/W21-fix-app.md). Residual on birth-
+/// bearing filesystems: a delete+create inside the same
+/// timestamp tick as the original creation, with the
+/// inode immediately reused, can collide on all three
+/// fields and still pair (observed tick ~4ms on the dev
+/// fs); the snapshot is taken at open/save time, so the
+/// window is a same-tick recreate right after open.
+fn identity_allows(
+    stored: Option<crate::state::FileIdentity>,
+    dest: Option<crate::state::FileIdentity>,
+) -> bool {
+    match (stored, dest) {
+        (Some(a), Some(b)) => a.compatible(&b),
+        _ => true,
+    }
+}
+
+/// Shared re-path tail for the Renamed branch and the two
+/// unpaired-pairing branches (W20-L2 refactor): set the new
+/// path, settle any stuck deleted flag, snapshot the file
+/// identity at the new path (W20-L4), notify LSP (rename
+/// notification or didClose/didOpen fallback), emit
+/// FileChanged. Session persistence stays with callers.
+fn repath_doc(
+    state: &mut AppState,
+    project: ProjectHandle,
+    doc: DocHandle,
+    old_doc_path: &std::path::Path,
+    new_doc_path: &std::path::Path,
+    out: &mut Vec<AppEvent>,
+) {
+    if let Some(e) = state.docs.get_mut(&doc) {
+        e.path = new_doc_path.to_path_buf();
+        e.file_state.path = new_doc_path.to_path_buf();
+    }
+    settle_deleted_after_repath(state, doc, new_doc_path, out);
+    crate::state::refresh_file_identity(state, doc);
+    let (client, lang, text, rev, doc_id) = {
+        let e = state.docs.get(&doc).expect("doc present");
+        let client = state.live_client(project);
+        (
+            client,
+            e.language_name.clone(),
+            e.shadow.text(),
+            e.shadow.rev,
+            e.doc_id,
+        )
+    };
+    if let Some(client) = &client {
+        let old_uri = scode_lsp::features::path_to_file_uri(old_doc_path);
+        let new_uri = scode_lsp::features::path_to_file_uri(new_doc_path);
+        let notified = client.did_rename_files(&old_uri, &new_uri).unwrap_or(false);
+        if !notified && let Some(lang) = &lang {
+            let _ = client.close_document(doc_id);
+            let _ = client.open_document(doc_id, &new_uri, lang, &text);
+            let realign = scode_proto::DocDelta::new(
+                doc_id,
+                scode_proto::Revision::ZERO,
+                rev,
+                ChangeOrigin::Resync,
+                scode_proto::EditList::new(),
+                u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX),
+            );
+            let _ = client.did_change(&realign);
+        }
+    }
+    out.push(AppEvent::FileChanged {
+        project,
+        path: new_doc_path.to_path_buf(),
+    });
+}
 pub(crate) fn process_fs_event(
     state: &mut AppState,
     project: ProjectHandle,
@@ -134,64 +213,31 @@ pub(crate) fn process_fs_event(
                 .collect();
             let had_docs = !affected.is_empty();
             for (doc, old_doc_path, new_doc_path) in affected {
-                if let Some(e) = state.docs.get_mut(&doc) {
-                    e.path = new_doc_path.clone();
-                    e.file_state.path = new_doc_path.clone();
-                }
-                settle_deleted_after_repath(state, doc, &new_doc_path, out);
-                let (client, lang, text, rev, doc_id) = {
-                    let e = state.docs.get(&doc).expect("doc present");
-                    let client = state.live_client(project);
-                    (
-                        client,
-                        e.language_name.clone(),
-                        e.shadow.text(),
-                        e.shadow.rev,
-                        e.doc_id,
-                    )
-                };
-                if let Some(client) = &client {
-                    let old_uri = scode_lsp::features::path_to_file_uri(&old_doc_path);
-                    let new_uri = scode_lsp::features::path_to_file_uri(&new_doc_path);
-                    let notified = client.did_rename_files(&old_uri, &new_uri).unwrap_or(false);
-                    if !notified && let Some(lang) = &lang {
-                        let _ = client.close_document(doc_id);
-                        let _ = client.open_document(doc_id, &new_uri, lang, &text);
-                        let realign = scode_proto::DocDelta::new(
-                            doc_id,
-                            scode_proto::Revision::ZERO,
-                            rev,
-                            ChangeOrigin::Resync,
-                            scode_proto::EditList::new(),
-                            u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX),
-                        );
-                        let _ = client.did_change(&realign);
-                    }
-                }
-                out.push(AppEvent::FileChanged {
-                    project,
-                    path: new_doc_path,
-                });
+                repath_doc(state, project, doc, &old_doc_path, &new_doc_path, out);
             }
             // W16-L2: persist the re-pathed tabs (pre-fix the
             // session still held the old path, so a fresh App
             // reopened the renamed folder with no tabs).
             if had_docs {
                 crate::persist_session_locked(state, project);
+                return;
             }
-            if !had_docs {
-                out.push(AppEvent::FileChanged {
-                    project,
-                    path: path_c,
-                });
-            }
+            // W20-L2: zero affected docs. An api rename plus
+            // an external rename in one debounce window
+            // arrives chain-collapsed as Renamed(src->final)
+            // while the doc already sits at the intermediate
+            // path from the synchronous api re-path, so the
+            // src selection above finds nothing. Fall through
+            // to the unpaired-pairing routine below (hash +
+            // parent/filename + identity) for the destination
+            // before emitting a plain FileChanged.
+        } else {
+            out.push(AppEvent::FileChanged {
+                project,
+                path: path_c,
+            });
             return;
         }
-        out.push(AppEvent::FileChanged {
-            project,
-            path: path_c,
-        });
-        return;
     }
     let doc = state
         .docs
@@ -199,6 +245,35 @@ pub(crate) fn process_fs_event(
         .find(|d| d.project == project && d.path == path_c)
         .map(|d| d.handle);
     let Some(doc) = doc else {
+        // W20-M1: a folder removed on disk arrives as a
+        // single Removed(dir) with no per-file events, so the
+        // exact-doc lookup above misses every open descendant.
+        // Expand to all docs at/under the removed path (the
+        // mirror of the Renamed affected-selection): mark each
+        // DeletedOnDisk and emit its Conflict, exactly like an
+        // exact Removed. A path with no open descendants keeps
+        // the plain FileChanged below.
+        if kind == FsEventKind::Removed {
+            let mut descendants: Vec<(PathBuf, DocHandle)> = state
+                .docs
+                .values()
+                .filter(|d| d.project == project && d.path.starts_with(&path_c))
+                .map(|d| (d.path.clone(), d.handle))
+                .collect();
+            descendants.sort_by(|a, b| a.0.cmp(&b.0));
+            if !descendants.is_empty() {
+                for (_, descendant) in descendants {
+                    if let Some(e) = state.docs.get_mut(&descendant) {
+                        e.file_state.deleted_on_disk();
+                        out.push(AppEvent::Conflict {
+                            doc: descendant,
+                            view: doc_info_conflict(e),
+                        });
+                    }
+                }
+                return;
+            }
+        }
         // W19 (re-fuzz): an unpaired rename surfaces as
         // Removed+Created (debouncer pairing is best-effort; a
         // save's temp-rename inside the same debounce window
@@ -209,7 +284,10 @@ pub(crate) fn process_fs_event(
         // parent dir or same file name), then re-path like the
         // Renamed branch; anything else stays a plain
         // FileChanged and the DeletedOnDisk banner stands.
-        if kind == FsEventKind::Created {
+        // W20-L2: the Renamed zero-affected fall-through
+        // above (api+external rename chains) reuses this same
+        // pairing routine for its destination.
+        if kind == FsEventKind::Created || kind == FsEventKind::Renamed {
             // Directory form: an unpaired folder rename arrives
             // as Removed(old dir)+Created(new dir) with no
             // per-file events (re-fuzz sequence probe: dir-only
@@ -224,46 +302,59 @@ pub(crate) fn process_fs_event(
                 .map(|m| m.is_dir)
                 .unwrap_or(false)
             {
-                let candidates: Vec<(DocHandle, PathBuf, u64)> = state
-                    .docs
-                    .values()
-                    .filter(|d| {
-                        d.project == project
-                            && (d.file_state.deleted || state.fs.metadata(&d.path).is_err())
-                    })
-                    .map(|d| (d.handle, d.path.clone(), d.file_state.disk_hash))
-                    .collect();
+                let candidates: Vec<(DocHandle, PathBuf, u64, Option<crate::state::FileIdentity>)> =
+                    state
+                        .docs
+                        .values()
+                        .filter(|d| {
+                            d.project == project
+                                && (d.file_state.deleted || state.fs.metadata(&d.path).is_err())
+                        })
+                        .map(|d| {
+                            (
+                                d.handle,
+                                d.path.clone(),
+                                d.file_state.disk_hash,
+                                d.file_identity,
+                            )
+                        })
+                        .collect();
                 let mut matches: Vec<(DocHandle, PathBuf)> = Vec::new();
-                for (handle, old_path, disk_hash) in candidates {
+                for (handle, old_path, disk_hash, stored_identity) in candidates {
+                    // W20-L2 follow-up: try every missing ancestor
+                    // as the renamed root, not only the deepest.
+                    // A chain-collapsed folder rename (api +
+                    // external in one window) renames an ancestor
+                    // above the deepest missing dir; only the
+                    // correct prefix holds a file matching the
+                    // content hash and identity. Ambiguous handles
+                    // (matching at two prefixes) are skipped by the
+                    // per-handle uniqueness filter below.
                     let mut anc = old_path.parent();
-                    let mut old_dir: Option<PathBuf> = None;
                     while let Some(p) = anc {
-                        if state.fs.metadata(p).is_err() {
-                            old_dir = Some(p.to_path_buf());
-                            break;
+                        if state.fs.metadata(p).is_err()
+                            && let Ok(suffix) = old_path.strip_prefix(p)
+                            && !suffix.as_os_str().is_empty()
+                        {
+                            let proposed = path_c.join(suffix);
+                            if let Some(bytes) = read_doc_bytes(state, &proposed)
+                                && hash_bytes(&bytes) == disk_hash
+                                && identity_allows(
+                                    stored_identity,
+                                    crate::state::identity_at(state.fs.as_ref(), &proposed),
+                                )
+                            {
+                                matches.push((handle, proposed));
+                            }
                         }
                         anc = p.parent();
-                    }
-                    let Some(old_dir) = old_dir else {
-                        continue;
-                    };
-                    let Ok(suffix) = old_path.strip_prefix(&old_dir) else {
-                        continue;
-                    };
-                    if suffix.as_os_str().is_empty() {
-                        continue;
-                    }
-                    let proposed = path_c.join(suffix);
-                    if let Some(bytes) = read_doc_bytes(state, &proposed)
-                        && hash_bytes(&bytes) == disk_hash
-                    {
-                        matches.push((handle, proposed));
                     }
                 }
                 let paired: Vec<(DocHandle, PathBuf)> = matches
                     .iter()
-                    .filter(|(_, proposed)| {
+                    .filter(|(handle, proposed)| {
                         matches.iter().filter(|(_, p)| p == proposed).count() == 1
+                            && matches.iter().filter(|(h, _)| h == handle).count() == 1
                     })
                     .map(|(h, p)| (*h, p.clone()))
                     .collect();
@@ -275,45 +366,7 @@ pub(crate) fn process_fs_event(
                             .expect("candidate present")
                             .path
                             .clone();
-                        if let Some(e) = state.docs.get_mut(&doc) {
-                            e.path = new_doc_path.clone();
-                            e.file_state.path = new_doc_path.clone();
-                        }
-                        settle_deleted_after_repath(state, doc, &new_doc_path, out);
-                        let (client, lang, text, rev, doc_id) = {
-                            let e = state.docs.get(&doc).expect("doc present");
-                            let client = state.live_client(project);
-                            (
-                                client,
-                                e.language_name.clone(),
-                                e.shadow.text(),
-                                e.shadow.rev,
-                                e.doc_id,
-                            )
-                        };
-                        if let Some(client) = &client {
-                            let old_uri = scode_lsp::features::path_to_file_uri(&old_doc_path);
-                            let new_uri = scode_lsp::features::path_to_file_uri(&new_doc_path);
-                            let notified =
-                                client.did_rename_files(&old_uri, &new_uri).unwrap_or(false);
-                            if !notified && let Some(lang) = &lang {
-                                let _ = client.close_document(doc_id);
-                                let _ = client.open_document(doc_id, &new_uri, lang, &text);
-                                let realign = scode_proto::DocDelta::new(
-                                    doc_id,
-                                    scode_proto::Revision::ZERO,
-                                    rev,
-                                    ChangeOrigin::Resync,
-                                    scode_proto::EditList::new(),
-                                    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX),
-                                );
-                                let _ = client.did_change(&realign);
-                            }
-                        }
-                        out.push(AppEvent::FileChanged {
-                            project,
-                            path: new_doc_path,
-                        });
+                        repath_doc(state, project, doc, &old_doc_path, &new_doc_path, out);
                     }
                     crate::persist_session_locked(state, project);
                     return;
@@ -324,6 +377,10 @@ pub(crate) fn process_fs_event(
                 // first) OR old path already gone from disk
                 // (Created processed first in the batch — the
                 // deterministic save-adjacent ordering).
+                // W20-L4: a destination whose known identity
+                // differs from the candidate snapshot provably
+                // is not the renamed file (delete+create).
+                let dest_identity = crate::state::identity_at(state.fs.as_ref(), &path_c);
                 let candidates: Vec<DocHandle> = state
                     .docs
                     .values()
@@ -331,6 +388,7 @@ pub(crate) fn process_fs_event(
                         d.project == project
                             && (d.file_state.deleted || state.fs.metadata(&d.path).is_err())
                             && d.file_state.disk_hash == hash
+                            && identity_allows(d.file_identity, dest_identity)
                             && (d.path.parent() == path_c.parent()
                                 || d.path.file_name() == path_c.file_name())
                     })
@@ -344,44 +402,7 @@ pub(crate) fn process_fs_event(
                         .expect("candidate present")
                         .path
                         .clone();
-                    if let Some(e) = state.docs.get_mut(&doc) {
-                        e.path = path_c.clone();
-                        e.file_state.path = path_c.clone();
-                    }
-                    settle_deleted_after_repath(state, doc, &path_c, out);
-                    let (client, lang, text, rev, doc_id) = {
-                        let e = state.docs.get(&doc).expect("doc present");
-                        let client = state.live_client(project);
-                        (
-                            client,
-                            e.language_name.clone(),
-                            e.shadow.text(),
-                            e.shadow.rev,
-                            e.doc_id,
-                        )
-                    };
-                    if let Some(client) = &client {
-                        let old_uri = scode_lsp::features::path_to_file_uri(&old_doc_path);
-                        let new_uri = scode_lsp::features::path_to_file_uri(&path_c);
-                        let notified = client.did_rename_files(&old_uri, &new_uri).unwrap_or(false);
-                        if !notified && let Some(lang) = &lang {
-                            let _ = client.close_document(doc_id);
-                            let _ = client.open_document(doc_id, &new_uri, lang, &text);
-                            let realign = scode_proto::DocDelta::new(
-                                doc_id,
-                                scode_proto::Revision::ZERO,
-                                rev,
-                                ChangeOrigin::Resync,
-                                scode_proto::EditList::new(),
-                                u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX),
-                            );
-                            let _ = client.did_change(&realign);
-                        }
-                    }
-                    out.push(AppEvent::FileChanged {
-                        project,
-                        path: path_c.clone(),
-                    });
+                    repath_doc(state, project, doc, &old_doc_path, &path_c, out);
                     crate::persist_session_locked(state, project);
                     return;
                 }
@@ -409,6 +430,10 @@ pub(crate) fn process_fs_event(
             let hash = hash_bytes(&bytes);
             let entry = state.docs.get(&doc).expect("doc present");
             if hash == entry.file_state.disk_hash {
+                // W20-L4: snapshot identity at this path too
+                // (an atomic external rewrite with equal bytes
+                // still replaces the file).
+                crate::state::refresh_file_identity(state, doc);
                 return; // our own write echo
             }
             let mtime = state.fs.metadata(&path_c).ok().and_then(|m| m.modified);
@@ -419,6 +444,7 @@ pub(crate) fn process_fs_event(
                     doc,
                     view: ConflictView::ChangedOnDisk,
                 });
+                crate::state::refresh_file_identity(state, doc);
             } else {
                 let decoded = decode(&bytes);
                 let e = state.docs.get_mut(&doc).expect("doc present");
@@ -446,6 +472,7 @@ pub(crate) fn process_fs_event(
                 let entry_ref = state.docs.get(&doc).expect("doc present");
                 lsp_forward_delta(state, entry_ref, &delta);
                 out.push(AppEvent::DocumentReloaded { doc, rev });
+                crate::state::refresh_file_identity(state, doc);
             }
         }
         FsEventKind::Removed => {
@@ -456,7 +483,16 @@ pub(crate) fn process_fs_event(
                 view: doc_info_conflict(e),
             });
         }
-        FsEventKind::Renamed => unreachable!("handled above"),
+        FsEventKind::Renamed => {
+            // W20-L2 fall-through: a doc already sits at the
+            // rename destination (the zero-affected case is
+            // handled by pairing above); surface the change
+            // instead of panicking on an unreachable arm.
+            out.push(AppEvent::FileChanged {
+                project,
+                path: path_c,
+            });
+        }
     }
 }
 

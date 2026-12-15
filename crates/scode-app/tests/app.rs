@@ -3222,3 +3222,285 @@ fn w18_l4_will_rename_move_failure_rolls_back_regression() {
     assert_eq!(app.document(doc).expect("info").path, main_path);
     let _ = dir;
 }
+
+/// W20-M1 regression (red on pre-fix code): externally deleting
+/// a folder must mark every open descendant DeletedOnDisk.
+/// Pre-fix the watcher emits only Removed(dir) and app handling
+/// was exact-doc-only, leaving descendants falsely Clean.
+#[test]
+fn w20_m1_external_folder_delete_marks_open_descendants_deleted_regression() {
+    let (app, fx) = make_fixture(
+        "w20-m1-",
+        &[
+            ("sub/c.rs", "fn c() {}\n"),
+            ("sub/d.rs", "fn d() {}\n"),
+            ("top.rs", "fn top() {}\n"),
+        ],
+        "default",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc_c = app
+        .open_document(p, &fx.root.join("sub/c.rs"))
+        .expect("open c");
+    let doc_d = app
+        .open_document(p, &fx.root.join("sub/d.rs"))
+        .expect("open d");
+    let doc_top = app
+        .open_document(p, &fx.root.join("top.rs"))
+        .expect("open top");
+    wait_index_ready(&app, Duration::from_secs(15));
+    let _ = app.poll_events(Duration::from_millis(500));
+    // Dirty variant: d is edited before the folder delete.
+    let text_d = app.document_text(doc_d).expect("text d");
+    app.document_edited(doc_d, &format!("{text_d}// dirty\n"))
+        .expect("edit d");
+    std::fs::remove_dir_all(fx.root.join("sub")).expect("external folder delete");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut seen: Vec<AppEvent> = Vec::new();
+    let mut deleted_docs: Vec<DocHandle> = Vec::new();
+    loop {
+        let batch = app.poll_events(Duration::from_millis(50));
+        for ev in &batch {
+            if let AppEvent::Conflict { doc, view } = ev
+                && matches!(view, scode_workspace::ConflictView::DeletedOnDisk)
+                && !deleted_docs.contains(doc)
+            {
+                deleted_docs.push(*doc);
+            }
+        }
+        seen.extend(batch);
+        if deleted_docs.contains(&doc_c) && deleted_docs.contains(&doc_d) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "W20-M1 regression: folder delete never marked open descendants DeletedOnDisk (conflicts seen: {deleted_docs:?}; events: {seen:?}; c={:?} d={:?})",
+            app.document(doc_c).expect("info c").conflict,
+            app.document(doc_d).expect("info d").conflict
+        );
+    }
+    assert!(
+        matches!(
+            app.document(doc_c).expect("info c2").conflict,
+            scode_workspace::ConflictView::DeletedOnDisk
+        ),
+        "W20-M1 regression: clean descendant c not DeletedOnDisk after folder delete"
+    );
+    assert!(
+        matches!(
+            app.document(doc_d).expect("info d2").conflict,
+            scode_workspace::ConflictView::DeletedOnDisk
+        ),
+        "W20-M1 regression: dirty descendant d not DeletedOnDisk after folder delete"
+    );
+    assert!(
+        matches!(
+            app.document(doc_top).expect("info top").conflict,
+            scode_workspace::ConflictView::Clean
+        ),
+        "W20-M1 regression: doc outside the deleted folder must stay Clean"
+    );
+    assert!(
+        app.document_text(doc_d)
+            .expect("dirty text intact")
+            .contains("// dirty"),
+        "W20-M1 regression: dirty buffer text lost on folder delete"
+    );
+    assert!(
+        app.save_document(doc_d).is_err(),
+        "W20-M1 regression: dirty descendant saved over its deleted folder path instead of refusing"
+    );
+    let _ = fx;
+}
+
+/// W20-L2 regression (red on pre-fix code): an API rename plus
+/// an external rename in one debounce window arrives
+/// chain-collapsed as Renamed(original->final); the doc
+/// (synchronously re-pathed to the intermediate by the API)
+/// must still end at the final path. Pre-fix affected-selection
+/// by the original src found nothing and the doc stranded at
+/// the intermediate forever.
+#[test]
+fn w20_l2_api_plus_external_rename_same_window_repaths_regression() {
+    let (app, fx) = make_fixture(
+        "w20-l2-",
+        &[
+            ("a1.rs", "fn a1() {}\n"),
+            ("a2.rs", "fn a2() {}\n"),
+            ("a3.rs", "fn a3() {}\n"),
+        ],
+        "default",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let mut cases: Vec<(DocHandle, PathBuf)> = Vec::new();
+    for n in ["a1.rs", "a2.rs", "a3.rs"] {
+        let path = fx.root.join(n);
+        let doc = app.open_document(p, &path).expect("open doc");
+        cases.push((doc, path));
+    }
+    wait_index_ready(&app, Duration::from_secs(15));
+    let _ = app.poll_events(Duration::from_millis(500));
+    for (doc, src) in cases {
+        let stem = src
+            .file_stem()
+            .expect("stem")
+            .to_string_lossy()
+            .into_owned();
+        let mid = fx.root.join(format!("{stem}_mid.rs"));
+        let fin = fx.root.join(format!("{stem}_final.rs"));
+        app.rename_file(p, &src, &mid).expect("api rename");
+        assert_eq!(
+            app.document(doc).expect("info mid").path,
+            mid,
+            "api rename must re-path synchronously"
+        );
+        std::fs::rename(&mid, &fin).expect("external rename in same window");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let _ = app.poll_events(Duration::from_millis(50));
+            let info = app.document(doc).expect("info");
+            if info.path == fin {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "W20-L2 regression: api+external rename chain stranded the doc (path stuck at {:?}, conflict {:?}, model {:?})",
+                info.path,
+                info.conflict,
+                fin
+            );
+        }
+        assert!(
+            matches!(
+                app.document(doc).expect("info final").conflict,
+                scode_workspace::ConflictView::Clean
+            ),
+            "W20-L2 regression: chain-re-pathed doc not Clean"
+        );
+    }
+    let _ = fx;
+}
+
+/// W20-L3 regression (red on pre-fix code): applying a code
+/// action consumes its index; replaying the same index (edit
+/// or command) must be refused, while sibling actions from
+/// the same offer stay applicable. Pre-fix restamping made
+/// the same index re-applicable (apply(0) twice prepended
+/// "FIXED" twice).
+#[test]
+fn w20_l3_code_action_replay_refused_regression() {
+    let (app, fx) = make_fixture(
+        "w20-l3-",
+        &[("main.rs", "hello world\nfn main() {}\n")],
+        "code_actions",
+    );
+    let p = app
+        .open_project(&fx.root, TrustDecision::Trusted)
+        .expect("open");
+    let doc = app
+        .open_document(p, &fx.root.join("main.rs"))
+        .expect("open doc");
+    wait_diagnostics(&app, doc, Duration::from_secs(10));
+    let range = LineColRange {
+        start: LineCol::new(0, 0),
+        end: LineCol::new(0, 5),
+    };
+    let pend = app.code_actions(doc, range).expect("code_actions issue");
+    let actions = match wait_completed(&app, pend.id(), Duration::from_secs(15)) {
+        CompletedResult::CodeActions(actions) => actions,
+        other => panic!("expected CodeActions, got {other:?}"),
+    };
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    let first = app
+        .apply_code_action(doc, 0)
+        .expect("apply edit action once");
+    assert!(
+        matches!(first, ApplyCodeAction::Edits(ref e) if !e.is_empty()),
+        "first apply must return edits: {first:?}"
+    );
+    let text1 = app.document_text(doc).expect("text after first apply");
+    let replay = app.apply_code_action(doc, 0);
+    assert!(
+        replay.is_err(),
+        "W20-L3 regression: replaying applied code action 0 returned Ok({replay:?}) (one-shot index not consumed)"
+    );
+    assert_eq!(
+        replay.unwrap_err().code,
+        ErrorCode::Conflict,
+        "W20-L3 regression: replay refusal must be E_CONFLICT"
+    );
+    assert_eq!(
+        app.document_text(doc).expect("text after replay"),
+        text1,
+        "W20-L3 regression: replay mutated the mirror again (text drifted)"
+    );
+    // Sibling command action from the same offer still applies.
+    let sibling = app
+        .apply_code_action(doc, 1)
+        .expect("sibling action must stay applicable after restamp");
+    assert!(
+        matches!(sibling, ApplyCodeAction::Command(_)),
+        "sibling must be the command action: {sibling:?}"
+    );
+    let replay_cmd = app.apply_code_action(doc, 1);
+    assert!(
+        replay_cmd.is_err(),
+        "W20-L3 regression: replaying applied command action 1 returned Ok({replay_cmd:?})"
+    );
+    let _ = fx;
+}
+
+/// W20-L4 regression (red on pre-fix code): an external
+/// delete + create of a different file with identical bytes
+/// (no rename syscall) must NOT silently re-path the open
+/// doc to the new file. Pre-fix hash+parent pairing hijacked
+/// the tab. A genuine rename preserves file identity
+/// (covered by w19_unpaired_rename_after_save_repaths).
+#[test]
+fn w20_l4_delete_create_identical_content_does_not_repath_regression() {
+    let (app, fx) = make_fixture("w20-l4-", &[("a.rs", "fn same() {}\n")], "default");
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("open");
+    let a = fx.root.join("a.rs");
+    let b = fx.root.join("b.rs");
+    let doc = app.open_document(p, &a).expect("open doc");
+    wait_index_ready(&app, Duration::from_secs(15));
+    let _ = app.poll_events(Duration::from_millis(500));
+    let bytes = std::fs::read(&a).expect("read a");
+    std::fs::remove_file(&a).expect("external delete a (no rename)");
+    std::fs::write(&b, &bytes).expect("external create b with identical bytes");
+    // Settle: poll well past the debounce window, watching for
+    // the hijack (early exit keeps the pre-fix red fast).
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let _ = app.poll_events(Duration::from_millis(50));
+        if app.document(doc).expect("info").path == b {
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    let info = app.document(doc).expect("info final");
+    assert_eq!(
+        info.path, a,
+        "W20-L4 regression: delete+create with identical content silently re-pathed the doc to {b:?} (path={:?}, conflict={:?})",
+        info.path, info.conflict
+    );
+    assert!(
+        matches!(info.conflict, scode_workspace::ConflictView::DeletedOnDisk),
+        "W20-L4 regression: doc must stay DeletedOnDisk at its deleted path, got {:?}",
+        info.conflict
+    );
+    assert_eq!(
+        app.document_text(doc).expect("text intact"),
+        "fn same() {}\n"
+    );
+    assert!(b.exists(), "the created twin file must be untouched");
+    let _ = fx;
+}
