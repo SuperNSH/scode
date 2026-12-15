@@ -1798,6 +1798,7 @@ version = "0.1.0"
 dependencies = [
  "divan",
  "lsp-types",
+ "memchr",
  "parking_lot 0.13.0",
  "proptest",
  "scode-doc",

@@ -142,8 +142,37 @@ pub fn utf16_offset_to_lsp(
     coords: &DocCoords,
     enc: PositionEncoding,
 ) -> ScodeResult<Position> {
-    let pos = coords.utf16_to_line_col(offset_utf16)?;
-    line_col_to_lsp(pos, coords, enc)
+    utf16_offset_to_lsp_fast(offset_utf16, coords, enc)
+}
+
+/// Offset-to-position conversion for callers that already hold
+/// coords for the same text: the utf-16 conversion itself bounds-
+/// checks the offset (range and char boundary), so the result
+/// needs no second validation pass. The public `line_col_to_lsp`
+/// keeps its own M1 bounds check for entry points that start
+/// from an unchecked `LineCol`.
+pub(crate) fn utf16_offset_to_lsp_fast(
+    offset_utf16: u32,
+    coords: &DocCoords,
+    enc: PositionEncoding,
+) -> ScodeResult<Position> {
+    match enc {
+        PositionEncoding::Utf16 => {
+            let pos = coords.utf16_to_line_col(offset_utf16)?;
+            Ok(Position {
+                line: pos.line,
+                character: pos.column_utf16,
+            })
+        }
+        PositionEncoding::Utf8 => {
+            let byte = coords.utf16_to_byte(offset_utf16)?;
+            let lcb: LineColByte = coords.byte_to_line_col_byte(byte)?;
+            Ok(Position {
+                line: lcb.line,
+                character: lcb.column_byte,
+            })
+        }
+    }
 }
 
 /// Converts an LSP position back to a utf-16 offset.
@@ -265,6 +294,31 @@ mod tests {
             lsp_to_line_col(&pos(u32::MAX, u32::MAX), &coords, PositionEncoding::Utf16).is_err()
         );
         assert!(line_col_to_lsp(LineCol::new(99, 0), &coords, PositionEncoding::Utf16).is_err());
+    }
+
+    #[test]
+    fn utf16_offset_fast_path_matches_checked_chain_and_bounds() {
+        let text = "a\u{e9}\u{1f980}b\nsecond \u{4e2d}\n";
+        let coords = DocCoords::new(text);
+        for enc in [PositionEncoding::Utf16, PositionEncoding::Utf8] {
+            for offset in 0..=coords.len_utf16() {
+                let expected = coords
+                    .utf16_to_line_col(offset)
+                    .and_then(|lc| line_col_to_lsp(lc, &coords, enc));
+                let got = utf16_offset_to_lsp(offset, &coords, enc);
+                assert_eq!(
+                    got.ok(),
+                    expected.as_ref().ok().copied(),
+                    "offset {offset} enc {enc:?}"
+                );
+                assert_eq!(
+                    utf16_offset_to_lsp_fast(offset, &coords, enc).ok(),
+                    expected.as_ref().ok().copied()
+                );
+            }
+            assert!(utf16_offset_to_lsp(coords.len_utf16() + 1, &coords, enc).is_err());
+            assert!(utf16_offset_to_lsp(u32::MAX, &coords, enc).is_err());
+        }
     }
 
     #[test]

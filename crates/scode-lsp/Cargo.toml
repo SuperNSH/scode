@@ -19,6 +19,7 @@ tracing.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+memchr.workspace = true
 
 [dev-dependencies]
 scode-lsp = { path = ".", features = ["mock-server"] }

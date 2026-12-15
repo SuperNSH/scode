@@ -194,15 +194,15 @@ pub struct CompletionItemOut {
     pub insert_text: Option<Box<str>>,
 }
 
-pub(crate) fn convert_completion(resp: &lsp_types::CompletionResponse) -> Vec<CompletionItemOut> {
-    let items: &[lsp_types::CompletionItem] = match resp {
+pub(crate) fn convert_completion(resp: lsp_types::CompletionResponse) -> Vec<CompletionItemOut> {
+    let items: Vec<lsp_types::CompletionItem> = match resp {
         lsp_types::CompletionResponse::Array(a) => a,
-        lsp_types::CompletionResponse::List(l) => &l.items,
+        lsp_types::CompletionResponse::List(l) => l.items,
     };
     items
-        .iter()
+        .into_iter()
         .map(|it| CompletionItemOut {
-            label: it.label.clone().into_boxed_str(),
+            label: it.label.into_boxed_str(),
             kind: it.kind.map(|k| match serde_json::to_value(k) {
                 Ok(serde_json::Value::Number(n)) => match n.as_u64() {
                     Some(v) => v as u32,
@@ -210,12 +210,12 @@ pub(crate) fn convert_completion(resp: &lsp_types::CompletionResponse) -> Vec<Co
                 },
                 _ => 0,
             }),
-            detail: it.detail.clone().map(|s| s.into_boxed_str()),
-            documentation: it.documentation.as_ref().map(|d| match d {
-                lsp_types::Documentation::String(s) => s.clone().into_boxed_str(),
-                lsp_types::Documentation::MarkupContent(m) => m.value.clone().into_boxed_str(),
+            detail: it.detail.map(|s| s.into_boxed_str()),
+            documentation: it.documentation.map(|d| match d {
+                lsp_types::Documentation::String(s) => s.into_boxed_str(),
+                lsp_types::Documentation::MarkupContent(m) => m.value.into_boxed_str(),
             }),
-            insert_text: it.insert_text.clone().map(|s| s.into_boxed_str()),
+            insert_text: it.insert_text.map(|s| s.into_boxed_str()),
         })
         .collect()
 }

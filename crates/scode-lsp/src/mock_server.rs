@@ -474,9 +474,23 @@ pub fn maybe_run_mock_server() {
                 if script == "delay_completion_50" {
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                reply(
-                    serde_json::json!([{ "label": "mock_item", "kind": 6, "detail": "mock detail" }]),
-                );
+                if script == "big_completion" {
+                    let items: Vec<serde_json::Value> = (0..1000)
+                        .map(|i| {
+                            serde_json::json!({
+                                "label": format!("item_name_{i}"),
+                                "kind": 6,
+                                "detail": format!("fn item_name_{i}(args) -> Out"),
+                                "insertText": format!("item_name_{i}")
+                            })
+                        })
+                        .collect();
+                    reply(serde_json::json!(items));
+                } else {
+                    reply(
+                        serde_json::json!([{ "label": "mock_item", "kind": 6, "detail": "mock detail" }]),
+                    );
+                }
             }
             "textDocument/hover" => {
                 record_line(&record, "frame method=hover");
