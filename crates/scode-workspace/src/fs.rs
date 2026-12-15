@@ -160,6 +160,18 @@ pub struct Metadata {
     pub modified: Option<SystemTime>,
     /// Unix permission bits (`mode & 0o7777`), when available.
     pub mode: Option<u32>,
+    /// Device containing the file (unix st_dev); None where the
+    /// platform does not expose it. Part of the file identity
+    /// used by scode-app rename pairing (W20-L4): a rename
+    /// preserves (dev, ino, created); a delete+create does not
+    /// (birth time differs even when the inode is reused).
+    pub dev: Option<u64>,
+    /// Inode number (unix st_ino); None where unavailable.
+    pub ino: Option<u64>,
+    /// Birth (creation) time where the filesystem provides it
+    /// (statx btime on Linux); preserved across renames, new
+    /// for a recreated file even if its inode was reused.
+    pub created: Option<SystemTime>,
 }
 
 /// One directory entry (our own type, not `std::fs::DirEntry`).
@@ -703,6 +715,13 @@ fn write_atomic_impl(
 }
 
 fn metadata_of(md: &fs::Metadata) -> Metadata {
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        (Some(md.dev()), Some(md.ino()))
+    };
+    #[cfg(not(unix))]
+    let (dev, ino) = (None, None);
     Metadata {
         len: md.len(),
         is_dir: md.is_dir(),
@@ -710,6 +729,9 @@ fn metadata_of(md: &fs::Metadata) -> Metadata {
         is_symlink: md.file_type().is_symlink(),
         modified: md.modified().ok(),
         mode: mode_of(md),
+        dev,
+        ino,
+        created: md.created().ok(),
     }
 }
 
@@ -1342,6 +1364,55 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn metadata_identity_preserved_by_rename_differs_after_recreate_w20l4() {
+        // W20-L4: (dev, ino, created) is the identity scode-app
+        // snapshots for unpaired-rename pairing. A rename
+        // preserves it; a delete+create does not (inode reuse
+        // on this fs still gets a new birth time).
+        let dir = TestDir::new("fs-meta-identity-w20l4");
+        let fs = local(&dir);
+        let a = dir.path().join("a.txt");
+        fs.write_atomic(&a, b"same", WriteOptions::default())
+            .unwrap();
+        let before = fs.metadata(&a).unwrap();
+        assert!(before.dev.is_some() && before.ino.is_some(), "{before:?}");
+        let b = dir.path().join("b.txt");
+        fs.rename(&a, &b).unwrap();
+        let renamed = fs.metadata(&b).unwrap();
+        assert_eq!(
+            (renamed.dev, renamed.ino, renamed.created),
+            (before.dev, before.ino, before.created),
+            "rename must preserve file identity"
+        );
+        let c = dir.path().join("c.txt");
+        // Birth-time granularity on this fs is one tick
+        // (~4ms observed): a recreate inside the same tick as
+        // the original creation can report an identical
+        // (dev, ino, created) when the inode is reused. Wait
+        // out one tick so the recreate-differs assert below
+        // measures a genuinely later file. (The app-level
+        // L4 snapshot is taken at open, well before any
+        // delete+create it must vet; see W21-fix-app notes
+        // for the residual same-tick trade-off.)
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        fs.remove(&b, false).unwrap();
+        fs.write_atomic(&c, b"same", WriteOptions::default())
+            .unwrap();
+        let recreated = fs.metadata(&c).unwrap();
+        assert_ne!(
+            (recreated.dev, recreated.ino, recreated.created),
+            (before.dev, before.ino, before.created),
+            "delete+create with identical bytes must not reuse the full identity"
+        );
+        if before.created.is_some() {
+            assert_ne!(
+                recreated.created, before.created,
+                "birth time must differ after recreate"
+            );
+        }
+    }
     #[test]
     fn trash_name_reservation_never_overwrites_existing() {
         // M6: reserving an existing trash name fails and leaves the

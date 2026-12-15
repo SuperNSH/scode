@@ -645,6 +645,9 @@ mod tests {
                     is_symlink: false,
                     modified: None,
                     mode: None,
+                    dev: None,
+                    ino: None,
+                    created: None,
                 })
             } else {
                 self.inner.metadata(path)

@@ -96,7 +96,9 @@ fn open_document_locked_inner(
     let decoded = decode(&raw);
     let text = decoded.text.clone();
     let encoding = EncodingInfo::from_decoded(&decoded);
-    let mtime = state.fs.metadata(&resolved).ok().and_then(|m| m.modified);
+    let meta = state.fs.metadata(&resolved).ok();
+    let mtime = meta.and_then(|m| m.modified);
+    let file_identity = meta.and_then(|m| crate::state::FileIdentity::from_metadata(&m));
     let lang_found = language_for(&state.registry, &resolved, &text);
     let language_name = lang_found.as_ref().map(|(_, n)| n.clone());
     let syntax_language_id = lang_found.as_ref().map(|(id, _)| *id);
@@ -130,6 +132,8 @@ fn open_document_locked_inner(
         last_diagnostics_generation: 0,
         last_code_actions: Vec::new(),
         last_code_actions_rev: None,
+        last_code_actions_consumed: Vec::new(),
+        file_identity,
     };
     state.docs.insert(handle, entry);
     // LSP open (trusted projects only; the client itself lazily
@@ -231,6 +235,10 @@ pub(crate) fn save_locked(
     let consented = entry.file_state.last_consented;
     let doc_id = entry.doc_id;
     let project = entry.project;
+    // W20-L4: the atomic save replaced the inode at this
+    // path; re-snapshot identity so a later unpaired rename
+    // of the saved file still pairs by identity.
+    crate::state::refresh_file_identity(state, doc);
     if is_dirty {
         let backups = BackupManager::new(state.paths.backups_dir());
         let _ = backups.mark_saved(&path, now_secs);
@@ -897,6 +905,7 @@ impl App {
                 if let Some(entry) = state.docs.get_mut(doc) {
                     entry.last_code_actions.clear();
                     entry.last_code_actions_rev = None;
+                    entry.last_code_actions_consumed.clear();
                 }
             }
             (clients, docs)
@@ -1152,6 +1161,7 @@ impl App {
                 entry.path = new_path.clone();
                 entry.file_state.path = new_path.clone();
             }
+            crate::state::refresh_file_identity(&mut state, doc);
             if !doc_notified && let Some(client) = &client {
                 let _ = client.close_document(doc_id);
                 if let Some(lang) = lang {

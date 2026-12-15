@@ -410,6 +410,9 @@ mod tests {
                     is_symlink: false,
                     modified: None,
                     mode: None,
+                    dev: None,
+                    ino: None,
+                    created: None,
                 }),
                 None => Err(ScodeError::new(ErrorCode::NotFound, "missing")),
             }

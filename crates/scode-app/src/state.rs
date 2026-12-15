@@ -12,7 +12,7 @@ use scode_lsp::server::ServerStatus;
 use scode_proto::{DocId, Revision};
 use scode_syntax::{Document, Registry};
 use scode_workspace::{
-    Decoded, DocFileState, Encoding, Eol, FileSystem, StoragePaths, TrustStore, Watcher,
+    Decoded, DocFileState, Encoding, Eol, FileSystem, Metadata, StoragePaths, TrustStore, Watcher,
 };
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -62,6 +62,67 @@ impl EncodingInfo {
     }
 }
 
+/// Snapshot of a file's on-disk identity (W20-L4). The
+/// debouncer emits no file-id (its FileIdMap is internal),
+/// so the app carries this snapshot itself: workspace
+/// Metadata (dev/ino/birth) captured whenever the doc's
+/// path content is observed. A rename preserves all three
+/// fields; a delete+create does not (birth differs even
+/// where the inode number is immediately reused). Fields
+/// are compared only where both sides know them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileIdentity {
+    pub dev: Option<u64>,
+    pub ino: Option<u64>,
+    pub created: Option<std::time::SystemTime>,
+}
+
+impl FileIdentity {
+    pub(crate) fn from_metadata(m: &Metadata) -> Option<Self> {
+        if m.dev.is_none() && m.ino.is_none() && m.created.is_none() {
+            return None;
+        }
+        Some(Self {
+            dev: m.dev,
+            ino: m.ino,
+            created: m.created,
+        })
+    }
+
+    /// True unless both sides know a field and it differs
+    /// (provably a different file). Unknown fields never
+    /// veto pairing; see poll.rs for the exact trade-off.
+    pub(crate) fn compatible(&self, other: &Self) -> bool {
+        fn field_eq<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
+            match (a, b) {
+                (Some(x), Some(y)) => x == y,
+                _ => true,
+            }
+        }
+        field_eq(self.dev, other.dev)
+            && field_eq(self.ino, other.ino)
+            && field_eq(self.created, other.created)
+    }
+}
+
+/// Identity currently observable at `path`, if the fs reports any.
+pub(crate) fn identity_at(fs: &dyn FileSystem, path: &std::path::Path) -> Option<FileIdentity> {
+    fs.metadata(path)
+        .ok()
+        .and_then(|m| FileIdentity::from_metadata(&m))
+}
+
+/// Re-snapshot a doc's file identity at its current path
+/// (no-op when the fs reports none or the doc is gone).
+pub(crate) fn refresh_file_identity(state: &mut AppState, doc: crate::types::DocHandle) {
+    let path = state.docs.get(&doc).map(|e| e.path.clone());
+    if let Some(path) = path
+        && let Some(id) = identity_at(state.fs.as_ref(), &path)
+        && let Some(entry) = state.docs.get_mut(&doc)
+    {
+        entry.file_identity = Some(id);
+    }
+}
 pub(crate) struct DocEntry {
     pub handle: DocHandle,
     pub doc_id: DocId,
@@ -85,6 +146,17 @@ pub(crate) struct DocEntry {
     /// moved past it; cleared on revoke, re-stamped after a
     /// successful apply of this menu.
     pub last_code_actions_rev: Option<Revision>,
+    /// W20-L3: per-index one-shot mask for the current offer;
+    /// a successful apply consumes its index (siblings stay
+    /// applicable via the rev restamp). Reset on every new
+    /// offer, cleared on revoke.
+    pub last_code_actions_consumed: Vec<bool>,
+    /// W20-L4: snapshot of the file identity (dev/ino/birth)
+    /// last observed for this doc's path (open/save/reload/
+    /// repath/external-write). Unpaired-rename pairing
+    /// refuses a destination whose identity provably differs.
+    /// `None` = never observed / unsupported fs.
+    pub file_identity: Option<FileIdentity>,
 }
 
 pub(crate) struct ProjectState {
