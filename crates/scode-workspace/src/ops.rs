@@ -304,6 +304,48 @@ pub fn delete_file(fs: &dyn FileSystem, path: &Path) -> ScodeResult<()> {
     fs.remove(path, true)
 }
 
+/// Recursively moves the folder `path` (inside `project_root`) to
+/// the headless trash (W13-app allowed edit: `LocalFs::remove`
+/// already moves directories, but the project-root guard lives
+/// here). Refuses to trash the project root itself unless
+/// `confirm` is set, and refuses paths outside the root.
+pub fn delete_folder(
+    fs: &dyn FileSystem,
+    project_root: &Path,
+    path: &Path,
+    confirm: bool,
+) -> ScodeResult<()> {
+    let root = canonical_ish(project_root);
+    let target = canonical_ish(path);
+    if !target.starts_with(&root) {
+        return Err(ScodeError::new(
+            ErrorCode::Permission,
+            format!(
+                "delete_folder {} is outside workspace root {}",
+                path.display(),
+                project_root.display()
+            ),
+        ));
+    }
+    if target == root && !confirm {
+        return Err(ScodeError::new(
+            ErrorCode::Permission,
+            format!(
+                "refusing to delete project root {} without confirm",
+                path.display()
+            ),
+        ));
+    }
+    let md = fs.metadata(path)?;
+    if !md.is_dir {
+        return Err(ScodeError::new(
+            ErrorCode::Parse,
+            format!("delete_folder {} is not a folder", path.display()),
+        ));
+    }
+    fs.remove(path, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,5 +713,21 @@ mod tests {
         let err = rollback(&fs, &mut op).unwrap_err();
         assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
         assert!(folder.exists(), "rollback deleted the replacement dir");
+    }
+
+    #[test]
+    fn delete_folder_refuses_project_root_without_confirm_w13() {
+        let (_dir, fs, root) = setup("ops-delete-folder");
+        let folder = root.join("sub");
+        std::fs::create_dir_all(folder.join("inner")).unwrap();
+        std::fs::write(folder.join("inner").join("keep.txt"), b"x").unwrap();
+        let err = delete_folder(&fs, &root, &root, false).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Permission);
+        // Recursive trash of a subfolder inside the root.
+        delete_folder(&fs, &root, &folder, false).unwrap();
+        assert!(!folder.exists());
+        // Project root with explicit confirm moves to trash.
+        delete_folder(&fs, &root, &root, true).unwrap();
+        assert!(!root.exists());
     }
 }

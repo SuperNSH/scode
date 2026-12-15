@@ -601,6 +601,37 @@ impl DocumentSync {
         lsp_version_of(rev).ok()
     }
 
+    /// Re-points an open document at a new URI (rename), preserving
+    /// revision/version state (W13 `didRenameFiles` wrapper). The
+    /// caller sends the notification; this updates the mirrors.
+    /// Unknown docs are `E_NOT_FOUND`; a new URI held by another
+    /// open doc is `E_CONFLICT`.
+    pub fn rename_uri(&self, doc: DocId, new_uri: &str) -> ScodeResult<()> {
+        let old_uri = {
+            let mut guard = self.docs.lock();
+            let Some(st) = guard.get_mut(&doc) else {
+                return Err(ScodeError::new(
+                    ErrorCode::NotFound,
+                    format!("rename_uri for unopened document {doc}"),
+                ));
+            };
+            let old = st.uri.clone();
+            st.uri = new_uri.into();
+            old
+        };
+        let mut index = self.uri_index.lock();
+        if let Some(other) = index.get(new_uri)
+            && *other != doc
+        {
+            return Err(ScodeError::conflict(format!(
+                "uri {new_uri} already open as {other}"
+            )));
+        }
+        index.remove(old_uri.as_ref());
+        index.insert(new_uri.into(), doc);
+        Ok(())
+    }
+
     /// Closes a document, dropping its pending changes. Returns
     /// the didClose parameters; unknown docs are E_NOT_FOUND.
     pub fn did_close(&self, doc: DocId) -> ScodeResult<DidCloseOut> {

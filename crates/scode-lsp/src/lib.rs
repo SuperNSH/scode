@@ -28,6 +28,9 @@
 pub mod client;
 /// Typed conversions, Apply guard, workspace-edit planning.
 pub mod features;
+/// Mock LSP server harness for tests (feature `mock-server`).
+#[cfg(feature = "mock-server")]
+pub mod mock_server;
 /// UTF-16/UTF-8 position conversion at the LSP boundary.
 pub mod positions;
 /// Language routing: recipes, breakers, coalescing, handles.

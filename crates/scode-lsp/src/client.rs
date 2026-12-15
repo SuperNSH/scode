@@ -688,6 +688,7 @@ enum Capability {
     Rename,
     Formatting,
     CodeAction,
+    WillRenameFiles,
 }
 
 impl Capability {
@@ -700,6 +701,7 @@ impl Capability {
             "textDocument/rename" | "textDocument/prepareRename" => Some(Self::Rename),
             "textDocument/formatting" => Some(Self::Formatting),
             "textDocument/codeAction" => Some(Self::CodeAction),
+            "workspace/willRenameFiles" => Some(Self::WillRenameFiles),
             _ => None,
         }
     }
@@ -713,6 +715,7 @@ impl Capability {
             Self::Rename => "rename",
             Self::Formatting => "formatting",
             Self::CodeAction => "codeAction",
+            Self::WillRenameFiles => "willRenameFiles",
         }
     }
 
@@ -725,6 +728,7 @@ impl Capability {
             Self::Rename => caps.rename,
             Self::Formatting => caps.formatting,
             Self::CodeAction => caps.code_action,
+            Self::WillRenameFiles => caps.will_rename_files,
         }
     }
 }
@@ -1977,6 +1981,116 @@ impl Client {
             inner: Arc::clone(&inner),
         };
         plan_workspace_edit(&ops, &ops_source, &inner.policy)
+    }
+
+    /// `workspace/willRenameFiles` (W13 wrapper): asks a Ready
+    /// server advertising the capability for pre-rename edits and
+    /// returns them as a validated plan (`None` for a null/empty
+    /// edit). `E_UNSUPPORTED` (retryable) when no Ready server
+    /// declares it; callers fall back to didClose/didOpen.
+    pub async fn will_rename_files(
+        &self,
+        language_id: &str,
+        old_uri: &str,
+        new_uri: &str,
+    ) -> ScodeResult<Option<ApplyPlan>> {
+        let server_id = self.server_id_for_capability(language_id, Capability::WillRenameFiles)?;
+        let enc = self.encoding_for(&server_id);
+        let inner = Arc::clone(&self.inner);
+        self.call(
+            None,
+            language_id,
+            "workspace/willRenameFiles",
+            serde_json::json!({ "files": [{ "oldUri": old_uri, "newUri": new_uri }] }),
+            None,
+            self.inner.config.request_timeout,
+            Revision::ZERO,
+            move |v| {
+                if v.is_null() {
+                    return Ok(None);
+                }
+                let edit: lsp_types::WorkspaceEdit = serde_json::from_value(v).map_err(|e| {
+                    ScodeError::new(ErrorCode::Parse, format!("willRenameFiles response: {e}"))
+                })?;
+                let resolver_inner = Arc::clone(&inner);
+                let resolver = move |u: &str| resolver_inner.coords_for_uri(u);
+                let ops = convert_workspace_edit(&edit, &resolver, enc)?;
+                if ops.is_empty() {
+                    return Ok(None);
+                }
+                let source = ClientFileOps {
+                    inner: Arc::clone(&inner),
+                };
+                Ok(Some(plan_workspace_edit(&ops, &source, &inner.policy)?))
+            },
+        )
+        .await
+    }
+
+    /// `workspace/didRenameFiles` (W13 wrapper): notifies every
+    /// Ready server advertising it and re-points the local sync
+    /// mirror at the new URI. Returns whether any server was
+    /// notified; `false` means callers should fall back to
+    /// didClose/didOpen for open documents.
+    pub fn did_rename_files(&self, old_uri: &str, new_uri: &str) -> ScodeResult<bool> {
+        let doc = self.inner.uri_map.lock().get(old_uri).copied();
+        let sups: Vec<Arc<ServerSupervisor>> =
+            self.inner.supervisors.lock().values().cloned().collect();
+        let mut sent = false;
+        for sup in &sups {
+            if sup.status().state != ServerState::Ready || !sup.capabilities().did_rename_files {
+                continue;
+            }
+            if let Some(conn) = sup.connection()
+                && conn
+                    .send_notification(
+                        "workspace/didRenameFiles",
+                        serde_json::json!({ "files": [{ "oldUri": old_uri, "newUri": new_uri }] }),
+                    )
+                    .is_ok()
+            {
+                sent = true;
+            }
+        }
+        if let Some(d) = doc {
+            let _ = self.inner.sync.rename_uri(d, new_uri);
+            let mut map = self.inner.uri_map.lock();
+            map.remove(old_uri);
+            map.insert(new_uri.to_string(), d);
+        }
+        Ok(sent)
+    }
+
+    /// `workspace/didDeleteFiles` (W13 wrapper): notifies every
+    /// Ready server advertising it. Returns whether any server
+    /// was notified.
+    pub fn did_delete_files(&self, uris: &[&str]) -> ScodeResult<bool> {
+        if uris.is_empty() {
+            return Ok(false);
+        }
+        let files: Vec<serde_json::Value> = uris
+            .iter()
+            .map(|u| serde_json::json!({ "uri": u }))
+            .collect();
+        let sups: Vec<Arc<ServerSupervisor>> =
+            self.inner.supervisors.lock().values().cloned().collect();
+        let mut sent = false;
+        for sup in &sups {
+            if sup.status().state != ServerState::Ready || !sup.capabilities().did_delete_files {
+                continue;
+            }
+            if let Some(conn) = sup.connection()
+                && conn
+                    .send_notification(
+                        "workspace/didDeleteFiles",
+                        serde_json::json!({ "files": files }),
+                    )
+                    .is_ok()
+            {
+                sent = true;
+            }
+        }
+        Ok(sent)
     }
 
     /// Builds a FileOps adapter over mirrored docs + disk (for

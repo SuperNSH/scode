@@ -50,8 +50,8 @@ pub use fs::{
     LocalFs, Metadata, WriteOptions, WriteReport, hash_bytes,
 };
 pub use ops::{
-    OptimisticOp, create_file, create_folder, delete_file, rename_checked, rollback, validate_name,
-    validate_rename_target,
+    OptimisticOp, create_file, create_folder, delete_file, delete_folder, rename_checked, rollback,
+    validate_name, validate_rename_target,
 };
 pub use save::{ConflictView, DocFileState};
 pub use session::{LoadedSession, Session, SessionStore, TabState, WindowGeometry, WindowState};
