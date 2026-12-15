@@ -1463,6 +1463,13 @@ fn w13_low1_pending_brackets_at_returns_none_until_reparse() {
 #[ignore = "timing probe: run explicitly with --release --ignored --nocapture"]
 fn incremental_p95_probe() {
     use std::time::Instant;
+    if cfg!(debug_assertions) {
+        // The 8 ms budget is a release target (PRD 050 §8); a debug build
+        // is 10-40x slower and would fail misleadingly when someone runs
+        // `cargo test -- --ignored` without `--release`.
+        eprintln!("incremental_p95_probe: skipped in debug; run with --release --ignored");
+        return;
+    }
     let (registry, rust, _) = builtin_registry();
     let mut text = String::new();
     for i in 0..166 {
