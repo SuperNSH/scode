@@ -7,7 +7,7 @@
 
 use crate::{
     EngineId, FileIndex, IndexEvent, IndexEventKind, IndexStats, MatchSource, PathMatch,
-    WatchHandle, current_rss_bytes, scorer, sort_matches, watch_channel,
+    RawWatchItem, WatchHandle, current_rss_bytes, scorer, sort_matches, watch_channel,
 };
 use ignore::{DirEntry, WalkBuilder, WalkState};
 use notify::event::{ModifyKind, RenameMode};
@@ -362,6 +362,7 @@ impl FileIndex for IgnoreIndex {
         let (raw_tx, mut handle, alive) = watch_channel();
         let root = self.root.clone();
         let (event_tx, event_rx) = mpsc::channel::<DebounceEventResult>();
+        let wake_tx = event_tx.clone();
         let mut debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache> =
             new_debouncer(Duration::from_millis(75), None, event_tx).map_err(|e| {
                 ScodeError::new(
@@ -382,6 +383,8 @@ impl FileIndex for IgnoreIndex {
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         handle.set_on_drop(move || {
             let _ = stop_tx.send(());
+            // why: notify owns the event channel behind the debouncer, so an empty batch is the only wake that reaches a thread blocked in recv on it.
+            let _ = wake_tx.send(Ok(Vec::new()));
         });
         std::thread::spawn(move || {
             let mut debouncer = debouncer;
@@ -389,7 +392,7 @@ impl FileIndex for IgnoreIndex {
                 if !alive.load(Ordering::Acquire) {
                     return;
                 }
-                match event_rx.recv_timeout(Duration::from_millis(50)) {
+                match event_rx.recv() {
                     Ok(Ok(debounced)) => {
                         let mut events: Vec<IndexEvent> = translate(&debounced)
                             .into_iter()
@@ -438,7 +441,7 @@ impl FileIndex for IgnoreIndex {
                             events.extend(synthesized);
                         }
                         for ev in events {
-                            if raw_tx.send(ev).is_err() {
+                            if raw_tx.send(RawWatchItem::Event(ev)).is_err() {
                                 return;
                             }
                         }
@@ -448,7 +451,7 @@ impl FileIndex for IgnoreIndex {
                                 path: root.clone(),
                                 old_path: None,
                             };
-                            if raw_tx.send(rescan).is_err() {
+                            if raw_tx.send(RawWatchItem::Event(rescan)).is_err() {
                                 return;
                             }
                         }
@@ -459,12 +462,11 @@ impl FileIndex for IgnoreIndex {
                             path: root.clone(),
                             old_path: None,
                         };
-                        if raw_tx.send(rescan).is_err() {
+                        if raw_tx.send(RawWatchItem::Event(rescan)).is_err() {
                             return;
                         }
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(_) => return,
                 }
                 if matches!(
                     stop_rx.try_recv(),

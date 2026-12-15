@@ -198,7 +198,13 @@ fn dir_size(path: &Path) -> u64 {
 pub struct WatchHandle {
     rx: mpsc::Receiver<Vec<IndexEvent>>,
     alive: Arc<AtomicBool>,
+    wake_tx: Option<mpsc::Sender<RawWatchItem>>,
     on_drop: Option<Box<dyn FnOnce() + Send>>,
+}
+
+pub(crate) enum RawWatchItem {
+    Event(IndexEvent),
+    Wake,
 }
 
 impl WatchHandle {
@@ -237,6 +243,9 @@ impl WatchHandle {
 impl Drop for WatchHandle {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+        if let Some(tx) = &self.wake_tx {
+            let _ = tx.send(RawWatchItem::Wake);
+        }
         if let Some(f) = self.on_drop.take() {
             f();
         }
@@ -244,22 +253,18 @@ impl Drop for WatchHandle {
 }
 
 /// Creates a raw-event sender plus the coalescing [`WatchHandle`].
-pub(crate) fn watch_channel() -> (mpsc::Sender<IndexEvent>, WatchHandle, Arc<AtomicBool>) {
-    let (raw_tx, raw_rx) = mpsc::channel::<IndexEvent>();
+pub(crate) fn watch_channel() -> (mpsc::Sender<RawWatchItem>, WatchHandle, Arc<AtomicBool>) {
+    let (raw_tx, raw_rx) = mpsc::channel::<RawWatchItem>();
     let (out_tx, out_rx) = mpsc::channel::<Vec<IndexEvent>>();
     let alive = Arc::new(AtomicBool::new(true));
     let worker_alive = Arc::clone(&alive);
+    let wake_tx = raw_tx.clone();
     std::thread::spawn(move || {
         loop {
-            let first = loop {
-                if !worker_alive.load(Ordering::Acquire) {
-                    return;
-                }
-                match raw_rx.recv_timeout(Duration::from_millis(10)) {
-                    Ok(ev) => break ev,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                }
+            let first = match raw_rx.recv() {
+                Ok(RawWatchItem::Event(ev)) => ev,
+                Ok(RawWatchItem::Wake) => return,
+                Err(_) => return,
             };
             let mut batch = vec![first];
             let deadline = std::time::Instant::now() + Duration::from_millis(75);
@@ -272,7 +277,8 @@ pub(crate) fn watch_channel() -> (mpsc::Sender<IndexEvent>, WatchHandle, Arc<Ato
                     break;
                 }
                 match raw_rx.recv_timeout(deadline - now) {
-                    Ok(ev) => batch.push(ev),
+                    Ok(RawWatchItem::Event(ev)) => batch.push(ev),
+                    Ok(RawWatchItem::Wake) => return,
                     Err(mpsc::RecvTimeoutError::Timeout) => break,
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         let coalesced = watch::coalesce(batch);
@@ -297,6 +303,7 @@ pub(crate) fn watch_channel() -> (mpsc::Sender<IndexEvent>, WatchHandle, Arc<Ato
         WatchHandle {
             rx: out_rx,
             alive: Arc::clone(&alive),
+            wake_tx: Some(wake_tx),
             on_drop: None,
         },
         alive,
@@ -466,11 +473,11 @@ mod tests {
     fn watch_handle_drop_disconnects() {
         let (tx, handle, _alive) = watch_channel();
         assert!(
-            tx.send(IndexEvent {
+            tx.send(RawWatchItem::Event(IndexEvent {
                 kind: IndexEventKind::Created,
                 path: PathBuf::from("x"),
                 old_path: None,
-            })
+            }))
             .is_ok()
         );
         let batch = handle.recv_timeout(Duration::from_secs(2)).unwrap();
