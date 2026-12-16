@@ -783,6 +783,7 @@ impl App {
                         index_complete_emitted: false,
                         last_status: None,
                         pending_fs_events: std::collections::VecDeque::new(),
+                        pending_fs_batch: None,
                         session_last_write: None,
                         session_dirty: false,
                         window_layout: None,
@@ -839,14 +840,27 @@ impl App {
                                     }
                                     Err(_) => None,
                                 };
-                            if let Some(kind) = event_kind
-                                && let Some(proj) = state.projects.get_mut(&handle)
-                            {
-                                proj.pending_fs_events.push_back(FsEvent {
-                                    kind,
-                                    path: file.clone(),
-                                    old_path: None,
-                                });
+                            if let Some(kind) = event_kind {
+                                let seq = if state
+                                    .projects
+                                    .get(&handle)
+                                    .is_some_and(|p| p.pending_fs_events.is_empty())
+                                {
+                                    state.fs_batch_seq = state.fs_batch_seq.saturating_add(1);
+                                    Some(state.fs_batch_seq)
+                                } else {
+                                    None
+                                };
+                                if let Some(proj) = state.projects.get_mut(&handle) {
+                                    if seq.is_some() {
+                                        proj.pending_fs_batch = seq;
+                                    }
+                                    proj.pending_fs_events.push_back(FsEvent {
+                                        kind,
+                                        path: file.clone(),
+                                        old_path: None,
+                                    });
+                                }
                             }
                         }
                     }

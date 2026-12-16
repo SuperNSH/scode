@@ -177,6 +177,7 @@ fn open_document_locked_inner(
         tab_state: TabState::default(),
         backup: None,
         read_only: state.readonly_paths.contains(&resolved),
+        deleted_batch: None,
     };
     state.docs.insert(handle, entry);
     // LSP open (trusted projects only; the client itself lazily
@@ -350,6 +351,7 @@ fn open_document_shared_locked(
         tab_state: TabState::default(),
         backup: None,
         read_only: state.readonly_paths.contains(&resolved),
+        deleted_batch: None,
     };
     state.docs.insert(handle, entry);
     if let Some(lang) = &language_name {
@@ -634,6 +636,7 @@ impl App {
                 index_complete_emitted: false,
                 last_status: None,
                 pending_fs_events: std::collections::VecDeque::new(),
+                pending_fs_batch: None,
                 session_last_write: None,
                 session_dirty: false,
                 window_layout: state
@@ -764,9 +767,10 @@ impl App {
                         // DeletedOnDisk from its stale snapshot
                         // path, and that banner stuck even after
                         // the buffered rename re-pathed the doc.
-                        let mut buffered: Vec<scode_workspace::FsEvent> = Vec::new();
+                        let mut buffered: Vec<(Option<u64>, scode_workspace::FsEvent)> = Vec::new();
                         let mut buffered_rescan = false;
                         {
+                            let mut drained: Vec<Vec<scode_workspace::FsEvent>> = Vec::new();
                             let installed = st
                                 .projects
                                 .get_mut(&handle)
@@ -775,7 +779,7 @@ impl App {
                                 for _ in 0..64 {
                                     match w.poll() {
                                         Ok(Some(scode_workspace::WatchEvent::Batch(events))) => {
-                                            buffered.extend(events);
+                                            drained.push(events);
                                         }
                                         Ok(Some(scode_workspace::WatchEvent::RescanNeeded)) => {
                                             buffered_rescan = true;
@@ -783,6 +787,11 @@ impl App {
                                         _ => break,
                                     }
                                 }
+                            }
+                            for events in drained {
+                                st.fs_batch_seq = st.fs_batch_seq.saturating_add(1);
+                                let seq = st.fs_batch_seq;
+                                buffered.extend(events.into_iter().map(|ev| (Some(seq), ev)));
                             }
                         }
                         // W16-L3: reconcile open docs against disk
@@ -802,13 +811,14 @@ impl App {
                         // belt-and-braces for writes in the
                         // spawn-to-watch gap.
                         let mut reconcile_events: Vec<crate::types::AppEvent> = Vec::new();
-                        for ev in &buffered {
+                        for (batch, ev) in &buffered {
                             crate::poll::process_fs_event(
                                 &mut st,
                                 handle,
                                 ev.kind,
                                 &ev.path,
                                 ev.old_path.as_deref(),
+                                *batch,
                                 &mut reconcile_events,
                             );
                         }
@@ -830,6 +840,7 @@ impl App {
                                 handle,
                                 FsEventKind::Modified,
                                 path,
+                                None,
                                 None,
                                 &mut reconcile_events,
                             );

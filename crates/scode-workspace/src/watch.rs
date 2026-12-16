@@ -1107,6 +1107,7 @@ impl Watcher {
         match result {
             Err(_errors) => WatchEvent::RescanNeeded,
             Ok(debounced) => {
+                let overflow = debounced.iter().any(|d| d.event.need_rescan());
                 let raw = translate(&debounced);
                 let mut filtered: Vec<FsEvent> = raw
                     .into_iter()
@@ -1179,7 +1180,7 @@ impl Watcher {
                     std::fs::symlink_metadata(path).is_ok()
                 });
                 let outcome = coalesce_with_limit(&filtered, MAX_WATCH_BATCH);
-                if outcome.rescan_needed || scan_truncated {
+                if overflow || outcome.rescan_needed || scan_truncated {
                     self.pending_rescan = true;
                 }
                 WatchEvent::Batch(outcome.events)
@@ -2197,6 +2198,26 @@ mod tests {
         assert_eq!(
             coalesce(&raw),
             vec![FsEvent::renamed(p("a"), p("b")), FsEvent::created(p("a"))]
+        );
+    }
+
+    #[test]
+    fn w52_queue_overflow_demand_surfaces_as_rescan_needed() {
+        let dir = TestDir::new("watch-w52-overflow");
+        let mut watcher = Watcher::new(dir.path(), &[]).unwrap();
+        let overflow = notify_debouncer_full::DebouncedEvent {
+            event: notify::Event::new(notify::EventKind::Other)
+                .set_flag(notify::event::Flag::Rescan),
+            time: Instant::now(),
+        };
+        match watcher.convert(Ok(vec![overflow])) {
+            WatchEvent::Batch(events) => assert!(events.is_empty(), "{events:?}"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            watcher.poll().unwrap(),
+            Some(WatchEvent::RescanNeeded),
+            "W52 regression: an inotify queue-overflow demand was dropped by translate (silent miss)"
         );
     }
 
