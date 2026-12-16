@@ -1,0 +1,43 @@
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w63-fix-app/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w63-fix-app/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w63-fix-app/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w63-fix-app/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w63-fix-app/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w63-fix-app/crates/scode-languages)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w63-fix-app/crates/scode-search)
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w63-fix-app/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w63-fix-app/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.47s
+     Running unittests src/lib.rs (/home/thragg/cache/w63-fix-app-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 15 tests
+test poll::w57_tests::w55_01_dirty_backup_rename_following_batch_conflicts ... ok
+test poll::w57_tests::w55_01_dirty_backup_rename_surfaces_conflict_and_keepmine_saves_source ... ok
+test poll::w57_tests::w55_01_backup_rename_following_batch_reloads_source ... ok
+test poll::w57_tests::w55_01_control_non_backup_rename_still_repaths ... ok
+test poll::w59_tests::w58_01_exact_backup_rename_keeps_source_clean_and_dirty ... ok
+test poll::w60_tests::w60_01_cross_directory_backup_shaped_basename_still_follows ... ok
+test poll::w59_tests::w58_01_unpaired_same_batch_backup_keeps_source_clean_and_dirty ... ok
+test poll::w59_tests::w58_01_find_late_pair_skips_backup_destination_clean_and_dirty ... ok
+test poll::w59_tests::w58_01_unpaired_cross_batch_backup_keeps_source_clean_and_dirty ... ok
+test poll::w60_tests::w60_01_find_late_pair_dir_backup_rename_skips_backup_clean_and_dirty ... ok
+test poll::w60_tests::w60_01_genuine_dir_rename_to_backup_shape_stays_deleted_at_source ... ok
+test poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_cross_batch_keeps_doc_at_source ... ok
+test poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_same_batch_keeps_doc_at_source ... ok
+test poll::w60_tests::w60_01_exact_dir_backup_rename_with_per_file_events_keeps_doc_at_source ... ok
+test poll::w57_tests::w55_01_backup_destination_variants_keep_doc_on_source ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 30 filtered out; finished in 0.92s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w63-fix-app-target/debug/build/scode-workspace/b810e0d354a39daf/out/scode_workspace-b810e0d354a39daf)
+
+running 6 tests
+test watch::tests::single_file_watcher_same_batch_rename_then_old_name_recreate_drops_old_noise ... ok
+test watch::tests::single_file_watcher_same_batch_rename_then_write_retargets_and_reports_new_name ... ok
+test watch::tests::single_file_watcher_under_default_ignored_component_reports_changes ... ok
+test watch::tests::single_file_watcher_set_only_follows_a_rename ... ok
+test watch::tests::single_file_watcher_reports_only_its_file_and_survives_an_atomic_replace ... ok
+test watch::tests::single_file_watcher_same_batch_rename_then_atomic_replace_retargets_and_reports_write ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.66s
+
