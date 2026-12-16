@@ -40,10 +40,10 @@ Anything missed: **no critical or high finding remains anywhere examined**; the 
 
 | Check | Result |
 |---|---|
-| `cargo test --workspace --no-fail-fast --offline` (`logs/guards-workspace.txt`) | GUARDS_WORKSPACE |
-| `cargo clippy --workspace --all-targets --offline -- -D warnings` (`logs/guards-clippy.txt`) | GUARDS_CLIPPY |
-| `cargo fmt --all -- --check` (`logs/guards-fmt.txt`) | GUARDS_FMT |
-| Touched crates `--tests -- --ignored` (`logs/guards-ignored.txt`) | GUARDS_IGNORED |
-| Operation-model fuzz, release, seed 20261215, `SCRATCH=$HOME/cache/w66-review-app-fuzz-work` | FUZZ |
+| `cargo test --workspace --no-fail-fast --offline` (`logs/guards-workspace.txt`) | **931 passed / 0 failed / 6 ignored**, exit 0 |
+| `cargo clippy --workspace --all-targets --offline -- -D warnings` (`logs/guards-clippy.txt`) | exit 0, 0 warnings |
+| `cargo fmt --all -- --check` (`logs/guards-fmt.txt`) | exit 0 |
+| Touched crates `--tests -- --ignored` (`logs/guards-ignored.txt`) | **5 passed / 0 failed**, exit 0 |
+| Operation-model fuzz, release, seed 20261215, `SCRATCH=$HOME/cache/w66-review-app-fuzz-work` | canonical **17 trials / 578 ops / 0 violations / 165.4 s** (`logs/fuzz-canonical.txt`); extended **13 trials / 442 ops / 0 violations / 127.4 s** (>= 120 s; `logs/fuzz-extended.txt`); both exit 0 |
 
 Files written: only `research/notes/w66-review-app.md` and `research/probes/w66-review-app/**`; scratch reads/worktree under `$HOME/cache/w66-review-app-*`, worktree removed; read-only on `crates/**`, `docs/**`, `specs/**`; no `/tmp`; no subagents.
