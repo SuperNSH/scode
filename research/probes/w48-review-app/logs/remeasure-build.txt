@@ -1,0 +1,88 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling tracing v0.1.44
+   Compiling tracing-subscriber v0.3.23
+   Compiling fff-grep v0.12.0
+   Compiling fff-query-parser v0.12.0
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode/crates/scode-syntax)
+   Compiling tokio v1.54.2
+   Compiling tracing-appender v0.2.5
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode/crates/scode-languages)
+   Compiling fff-search v0.12.0
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode/crates/scode-search)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+   Compiling w29-uiready-probe v0.1.0 (/home/thragg/cache/w48-rerun/w29-uiready)
+warning: methods `elapsed_since` and `delta_until` are never used
+   --> src/alloc_tracker.rs:128:12
+    |
+111 | impl AllocSnapshot {
+    | ------------------ methods in this implementation
+...
+128 |     pub fn elapsed_since(&self) -> AllocDelta {
+    |            ^^^^^^^^^^^^^
+...
+133 |     pub fn delta_until(&self, later: AllocSnapshot) -> AllocDelta {
+    |            ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `snapshot` is never used
+   --> src/alloc_tracker.rs:139:8
+    |
+139 | pub fn snapshot() -> AllocSnapshot {
+    |        ^^^^^^^^
+
+warning: function `live_bytes` is never used
+   --> src/alloc_tracker.rs:144:8
+    |
+144 | pub fn live_bytes() -> usize {
+    |        ^^^^^^^^^^
+
+warning: function `reset_peak` is never used
+   --> src/alloc_tracker.rs:153:8
+    |
+153 | pub fn reset_peak() {
+    |        ^^^^^^^^^^
+
+warning: methods `allocs_per_op` and `bytes_per_op` are never used
+   --> src/alloc_tracker.rs:209:12
+    |
+185 | impl AllocDelta {
+    | --------------- methods in this implementation
+...
+209 |     pub fn allocs_per_op(&self, ops: usize) -> f64 {
+    |            ^^^^^^^^^^^^^
+...
+218 |     pub fn bytes_per_op(&self, ops: usize) -> f64 {
+    |            ^^^^^^^^^^^^
+
+warning: struct `AllocGuard` is never constructed
+   --> src/alloc_tracker.rs:232:12
+    |
+232 | pub struct AllocGuard {
+    |            ^^^^^^^^^^
+
+warning: associated items `start`, `start_snapshot`, `delta`, and `finish` are never used
+   --> src/alloc_tracker.rs:238:12
+    |
+236 | impl AllocGuard {
+    | --------------- associated items in this implementation
+237 |     /// Start measuring from now.
+238 |     pub fn start() -> Self {
+    |            ^^^^^
+...
+245 |     pub fn start_snapshot(&self) -> AllocSnapshot {
+    |            ^^^^^^^^^^^^^^
+...
+250 |     pub fn delta(&self) -> AllocDelta {
+    |            ^^^^^
+...
+255 |     pub fn finish(self) -> AllocDelta {
+    |            ^^^^^^
+
+warning: `w29-uiready-probe` (bin "w29-uiready-probe") generated 7 warnings
+    Finished `release` profile [optimized] target(s) in 1m 16s

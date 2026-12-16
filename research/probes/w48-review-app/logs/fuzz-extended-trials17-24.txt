@@ -1,0 +1,21 @@
+trial 17 violations=0
+trial 18 violations=0
+trial 19 violations=0
+trial 20 violations=0
+trial 21 violations=0
+trial 22 violations=0
+trial 23 violations=0
+trial 24 violations=0
+FUZZDONE seed=20261215 trials=8 ops=272 violations=0 elapsed_s=80.9
+COUNT edit=20
+COUNT save=33
+COUNT ext_write_same=20
+COUNT ext_write_changed=19
+COUNT ext_delete=27
+COUNT ext_recreate=15
+COUNT ext_rename_file=32
+COUNT api_rename_file=18
+COUNT folder_rename=20
+COUNT keep_mine=24
+COUNT reload=23
+COUNT edit2=21

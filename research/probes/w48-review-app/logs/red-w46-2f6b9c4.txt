@@ -1,0 +1,106 @@
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling zerovec-derive v0.11.7
+   Compiling zmij v1.0.23
+   Compiling walkdir v2.5.1
+   Compiling zerofrom v0.1.8
+   Compiling writeable v0.6.4
+   Compiling yoke v0.8.4
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w48-red-w46/crates/scode-proto)
+   Compiling xxhash-rust v0.8.21
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling serde_json v1.0.157
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling notify v9.0.0-rc.8
+   Compiling zerocopy v0.8.66
+   Compiling icu_provider v2.4.0
+   Compiling heed-types v0.21.0
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling ignore v0.4.35
+   Compiling idna_adapter v1.2.2
+   Compiling ahash v0.8.17
+   Compiling heed v0.22.1
+   Compiling idna v1.1.0
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling winnow v1.0.5
+   Compiling fff-search v0.12.0
+   Compiling url v2.5.9
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w48-red-w46/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w48-red-w46/crates/scode-syntax)
+   Compiling serde-saphyr v3.1.0
+   Compiling lsp-types v0.95.1
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling ast-grep-language v0.51.4
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w48-red-w46/crates/scode-workspace)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w48-red-w46/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w48-red-w46/crates/scode-lsp)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w48-red-w46/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w48-red-w46/crates/scode-search)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w48-red-w46/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.08s
+     Running tests/w46_fix_app.rs (/home/thragg/cache/w48-red-target/debug/build/scode-app/6361484decda8d28/out/w46_fix_app-6361484decda8d28)
+
+running 6 tests
+test attack_ro_reload_outside_doc_stays_readonly ... FAILED
+test attack_list_dir_nested_gitignore_in_subdir_applies ... FAILED
+test attack_ro_rename_then_close_clears_old_path_flag ... FAILED
+test attack_ro_revert_and_resolve_reload_stay_readonly ... FAILED
+test attack_eol_reopen_guessed_utf16le_keeps_crlf_bytes ... FAILED
+test attack_ext_delete_clean_doc_in_renamed_folder_marks_deleted_on_disk ... FAILED
+
+failures:
+
+---- attack_ro_reload_outside_doc_stays_readonly stdout ----
+
+thread 'attack_ro_reload_outside_doc_stays_readonly' (923210) panicked at crates/scode-app/tests/w46_fix_app.rs:105:5:
+attack-ro-reload-outside-doc-stays-readonly: reloaded_read_only=false expected true
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- attack_list_dir_nested_gitignore_in_subdir_applies stdout ----
+
+thread 'attack_list_dir_nested_gitignore_in_subdir_applies' (923209) panicked at crates/scode-app/tests/w46_fix_app.rs:286:5:
+attack-list-dir-nested-gitignore-in-subdir-applies: sub_names=["ignored.txt", "keep.txt"] must not contain ignored.txt
+
+---- attack_ro_rename_then_close_clears_old_path_flag stdout ----
+
+thread 'attack_ro_rename_then_close_clears_old_path_flag' (923211) panicked at crates/scode-app/tests/w46_fix_app.rs:199:5:
+attack-ro-rename-then-close-clears-old-path-flag: recreated_a_read_only=true expected false
+
+---- attack_ro_revert_and_resolve_reload_stay_readonly stdout ----
+
+thread 'attack_ro_revert_and_resolve_reload_stay_readonly' (923212) panicked at crates/scode-app/tests/w46_fix_app.rs:130:5:
+ro-revert: reverted_read_only=false expected true
+
+---- attack_eol_reopen_guessed_utf16le_keeps_crlf_bytes stdout ----
+
+thread 'attack_eol_reopen_guessed_utf16le_keeps_crlf_bytes' (923207) panicked at crates/scode-app/tests/w46_fix_app.rs:221:5:
+assertion `left == right` failed: attack-eol-reopen-guessed-utf16le-keeps-crlf-bytes: saved_bytes=[239, 187, 191, 97, 13, 10, 98, 13, 10] original=[255, 254, 97, 0, 13, 0, 10, 0, 98, 0, 13, 0, 10, 0]
+  left: [239, 187, 191, 97, 13, 10, 98, 13, 10]
+ right: [255, 254, 97, 0, 13, 0, 10, 0, 98, 0, 13, 0, 10, 0]
+
+---- attack_ext_delete_clean_doc_in_renamed_folder_marks_deleted_on_disk stdout ----
+
+thread 'attack_ext_delete_clean_doc_in_renamed_folder_marks_deleted_on_disk' (923208) panicked at crates/scode-app/tests/w46_fix_app.rs:379:5:
+assertion `left == right` failed: trial-19 seq31 shape: clean doc deleted again after KeepMine+recreate must be DeletedOnDisk, got Clean path="/home/thragg/cache/tmp/w46-ext-delete-Tt2XhM/proj/folder7/capi1312.txt"
+  left: Clean
+ right: DeletedOnDisk
+
+
+failures:
+    attack_eol_reopen_guessed_utf16le_keeps_crlf_bytes
+    attack_ext_delete_clean_doc_in_renamed_folder_marks_deleted_on_disk
+    attack_list_dir_nested_gitignore_in_subdir_applies
+    attack_ro_reload_outside_doc_stays_readonly
+    attack_ro_rename_then_close_clears_old_path_flag
+    attack_ro_revert_and_resolve_reload_stay_readonly
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.26s
+
+error: test failed, to rerun pass `-p scode-app --test w46_fix_app`

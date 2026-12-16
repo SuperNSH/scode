@@ -1,0 +1,21 @@
+fuzzbuild exit=0
+fuzzcanonical exit=0 elapsed=167
+fuzzextended exit=0 elapsed=81
+FUZZDONE seed=20261215 trials=17 ops=578 violations=0 elapsed_s=167.7
+FUZZDONE seed=20261215 trials=8 ops=272 violations=0 elapsed_s=80.9
+remeasurebuild exit=0
+sync exit=0
+bench exit=0
+tlc exit=0
+== ./DocSync.tla
+Progress(9) at 2026-12-16 08:26:04: 363 states generated, 114 distinct states found, 0 states left on queue.
+363 states generated, 114 distinct states found, 0 states left on queue.
+== ./ExtRpc.tla
+848 states generated, 227 distinct states found, 0 states left on queue.
+== ./LspSync.tla
+13701 states generated, 2461 distinct states found, 0 states left on queue.
+== ./SaveWatch.tla
+6564 states generated, 1202 distinct states found, 0 states left on queue.
+== ./SearchCancel.tla
+126 states generated, 28 distinct states found, 0 states left on queue.
+PART3DONE

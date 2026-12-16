@@ -1,0 +1,108 @@
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode/crates/scode-proto)
+   Compiling scode-bench v0.1.0 (/home/thragg/nsh/scode/crates/scode-bench)
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode/crates/scode-index)
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode/crates/scode-workspace)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode/crates/scode-search)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+    Finished `release` profile [optimized] target(s) in 2.94s
+     Running `/home/thragg/cache/w48-review-app-target/release/scode-bench --scenario typing_replay_shared --scenario typing_replay`
+typing_replay_shared typing_pair_ms fixture=edit-131072-64.js#r0/shared p50=0.1104 p95=0.1951 p99=0.3681 ms allocs/op=74.11 bytes/op=15392.1 outliers=7 n=500
+typing_replay_shared typing_pair_ms fixture=edit-131072-64.js#r1024/shared p50=0.1094 p95=0.1517 p99=0.2386 ms allocs/op=74.14 bytes/op=16236.5 outliers=3 n=500
+typing_replay_shared typing_pair_ms fixture=edit-131072-64.js#r2047/shared p50=0.1027 p95=0.1348 p99=0.1487 ms allocs/op=74.04 bytes/op=15436.4 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-1048576-64.js#r0/shared p50=0.1053 p95=0.1410 p99=0.1630 ms allocs/op=76.09 bytes/op=17454.9 outliers=2 n=500
+typing_replay_shared typing_pair_ms fixture=edit-1048576-64.js#r8192/shared p50=0.1122 p95=0.1443 p99=0.1581 ms allocs/op=76.11 bytes/op=17512.7 outliers=1 n=500
+typing_replay_shared typing_pair_ms fixture=edit-1048576-64.js#r16383/shared p50=0.1101 p95=0.1416 p99=0.1727 ms allocs/op=76.07 bytes/op=17520.9 outliers=1 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-64.js#r0/shared p50=0.1025 p95=0.1276 p99=0.1495 ms allocs/op=78.02 bytes/op=19507.2 outliers=1 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-64.js#r81920/shared p50=0.1024 p95=0.1147 p99=0.1322 ms allocs/op=78.02 bytes/op=19579.2 outliers=1 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-64.js#r163839/shared p50=0.1118 p95=0.1730 p99=0.3038 ms allocs/op=78.06 bytes/op=19601.8 outliers=5 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-1024.js#r0/shared p50=0.1037 p95=0.1311 p99=0.1500 ms allocs/op=78.08 bytes/op=19514.0 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-1024.js#r5120/shared p50=0.1223 p95=0.1725 p99=0.3561 ms allocs/op=78.06 bytes/op=19583.8 outliers=4 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-1024.js#r10239/shared p50=0.1453 p95=0.1661 p99=0.2251 ms allocs/op=78.02 bytes/op=19597.2 outliers=1 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-10485760.js#r0/shared p50=0.1076 p95=0.1519 p99=0.2269 ms allocs/op=78.02 bytes/op=19525.2 outliers=2 n=500
+typing_replay memcpy_oracle_ms fixture=edit-131072-64.js p50=0.0027 p95=0.0030 p99=0.0032 ms allocs/op=1.00 bytes/op=131072.0 outliers=0 n=30
+typing_replay typing_pair_ms fixture=edit-131072-64.js#r0/delta p50=0.0026 p95=0.0028 p99=0.0030 ms allocs/op=7.00 bytes/op=182.8 outliers=0 n=500
+typing_replay paste_ms fixture=edit-131072-64.js#r0/delta p50=0.9168 p95=0.9168 p99=0.9168 ms allocs/op=1162.00 bytes/op=2234448.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-131072-64.js#r0/delta p50=0.0047 p95=0.0047 p99=0.0047 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-131072-64.js#r0/echo p50=0.0176 p95=0.0196 p99=0.0387 ms allocs/op=11.00 bytes/op=262511.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-131072-64.js#r0/echo p50=0.7298 p95=0.7298 p99=0.7298 ms allocs/op=1164.00 bytes/op=4462760.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-131072-64.js#r0/echo p50=0.0826 p95=0.0826 p99=0.0826 ms allocs/op=6.00 bytes/op=1179832.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-131072-64.js#r1024/delta p50=0.0017 p95=0.0018 p99=0.0025 ms allocs/op=7.00 bytes/op=182.8 outliers=3 n=500
+typing_replay paste_ms fixture=edit-131072-64.js#r1024/delta p50=0.4468 p95=0.4468 p99=0.4468 ms allocs/op=1163.00 bytes/op=2235472.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-131072-64.js#r1024/delta p50=0.0028 p95=0.0028 p99=0.0028 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-131072-64.js#r1024/echo p50=0.0148 p95=0.0152 p99=0.0231 ms allocs/op=11.00 bytes/op=262511.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-131072-64.js#r1024/echo p50=0.6364 p95=0.6364 p99=0.6364 ms allocs/op=1165.00 bytes/op=4463784.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-131072-64.js#r1024/echo p50=0.0750 p95=0.0750 p99=0.0750 ms allocs/op=6.00 bytes/op=1179832.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-131072-64.js#r2047/delta p50=0.0017 p95=0.0018 p99=0.0027 ms allocs/op=7.00 bytes/op=182.8 outliers=2 n=500
+typing_replay paste_ms fixture=edit-131072-64.js#r2047/delta p50=0.4761 p95=0.4761 p99=0.4761 ms allocs/op=1163.00 bytes/op=2235472.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-131072-64.js#r2047/delta p50=0.0028 p95=0.0028 p99=0.0028 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-131072-64.js#r2047/echo p50=0.0158 p95=0.0164 p99=0.0226 ms allocs/op=11.00 bytes/op=262511.8 outliers=0 n=500
+typing_replay paste_ms fixture=edit-131072-64.js#r2047/echo p50=0.6494 p95=0.6494 p99=0.6494 ms allocs/op=1165.00 bytes/op=4463784.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-131072-64.js#r2047/echo p50=0.0787 p95=0.0787 p99=0.0787 ms allocs/op=6.00 bytes/op=1179832.0 outliers=0 n=1
+typing_replay memcpy_oracle_ms fixture=edit-1048576-64.js p50=0.0232 p95=0.0239 p99=0.0505 ms allocs/op=1.00 bytes/op=1048576.0 outliers=0 n=30
+typing_replay typing_pair_ms fixture=edit-1048576-64.js#r0/delta p50=0.0016 p95=0.0017 p99=0.0021 ms allocs/op=7.00 bytes/op=182.8 outliers=2 n=500
+typing_replay paste_ms fixture=edit-1048576-64.js#r0/delta p50=0.5146 p95=0.5146 p99=0.5146 ms allocs/op=1164.00 bytes/op=2236496.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-1048576-64.js#r0/delta p50=0.0061 p95=0.0061 p99=0.0061 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-1048576-64.js#r0/echo p50=0.1218 p95=0.1386 p99=0.1562 ms allocs/op=11.00 bytes/op=2097519.8 outliers=0 n=500
+typing_replay paste_ms fixture=edit-1048576-64.js#r0/echo p50=0.9274 p95=0.9274 p99=0.9274 ms allocs/op=1166.00 bytes/op=5382312.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-1048576-64.js#r0/echo p50=0.3439 p95=0.3439 p99=0.3439 ms allocs/op=6.00 bytes/op=2097336.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-1048576-64.js#r8192/delta p50=0.0017 p95=0.0028 p99=0.0030 ms allocs/op=7.00 bytes/op=182.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-1048576-64.js#r8192/delta p50=0.6468 p95=0.6468 p99=0.6468 ms allocs/op=1165.00 bytes/op=2237520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-1048576-64.js#r8192/delta p50=0.0061 p95=0.0061 p99=0.0061 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-1048576-64.js#r8192/echo p50=0.1365 p95=0.1643 p99=0.1834 ms allocs/op=11.00 bytes/op=2097519.8 outliers=0 n=500
+typing_replay paste_ms fixture=edit-1048576-64.js#r8192/echo p50=0.9135 p95=0.9135 p99=0.9135 ms allocs/op=1167.00 bytes/op=5383336.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-1048576-64.js#r8192/echo p50=0.3347 p95=0.3347 p99=0.3347 ms allocs/op=6.00 bytes/op=2097336.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-1048576-64.js#r16383/delta p50=0.0018 p95=0.0021 p99=0.0027 ms allocs/op=7.00 bytes/op=182.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-1048576-64.js#r16383/delta p50=0.5457 p95=0.5457 p99=0.5457 ms allocs/op=1164.00 bytes/op=2236496.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-1048576-64.js#r16383/delta p50=0.0081 p95=0.0081 p99=0.0081 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-1048576-64.js#r16383/echo p50=0.1368 p95=0.1809 p99=0.2279 ms allocs/op=11.00 bytes/op=2097519.8 outliers=2 n=500
+typing_replay paste_ms fixture=edit-1048576-64.js#r16383/echo p50=1.0024 p95=1.0024 p99=1.0024 ms allocs/op=1166.00 bytes/op=5382312.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-1048576-64.js#r16383/echo p50=0.3862 p95=0.3862 p99=0.3862 ms allocs/op=6.00 bytes/op=2097336.0 outliers=0 n=1
+typing_replay memcpy_oracle_ms fixture=edit-10485760-64.js p50=0.6625 p95=1.1701 p99=1.2315 ms allocs/op=1.00 bytes/op=10485760.0 outliers=0 n=30
+typing_replay typing_pair_ms fixture=edit-10485760-64.js#r0/delta p50=0.0016 p95=0.0025 p99=0.0034 ms allocs/op=7.00 bytes/op=182.8 outliers=4 n=500
+typing_replay paste_ms fixture=edit-10485760-64.js#r0/delta p50=0.5287 p95=0.5287 p99=0.5287 ms allocs/op=1165.00 bytes/op=2237520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-64.js#r0/delta p50=0.0118 p95=0.0118 p99=0.0118 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-64.js#r0/echo p50=3.3416 p95=4.9730 p99=6.1241 ms allocs/op=11.00 bytes/op=20971887.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-10485760-64.js#r0/echo p50=3.1917 p95=3.1917 p99=3.1917 ms allocs/op=1167.00 bytes/op=14820520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-64.js#r0/echo p50=2.6011 p95=2.6011 p99=2.6011 ms allocs/op=6.00 bytes/op=11534520.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-64.js#r81920/delta p50=0.0017 p95=0.0019 p99=0.0026 ms allocs/op=7.00 bytes/op=182.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-10485760-64.js#r81920/delta p50=0.4854 p95=0.4854 p99=0.4854 ms allocs/op=1165.00 bytes/op=2237520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-64.js#r81920/delta p50=0.0052 p95=0.0052 p99=0.0052 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-64.js#r81920/echo p50=3.4427 p95=3.9403 p99=4.1910 ms allocs/op=11.00 bytes/op=20971887.8 outliers=0 n=500
+typing_replay paste_ms fixture=edit-10485760-64.js#r81920/echo p50=2.7338 p95=2.7338 p99=2.7338 ms allocs/op=1167.00 bytes/op=14820520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-64.js#r81920/echo p50=2.0027 p95=2.0027 p99=2.0027 ms allocs/op=6.00 bytes/op=11534520.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-64.js#r163839/delta p50=0.0019 p95=0.0021 p99=0.0027 ms allocs/op=7.00 bytes/op=182.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-10485760-64.js#r163839/delta p50=0.4942 p95=0.4942 p99=0.4942 ms allocs/op=1164.00 bytes/op=2236496.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-64.js#r163839/delta p50=0.0058 p95=0.0058 p99=0.0058 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-64.js#r163839/echo p50=3.9624 p95=8.4261 p99=10.6007 ms allocs/op=11.00 bytes/op=20971887.8 outliers=2 n=500
+typing_replay paste_ms fixture=edit-10485760-64.js#r163839/echo p50=2.9782 p95=2.9782 p99=2.9782 ms allocs/op=1166.00 bytes/op=14819496.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-64.js#r163839/echo p50=2.2338 p95=2.2338 p99=2.2338 ms allocs/op=6.00 bytes/op=11534520.0 outliers=0 n=1
+typing_replay memcpy_oracle_ms fixture=edit-10485760-1024.js p50=0.6560 p95=8.5877 p99=8.7322 ms allocs/op=1.00 bytes/op=10485760.0 outliers=4 n=30
+typing_replay typing_pair_ms fixture=edit-10485760-1024.js#r0/delta p50=0.0025 p95=0.0028 p99=0.0045 ms allocs/op=7.00 bytes/op=182.8 outliers=5 n=500
+typing_replay paste_ms fixture=edit-10485760-1024.js#r0/delta p50=0.6676 p95=0.6676 p99=0.6676 ms allocs/op=1165.00 bytes/op=2237520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-1024.js#r0/delta p50=0.0141 p95=0.0141 p99=0.0141 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-1024.js#r0/echo p50=3.7290 p95=7.9226 p99=12.2612 ms allocs/op=11.00 bytes/op=20971887.8 outliers=8 n=500
+typing_replay paste_ms fixture=edit-10485760-1024.js#r0/echo p50=3.2597 p95=3.2597 p99=3.2597 ms allocs/op=1167.00 bytes/op=14820520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-1024.js#r0/echo p50=8.4947 p95=8.4947 p99=8.4947 ms allocs/op=6.00 bytes/op=11534520.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-1024.js#r5120/delta p50=0.0018 p95=0.0027 p99=0.0031 ms allocs/op=7.00 bytes/op=182.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-10485760-1024.js#r5120/delta p50=0.5192 p95=0.5192 p99=0.5192 ms allocs/op=1165.00 bytes/op=2237520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-1024.js#r5120/delta p50=0.0135 p95=0.0135 p99=0.0135 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-1024.js#r5120/echo p50=4.3678 p95=8.6071 p99=10.8288 ms allocs/op=11.00 bytes/op=20971887.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-10485760-1024.js#r5120/echo p50=4.9837 p95=4.9837 p99=4.9837 ms allocs/op=1167.00 bytes/op=14820520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-1024.js#r5120/echo p50=3.9737 p95=3.9737 p99=3.9737 ms allocs/op=6.00 bytes/op=11534520.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-1024.js#r10239/delta p50=0.0020 p95=0.0033 p99=0.0037 ms allocs/op=7.00 bytes/op=182.8 outliers=3 n=500
+typing_replay paste_ms fixture=edit-10485760-1024.js#r10239/delta p50=0.7717 p95=0.7717 p99=0.7717 ms allocs/op=1164.00 bytes/op=2236496.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-1024.js#r10239/delta p50=0.0108 p95=0.0108 p99=0.0108 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-1024.js#r10239/echo p50=5.3366 p95=8.8489 p99=11.7642 ms allocs/op=11.00 bytes/op=20971887.8 outliers=0 n=500
+typing_replay paste_ms fixture=edit-10485760-1024.js#r10239/echo p50=2.8773 p95=2.8773 p99=2.8773 ms allocs/op=1166.00 bytes/op=14819496.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-1024.js#r10239/echo p50=2.2318 p95=2.2318 p99=2.2318 ms allocs/op=6.00 bytes/op=11534520.0 outliers=0 n=1
+typing_replay memcpy_oracle_ms fixture=edit-10485760-10485760.js p50=0.6398 p95=4.7936 p99=4.8548 ms allocs/op=1.00 bytes/op=10485760.0 outliers=5 n=30
+typing_replay typing_pair_ms fixture=edit-10485760-10485760.js#r0/delta p50=0.0018 p95=0.0030 p99=0.0032 ms allocs/op=7.00 bytes/op=182.8 outliers=1 n=500
+typing_replay paste_ms fixture=edit-10485760-10485760.js#r0/delta p50=0.7237 p95=0.7237 p99=0.7237 ms allocs/op=1165.00 bytes/op=2237520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-10485760.js#r0/delta p50=0.0235 p95=0.0235 p99=0.0235 ms allocs/op=4.00 bytes/op=88.0 outliers=0 n=1
+typing_replay typing_pair_ms fixture=edit-10485760-10485760.js#r0/echo p50=4.3887 p95=8.2246 p99=12.6305 ms allocs/op=11.00 bytes/op=20971887.8 outliers=2 n=500
+typing_replay paste_ms fixture=edit-10485760-10485760.js#r0/echo p50=7.6047 p95=7.6047 p99=7.6047 ms allocs/op=1167.00 bytes/op=14820520.0 outliers=0 n=1
+typing_replay same_len_replace_ms fixture=edit-10485760-10485760.js#r0/echo p50=2.6499 p95=2.6499 p99=2.6499 ms allocs/op=6.00 bytes/op=11534520.0 outliers=0 n=1
