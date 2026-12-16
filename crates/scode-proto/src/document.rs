@@ -379,6 +379,10 @@ pub trait DocumentSource: Send + Sync {
     fn is_dirty(&self) -> bool;
     /// Revision as of the last save.
     fn saved_revision(&self) -> Revision;
+    /// Records `rev` as the saved revision. The default keeps the
+    /// source's existing saved state, for owners that track saves
+    /// outside this trait; sources that own saved state override it.
+    fn note_saved(&self, _rev: Revision) {}
 }
 
 /// The edit side of a shared document: apply one batch.

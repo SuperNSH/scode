@@ -1,9 +1,11 @@
 //! Project/file/document lifecycle: open/close/delete project,
 //! trust, file ops, document open/edit/save/reload.
 
-use crate::state::{AppState, DocEntry, EncodingInfo, ProjectState};
+use crate::state::{
+    AppState, DocEntry, DocumentRef, EncodingInfo, ProjectState, SharedDocument, SharedSink,
+};
 use crate::types::{
-    CloseReport, ConflictResolution, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin,
+    CloseReport, ConflictResolution, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, OpenOpts,
     ProjectHandle, RenameReport, SaveAllReport, SaveReport, TabState, TrustDecision,
 };
 use crate::{
@@ -13,7 +15,7 @@ use crate::{
 use scode_doc::ShadowDoc;
 use scode_index::StoragePaths as IndexStorage;
 use scode_lsp::features::path_to_file_uri;
-use scode_proto::{DocDelta, ErrorCode, ScodeError, ScodeResult, TextEdit};
+use scode_proto::{DocDelta, DocumentSource, ErrorCode, ScodeError, ScodeResult, TextEdit};
 use scode_workspace::{
     BackupManager, Capabilities, Decoded, DocFileState, FsEventKind, Session, Watcher, decode,
     encode_checked, hash_bytes,
@@ -29,6 +31,7 @@ fn not_found(what: &str) -> ScodeError {
 }
 
 pub(crate) fn doc_locked(state: &mut AppState, doc: DocHandle) -> ScodeResult<&mut DocEntry> {
+    crate::shared::drain_shared_doc_locked(state, doc);
     state
         .docs
         .get_mut(&doc)
@@ -154,7 +157,7 @@ fn open_document_locked_inner(
         doc_id,
         project,
         path: resolved.clone(),
-        shadow,
+        doc: DocumentRef::Headless(Box::new(shadow)),
         file_state,
         encoding,
         language_name: language_name.clone(),
@@ -198,6 +201,140 @@ fn open_document_locked_inner(
     Ok(handle)
 }
 
+fn open_document_shared_locked(
+    state: &mut AppState,
+    project: ProjectHandle,
+    path: &Path,
+    allow_binary: bool,
+    source: Arc<dyn DocumentSource>,
+    sink: SharedSink,
+) -> ScodeResult<DocHandle> {
+    let root = project_root(state, project)?;
+    let resolved = resolve_inside(&root, path)?;
+    if let Some(existing) = state
+        .docs
+        .values()
+        .find(|d| d.project == project && d.path == resolved)
+    {
+        return Ok(existing.handle);
+    }
+    let initial = source.snapshot();
+    let text = initial.text().to_string();
+    let (raw, existed) = match state.fs.read(&resolved, MAX_DOC_BYTES) {
+        Ok(bytes) => (bytes.as_slice().to_vec(), true),
+        Err(e) if e.code == ErrorCode::NotFound => (text.as_bytes().to_vec(), false),
+        Err(e) => return Err(e),
+    };
+    let decoded = decode(&raw);
+    let binary = crate::gaps::is_binary_bytes(&raw);
+    if binary && !allow_binary {
+        return Err(ScodeError::new(
+            ErrorCode::Unsupported,
+            format!("{} is a binary file", resolved.display()),
+        ));
+    }
+    let encoding = if existed {
+        if binary {
+            EncodingInfo {
+                encoding: scode_workspace::Encoding::Utf8,
+                bom: false,
+                lossy: std::str::from_utf8(&raw).is_err(),
+                eol: decoded.eol,
+                dominant_eol: decoded.dominant_eol,
+                guessed_label: None,
+            }
+        } else {
+            EncodingInfo::from_decoded(&decoded)
+        }
+    } else {
+        EncodingInfo {
+            encoding: scode_workspace::Encoding::Utf8,
+            bom: false,
+            lossy: false,
+            eol: scode_workspace::Eol::Lf,
+            dominant_eol: scode_workspace::Eol::Lf,
+            guessed_label: None,
+        }
+    };
+    let meta = if existed {
+        state.fs.metadata(&resolved).ok()
+    } else {
+        None
+    };
+    let mtime = meta.and_then(|m| m.modified);
+    let file_identity = meta.and_then(|m| crate::state::FileIdentity::from_metadata(&m));
+    let lang_found = language_for(&state.registry, &resolved, &text);
+    let language_name = lang_found.as_ref().map(|(_, n)| n.clone());
+    let syntax_language_id = lang_found.as_ref().map(|(id, _)| *id);
+    let syntax = match lang_found {
+        Some((id, _)) => scode_syntax::Document::open(&state.registry, id, &text).ok(),
+        None => None,
+    };
+    let adopted = u32::try_from(source.id())
+        .ok()
+        .filter(|id| state.docs.values().all(|d| d.doc_id.as_u32() != *id));
+    let doc_id = match adopted {
+        Some(id) => {
+            if state.next_doc_id <= id {
+                state.next_doc_id = id.saturating_add(1);
+            }
+            scode_proto::DocId::new(id)
+        }
+        None => {
+            let assigned = scode_proto::DocId::new(state.next_doc_id);
+            state.next_doc_id = state.next_doc_id.saturating_add(1);
+            assigned
+        }
+    };
+    let handle = DocHandle::new(state.next_doc_handle);
+    state.next_doc_handle = state.next_doc_handle.saturating_add(1);
+    let open_seq = state.next_open_seq;
+    state.next_open_seq = state.next_open_seq.saturating_add(1);
+    let file_state = DocFileState::from_disk(resolved.clone(), hash_bytes(&raw), mtime);
+    let shared = SharedDocument::new(source, sink, initial);
+    let entry = DocEntry {
+        handle,
+        doc_id,
+        project,
+        path: resolved.clone(),
+        doc: DocumentRef::Shared(Box::new(shared)),
+        file_state,
+        encoding,
+        language_name: language_name.clone(),
+        syntax,
+        syntax_language_id,
+        syntax_stale: false,
+        folds_cache: None,
+        open_seq,
+        last_diagnostics: Vec::new(),
+        last_diagnostics_generation: 0,
+        last_code_actions: Vec::new(),
+        last_code_actions_rev: None,
+        last_code_actions_consumed: Vec::new(),
+        last_code_actions_path: None,
+        file_identity,
+        binary,
+        tab_state: TabState::default(),
+        backup: None,
+        read_only: state.readonly_paths.contains(&resolved),
+    };
+    state.docs.insert(handle, entry);
+    if let Some(lang) = &language_name {
+        let client = state.live_client(project);
+        if let Some(client) = client {
+            let uri = path_to_file_uri(&resolved);
+            let _ = client.open_document(doc_id, &uri, lang, &text);
+        }
+    }
+    if let Some(proj) = state.projects.get(&project)
+        && let Some(index) = &proj.index
+    {
+        index.record_open(&resolved);
+    }
+    persist_session_locked(state, project);
+    Ok(handle)
+}
+
 fn close_document_locked(
     state: &mut AppState,
     doc: DocHandle,
@@ -229,8 +366,9 @@ pub(crate) fn save_locked(
     doc: DocHandle,
     allow_lossy: bool,
 ) -> ScodeResult<SaveReport> {
+    crate::shared::drain_shared_doc_locked(state, doc);
     let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-    if entry.shadow.pending {
+    if entry.doc.pending() {
         return Err(ScodeError::conflict(
             "editor value is ahead of the mirror (pending); drain via document_edited before saving",
         ));
@@ -242,10 +380,10 @@ pub(crate) fn save_locked(
         ));
     }
     let path = entry.path.clone();
-    let text = entry.shadow.text();
-    let rev = entry.shadow.rev;
+    let text = entry.doc.text();
+    let rev = entry.doc.revision();
     // Backup the on-disk bytes before the first dirty write.
-    let is_dirty = entry.shadow.is_dirty();
+    let is_dirty = entry.doc.is_dirty();
     let original: Option<Vec<u8>> = if is_dirty {
         match state.fs.read(&path, MAX_DOC_BYTES) {
             Ok(b) => Some(b.as_slice().to_vec()),
@@ -278,7 +416,7 @@ pub(crate) fn save_locked(
         .get_mut(&doc)
         .ok_or_else(|| not_found("document"))?;
     let report = entry.file_state.save(state.fs.as_ref(), &bytes)?;
-    entry.shadow.mark_saved(rev);
+    entry.doc.mark_saved(rev);
     if allow_lossy {
         // The consented U+FFFD bytes are now validly encoded
         // on disk; later saves need no renewed consent (W15 M5).
@@ -320,18 +458,33 @@ pub(crate) fn apply_edits_locked(
     state: &mut AppState,
     doc: DocHandle,
     edits: &[TextEdit],
-    _origin: EditOrigin,
+    origin: EditOrigin,
 ) -> ScodeResult<Vec<TextEdit>> {
+    crate::shared::drain_shared_doc_locked(state, doc);
+    if state
+        .docs
+        .get(&doc)
+        .is_some_and(|entry| entry.doc.is_shared())
+    {
+        return crate::shared::apply_edits_shared_locked(state, doc, edits, origin);
+    }
     let entry = doc_locked(state, doc)?;
     // W14 task 3: byte edits for the syntax tree are derived
     // from the pre-edit mirror text (apply_local validates the
     // same UTF-16 edits against it).
     let pre_text = if entry.syntax.is_some() {
-        entry.shadow.text()
+        entry.doc.text()
     } else {
         String::new()
     };
-    let delta = entry.shadow.apply_local(edits)?;
+    let delta = match &mut entry.doc {
+        DocumentRef::Headless(shadow) => shadow.apply_local(edits)?,
+        DocumentRef::Shared(_) => {
+            return Err(ScodeError::conflict(
+                "document is editor-shared; edits arrive as batches",
+            ));
+        }
+    };
     let applied: Vec<TextEdit> = delta.edits_slice().to_vec();
     if delta.to != delta.from {
         entry.file_state.type_edit();
@@ -349,7 +502,7 @@ pub(crate) fn apply_edits_locked(
 }
 
 fn is_dirty_entry(entry: &DocEntry) -> bool {
-    entry.shadow.is_dirty()
+    entry.doc.is_dirty()
 }
 
 fn document_info(e: &DocEntry) -> DocumentInfo {
@@ -358,16 +511,16 @@ fn document_info(e: &DocEntry) -> DocumentInfo {
         doc_id: e.doc_id,
         project: e.project,
         path: e.path.clone(),
-        revision: e.shadow.rev,
-        dirty: e.shadow.is_dirty(),
+        revision: e.doc.revision(),
+        dirty: e.doc.is_dirty(),
         language: e.language_name.clone(),
         encoding: e.encoding.encoding,
         eol: e.encoding.dominant_eol,
         lossy: e.encoding.lossy,
         bom: e.encoding.bom,
         consented: e.file_state.consented,
-        len_bytes: e.shadow.len_bytes(),
-        len_utf16: e.shadow.len_utf16(),
+        len_bytes: e.doc.len_bytes(),
+        len_utf16: e.doc.len_utf16(),
         conflict: e.file_state.conflict(),
         binary: e.binary,
         tab_state: e.tab_state.clone(),
@@ -1021,7 +1174,7 @@ impl App {
                         .filter_map(|d| {
                             d.language_name
                                 .as_ref()
-                                .map(|l| (d.doc_id, d.path.clone(), l.clone(), d.shadow.text()))
+                                .map(|l| (d.doc_id, d.path.clone(), l.clone(), d.doc.text()))
                         })
                         .collect()
                 } else {
@@ -1348,10 +1501,10 @@ impl App {
                 let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
                 (
                     e.language_name.clone(),
-                    e.shadow.text(),
+                    e.doc.text(),
                     e.doc_id,
-                    e.shadow.rev,
-                    e.shadow.len_utf16(),
+                    e.doc.revision(),
+                    e.doc.len_utf16(),
                 )
             };
             let doc_notified = match &client {
@@ -1476,6 +1629,24 @@ impl App {
         open_document_locked(&mut state, p, path, true)
     }
 
+    /// Opens a document backed by a shared editor document (ADR-0013):
+    /// text and revisions come from `source` snapshots, batches
+    /// arrive through the subscription, and programmatic edits go
+    /// through `sink`. The sink arrives mutex-wrapped because
+    /// `DocumentSink::edit` takes `&mut self` and cannot be invoked
+    /// through `Arc<dyn DocumentSink>`.
+    pub fn open_document_shared(
+        &self,
+        p: ProjectHandle,
+        path: &Path,
+        opts: &OpenOpts,
+        source: Arc<dyn DocumentSource>,
+        sink: SharedSink,
+    ) -> ScodeResult<DocHandle> {
+        let mut state = self.state.lock();
+        open_document_shared_locked(&mut state, p, path, opts.allow_binary, source, sink)
+    }
+
     /// Closes a document under the dirty policy.
     pub fn close_document(
         &self,
@@ -1484,6 +1655,7 @@ impl App {
         dirty: DirtyPolicy,
     ) -> ScodeResult<()> {
         let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
         if entry.project != p {
             return Err(not_found("document in project"));
@@ -1517,11 +1689,11 @@ impl App {
         // calls (O(edit)); the reparse happens on the next
         // highlight/folds/bracket query.
         let pre_text = if entry.syntax.is_some() {
-            entry.shadow.text()
+            entry.doc.text()
         } else {
             String::new()
         };
-        let delta = entry.shadow.observe(value)?;
+        let delta = entry.doc.observe(value)?;
         if let Some(d) = &delta {
             if entry.syntax.is_some()
                 && let Ok(ies) = crate::features::input_edits_for_delta(&pre_text, d.edits_slice())
@@ -1543,6 +1715,9 @@ impl App {
     /// `ShadowDoc::apply_local` and returns them (UTF-16) for
     /// the Editor to apply. The next `document_edited` echo
     /// reconciles with no second delta. Undo stays the Editor's.
+    /// On an editor-shared document the edits go through the
+    /// document sink instead and the returned list is empty: the
+    /// editor view updates itself from the shared buffer.
     pub fn apply_edits(
         &self,
         doc: DocHandle,
@@ -1550,7 +1725,12 @@ impl App {
         origin: EditOrigin,
     ) -> ScodeResult<Vec<TextEdit>> {
         let mut state = self.state.lock();
-        apply_edits_locked(&mut state, doc, edits, origin)
+        let shared = state
+            .docs
+            .get(&doc)
+            .is_some_and(|entry| entry.doc.is_shared());
+        let applied = apply_edits_locked(&mut state, doc, edits, origin)?;
+        Ok(if shared { Vec::new() } else { applied })
     }
 
     /// Saves one document (090 section 6): pending-mirror gate,
@@ -1666,7 +1846,8 @@ impl App {
 
     /// Snapshot of one document.
     pub fn document(&self, doc: DocHandle) -> ScodeResult<DocumentInfo> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
         Ok(document_info(e))
     }
@@ -1675,7 +1856,8 @@ impl App {
     /// An invalid project handle yields an empty list.
     #[must_use]
     pub fn documents(&self, p: ProjectHandle) -> Vec<DocumentInfo> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_all_shared_locked(&mut state);
         let mut entries: Vec<&DocEntry> = state.docs.values().filter(|d| d.project == p).collect();
         entries.sort_by_key(|d| d.open_seq);
         entries.iter().map(|e| document_info(e)).collect()
@@ -1683,15 +1865,17 @@ impl App {
 
     /// Mirror text (headless tests and save path).
     pub fn document_text(&self, doc: DocHandle) -> ScodeResult<String> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-        Ok(e.shadow.text())
+        Ok(e.doc.text())
     }
 
     /// Undo boundary marker for the future bridge: undo is the
     /// Editor's (040 section 9), so this is a validated no-op.
     pub fn undo_boundary(&self, doc: DocHandle) -> ScodeResult<()> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let _ = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
         Ok(())
     }

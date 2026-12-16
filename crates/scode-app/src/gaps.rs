@@ -267,14 +267,15 @@ impl App {
     /// splitting a surrogate pair) is `E_PARSE` with detail. A
     /// pending editor echo is `E_CONFLICT`.
     pub fn utf16_to_byte(&self, doc: DocHandle, off: u32) -> ScodeResult<u32> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-        if let Some(err) = pending_conflict(entry.shadow.pending) {
+        if let Some(err) = pending_conflict(entry.doc.pending()) {
             return Err(err);
         }
-        let len16 = entry.shadow.len_utf16();
+        let len16 = entry.doc.len_utf16();
         entry
-            .shadow
+            .doc
             .utf16_to_byte(off)
             .map_err(|e| with_detail(e, format!("utf16 offset {off}, document length {len16}")))
     }
@@ -284,14 +285,15 @@ impl App {
     /// not on a char boundary) is `E_PARSE` with detail. A
     /// pending editor echo is `E_CONFLICT`.
     pub fn byte_to_utf16(&self, doc: DocHandle, off: u32) -> ScodeResult<u32> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-        if let Some(err) = pending_conflict(entry.shadow.pending) {
+        if let Some(err) = pending_conflict(entry.doc.pending()) {
             return Err(err);
         }
-        let len_bytes = entry.shadow.len_bytes();
+        let len_bytes = entry.doc.len_bytes();
         entry
-            .shadow
+            .doc
             .byte_to_utf16(off)
             .map_err(|e| with_detail(e, format!("byte offset {off}, document length {len_bytes}")))
     }
@@ -301,14 +303,15 @@ impl App {
     /// `E_PARSE` with detail; a pending editor echo is
     /// `E_CONFLICT`.
     pub fn byte_to_line_col(&self, doc: DocHandle, off: u32) -> ScodeResult<LineCol> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-        if let Some(err) = pending_conflict(entry.shadow.pending) {
+        if let Some(err) = pending_conflict(entry.doc.pending()) {
             return Err(err);
         }
-        let len_bytes = entry.shadow.len_bytes();
+        let len_bytes = entry.doc.len_bytes();
         entry
-            .shadow
+            .doc
             .byte_to_line_col(off)
             .map_err(|e| with_detail(e, format!("byte offset {off}, document length {len_bytes}")))
     }
@@ -318,12 +321,13 @@ impl App {
     /// document is `E_PARSE` with detail; a pending editor echo
     /// is `E_CONFLICT`.
     pub fn line_col_to_utf16(&self, doc: DocHandle, lc: LineCol) -> ScodeResult<u32> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-        if let Some(err) = pending_conflict(entry.shadow.pending) {
+        if let Some(err) = pending_conflict(entry.doc.pending()) {
             return Err(err);
         }
-        let lines = entry.shadow.len_lines();
+        let lines = entry.doc.len_lines();
         if lc.line as usize >= lines {
             return Err(ScodeError::new(
                 ErrorCode::Parse,
@@ -332,7 +336,7 @@ impl App {
             .with_detail(format!("line {}, line count {lines}", lc.line)));
         }
         let line_text = entry
-            .shadow
+            .doc
             .line_text(lc.line)
             .map_err(|e| with_detail(e, format!("line {}", lc.line)))?;
         let line_len16 = u32::try_from(line_text.encode_utf16().count()).unwrap_or(u32::MAX);
@@ -350,7 +354,7 @@ impl App {
             )));
         }
         entry
-            .shadow
+            .doc
             .line_col_to_utf16(lc)
             .map_err(|e| with_detail(e, format!("line {}, column {}", lc.line, lc.column_utf16)))
     }
@@ -369,6 +373,7 @@ impl App {
     ) -> ScodeResult<SaveReport> {
         let mut state = self.state.lock();
         let root = root_of(&state, project)?;
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
         if entry.project != project {
             return Err(not_found("document in project"));
@@ -379,7 +384,7 @@ impl App {
                 format!("{} is read-only", entry.path.display()),
             ));
         }
-        if let Some(err) = pending_conflict(entry.shadow.pending) {
+        if let Some(err) = pending_conflict(entry.doc.pending()) {
             return Err(err);
         }
         let target = resolve_inside(&root, path)?;
@@ -415,8 +420,8 @@ impl App {
         let (rev, template, save_eol) = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             (
-                entry.shadow.rev,
-                entry.encoding.decoded_with(entry.shadow.text()),
+                entry.doc.revision(),
+                entry.encoding.decoded_with(entry.doc.text()),
                 entry.encoding.save_eol(),
             )
         };
@@ -450,14 +455,14 @@ impl App {
             entry.path = target.clone();
             entry.file_state =
                 DocFileState::from_disk(target.clone(), report.hash, report.modified);
-            entry.shadow.mark_saved(rev);
+            entry.doc.mark_saved(rev);
             entry.clear_code_actions();
             entry.backup = None;
             entry.binary = binary;
             (
                 entry.language_name.clone(),
                 entry.doc_id,
-                entry.shadow.len_utf16(),
+                entry.doc.len_utf16(),
             )
         };
         crate::state::refresh_file_identity(&mut state, doc);
@@ -468,7 +473,7 @@ impl App {
                 let saved_text = state
                     .docs
                     .get(&doc)
-                    .map(|e| e.shadow.text())
+                    .map(|e| e.doc.text())
                     .unwrap_or_default();
                 let _ = client.open_document(doc_id, &uri, lang, &saved_text);
                 let realign = DocDelta::new(
@@ -511,12 +516,13 @@ impl App {
         encoding: Encoding,
     ) -> ScodeResult<DocHandle> {
         let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let path = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if entry.project != project {
                 return Err(not_found("document in project"));
             }
-            if entry.shadow.pending || entry.shadow.is_dirty() {
+            if entry.doc.pending() || entry.doc.is_dirty() {
                 return Err(ScodeError::conflict(
                     "reopen_with_encoding requires a clean document (save or discard changes first)",
                 ));
@@ -547,11 +553,13 @@ impl App {
                 .get_mut(&doc)
                 .ok_or_else(|| not_found("document"))?;
             let pre_text = if entry.syntax.is_some() {
-                entry.shadow.text()
+                entry.doc.text()
             } else {
                 String::new()
             };
-            let delta = entry.shadow.resync(&raw_text, ChangeOrigin::ExternalReload);
+            let delta = entry
+                .doc
+                .resync(entry.doc_id, &raw_text, ChangeOrigin::ExternalReload)?;
             if entry.syntax.is_some()
                 && let Ok(ies) =
                     crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
@@ -568,13 +576,13 @@ impl App {
             entry.encoding.guessed_label = guessed_label;
             entry.binary = binary;
             entry.file_state.external_write_observed(hash, mtime);
-            entry.shadow.mark_saved(entry.shadow.rev);
+            entry.doc.mark_saved(entry.doc.revision());
             delta
         };
         let rev = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             lsp_forward_delta(&state, entry, &resync_delta);
-            entry.shadow.rev
+            entry.doc.revision()
         };
         state
             .events
@@ -594,12 +602,13 @@ impl App {
         eol: Eol,
     ) -> ScodeResult<Vec<TextEdit>> {
         let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if entry.project != project {
                 return Err(not_found("document in project"));
             }
-            if let Some(err) = pending_conflict(entry.shadow.pending) {
+            if let Some(err) = pending_conflict(entry.doc.pending()) {
                 return Err(err);
             }
         }
@@ -609,7 +618,7 @@ impl App {
             .docs
             .get(&doc)
             .ok_or_else(|| not_found("document"))?
-            .shadow
+            .doc
             .text();
         let bytes = text.as_bytes();
         let mut edits: Vec<TextEdit> = Vec::new();
@@ -658,7 +667,11 @@ impl App {
             .ok_or_else(|| not_found("document"))?;
         entry.encoding.eol = eol;
         entry.encoding.dominant_eol = concrete;
-        Ok(applied)
+        Ok(if entry.doc.is_shared() {
+            Vec::new()
+        } else {
+            applied
+        })
     }
 
     /// Returns the current on-disk text decoded with the
@@ -690,12 +703,13 @@ impl App {
     /// `E_CONFLICT` and nothing changes.
     pub fn restore_backup(&self, project: ProjectHandle, doc: DocHandle) -> ScodeResult<()> {
         let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let path = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if entry.project != project {
                 return Err(not_found("document in project"));
             }
-            if entry.shadow.pending || entry.shadow.is_dirty() {
+            if entry.doc.pending() || entry.doc.is_dirty() {
                 return Err(ScodeError::conflict(
                     "restore_backup requires a clean document (save or discard changes first)",
                 ));
@@ -726,13 +740,14 @@ impl App {
                 .get_mut(&doc)
                 .ok_or_else(|| not_found("document"))?;
             let pre_text = if entry.syntax.is_some() {
-                entry.shadow.text()
+                entry.doc.text()
             } else {
                 String::new()
             };
-            let delta = entry
-                .shadow
-                .resync(&decoded.text, ChangeOrigin::ExternalReload);
+            let delta =
+                entry
+                    .doc
+                    .resync(entry.doc_id, &decoded.text, ChangeOrigin::ExternalReload)?;
             if entry.syntax.is_some()
                 && let Ok(ies) =
                     crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
@@ -745,13 +760,13 @@ impl App {
             entry.binary = binary;
             entry.backup = None;
             entry.file_state.external_write_observed(hash, mtime);
-            entry.shadow.mark_saved(entry.shadow.rev);
+            entry.doc.mark_saved(entry.doc.revision());
             delta
         };
         let rev = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             lsp_forward_delta(&state, entry, &resync_delta);
-            entry.shadow.rev
+            entry.doc.revision()
         };
         state
             .events
@@ -1014,7 +1029,9 @@ mod tests {
         {
             let mut state = app.state.lock();
             let entry = state.docs.get_mut(&doc).expect("unit entry");
-            entry.shadow.pending = true;
+            if let crate::state::DocumentRef::Headless(shadow) = &mut entry.doc {
+                shadow.pending = true;
+            }
         }
         for err in [
             app.utf16_to_byte(doc, 0)

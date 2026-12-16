@@ -11,7 +11,10 @@ use scode_index::{EngineId, FileIndex, WatchHandle};
 use scode_lsp::client::Client;
 use scode_lsp::router::Recipes;
 use scode_lsp::server::ServerStatus;
-use scode_proto::{ByteRange, DocId, Revision};
+use scode_proto::{
+    ByteChange, ByteRange, DocDelta, DocId, DocumentSink, DocumentSource, EditBatch, EditList,
+    LineCol, LineColByte, Revision, ScodeError, ScodeResult, Subscription, TextEdit, TextSnapshot,
+};
 use scode_syntax::{Document, Registry};
 use scode_workspace::{
     Decoded, DocFileState, Encoding, Eol, FileSystem, Metadata, SettingsStore, StoragePaths,
@@ -127,12 +130,419 @@ pub(crate) fn refresh_file_identity(state: &mut AppState, doc: crate::types::Doc
         entry.file_identity = Some(id);
     }
 }
+/// The sink side of a shared document, mutex-wrapped because
+/// `DocumentSink::edit` takes `&mut self`.
+pub type SharedSink = Arc<std::sync::Mutex<dyn DocumentSink + Send>>;
+
+pub(crate) struct SharedDocument {
+    pub(crate) source: Arc<dyn DocumentSource>,
+    pub(crate) sink: SharedSink,
+    pub(crate) pending: Arc<std::sync::Mutex<VecDeque<EditBatch>>>,
+    pub(crate) _subscription: Option<Subscription>,
+    pub(crate) last_seen: u64,
+    pub(crate) base_snapshot: Option<TextSnapshot>,
+}
+
+impl SharedDocument {
+    pub(crate) fn new(
+        source: Arc<dyn DocumentSource>,
+        sink: SharedSink,
+        initial: TextSnapshot,
+    ) -> Self {
+        let pending = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+        let pending_callback = Arc::clone(&pending);
+        let subscription = source.subscribe(Box::new(move |batch: &EditBatch| {
+            let mut guard = pending_callback
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.push_back(batch.clone());
+        }));
+        Self {
+            source,
+            sink,
+            pending,
+            _subscription: Some(subscription),
+            last_seen: initial.revision().as_u64(),
+            base_snapshot: Some(initial),
+        }
+    }
+}
+
+fn shared_line_start_byte(text: &str, line: u32) -> ScodeResult<u32> {
+    if line == 0 {
+        return Ok(0);
+    }
+    let bytes = text.as_bytes();
+    let mut current = 0u32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let seq_len = match bytes[i] {
+            b'\r' => {
+                if bytes.get(i + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                }
+            }
+            b'\n' => 1,
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        current += 1;
+        i += seq_len;
+        if current == line {
+            return u32::try_from(i).map_err(|_| {
+                ScodeError::new(
+                    scode_proto::ErrorCode::Parse,
+                    format!("line {line} start overflow"),
+                )
+            });
+        }
+    }
+    Err(ScodeError::new(
+        scode_proto::ErrorCode::Parse,
+        format!("line {line} exceeds document line count"),
+    ))
+}
+
+fn shared_len_lines(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut lines = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                lines += 1;
+                i += if bytes.get(i + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+            }
+            b'\n' => {
+                lines += 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    lines
+}
+
+fn shared_line_text(text: &str, line: u32) -> ScodeResult<String> {
+    let start = shared_line_start_byte(text, line)? as usize;
+    let bytes = text.as_bytes();
+    let mut end = bytes.len();
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' | b'\n' => {
+                end = i;
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(text.get(start..end).unwrap_or_default().to_string())
+}
+
+pub(crate) enum DocumentRef {
+    Headless(Box<ShadowDoc>),
+    Shared(Box<SharedDocument>),
+}
+
+impl DocumentRef {
+    pub(crate) fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(_))
+    }
+
+    pub(crate) fn as_shared(&self) -> Option<&SharedDocument> {
+        match self {
+            Self::Shared(shared) => Some(shared),
+            Self::Headless(_) => None,
+        }
+    }
+
+    pub(crate) fn as_shared_mut(&mut self) -> Option<&mut SharedDocument> {
+        match self {
+            Self::Shared(shared) => Some(shared),
+            Self::Headless(_) => None,
+        }
+    }
+
+    pub(crate) fn revision(&self) -> Revision {
+        match self {
+            Self::Headless(shadow) => shadow.rev,
+            Self::Shared(shared) => shared.source.revision(),
+        }
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        match self {
+            Self::Headless(shadow) => shadow.is_dirty(),
+            Self::Shared(shared) => shared.source.is_dirty(),
+        }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        match self {
+            Self::Headless(shadow) => shadow.pending,
+            Self::Shared(shared) => shared.last_seen != shared.source.revision().as_u64(),
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> TextSnapshot {
+        match self {
+            Self::Headless(shadow) => <ShadowDoc as DocumentSource>::snapshot(shadow),
+            Self::Shared(shared) => shared.source.snapshot(),
+        }
+    }
+
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Headless(shadow) => shadow.text(),
+            Self::Shared(shared) => shared.source.snapshot().text().to_string(),
+        }
+    }
+
+    pub(crate) fn len_bytes(&self) -> usize {
+        match self {
+            Self::Headless(shadow) => shadow.len_bytes(),
+            Self::Shared(shared) => shared.source.snapshot().len_utf8(),
+        }
+    }
+
+    pub(crate) fn len_utf16(&self) -> u32 {
+        match self {
+            Self::Headless(shadow) => shadow.len_utf16(),
+            Self::Shared(shared) => shared.source.snapshot().len_utf16(),
+        }
+    }
+
+    pub(crate) fn len_lines(&self) -> usize {
+        match self {
+            Self::Headless(shadow) => shadow.len_lines(),
+            Self::Shared(shared) => shared_len_lines(shared.source.snapshot().text()),
+        }
+    }
+
+    pub(crate) fn line_text(&self, line: u32) -> ScodeResult<String> {
+        match self {
+            Self::Headless(shadow) => shadow.line_text(line),
+            Self::Shared(shared) => shared_line_text(shared.source.snapshot().text(), line),
+        }
+    }
+
+    pub(crate) fn byte_to_utf16(&self, offset: u32) -> ScodeResult<u32> {
+        match self {
+            Self::Headless(shadow) => shadow.byte_to_utf16(offset),
+            Self::Shared(shared) => shared.source.snapshot().byte_to_utf16(offset),
+        }
+    }
+
+    pub(crate) fn utf16_to_byte(&self, offset: u32) -> ScodeResult<u32> {
+        match self {
+            Self::Headless(shadow) => shadow.utf16_to_byte(offset),
+            Self::Shared(shared) => shared.source.snapshot().utf16_to_byte(offset),
+        }
+    }
+
+    pub(crate) fn byte_to_line_col_byte(&self, offset: u32) -> ScodeResult<LineColByte> {
+        match self {
+            Self::Headless(shadow) => shadow.byte_to_line_col_byte(offset),
+            Self::Shared(shared) => shared.source.snapshot().line_col_byte(offset),
+        }
+    }
+
+    pub(crate) fn byte_to_line_col(&self, offset: u32) -> ScodeResult<LineCol> {
+        match self {
+            Self::Headless(shadow) => shadow.byte_to_line_col(offset),
+            Self::Shared(shared) => {
+                let snapshot = shared.source.snapshot();
+                let line_col = snapshot.line_col_byte(offset)?;
+                let line_start = offset.saturating_sub(line_col.column_byte);
+                let column_utf16 =
+                    snapshot.byte_to_utf16(offset)? - snapshot.byte_to_utf16(line_start)?;
+                Ok(LineCol {
+                    line: line_col.line,
+                    column_utf16,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn line_col_to_byte(&self, pos: LineCol) -> ScodeResult<u32> {
+        match self {
+            Self::Headless(shadow) => shadow.line_col_to_byte(pos),
+            Self::Shared(shared) => {
+                let snapshot = shared.source.snapshot();
+                let start = shared_line_start_byte(snapshot.text(), pos.line)?;
+                let start16 = snapshot.byte_to_utf16(start)?;
+                let target16 = start16.checked_add(pos.column_utf16).ok_or_else(|| {
+                    ScodeError::new(
+                        scode_proto::ErrorCode::Parse,
+                        "line_col_to_byte utf16 overflow",
+                    )
+                })?;
+                let byte = snapshot.utf16_to_byte(target16)?;
+                if snapshot.line_col_byte(byte)?.line != pos.line {
+                    return Err(ScodeError::invalid_range(format!(
+                        "column {} exceeds line {} length",
+                        pos.column_utf16, pos.line
+                    )));
+                }
+                Ok(byte)
+            }
+        }
+    }
+
+    pub(crate) fn line_col_to_utf16(&self, pos: LineCol) -> ScodeResult<u32> {
+        match self {
+            Self::Headless(shadow) => shadow.line_col_to_utf16(pos),
+            Self::Shared(shared) => {
+                let snapshot = shared.source.snapshot();
+                let start = shared_line_start_byte(snapshot.text(), pos.line)?;
+                let start16 = snapshot.byte_to_utf16(start)?;
+                let target16 = start16.checked_add(pos.column_utf16).ok_or_else(|| {
+                    ScodeError::new(
+                        scode_proto::ErrorCode::Parse,
+                        "line_col_to_utf16 utf16 overflow",
+                    )
+                })?;
+                let byte = snapshot.utf16_to_byte(target16)?;
+                if snapshot.line_col_byte(byte)?.line != pos.line {
+                    return Err(ScodeError::invalid_range(format!(
+                        "column {} exceeds line {} length",
+                        pos.column_utf16, pos.line
+                    )));
+                }
+                Ok(target16)
+            }
+        }
+    }
+
+    pub(crate) fn utf16_to_line_col(&self, offset: u32) -> ScodeResult<LineCol> {
+        match self {
+            Self::Headless(shadow) => shadow.utf16_to_line_col(offset),
+            Self::Shared(shared) => {
+                let snapshot = shared.source.snapshot();
+                let byte = snapshot.utf16_to_byte(offset)?;
+                let line_col = snapshot.line_col_byte(byte)?;
+                let line_start = byte.saturating_sub(line_col.column_byte);
+                let column_utf16 = offset - snapshot.byte_to_utf16(line_start)?;
+                Ok(LineCol {
+                    line: line_col.line,
+                    column_utf16,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn mark_saved(&mut self, rev: Revision) {
+        match self {
+            Self::Headless(shadow) => ShadowDoc::mark_saved(shadow, rev),
+            Self::Shared(shared) => shared.source.note_saved(rev),
+        }
+    }
+
+    pub(crate) fn observe(&mut self, value: &str) -> ScodeResult<Option<DocDelta>> {
+        match self {
+            Self::Headless(shadow) => shadow.observe(value),
+            Self::Shared(_) => Err(ScodeError::conflict(
+                "document is editor-shared; edits arrive as batches",
+            )),
+        }
+    }
+
+    pub(crate) fn resync(
+        &mut self,
+        doc_id: DocId,
+        value: &str,
+        origin: scode_proto::ChangeOrigin,
+    ) -> ScodeResult<DocDelta> {
+        match self {
+            Self::Headless(shadow) => Ok(shadow.resync(value, origin)),
+            Self::Shared(shared) => {
+                let mut last_err: Option<ScodeError> = None;
+                for _ in 0..3 {
+                    let snapshot = shared.source.snapshot();
+                    if snapshot.text() == value {
+                        let rev = snapshot.revision();
+                        return Ok(DocDelta::new(
+                            doc_id,
+                            rev,
+                            rev,
+                            origin,
+                            EditList::new(),
+                            snapshot.len_utf16(),
+                        ));
+                    }
+                    let base = snapshot.revision().as_u64();
+                    let old_len_utf16 = snapshot.len_utf16();
+                    let old_len_bytes = u32::try_from(snapshot.len_utf8()).unwrap_or(u32::MAX);
+                    let batch = EditBatch {
+                        document_id: shared.source.id(),
+                        base_revision: base,
+                        new_revision: base.saturating_add(1),
+                        changes: [ByteChange {
+                            start_byte: 0,
+                            end_byte_exclusive: old_len_bytes,
+                            inserted: Box::from(value),
+                        }]
+                        .into_iter()
+                        .collect(),
+                    };
+                    let result = {
+                        let mut guard = shared
+                            .sink
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.edit(batch)
+                    };
+                    match result {
+                        Ok(()) => {
+                            let post = shared.source.snapshot();
+                            if post.revision().as_u64() == base.saturating_add(1) {
+                                shared.last_seen = post.revision().as_u64();
+                                shared.base_snapshot = Some(post.clone());
+                            } else {
+                                shared.base_snapshot = None;
+                            }
+                            let edits = if old_len_utf16 == 0 && value.is_empty() {
+                                EditList::new()
+                            } else {
+                                EditList::from(vec![TextEdit {
+                                    start_utf16: 0,
+                                    end_utf16: old_len_utf16,
+                                    new_text: Arc::from(value),
+                                }])
+                            };
+                            return Ok(DocDelta::new(
+                                doc_id,
+                                Revision(base),
+                                Revision(base.saturating_add(1)),
+                                origin,
+                                edits,
+                                post.len_utf16(),
+                            ));
+                        }
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                Err(last_err.unwrap_or_else(|| ScodeError::conflict("shared resync failed")))
+            }
+        }
+    }
+}
+
 pub(crate) struct DocEntry {
     pub handle: DocHandle,
     pub doc_id: DocId,
     pub project: ProjectHandle,
     pub path: PathBuf,
-    pub shadow: ShadowDoc,
+    pub doc: DocumentRef,
     pub file_state: DocFileState,
     pub encoding: EncodingInfo,
     pub language_name: Option<String>,

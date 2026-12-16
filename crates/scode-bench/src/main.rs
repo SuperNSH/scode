@@ -69,6 +69,7 @@ Scenarios:
   lsp_client_overhead        encode+decode vs in-process mock reply
   lsp_diagnostics_5k         5k JSON diagnostics to typed records
   typing_replay              brief fixtures: insert/backspace pairs at first/mid/last row
+  typing_replay_shared       shared-document pairs through scode-app (syntax + mock LSP didChange)
                              on delta (apply_local) vs echo (observe whole value), plus
                              1 MiB paste, same-length replacement, memcpy oracle
 
@@ -483,7 +484,10 @@ fn self_test_scenarios() -> Result<(), String> {
         records.append(&mut recs);
     }
     check(
-        records.len() == 18 + scenarios::typing_replay_record_count(&tiny),
+        records.len()
+            == 18
+                + scenarios::typing_replay_record_count(&tiny)
+                + scenarios::typing_replay_shared_record_count(&tiny),
         "tiny scenario record count",
     )?;
     for record in &records {
@@ -763,7 +767,17 @@ fn run_scenarios_mode(
     Ok(exit)
 }
 
+#[cfg(test)]
+#[test]
+fn mock_server_entry() {
+    scode_lsp::mock_server::maybe_run_mock_server();
+}
+
 fn main() -> ExitCode {
+    if std::env::var_os("SCODE_MOCK_LSP").is_some() {
+        scode_lsp::mock_server::maybe_run_mock_server();
+        return ExitCode::SUCCESS;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(&args) {
         Err(e) => {

@@ -40,11 +40,15 @@ mod intel;
 mod poll;
 mod project;
 mod search;
+mod shared;
 mod state;
+#[doc(hidden)]
+pub mod testing;
 mod types;
 
 pub use scode_lsp::features::CompletionOut;
 pub use search::{StructuralSearchOutcome, WorkspaceSearchOutcome};
+pub use state::SharedSink;
 pub use types::{
     AppEvent, ApplyCodeAction, CloseReport, Completed, CompletedResult, ConflictResolution,
     DirEntry, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery,
@@ -535,10 +539,10 @@ pub(crate) fn write_session_locked(state: &mut AppState, project: ProjectHandle)
             if let Some(cursor) = d.tab_state.cursor {
                 tab.cursor_line = cursor.line;
                 tab.cursor_col = d
-                    .shadow
+                    .doc
                     .line_col_to_byte(cursor)
                     .ok()
-                    .and_then(|byte| d.shadow.byte_to_line_col_byte(byte).ok())
+                    .and_then(|byte| d.doc.byte_to_line_col_byte(byte).ok())
                     .map(|lc| lc.column_byte)
                     .unwrap_or(cursor.column_utf16);
             }
@@ -589,7 +593,7 @@ pub(crate) fn lsp_forward_delta(state: &AppState, entry: &DocEntry, delta: &scod
         Ok(()) => {}
         Err(e) if e.code == ErrorCode::Conflict => {
             let uri = scode_lsp::features::path_to_file_uri(&entry.path);
-            let text = entry.shadow.text();
+            let text = entry.doc.text();
             let _ = client.close_document(entry.doc_id);
             let _ = client.open_document(entry.doc_id, &uri, lang, &text);
             let realign = scode_proto::DocDelta::new(
@@ -598,7 +602,7 @@ pub(crate) fn lsp_forward_delta(state: &AppState, entry: &DocEntry, delta: &scod
                 delta.to,
                 scode_proto::ChangeOrigin::Resync,
                 scode_proto::EditList::new(),
-                entry.shadow.len_utf16(),
+                entry.doc.len_utf16(),
             );
             let _ = client.did_change(&realign);
         }

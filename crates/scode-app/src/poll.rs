@@ -51,7 +51,7 @@ fn settle_deleted_after_repath(
         };
         let hash = hash_bytes(&bytes);
         let mtime = state.fs.metadata(new_path).ok().and_then(|m| m.modified);
-        let decoded_text = if !entry.shadow.is_dirty() && hash != entry.file_state.disk_hash {
+        let decoded_text = if !entry.doc.is_dirty() && hash != entry.file_state.disk_hash {
             Some(decode(&bytes).text)
         } else {
             None
@@ -66,24 +66,28 @@ fn settle_deleted_after_repath(
         entry.file_state.deleted = false;
         if let Some(text) = decoded_text {
             let pre_text = if entry.syntax.is_some() {
-                entry.shadow.text()
+                entry.doc.text()
             } else {
                 String::new()
             };
-            let delta = entry.shadow.resync(&text, ChangeOrigin::ExternalReload);
-            if entry.syntax.is_some()
-                && let Ok(ies) =
-                    crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
-                && let Some(syntax) = &mut entry.syntax
+            if let Ok(delta) = entry
+                .doc
+                .resync(entry.doc_id, &text, ChangeOrigin::ExternalReload)
             {
-                syntax.edited(&ies);
+                if entry.syntax.is_some()
+                    && let Ok(ies) =
+                        crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
+                    && let Some(syntax) = &mut entry.syntax
+                {
+                    syntax.edited(&ies);
+                }
+                entry.syntax_stale = true;
+                entry.file_state.external_write_observed(hash, mtime);
+                entry.doc.mark_saved(entry.doc.revision());
+                let rev = entry.doc.revision();
+                resync_delta = Some(delta);
+                out.push(AppEvent::DocumentReloaded { doc, rev });
             }
-            entry.syntax_stale = true;
-            entry.file_state.external_write_observed(hash, mtime);
-            entry.shadow.mark_saved(entry.shadow.rev);
-            let rev = entry.shadow.rev;
-            resync_delta = Some(delta);
-            out.push(AppEvent::DocumentReloaded { doc, rev });
         } else if hash == entry.file_state.disk_hash {
             entry.file_state.disk_mtime = mtime;
             entry.file_state.conflict = entry.file_state.disk_rev != entry.file_state.base_rev;
@@ -179,8 +183,8 @@ fn repath_doc(
         (
             client,
             e.language_name.clone(),
-            e.shadow.text(),
-            e.shadow.rev,
+            e.doc.text(),
+            e.doc.revision(),
             e.doc_id,
         )
     };
@@ -517,7 +521,7 @@ pub(crate) fn process_fs_event(
                 return; // our own write echo
             }
             let mtime = state.fs.metadata(&path_c).ok().and_then(|m| m.modified);
-            if entry.shadow.is_dirty() {
+            if entry.doc.is_dirty() {
                 let e = state.docs.get_mut(&doc).expect("doc present");
                 e.file_state.external_write_observed(hash, mtime);
                 // W22-L2: the file is demonstrably present
@@ -538,26 +542,30 @@ pub(crate) fn process_fs_event(
                 // record the resync delta (a full replace) via
                 // `edited()`; the next query reparses once.
                 let pre_text = if e.syntax.is_some() {
-                    e.shadow.text()
+                    e.doc.text()
                 } else {
                     String::new()
                 };
-                let delta = e.shadow.resync(&decoded.text, ChangeOrigin::ExternalReload);
-                if e.syntax.is_some()
-                    && let Ok(ies) =
-                        crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
-                    && let Some(syntax) = &mut e.syntax
+                if let Ok(delta) =
+                    e.doc
+                        .resync(e.doc_id, &decoded.text, ChangeOrigin::ExternalReload)
                 {
-                    syntax.edited(&ies);
+                    if e.syntax.is_some()
+                        && let Ok(ies) =
+                            crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
+                        && let Some(syntax) = &mut e.syntax
+                    {
+                        syntax.edited(&ies);
+                    }
+                    e.syntax_stale = true;
+                    e.file_state.external_write_observed(hash, mtime);
+                    e.doc.mark_saved(e.doc.revision());
+                    let rev = e.doc.revision();
+                    let entry_ref = state.docs.get(&doc).expect("doc present");
+                    lsp_forward_delta(state, entry_ref, &delta);
+                    out.push(AppEvent::DocumentReloaded { doc, rev });
+                    crate::state::refresh_file_identity(state, doc);
                 }
-                e.syntax_stale = true;
-                e.file_state.external_write_observed(hash, mtime);
-                e.shadow.mark_saved(e.shadow.rev);
-                let rev = e.shadow.rev;
-                let entry_ref = state.docs.get(&doc).expect("doc present");
-                lsp_forward_delta(state, entry_ref, &delta);
-                out.push(AppEvent::DocumentReloaded { doc, rev });
-                crate::state::refresh_file_identity(state, doc);
             }
         }
         FsEventKind::Removed => {
@@ -617,6 +625,7 @@ impl App {
             let mut out: Vec<AppEvent> = Vec::new();
             {
                 let mut state = self.state.lock();
+                crate::shared::drain_all_shared_locked(&mut state);
                 // Queued lifecycle events (session, backups...).
                 while let Some(ev) = state.events.pop_front() {
                     out.push(ev);
@@ -628,7 +637,7 @@ impl App {
                     let current_rev = state
                         .docs
                         .get(&item.doc)
-                        .map(|e| e.shadow.rev)
+                        .map(|e| e.doc.revision())
                         .unwrap_or(item.rev);
                     self.hub.forget(item.request);
                     out.push(AppEvent::StaleDropped {
@@ -663,7 +672,7 @@ impl App {
                     let current_rev = state
                         .docs
                         .get(&item.doc)
-                        .map(|e| e.shadow.rev)
+                        .map(|e| e.doc.revision())
                         .unwrap_or(item.rev);
                     let doc_gone = !state.docs.contains_key(&item.doc);
                     self.hub.forget(req);

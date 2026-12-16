@@ -241,7 +241,7 @@ fn ensure_syntax(entry: &mut DocEntry, registry: &scode_syntax::Registry) -> Sco
     if entry.syntax.is_none() {
         return Ok(());
     }
-    let text = entry.shadow.text();
+    let text = entry.doc.text();
     let lang_id = entry.syntax_language_id;
     let needs_fresh = match entry.syntax.as_mut() {
         Some(doc) => doc.reparse_skip_changed_ranges(&text).is_err(),
@@ -333,13 +333,13 @@ pub(crate) fn apply_plan_locked(
                     .map(|d| d.handle);
                 if let Some(doc) = open {
                     let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-                    if entry.shadow.pending {
+                    if entry.doc.pending() {
                         return Err(ScodeError::conflict(
                             "plan edit for a document with pending editor edits",
                         ));
                     }
                     if let Some(expected) = version {
-                        let current = i32::try_from(entry.shadow.rev.as_u64())
+                        let current = i32::try_from(entry.doc.revision().as_u64())
                             .ok()
                             .and_then(|r| r.checked_add(1));
                         if current != Some(*expected) {
@@ -358,8 +358,8 @@ pub(crate) fn apply_plan_locked(
                     pairs.sort_by_key(|(r, _)| r.start);
                     let mut prev_end = 0u32;
                     for (range, new_text) in &pairs {
-                        let s = entry.shadow.line_col_to_utf16(range.start)?;
-                        let en = entry.shadow.line_col_to_utf16(range.end)?;
+                        let s = entry.doc.line_col_to_utf16(range.start)?;
+                        let en = entry.doc.line_col_to_utf16(range.end)?;
                         if s < prev_end {
                             return Err(ScodeError::invalid_range("overlapping plan edits"));
                         }
@@ -373,8 +373,8 @@ pub(crate) fn apply_plan_locked(
                     prepared.push(PreparedAction::EditOpen {
                         doc,
                         edits,
-                        pre_text: entry.shadow.text(),
-                        was_dirty: entry.shadow.is_dirty(),
+                        pre_text: entry.doc.text(),
+                        was_dirty: entry.doc.is_dirty(),
                     });
                 } else {
                     if version.is_some() {
@@ -527,8 +527,8 @@ pub(crate) fn apply_plan_locked(
                             // plan's edits; restore the clean
                             // saved state too (text-identical,
                             // revision advanced by apply+undo).
-                            let rev = entry.shadow.rev;
-                            entry.shadow.mark_saved(rev);
+                            let rev = entry.doc.revision();
+                            entry.doc.mark_saved(rev);
                         }
                     }
                 }
@@ -639,7 +639,7 @@ pub(crate) fn snapshot_plan_locked(
                         && let Some(entry) = state.docs.get(&handle)
                     {
                         snap.open_pre
-                            .push((handle, entry.shadow.text(), entry.shadow.is_dirty()));
+                            .push((handle, entry.doc.text(), entry.doc.is_dirty()));
                     }
                 } else {
                     remember_closed(&mut snap, &mut closed_seen, state, path_c);
@@ -698,8 +698,8 @@ pub(crate) fn rollback_plan_locked(
             && !was_dirty
             && let Some(entry) = state.docs.get_mut(doc)
         {
-            let rev = entry.shadow.rev;
-            entry.shadow.mark_saved(rev);
+            let rev = entry.doc.revision();
+            entry.doc.mark_saved(rev);
         }
     }
 }
@@ -809,7 +809,7 @@ impl App {
             return Ok(Vec::new());
         }
         ensure_syntax(entry, &registry)?;
-        let rev = entry.shadow.rev;
+        let rev = entry.doc.revision();
         if let Some((cached_rev, ranges)) = &entry.folds_cache
             && *cached_rev == rev
         {
@@ -863,7 +863,8 @@ impl App {
     /// distinguishes "no diagnostics" from "not published yet").
     #[must_use]
     pub fn has_diagnostics(&self, doc: DocHandle) -> bool {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let Some(entry) = state.docs.get(&doc) else {
             return false;
         };
@@ -885,7 +886,8 @@ impl App {
     /// client exists.
     #[must_use]
     pub fn diagnostics(&self, doc: DocHandle) -> Vec<DiagnosticOut> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let Some(entry) = state.docs.get(&doc) else {
             return Vec::new();
         };
@@ -912,7 +914,8 @@ impl App {
         Revision,
         scode_lsp::router::Recipes,
     )> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
         let proj = state
             .projects
@@ -946,7 +949,7 @@ impl App {
             client,
             entry.doc_id,
             lang,
-            entry.shadow.rev,
+            entry.doc.revision(),
             proj.recipes.clone(),
         ))
     }
@@ -985,7 +988,8 @@ impl App {
             // it read false pre-lock and true as the stamp --
             // wait() delivered Ok while poll stale-dropped.
             let cancelled_stamp = if result.is_ok() {
-                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let rev_fresh =
+                    state_arc.lock().docs.get(&doc).map(|e| e.doc.revision()) == Some(rev);
                 let cancelled_now = hub.is_cancelled(req_id);
                 if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
@@ -1049,7 +1053,8 @@ impl App {
             // it read false pre-lock and true as the stamp --
             // wait() delivered Ok while poll stale-dropped.
             let cancelled_stamp = if result.is_ok() {
-                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let rev_fresh =
+                    state_arc.lock().docs.get(&doc).map(|e| e.doc.revision()) == Some(rev);
                 let cancelled_now = hub.is_cancelled(req_id);
                 if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
@@ -1110,7 +1115,8 @@ impl App {
             // it read false pre-lock and true as the stamp --
             // wait() delivered Ok while poll stale-dropped.
             let cancelled_stamp = if result.is_ok() {
-                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let rev_fresh =
+                    state_arc.lock().docs.get(&doc).map(|e| e.doc.revision()) == Some(rev);
                 let cancelled_now = hub.is_cancelled(req_id);
                 if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
@@ -1171,7 +1177,8 @@ impl App {
             // it read false pre-lock and true as the stamp --
             // wait() delivered Ok while poll stale-dropped.
             let cancelled_stamp = if result.is_ok() {
-                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let rev_fresh =
+                    state_arc.lock().docs.get(&doc).map(|e| e.doc.revision()) == Some(rev);
                 let cancelled_now = hub.is_cancelled(req_id);
                 if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
@@ -1240,7 +1247,7 @@ impl App {
                 // the scode-lsp Pending rev guard).
                 let project = {
                     let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-                    if entry.shadow.rev != rev {
+                    if entry.doc.revision() != rev {
                         return Err(ScodeError::cancelled());
                     }
                     entry.project
@@ -1272,7 +1279,7 @@ impl App {
                     .lock()
                     .docs
                     .get(&doc)
-                    .map(|e| e.shadow.rev)
+                    .map(|e| e.doc.revision())
                     .unwrap_or(rev)
             } else {
                 rev
@@ -1290,7 +1297,7 @@ impl App {
                 hub.forget(req_id);
                 false
             } else if result.is_ok() {
-                let cur = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev);
+                let cur = state_arc.lock().docs.get(&doc).map(|e| e.doc.revision());
                 let cancelled_now = hub.is_cancelled(req_id);
                 if cancelled_now || cur != Some(effective_rev) {
                     result = Err(ScodeError::cancelled());
@@ -1360,24 +1367,36 @@ impl App {
                     // lock before applying (the scode-lsp
                     // Pending guard backstops, but the app must
                     // not apply edits computed for a stale rev).
-                    if entry.shadow.rev != rev {
+                    if entry.doc.revision() != rev {
                         return Err(ScodeError::cancelled());
                     }
                     in_apply = true;
                     for (range, new_text) in &pairs {
                         edits.push(TextEdit {
-                            start_utf16: entry.shadow.line_col_to_utf16(range.start)?,
-                            end_utf16: entry.shadow.line_col_to_utf16(range.end)?,
+                            start_utf16: entry.doc.line_col_to_utf16(range.start)?,
+                            end_utf16: entry.doc.line_col_to_utf16(range.end)?,
                             new_text: new_text.clone().into(),
                         });
                     }
                 }
                 let applied_result =
                     apply_edits_locked(&mut state, doc, &edits, EditOrigin::Format);
-                if applied_result.is_ok() {
-                    applied = true;
+                match applied_result {
+                    Ok(_applied)
+                        if state
+                            .docs
+                            .get(&doc)
+                            .is_some_and(|entry| entry.doc.is_shared()) =>
+                    {
+                        applied = true;
+                        Ok(Vec::new())
+                    }
+                    Ok(applied_edits) => {
+                        applied = true;
+                        Ok(applied_edits)
+                    }
+                    Err(e) => Err(e),
                 }
-                applied_result
             }
             .await;
             // W15 M2: a non-cancellation error (e.g. an apply
@@ -1398,7 +1417,7 @@ impl App {
                     .lock()
                     .docs
                     .get(&doc)
-                    .map(|e| e.shadow.rev)
+                    .map(|e| e.doc.revision())
                     .unwrap_or(rev)
             } else {
                 rev
@@ -1416,7 +1435,7 @@ impl App {
                 hub.forget(req_id);
                 false
             } else if result.is_ok() {
-                let cur = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev);
+                let cur = state_arc.lock().docs.get(&doc).map(|e| e.doc.revision());
                 let cancelled_now = hub.is_cancelled(req_id);
                 if cancelled_now || cur != Some(effective_rev) {
                     result = Err(ScodeError::cancelled());
@@ -1514,7 +1533,7 @@ impl App {
                 let (rev_fresh, live_trusted, path_fresh) = {
                     let entry = state.docs.get(&doc);
                     (
-                        entry.map(|e| e.shadow.rev) == Some(rev),
+                        entry.map(|e| e.doc.revision()) == Some(rev),
                         entry.is_some_and(|e| state.project_live_trusted(e.project)),
                         entry.is_some_and(|e| issue_path.as_ref() == Some(&e.path)),
                     )
@@ -1601,6 +1620,7 @@ impl App {
         // Order: live trust (Permission) -> index (Parse) ->
         // issue-rev stamp (Conflict when the doc moved).
         let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         let (action, project, offered_rev, current_rev, consumed, current_path, offered_path) = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if !state.project_live_trusted(entry.project) {
@@ -1624,7 +1644,7 @@ impl App {
                 action,
                 entry.project,
                 entry.last_code_actions_rev,
-                entry.shadow.rev,
+                entry.doc.revision(),
                 consumed,
                 entry.path.clone(),
                 entry.last_code_actions_path.clone(),
@@ -1678,7 +1698,14 @@ impl App {
                 }
             }
         }
+        let shared_doc = state
+            .docs
+            .get(&doc)
+            .is_some_and(|entry| entry.doc.is_shared());
         let target_edits = |report: &RenameReport| -> Vec<TextEdit> {
+            if shared_doc {
+                return Vec::new();
+            }
             report
                 .open_edits
                 .iter()
@@ -1694,7 +1721,7 @@ impl App {
         // restamp cannot make it replayable.
         let restamp = |state: &mut AppState| {
             if let Some(entry) = state.docs.get_mut(&doc) {
-                entry.last_code_actions_rev = Some(entry.shadow.rev);
+                entry.last_code_actions_rev = Some(entry.doc.revision());
                 entry.last_code_actions_path = Some(entry.path.clone());
                 if let Some(slot) = entry.last_code_actions_consumed.get_mut(index) {
                     *slot = true;

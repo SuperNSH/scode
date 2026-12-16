@@ -139,7 +139,7 @@ fn find_locked(state: &AppState, doc: DocHandle, q: &FindQuery) -> ScodeResult<V
         .get(&doc)
         .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "document not found"))?;
     let re = build_regex(q)?;
-    let text = entry.shadow.text();
+    let text = entry.doc.text();
     let mut out = Vec::new();
     let mut conv = IncrementalLineCol::new();
     for cap in re.captures_iter(&text) {
@@ -173,7 +173,8 @@ impl App {
     /// expansion applies only to regex *replacement* (see
     /// `replace_in_document`).
     pub fn find_in_document(&self, doc: DocHandle, q: &FindQuery) -> ScodeResult<Vec<FindMatch>> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        crate::shared::drain_shared_doc_locked(&mut state, doc);
         find_locked(&state, doc, q)
     }
 
@@ -191,7 +192,8 @@ impl App {
         let mut state = self.state.lock();
         let entry = doc_locked(&mut state, doc)?;
         let re = build_regex(q)?;
-        let text = entry.shadow.text();
+        let text = entry.doc.text();
+        let shared = entry.doc.is_shared();
         let mut edits: Vec<TextEdit> = Vec::new();
         let mut conv = IncrementalLineCol::new();
         for (count, cap) in re.captures_iter(&text).enumerate() {
@@ -237,12 +239,13 @@ impl App {
                 "no match in scope to replace",
             ));
         }
-        crate::project::apply_edits_locked(
+        let applied = crate::project::apply_edits_locked(
             &mut state,
             doc,
             &edits,
             crate::types::EditOrigin::Replace,
-        )
+        )?;
+        Ok(if shared { Vec::new() } else { applied })
     }
 
     /// Workspace text search over the project (index-backed when
@@ -265,7 +268,8 @@ impl App {
         // Pre-fix the app mutex was held for the whole search,
         // stalling poll/events/every other operation.
         let (index, root, dirty, effective) = {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
+            crate::shared::drain_all_shared_locked(&mut state);
             let proj = state
                 .projects
                 .get(&p)
@@ -273,8 +277,8 @@ impl App {
             let mut dirty: Vec<(PathBuf, String)> = state
                 .docs
                 .values()
-                .filter(|d| d.project == p && d.shadow.is_dirty())
-                .map(|d| (d.path.clone(), d.shadow.text()))
+                .filter(|d| d.project == p && d.doc.is_dirty())
+                .map(|d| (d.path.clone(), d.doc.text()))
                 .collect();
             dirty.sort_by(|a, b| a.0.cmp(&b.0));
             let effective = crate::intel::effective_query(q, &state.settings);
