@@ -1047,6 +1047,7 @@ pub struct Watcher {
     ignore: IgnoreSet,
     root: PathBuf,
     pending_rescan: bool,
+    only: Option<PathBuf>,
 }
 
 impl Watcher {
@@ -1055,13 +1056,50 @@ impl Watcher {
         Self::with_timeout(root, DEFAULT_DEBOUNCE, user_excludes)
     }
 
+    /// Watches one file through its parent directory (non-recursive),
+    /// reporting only events that name `file`: a watch on the file
+    /// inode itself dies with the first atomic replace (a temp file
+    /// renamed over it, the way editors and `FileSystem::write_atomic`
+    /// save).
+    pub fn new_single_file(file: impl AsRef<Path>, user_excludes: &[String]) -> ScodeResult<Self> {
+        let file = file.as_ref().to_path_buf();
+        let parent = file.parent().ok_or_else(|| {
+            ScodeError::new(
+                ErrorCode::NotFound,
+                format!("watch {}: the file has no parent directory", file.display()),
+            )
+        })?;
+        let mut watcher = Self::build(
+            parent,
+            RecursiveMode::NonRecursive,
+            DEFAULT_DEBOUNCE,
+            user_excludes,
+        )?;
+        watcher.only = Some(file);
+        Ok(watcher)
+    }
+
     /// Watches `root` recursively with an explicit debounce window.
     pub fn with_timeout(
         root: impl AsRef<Path>,
         debounce: Duration,
         user_excludes: &[String],
     ) -> ScodeResult<Self> {
-        let root_buf = root.as_ref().to_path_buf();
+        Self::build(
+            root.as_ref(),
+            RecursiveMode::Recursive,
+            debounce,
+            user_excludes,
+        )
+    }
+
+    fn build(
+        root: &Path,
+        mode: RecursiveMode,
+        debounce: Duration,
+        user_excludes: &[String],
+    ) -> ScodeResult<Self> {
+        let root_buf = root.to_path_buf();
         let (sender, receiver) = channel::<DebounceEventResult>();
         let mut debouncer = new_debouncer(debounce, None, sender).map_err(|e| {
             ScodeError::new(
@@ -1070,7 +1108,7 @@ impl Watcher {
             )
         })?;
         debouncer
-            .watch(&root_buf, RecursiveMode::Recursive)
+            .watch(&root_buf, mode)
             .map_err(|e| notify_error("watch root", &root_buf, &e))?;
         Ok(Self {
             debouncer,
@@ -1078,6 +1116,7 @@ impl Watcher {
             ignore: IgnoreSet::new(user_excludes),
             root: root_buf,
             pending_rescan: false,
+            only: None,
         })
     }
 
@@ -1085,6 +1124,12 @@ impl Watcher {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The single file this watcher reports on, when it watches one.
+    #[must_use]
+    pub fn only(&self) -> Option<&Path> {
+        self.only.as_deref()
     }
 
     /// The ignore matcher in effect.
@@ -1119,6 +1164,11 @@ impl Watcher {
                                 .is_some_and(|old| self.ignore.is_ignored(old))
                     })
                     .collect();
+                if let Some(only) = &self.only {
+                    filtered.retain(|event| {
+                        event.path == *only || event.old_path.as_deref() == Some(only.as_path())
+                    });
+                }
                 // W14 MEDIUM-1: files created inside a
                 // just-created directory before the backend
                 // registered a watch on it are lost by the OS
@@ -1815,6 +1865,81 @@ mod tests {
         wait_for(&mut watcher, &mut seen, "delete b", |e| {
             e.path == b && e.kind == FsEventKind::Removed
         });
+    }
+
+    #[test]
+    fn single_file_watcher_reports_only_its_file_and_survives_an_atomic_replace() {
+        let dir = TestDir::new("watch-single");
+        let root = dir.path().to_path_buf();
+        let file = root.join("watched.txt");
+        let sibling = root.join("sibling.txt");
+        std::fs::write(&file, b"v1").unwrap();
+        std::fs::write(&sibling, b"s1").unwrap();
+        let mut watcher = Watcher::new_single_file(&file, &[]).unwrap();
+        assert_eq!(watcher.root(), root.as_path());
+        assert_eq!(watcher.only(), Some(file.as_path()));
+        let mut seen: Vec<FsEvent> = Vec::new();
+        let names_file =
+            |e: &FsEvent| e.path == file || e.old_path.as_deref() == Some(file.as_path());
+        let wait_since = |watcher: &mut Watcher,
+                          seen: &mut Vec<FsEvent>,
+                          from: usize,
+                          what: &str,
+                          matches: &dyn Fn(&FsEvent) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if seen[from..].iter().any(matches) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {what}; seen={seen:?}"
+                );
+                match watcher.recv_timeout(Duration::from_millis(200)).unwrap() {
+                    Some(WatchEvent::Batch(batch)) => seen.extend(batch),
+                    Some(WatchEvent::RescanNeeded) => {}
+                    None => {}
+                }
+            }
+        };
+
+        std::fs::write(&sibling, b"s2").unwrap();
+        std::fs::write(&file, b"v2").unwrap();
+        wait_since(
+            &mut watcher,
+            &mut seen,
+            0,
+            "modify watched",
+            &|e: &FsEvent| names_file(e) && e.kind == FsEventKind::Modified,
+        );
+
+        let before_replace = seen.len();
+        std::fs::write(&sibling, b"s3").unwrap();
+        let tmp = root.join("watched.txt.tmp");
+        std::fs::write(&tmp, b"v3").unwrap();
+        std::fs::rename(&tmp, &file).unwrap();
+        wait_since(
+            &mut watcher,
+            &mut seen,
+            before_replace,
+            "atomic replace of watched",
+            &|e: &FsEvent| names_file(e),
+        );
+
+        let before_late_write = seen.len();
+        std::fs::write(&file, b"v4").unwrap();
+        wait_since(
+            &mut watcher,
+            &mut seen,
+            before_late_write,
+            "modify after the replace",
+            &|e: &FsEvent| names_file(e) && e.kind == FsEventKind::Modified,
+        );
+        assert!(
+            seen.iter()
+                .all(|e| e.path != sibling && e.old_path.as_deref() != Some(sibling.as_path())),
+            "sibling events must be filtered: {seen:?}"
+        );
     }
 
     #[test]
