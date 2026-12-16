@@ -1,0 +1,40 @@
+{
+  "chrome": "/home/thragg/.cache/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell",
+  "site": "/home/thragg/cache/w56-web/site/GPU View Web",
+  "navigator_gpu": true,
+  "console": [],
+  "errors": [],
+  "checks": {
+    "has_canvas": true,
+    "drawn_red": true,
+    "center_red": false,
+    "center_pixel": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "corner_white": true,
+    "corner_pixel": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "drawn_green": true,
+    "center_green": false,
+    "center_after_pixel": [
+      255,
+      255,
+      255,
+      255
+    ]
+  },
+  "box": {
+    "x": 20,
+    "y": 20,
+    "w": 200,
+    "h": 100
+  },
+  "stderr_tail": "command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n[1216/153411.951075:ERROR:gpu/command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n[1216/153412.034188:ERROR:gpu/command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n[1216/153412.069114:ERROR:gpu/command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n[1216/153412.158806:ERROR:gpu/command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n[1216/153412.201150:ERROR:gpu/command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n[1216/153412.276790:ERROR:gpu/command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n[1216/153412.317906:ERROR:gpu/command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n[1216/153412.392185:ERROR:gpu/command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n[1216/153412.434930:ERROR:gpu/command_buffer/service/shared_image/shared_image_representation.cc:593] Attempt to read from an uninitialized SharedImage. Initialized region: (0, 0, 0, 0) Size: (200, 100)\n"
+}

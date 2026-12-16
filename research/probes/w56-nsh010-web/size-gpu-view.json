@@ -1,0 +1,405 @@
+{
+  "methodology": "Per-file gzip level 9; Brotli quality 11; code only (Wasm, JS, bytecode), decimal bytes. Excludes fonts/media/HTML and HTTP overhead.",
+  "total": {
+    "raw": 5751534,
+    "gzip": 2207135,
+    "brotli": 1694233
+  },
+  "wasm": {
+    "raw": 5206259,
+    "gzip": 2019212,
+    "brotli": 1529959
+  },
+  "initial": null,
+  "optional": null,
+  "files": [
+    {
+      "name": "app.533abece09.js",
+      "sha256": "b01cf9589689db846b1c2715acb7da8a3b369b129931f79f2d2e1f31fe8c22d7",
+      "raw": 954,
+      "gzip": 567,
+      "brotli": 503,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/address.js",
+      "sha256": "506c9f63d03f2c23f755f22963363e25bfadcb80f1f4d1bdc27d6eaf1d6f2aa3",
+      "raw": 406,
+      "gzip": 289,
+      "brotli": 251,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/animation.js",
+      "sha256": "aa57a7ae74d6fbb3ef79cabf30cc841811f40cb5bd208f3c2cd30e2546e20334",
+      "raw": 6135,
+      "gzip": 2604,
+      "brotli": 2394,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/bootstrap.js",
+      "sha256": "1031f1b5307893eaeafe2cac7d8dc2ebe60744841262def20e0220b833bb70fa",
+      "raw": 112363,
+      "gzip": 38097,
+      "brotli": 33976,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/buffer.js",
+      "sha256": "17c79d11646276bfdefc69c437024d91a09edd7bd506f1bd66b77af0b80f231d",
+      "raw": 26950,
+      "gzip": 8096,
+      "brotli": 7281,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/canvas.js",
+      "sha256": "64124904a56e79bed82809263c2eb0ec5c883805c73ecba3c1bf4c93bb1ea18a",
+      "raw": 6551,
+      "gzip": 2672,
+      "brotli": 2446,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/components.js",
+      "sha256": "61f8005e0de6bb0a5bd5cdf60ebade32f31237ff138c6697114a00c11f2503d5",
+      "raw": 2773,
+      "gzip": 1305,
+      "brotli": 1186,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/dom.js",
+      "sha256": "81f9bd710d83a3cb4b1ecfa049002e7d964689d9a4d5cb155d9eb08aaf5bb4ad",
+      "raw": 6075,
+      "gzip": 2629,
+      "brotli": 2351,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/environment.js",
+      "sha256": "451a1dc1fb089e65d00733fcdf97ee7f439a7896869bb0f5e129b37e36d7b5b3",
+      "raw": 3816,
+      "gzip": 1784,
+      "brotli": 1561,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/fetch.js",
+      "sha256": "0419153a30d460af148fc5de561b0a7f2d0df0e086a85cde5744e645d5180433",
+      "raw": 2383,
+      "gzip": 1227,
+      "brotli": 1095,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/gesture.js",
+      "sha256": "64454ca64b2367b131290a3aa44f1ae3c0d44e0291ad4bc8cc1ef6ec06de0099",
+      "raw": 4339,
+      "gzip": 1695,
+      "brotli": 1561,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/host.js",
+      "sha256": "4c9defd104d36d3e71f48b2fa82080e25c3f0ffb5320ba6c7d83fb65aee76256",
+      "raw": 1878,
+      "gzip": 1114,
+      "brotli": 995,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/hot.js",
+      "sha256": "fcd12cf9546ce8d0f03b225f84d0492e74a9feeac54ead64904a389a0da0d3c8",
+      "raw": 3535,
+      "gzip": 1637,
+      "brotli": 1497,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/i18n.js",
+      "sha256": "ae0b7ef95b42a91451f53cc77451608bec99f5294804fe1ad6b8c15b67110148",
+      "raw": 2079,
+      "gzip": 905,
+      "brotli": 782,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/keymap.js",
+      "sha256": "062ca82ee23847beec829d3a872bc3cbd20a82e8e3666e28c424318c35b02db5",
+      "raw": 1469,
+      "gzip": 762,
+      "brotli": 700,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/list.js",
+      "sha256": "7eba4eab270dbaf13033bc64588a6ae2d6ab296a03f5e8bf854771c1e6ad75f1",
+      "raw": 6513,
+      "gzip": 2692,
+      "brotli": 2455,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/loader.js",
+      "sha256": "9bcea266aeb1a271a1edabe258223bd7a1ce62ca4a7d0fb9a2638c5e68b9c8a3",
+      "raw": 260,
+      "gzip": 196,
+      "brotli": 164,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/modules.js",
+      "sha256": "b1febd2b7e69deac8f066045b440fb91f0ddfbab6866c6b78d2e40c8c344a146",
+      "raw": 3003,
+      "gzip": 1279,
+      "brotli": 1140,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/navigation.js",
+      "sha256": "edaf0d7617550c2fa9b1c74b7a33569fd994e5d5ca7ed0ee2dec88f9ed2734c4",
+      "raw": 4039,
+      "gzip": 1793,
+      "brotli": 1615,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/page.js",
+      "sha256": "0768eaca8e8786c2805622c170b8712a169b844af6f3d124032e28401c3762a3",
+      "raw": 1899,
+      "gzip": 897,
+      "brotli": 795,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/path.js",
+      "sha256": "d7ad36b25bf144624170a78184ac05dbd962afc32c68d027bda58e0a087e54cf",
+      "raw": 4162,
+      "gzip": 1634,
+      "brotli": 1491,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/reactive.js",
+      "sha256": "ec37695da1daeb911e0e5f39d92f2c35bc0364c648f15e5bb9518cc57ac19e7e",
+      "raw": 3259,
+      "gzip": 1472,
+      "brotli": 1345,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/realm.js",
+      "sha256": "c0394822bf2a0820fa913be948db479b2ccfdbd80e47d8ec765d82e8dff22eea",
+      "raw": 774,
+      "gzip": 375,
+      "brotli": 318,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/resource.js",
+      "sha256": "fe1ced5a0816bc6ce01790823720ec0c80ddc3bfefc4b2044c21280de645cf05",
+      "raw": 1656,
+      "gzip": 854,
+      "brotli": 775,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/runtime.js",
+      "sha256": "491bff1d4947e9eb4b6ef1a94360412ae500c5f01e74c99f9d68f3911e0b0641",
+      "raw": 9305,
+      "gzip": 3971,
+      "brotli": 3547,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/scope.js",
+      "sha256": "f249efc14b09d07f07345438297d24fa0ddfab8359a3117ebdd8392c9d5c0818",
+      "raw": 3615,
+      "gzip": 1401,
+      "brotli": 1192,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/standard.js",
+      "sha256": "2c9b9f48311a5e989258eadbcd39f6b65a48fc37c887770644dfb32b3c407c0e",
+      "raw": 4208,
+      "gzip": 1973,
+      "brotli": 1790,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/testing.js",
+      "sha256": "9ee8500184251c75b5af9f388131f8a9aff8891cfc03cdaee1a3c325f902a238",
+      "raw": 3298,
+      "gzip": 1412,
+      "brotli": 1233,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/values.js",
+      "sha256": "c393ae5596b1fa6a7d6768682d1bb6b9de8b4858da93d8f3ba64ae8e3b2d3fe8",
+      "raw": 10964,
+      "gzip": 3822,
+      "brotli": 3475,
+      "initial": null
+    },
+    {
+      "name": "browser.2a42df32b0/web-bridge.js",
+      "sha256": "c70fd3f67cb459badce92ede7e03c92fa2e9082620bdacd234881b2c4e98850a",
+      "raw": 441,
+      "gzip": 302,
+      "brotli": 236,
+      "initial": null
+    },
+    {
+      "name": "facades/fixture-native.2533a0a642.js",
+      "sha256": "2533a0a6426f35087bbfb6f673cb6d717a3f272e3961e6dae361eea98fc5a0ad",
+      "raw": 51,
+      "gzip": 71,
+      "brotli": 55,
+      "initial": null
+    },
+    {
+      "name": "facades/nsh-rt.1adaad25b0.js",
+      "sha256": "1adaad25b097fce6db524eda3e65d2f5ca9d9bf0e55a6df9aaa53eee263dada8",
+      "raw": 744,
+      "gzip": 236,
+      "brotli": 195,
+      "initial": null
+    },
+    {
+      "name": "facades/nsh.f1b97a2f0d.js",
+      "sha256": "f1b97a2f0dd43ae12498c2c956c066220d29ac773cd4a09e830a3187d1ad4850",
+      "raw": 355,
+      "gzip": 172,
+      "brotli": 143,
+      "initial": null
+    },
+    {
+      "name": "nsh-bindgen.1e46606756.js",
+      "sha256": "1e466067562cdfcf7c6d0544019e5bd061506f0009b9edd9493651f3c0ad4e53",
+      "raw": 19628,
+      "gzip": 6268,
+      "brotli": 5435,
+      "initial": null
+    },
+    {
+      "name": "nsh-prefetch.ff4f135702.js",
+      "sha256": "ff4f1357023b8933d3d7d40f00882181770a5b748494f10121f12efa047640bc",
+      "raw": 974,
+      "gzip": 576,
+      "brotli": 464,
+      "initial": null
+    },
+    {
+      "name": "nsh-start.c2514b10c2.js",
+      "sha256": "c2514b10c24c192b7221b71a074b1b6b7941242e6279c47e38cb0d0330959a9b",
+      "raw": 6834,
+      "gzip": 2764,
+      "brotli": 2352,
+      "initial": null
+    },
+    {
+      "name": "nsh-woff.6bbb2de985.wasm",
+      "sha256": "6bbb2de985601a528aa5311a101d6bbc718ebde84cc8e35c0663736deb537160",
+      "raw": 256583,
+      "sections": [
+        {
+          "name": "type",
+          "raw": 3217
+        },
+        {
+          "name": "import",
+          "raw": 1109
+        },
+        {
+          "name": "function",
+          "raw": 204
+        },
+        {
+          "name": "export",
+          "raw": 21
+        },
+        {
+          "name": "element",
+          "raw": 60
+        },
+        {
+          "name": "data-count",
+          "raw": 1
+        },
+        {
+          "name": "code",
+          "raw": 100416
+        },
+        {
+          "name": "data",
+          "raw": 151524
+        }
+      ],
+      "gzip": 111712,
+      "brotli": 75067,
+      "initial": null
+    },
+    {
+      "name": "nsh.1fb477e592.wasm",
+      "sha256": "1fb477e592808bf20db5113d8bc294e9732f1ecf3746defa3a74d293d63a4f20",
+      "raw": 4949676,
+      "sections": [
+        {
+          "name": "type",
+          "raw": 2181
+        },
+        {
+          "name": "import",
+          "raw": 9824
+        },
+        {
+          "name": "function",
+          "raw": 14398
+        },
+        {
+          "name": "table",
+          "raw": 7
+        },
+        {
+          "name": "memory",
+          "raw": 4
+        },
+        {
+          "name": "global",
+          "raw": 25
+        },
+        {
+          "name": "export",
+          "raw": 2904
+        },
+        {
+          "name": "element",
+          "raw": 10868
+        },
+        {
+          "name": "code",
+          "raw": 4427001
+        },
+        {
+          "name": "data",
+          "raw": 482426
+        }
+      ],
+      "gzip": 1907500,
+      "brotli": 1454892,
+      "initial": null
+    },
+    {
+      "name": "nsh.a4072fe24c.js",
+      "sha256": "a4072fe24c44f576c57db20120c22e9106096b3d8e5d0fce7daf1e3a65ba7bf8",
+      "raw": 277587,
+      "gzip": 88380,
+      "brotli": 75480,
+      "initial": null
+    }
+  ]
+}

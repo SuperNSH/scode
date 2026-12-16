@@ -1,0 +1,40 @@
+{
+  "chrome": "/home/thragg/.cache/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell",
+  "site": "/home/thragg/cache/w56-web/site/GPU View Web",
+  "navigator_gpu": true,
+  "console": [],
+  "errors": [],
+  "checks": {
+    "has_canvas": true,
+    "drawn_red": true,
+    "center_red": false,
+    "center_pixel": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "corner_white": true,
+    "corner_pixel": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "drawn_green": true,
+    "center_green": false,
+    "center_after_pixel": [
+      255,
+      255,
+      255,
+      255
+    ]
+  },
+  "box": {
+    "x": 20,
+    "y": 20,
+    "w": 200,
+    "h": 100
+  },
+  "stderr_tail": "\nDevTools listening on ws://127.0.0.1:46623/devtools/browser/31edcb35-9c3b-489e-95cf-58b8999a9393\n[1216/153341.481115:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.\n[1216/153341.807483:ERROR:gpu/command_buffer/service/shared_image/shared_image_factory.cc:1019] Could not find SharedImageBackingFactory with params: usage: Gles2Read|RasterRead|DisplayRead|WebgpuRead|WebgpuSwapChainTexture|RasterWrite|WebgpuWrite, format: RGBA_8888, share_between_threads: 0, gmb_type: empty, size: 200x100, debug_label: WebGPUSwapBufferProvider_Pid:1991940\n[1216/153341.807739:ERROR:gpu/ipc/service/shared_image_stub.cc:225] SharedImageStub: Unable to create shared image\n[1216/153341.844574:ERROR:gpu/command_buffer/service/shared_image/shared_image_manager.cc:395] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.\n[1216/153341.848210:ERROR:gpu/command_buffer/service/shared_image/shared_image_manager.cc:395] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.\n"
+}
