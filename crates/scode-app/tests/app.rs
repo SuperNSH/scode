@@ -2878,11 +2878,14 @@ fn w18_m2_external_rename_at_index_ready_repaths_regression() {
         .open_project(&root, TrustDecision::Untrusted)
         .expect("open");
     let doc = app.open_document(p, &target).expect("open doc");
-    let _ = collect_until(&app, Duration::from_secs(20), "IndexReady complete", |ev| {
+    // Generous deadlines: the assertion is about a *permanent* miss of the rename, and a
+    // 12,000-file index build plus watcher delivery can take well over 10 s on a loaded
+    // shared box (every W43-W47 full run hit this under sibling cargo load).
+    let _ = collect_until(&app, Duration::from_secs(60), "IndexReady complete", |ev| {
         matches!(ev, AppEvent::IndexReady { complete: true, .. })
     });
     std::fs::rename(&target, &moved).expect("external rename at complete+0ms");
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let _ = app.poll_events(Duration::from_millis(50));
         if app.document(doc).expect("info").path == moved {
