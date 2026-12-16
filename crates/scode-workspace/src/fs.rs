@@ -189,6 +189,16 @@ pub struct DirEntry {
     pub is_symlink: bool,
 }
 
+/// Result of [`FileSystem::read_dir_bounded`]: at most `max_entries`
+/// entries in directory order (unsorted), and whether more were present.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundedDirListing {
+    /// The entries read before the bound was reached.
+    pub entries: Vec<DirEntry>,
+    /// True when the directory holds more entries than were returned.
+    pub truncated: bool,
+}
+
 /// File service (090 §2, exact signatures). All fallible operations
 /// return [`ScodeResult`] with stable codes; no operation panics on
 /// user-supplied paths or sizes.
@@ -228,6 +238,17 @@ pub trait FileSystem: Send + Sync {
     fn metadata(&self, path: &Path) -> ScodeResult<Metadata>;
     /// Directory listing sorted by path; does not follow links.
     fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>>;
+    /// Directory listing of at most `max_entries` entries, unsorted,
+    /// stopping at the bound instead of materialising the whole
+    /// directory; `truncated` reports that more entries were present.
+    /// The default materialises via [`Self::read_dir`] (foreign
+    /// implementations); [`LocalFs`] stops while iterating.
+    fn read_dir_bounded(&self, path: &Path, max_entries: usize) -> ScodeResult<BoundedDirListing> {
+        let mut entries = self.read_dir(path)?;
+        let truncated = entries.len() > max_entries;
+        entries.truncate(max_entries);
+        Ok(BoundedDirListing { entries, truncated })
+    }
     /// Creates `path` and parents.
     fn create_dir_all(&self, path: &Path) -> ScodeResult<()>;
     /// Removes `path` only when it is an empty directory — never
@@ -920,6 +941,34 @@ impl FileSystem for LocalFs {
         Ok(entries)
     }
 
+    fn read_dir_bounded(&self, path: &Path, max_entries: usize) -> ScodeResult<BoundedDirListing> {
+        let reader = fs::read_dir(path).map_err(|e| io_error(path, "read_dir", &e))?;
+        let mut entries = Vec::new();
+        for entry in reader {
+            if entries.len() == max_entries {
+                return Ok(BoundedDirListing {
+                    entries,
+                    truncated: true,
+                });
+            }
+            let entry = entry.map_err(|e| io_error(path, "read_dir", &e))?;
+            let ft = entry
+                .file_type()
+                .map_err(|e| io_error(&entry.path(), "read_dir", &e))?;
+            entries.push(DirEntry {
+                path: entry.path(),
+                file_name: entry.file_name(),
+                is_dir: ft.is_dir(),
+                is_file: ft.is_file(),
+                is_symlink: ft.is_symlink(),
+            });
+        }
+        Ok(BoundedDirListing {
+            entries,
+            truncated: false,
+        })
+    }
+
     fn create_dir_all(&self, path: &Path) -> ScodeResult<()> {
         fs::create_dir_all(path).map_err(|e| io_error(path, "create_dir_all", &e))
     }
@@ -1037,6 +1086,10 @@ impl FileSystem for FaultInjectingFs {
         self.inner.read_dir(path)
     }
 
+    fn read_dir_bounded(&self, path: &Path, max_entries: usize) -> ScodeResult<BoundedDirListing> {
+        self.inner.read_dir_bounded(path, max_entries)
+    }
+
     fn create_dir_all(&self, path: &Path) -> ScodeResult<()> {
         self.inner.create_dir_all(path)
     }
@@ -1098,6 +1151,44 @@ mod tests {
             .map(|e| e.file_name.to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["a.txt".to_string()]);
+    }
+
+    #[test]
+    fn read_dir_bounded_stops_at_the_bound_without_materialising_the_rest() {
+        let dir = TestDir::new("fs-bounded");
+        let fs = local(&dir);
+        for i in 0..5 {
+            fs.write_atomic(
+                &dir.path().join(format!("f{i}.txt")),
+                b"x",
+                WriteOptions::default(),
+            )
+            .unwrap();
+        }
+        let full = fs.read_dir_bounded(dir.path(), 5).unwrap();
+        assert_eq!((full.entries.len(), full.truncated), (5, false));
+        let cut = fs.read_dir_bounded(dir.path(), 3).unwrap();
+        assert_eq!((cut.entries.len(), cut.truncated), (3, true));
+        let mut names: Vec<String> = cut
+            .entries
+            .iter()
+            .map(|e| e.file_name.to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 3, "three distinct entries: {names:?}");
+        assert!(
+            names
+                .iter()
+                .all(|n| (0..5).any(|i| n == &format!("f{i}.txt"))),
+            "{names:?}"
+        );
+        let none = fs.read_dir_bounded(dir.path(), 0).unwrap();
+        assert_eq!((none.entries.len(), none.truncated), (0, true));
+        let missing = fs
+            .read_dir_bounded(&dir.path().join("nope"), 3)
+            .unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
     }
 
     #[test]
