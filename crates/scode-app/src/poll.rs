@@ -1158,6 +1158,25 @@ mod w31_poll_tests {
     use crate::types::{CompletedResult, RawCompleted};
     use scode_proto::{RequestId, Revision, ScodeError};
 
+    #[cfg(target_os = "linux")]
+    fn voluntary_switches_current_thread() -> Option<u64> {
+        let link = std::fs::read_link("/proc/thread-self").ok()?;
+        let tid = link
+            .components()
+            .next_back()?
+            .as_os_str()
+            .to_string_lossy()
+            .parse::<u64>()
+            .ok()?;
+        let status = std::fs::read_to_string(format!("/proc/self/task/{tid}/status")).ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("voluntary_ctxt_switches:") {
+                return rest.trim().parse::<u64>().ok();
+            }
+        }
+        None
+    }
+
     #[test]
     fn w31_poll_events_wakes_on_hub_push() {
         let (app, _root, _project) = super::w26_tests::w26_fixture();
@@ -1172,7 +1191,7 @@ mod w31_poll_tests {
         while !app.poll_events(Duration::ZERO).is_empty() {}
         let hub = app.hub.clone();
         let handle = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(800));
             hub.push(RawCompleted {
                 request: RequestId::new(1),
                 doc: crate::types::DocHandle::new(999_999),
@@ -1183,9 +1202,13 @@ mod w31_poll_tests {
                 result: CompletedResult::Error(ScodeError::cancelled()),
             });
         });
+        #[cfg(target_os = "linux")]
+        let switches_before = voluntary_switches_current_thread();
         let started = Instant::now();
         let batch = app.poll_events(Duration::from_secs(5));
         let elapsed = started.elapsed();
+        #[cfg(target_os = "linux")]
+        let switches_after = voluntary_switches_current_thread();
         handle.join().expect("pusher thread");
         assert!(
             batch
@@ -1195,7 +1218,15 @@ mod w31_poll_tests {
         );
         assert!(
             elapsed < Duration::from_secs(2),
-            "w31 poll wake: poll_events took {elapsed:?} after hub push at 50ms (condvar notify lost)"
+            "w31 poll wake: poll_events took {elapsed:?} after hub push at 800ms (condvar notify lost)"
         );
+        #[cfg(target_os = "linux")]
+        if let (Some(before), Some(after)) = (switches_before, switches_after) {
+            let delta = after.saturating_sub(before);
+            assert!(
+                delta <= 10,
+                "w31 poll wake: voluntary context switches {delta} during poll to hub push at 800ms (bound 10; pre-fix 3ms sleep loop >= 100, condvar wait <= 2)"
+            );
+        }
     }
 }

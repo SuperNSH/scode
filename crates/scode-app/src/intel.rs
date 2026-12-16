@@ -288,18 +288,7 @@ impl App {
                 }
             }
             Some(true) => {
-                let roots: Vec<PathBuf> = {
-                    let state = self.state.lock();
-                    state
-                        .projects
-                        .values()
-                        .filter(|p| !p.detached)
-                        .map(|p| p.root.clone())
-                        .collect()
-                };
-                for root in roots {
-                    let _ = self.trust(&root, false);
-                }
+                self.attach_clients_to_live_trusted();
             }
             None => {}
         }
@@ -436,33 +425,18 @@ impl App {
     ) -> ScodeResult<()> {
         let mut state = self.state.lock();
         {
-            let entry = state
-                .docs
-                .get_mut(&doc)
-                .ok_or_else(|| not_found("document"))?;
+            let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if entry.project != project {
                 return Err(not_found("document in project"));
             }
-            entry.tab_state.language_override = Some(lang.to_string());
         }
-        let recipes = state
-            .projects
-            .get(&project)
-            .ok_or_else(|| not_found("project"))?
-            .recipes
-            .clone();
-        let known_syntax = state.registry.by_name(lang).is_some();
-        let known_lsp = recipes
-            .all()
-            .iter()
-            .any(|r| r.languages.iter().any(|l| l.as_ref() == lang));
-        if lang.is_empty() || (!known_syntax && !known_lsp && lang != "plaintext") {
-            if let Some(entry) = state.docs.get_mut(&doc) {
-                entry.tab_state.language_override = None;
-            }
+        if !known_language(&state, project, lang) {
             return Err(parse_detail(format!(
                 "unknown language id {lang:?} (no syntax pack or LSP recipe)"
             )));
+        }
+        if let Some(entry) = state.docs.get_mut(&doc) {
+            entry.tab_state.language_override = Some(lang.to_string());
         }
         apply_language_override_locked(&mut state, doc, Some(lang))?;
         persist_session_locked(&mut state, project);
@@ -775,11 +749,10 @@ impl App {
             .ok_or_else(|| not_found("parent directory"))?;
         let (handle, fresh_detached) = {
             let mut state = self.state.lock();
-            state.readonly_paths.insert(resolved.clone());
-            if let Some(existing) = state.docs.values_mut().find(|d| d.path == resolved) {
-                existing.read_only = true;
+            if let Some(existing) = state.docs.values().find(|d| d.path == resolved) {
                 return Ok(existing.handle);
             }
+            state.readonly_paths.insert(resolved.clone());
             if let Some(proj) = state
                 .projects
                 .values()
@@ -849,6 +822,18 @@ impl App {
     }
 }
 
+pub(crate) fn known_language(state: &AppState, project: ProjectHandle, lang: &str) -> bool {
+    !lang.is_empty()
+        && (lang == "plaintext"
+            || state.registry.by_name(lang).is_some()
+            || state.projects.get(&project).is_some_and(|proj| {
+                proj.recipes
+                    .all()
+                    .iter()
+                    .any(|recipe| recipe.languages.iter().any(|l| l.as_ref() == lang))
+            }))
+}
+
 pub(crate) fn apply_language_override_locked(
     state: &mut AppState,
     doc: DocHandle,
@@ -863,6 +848,13 @@ pub(crate) fn apply_language_override_locked(
             entry.shadow.text(),
         )
     };
+    if let Some(name) = lang
+        && !known_language(state, project, name)
+    {
+        return Err(parse_detail(format!(
+            "unknown language id {name:?} (no syntax pack or LSP recipe)"
+        )));
+    }
     let registry = state.registry.clone();
     let (language_name, syntax_id) = match lang {
         None | Some("plaintext") => (None, None),
