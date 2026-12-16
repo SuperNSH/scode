@@ -1,0 +1,40 @@
+test poll::w52_tests::w52_folder_rename_before_watch_registration_reconciled_by_content ... FAILED
+test poll::w52_tests::w52_same_batch_removed_created_keeps_pairing_for_dirty_doc ... ok
+test poll::w52_tests::w52_rename_before_watch_registration_reconciled_by_content ... FAILED
+test poll::w52_tests::w52_split_emission_does_not_pair_doc_edited_since_deletion ... FAILED
+test poll::w52_tests::w52_split_emission_removed_then_created_pairs_clean_doc ... ok
+
+failures:
+
+---- poll::w52_tests::w52_folder_rename_before_watch_registration_reconciled_by_content stdout ----
+
+thread 'poll::w52_tests::w52_folder_rename_before_watch_registration_reconciled_by_content' (1677997) panicked at crates/scode-app/src/poll.rs:1398:9:
+assertion `left == right` failed: W52 regression: folder rename before the watch was registered left the doc under the missing folder
+  left: "/home/thragg/cache/tmp/w26-poll-1677996-1797419012750136491/proj/sub/x.rs"
+ right: "/home/thragg/cache/tmp/w26-poll-1677996-1797419012750136491/proj/sub_r/x.rs"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w52_tests::w52_rename_before_watch_registration_reconciled_by_content stdout ----
+w52 late pair over a 121-entry parent took 50.927µs
+
+thread 'poll::w52_tests::w52_rename_before_watch_registration_reconciled_by_content' (1678000) panicked at crates/scode-app/src/poll.rs:1373:9:
+assertion `left == right` failed: W52 regression: install-time replay of a rename that landed before the watch was registered left the doc at a.rs
+  left: "/home/thragg/cache/tmp/w26-poll-1677996-1797419012750290914/proj/a.rs"
+ right: "/home/thragg/cache/tmp/w26-poll-1677996-1797419012750290914/proj/b.rs"
+
+---- poll::w52_tests::w52_split_emission_does_not_pair_doc_edited_since_deletion stdout ----
+
+thread 'poll::w52_tests::w52_split_emission_does_not_pair_doc_edited_since_deletion' (1678002) panicked at crates/scode-app/src/poll.rs:1538:9:
+assertion `left == right` failed: W52: a doc edited since its last known disk hash must not late-pair
+  left: "/home/thragg/cache/tmp/w26-poll-1677996-1797419012750311596/proj/b.rs"
+ right: "/home/thragg/cache/tmp/w26-poll-1677996-1797419012750311596/proj/a.rs"
+
+
+failures:
+    poll::w52_tests::w52_folder_rename_before_watch_registration_reconciled_by_content
+    poll::w52_tests::w52_rename_before_watch_registration_reconciled_by_content
+    poll::w52_tests::w52_split_emission_does_not_pair_doc_edited_since_deletion
+
+test result: FAILED. 4 passed; 3 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.48s
+
+error: test failed, to rerun pass `-p scode-app --lib`
