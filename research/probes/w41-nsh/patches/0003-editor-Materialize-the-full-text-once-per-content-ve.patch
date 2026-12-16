@@ -1,0 +1,192 @@
+From 390e80a3225268a65e81ea0fa78a304f97e0948a Mon Sep 17 00:00:00 2001
+From: hmziqagent <hmziqagent@gmail.com>
+Date: Wed, 16 Dec 2026 05:04:23 +0100
+Subject: [PATCH 3/3] editor: Materialize the full text once per content
+ version
+
+Buffer caches one Arc<str> per content version (text_shared), released on every accepted edit; layout-only revisions (wrap, font, tab size) keep the version and never rebuild it. report_text and the sink accessibility binding now share that one Arc instead of each flattening the rope, and report_text builds no string at all when no event listener is registered. onChange/value clients unchanged. Scope::has_listeners is any-event, so a selection-only listener still counts (per-event subscription is core work, not this patch).
+---
+ crates/nsh-base/src/editor/buffer.rs     | 52 +++++++++++++++++++++++-
+ crates/nsh-base/src/editor/controller.rs |  9 +++-
+ crates/nsh-base/src/editor/view.rs       |  2 +-
+ 3 files changed, 60 insertions(+), 3 deletions(-)
+
+diff --git a/crates/nsh-base/src/editor/buffer.rs b/crates/nsh-base/src/editor/buffer.rs
+index 605a2c9..52fb75b 100644
+--- a/crates/nsh-base/src/editor/buffer.rs
++++ b/crates/nsh-base/src/editor/buffer.rs
+@@ -12,11 +12,12 @@
+ 
+ use std::{
+     borrow::Cow,
++    cell::RefCell,
+     collections::VecDeque,
+     fmt,
+     ops::Range,
+     sync::{
+-        OnceLock,
++        Arc, OnceLock,
+         atomic::{AtomicU64, Ordering},
+     },
+ };
+@@ -167,6 +168,7 @@ pub(crate) struct Buffer {
+     rope: Rope,
+     version: u64,
+     saved_version: u64,
++    cached_text: RefCell<Option<(u64, Arc<str>)>>,
+     undo: VecDeque<Step>,
+     redo: Vec<Step>,
+     /// Whether the next edit may merge into the last undo step.
+@@ -212,6 +214,7 @@ impl Buffer {
+             rope: self.rope.clone(),
+             version: self.version,
+             saved_version: self.saved_version,
++            cached_text: RefCell::new(self.cached_text.borrow().clone()),
+             undo: VecDeque::new(),
+             redo: Vec::new(),
+             open: false,
+@@ -230,6 +233,7 @@ impl Buffer {
+             rope: Rope::new(),
+             version: 0,
+             saved_version: 0,
++            cached_text: RefCell::new(None),
+             undo: VecDeque::new(),
+             redo: Vec::new(),
+             open: false,
+@@ -252,6 +256,27 @@ impl Buffer {
+         self.rope.to_string()
+     }
+ 
++    /// The whole text, materialized at most once per content version:
++    /// the current version's `Arc<str>` is cached and shared by the
++    /// `onChange` report and the accessibility binding. Released on
++    /// every accepted edit (the version grows there); layout-only
++    /// changes (wrap, font, tab size) keep the version, so they never
++    /// rebuild it.
++    pub(crate) fn text_shared(&self) -> Arc<str> {
++        if let Some((version, text)) = &*self.cached_text.borrow()
++            && *version == self.version
++        {
++            return text.clone();
++        }
++        let text: Arc<str> = self.text().into();
++        *self.cached_text.borrow_mut() = Some((self.version, text.clone()));
++        text
++    }
++
++    fn drop_text_cache(&self) {
++        self.cached_text.borrow_mut().take();
++    }
++
+     /// The text's length in bytes.
+     pub(crate) fn len(&self) -> usize {
+         self.rope.len_bytes()
+@@ -519,6 +544,7 @@ impl Buffer {
+             return changes;
+         }
+         self.version += 1;
++        self.drop_text_cache();
+         self.redo.clear();
+         self.record(applied, before, after, kind, word_break);
+         if !batch_changes.is_empty() {
+@@ -608,6 +634,7 @@ impl Buffer {
+         };
+         self.load(text);
+         self.version += 1;
++        self.drop_text_cache();
+         self.undo.clear();
+         self.redo.clear();
+         self.open = false;
+@@ -645,6 +672,7 @@ impl Buffer {
+             });
+         }
+         self.version += 1;
++        self.drop_text_cache();
+         self.last_span = span;
+         self.open = false;
+         if !batch_changes.is_empty() {
+@@ -680,6 +708,7 @@ impl Buffer {
+             });
+         }
+         self.version += 1;
++        self.drop_text_cache();
+         self.last_span = span;
+         self.open = false;
+         if !batch_changes.is_empty() {
+@@ -1436,6 +1465,27 @@ mod tests {
+         assert!(buffer.is_dirty());
+     }
+     #[test]
++    fn text_shared_materializes_once_per_content_version() {
++        let mut buffer = Buffer::new("hello");
++        let first = buffer.text_shared();
++        let again = buffer.text_shared();
++        assert!(std::sync::Arc::ptr_eq(&first, &again));
++        assert_eq!(&*first, "hello");
++        buffer.edit(
++            vec![(5..5, "!".into())],
++            &caret(5),
++            &caret(6),
++            EditKind::Other,
++        );
++        let edited = buffer.text_shared();
++        assert!(!std::sync::Arc::ptr_eq(&first, &edited));
++        assert_eq!(&*edited, "hello!");
++        buffer.undo();
++        let undone = buffer.text_shared();
++        assert_eq!(&*undone, "hello");
++        assert!(!std::sync::Arc::ptr_eq(&first, &undone));
++    }
++    #[test]
+     fn typing_groups_by_word() {
+         let mut buffer = Buffer::new("");
+         type_text(&mut buffer, 0, "foo bar");
+diff --git a/crates/nsh-base/src/editor/controller.rs b/crates/nsh-base/src/editor/controller.rs
+index 3dc9472..cc5d223 100644
+--- a/crates/nsh-base/src/editor/controller.rs
++++ b/crates/nsh-base/src/editor/controller.rs
+@@ -1419,6 +1419,10 @@ impl Ed {
+         self.st.borrow().buffer.text()
+     }
+ 
++    pub(crate) fn text_shared(&self) -> std::sync::Arc<str> {
++        self.st.borrow().buffer.text_shared()
++    }
++
+     /// Registers a native `EditBatch` consumer on this editor document.
+     pub(crate) fn on_edit_batch(&self, listener: super::buffer::EditBatchListener) -> u64 {
+         self.st.borrow_mut().buffer.on_edit_batch(listener)
+@@ -1678,13 +1682,16 @@ impl Ed {
+     }
+ 
+     fn report_text(&self) {
++        if !self.cx.has_listeners() {
++            return;
++        }
+         let text = {
+             let mut st = self.st.borrow_mut();
+             let version = st.buffer.version();
+             if st.reported.as_ref().is_some_and(|(v, _)| *v == version) {
+                 return;
+             }
+-            let text = SharedString::from(st.buffer.text());
++            let text = SharedString::from(st.buffer.text_shared());
+             // Only a report not passed back yet awaits its echo: a text the
+             // app has passed back, then passes again, is the app's answer
+             // to the newer report (a filter turning the keystroke down).
+diff --git a/crates/nsh-base/src/editor/view.rs b/crates/nsh-base/src/editor/view.rs
+index 5bf5bf3..d4fce5a 100644
+--- a/crates/nsh-base/src/editor/view.rs
++++ b/crates/nsh-base/src/editor/view.rs
+@@ -1732,7 +1732,7 @@ fn sink(ed: Ed) -> impl IntoElement {
+         .accessibility_value(move || {
+             content.text_rev.get();
+             Some(nsh_core::AccessibilityValue {
+-                text: Some(content.text().into()),
++                text: Some(content.text_shared()),
+                 ..Default::default()
+             })
+         })
+-- 
+2.47.3
+
