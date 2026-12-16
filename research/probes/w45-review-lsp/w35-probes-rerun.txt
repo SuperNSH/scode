@@ -1,0 +1,49 @@
+=== canonical ===
+canonical uri="file:///my file.rs" open_ok=true
+canonical uri="file:///my file.rs" flush=Ok(1)
+canonical uri="file:///a/../b.rs" open_ok=true
+canonical uri="file:///a/../b.rs" flush=Ok(1)
+canonical uri="FILE:///UP.rs" open_ok=true
+canonical uri="FILE:///UP.rs" flush=Ok(1)
+record: frame method=didOpen version=1 textlen=13 uri=file:///my%20file.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///my%20file.rs
+record: frame method=didClose uri=file:///my%20file.rs
+record: frame method=didOpen version=1 textlen=13 uri=file:///b.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///b.rs
+record: frame method=didClose uri=file:///b.rs
+record: frame method=didOpen version=1 textlen=13 uri=file:///UP.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///UP.rs
+record: frame method=didClose uri=file:///UP.rs
+exit=0
+=== rename ===
+rename_sync invalid rename=Err(ScodeError { code: Lsp, message: "invalid document uri not a uri: relative URL without a base", detail: Some("relative URL without a base"), retryable: false, source_id: None }) uri_of=Some("file:///r.rs")
+rename_sync flush_due=Ok([DidChangeOut { uri: "file:///r.rs", version: 2, changes: [ContentChangeOut { range: Some(Range { start: Position { line: 1, character: 0 }, end: Position { line: 1, character: 0 } }), text: "x" }] }]) pending_uris=["file:///r.rs"]
+rename_sync space rename=Ok(()) uri_of=Some("file:///has%20space.rs")
+exit=0
+=== renameclient ===
+rename_client did_rename_files invalid -> Err(ScodeError { code: Lsp, message: "invalid document uri not a uri: relative URL without a base", detail: Some("relative URL without a base"), retryable: false, source_id: None })
+rename_client flush1=Ok(1) flush2=Ok(0)
+record: frame method=didOpen version=1 textlen=13 uri=file:///orig.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///orig.rs
+exit=0
+=== renameconflict ===
+renameconflict control A flush=Ok(1)
+renameconflict did_rename_files A->B-held-uri -> Err(ScodeError { code: Conflict, message: "uri file:///cb.rs already open as doc:9702", detail: None, retryable: false, source_id: None })
+renameconflict B edit flush=Ok(1) (expect wire didChange cb v2 if healthy)
+renameconflict A edit2 flush=Ok(1) (expect wire didChange ca v3 if healthy)
+record: frame method=didOpen version=1 textlen=13 uri=file:///ca.rs
+record: frame method=didOpen version=1 textlen=13 uri=file:///cb.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///ca.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///cb.rs
+record: frame method=didChange version=3 changes=1 full=0 range=1 uri=file:///ca.rs
+exit=0
+=== collision ===
+collision openA(space)=Ok(DidOpenOut { uri: "file:///my%20file.rs", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true }) openB(pct20)=Err(ScodeError { code: Conflict, message: "uri file:///my%20file.rs already open as doc:9901", detail: None, retryable: false, source_id: None })
+collision uri_of A=Some("file:///my%20file.rs") B=None
+collision openB refused; survivor A uri=Some("file:///my%20file.rs") pendingA=0
+exit=0
+=== diaglookup ===
+diaglookup publish canonical accepted=true
+diaglookup snapshot(canonical)=1 snapshot(space-form)=1 snapshot(FILE-scheme)=1
+diaglookup uri_generation(canonical)=1 uri_generation(space)=1 has_entry(space)=true
+exit=0

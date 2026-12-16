@@ -1,0 +1,6 @@
+prepfalse mode=false open_ok=true prepare_rename=Err(ScodeError { code: Parse, message: "prepareRename response: data did not match any variant of untagged enum PrepareRenameResponse at line 1 column 44", detail: None, retryable: false, source_id: None })
+prepfalse mode=true open_ok=true prepare_rename=Err(ScodeError { code: Parse, message: "prepareRename response: data did not match any variant of untagged enum PrepareRenameResponse at line 1 column 43", detail: None, retryable: false, source_id: None })
+prepfalse mode=objfalse open_ok=true prepare_rename=Ok(None)
+prepfalse mode=objtrue open_ok=true prepare_rename=Ok(None)
+prepfalse mode=range open_ok=true prepare_rename=Ok(Some(PrepareRenameOut { range: LineColRange { start: LineCol { line: 0, column_utf16: 0 }, end: LineCol { line: 0, column_utf16: 5 } }, placeholder: None }))
+prepfalse mode=null open_ok=true prepare_rename=Ok(None)

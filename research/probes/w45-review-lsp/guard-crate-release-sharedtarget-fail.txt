@@ -1,0 +1,66 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+   --> crates/scode-lsp/tests/real_server.rs:121:25
+    |
+121 |         items.map(|v| v.items.len())
+    |                         ^^^^^ unknown field
+
+For more information about this error, try `rustc --explain E0609`.
+error: could not compile `scode-lsp` (test "real_server") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error[E0425]: cannot find type `CompletionOut` in crate `scode_lsp`
+   --> crates/scode-lsp/tests/integration.rs:574:57
+    |
+574 |     let mut pendings: Vec<scode_lsp::Pending<scode_lsp::CompletionOut>> = Vec::new();
+    |                                                         ^^^^^^^^^^^^^ not found in `scode_lsp`
+    |
+note: similarly named struct `CodeActionOut` defined here
+   --> crates/scode-lsp/src/features.rs:293:0
+help: a struct with a similar name exists
+    |
+574 -     let mut pendings: Vec<scode_lsp::Pending<scode_lsp::CompletionOut>> = Vec::new();
+574 +     let mut pendings: Vec<scode_lsp::Pending<scode_lsp::CodeActionOut>> = Vec::new();
+    |
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+   --> crates/scode-lsp/tests/integration.rs:313:22
+    |
+313 |     assert_eq!(items.items.len(), 1);
+    |                      ^^^^^ unknown field
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+   --> crates/scode-lsp/tests/integration.rs:314:22
+    |
+314 |     assert_eq!(items.items[0].label.as_ref(), "mock_item");
+    |                      ^^^^^ unknown field
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+   --> crates/scode-lsp/tests/integration.rs:849:22
+    |
+849 |     assert_eq!(items.items.len(), 1);
+    |                      ^^^^^ unknown field
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+    --> crates/scode-lsp/tests/integration.rs:1117:22
+     |
+1117 |     assert_eq!(items.items.len(), 1);
+     |                      ^^^^^ unknown field
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+    --> crates/scode-lsp/tests/integration.rs:1352:38
+     |
+1352 |                     assert_eq!(items.items.len(), 1);
+     |                                      ^^^^^ unknown field
+
+Some errors have detailed explanations: E0425, E0609.
+For more information about an error, try `rustc --explain E0425`.
+error: could not compile `scode-lsp` (test "integration") due to 6 previous errors

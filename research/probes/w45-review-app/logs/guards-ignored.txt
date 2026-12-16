@@ -1,0 +1,116 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.87s
+     Running unittests src/lib.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+     Running tests/app.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-app/7dfdbf856b719f97/out/app-7dfdbf856b719f97)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 62 filtered out; finished in 0.00s
+
+     Running tests/real_server.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-app/4cf3b7a2b8822450/out/real_server-4cf3b7a2b8822450)
+
+running 1 test
+test real_rust_analyzer_diagnostics_and_definition ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.59s
+
+     Running tests/w31_perf.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-app/57460fec77c64bb5/out/w31_perf-57460fec77c64bb5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w31b_x3.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-app/06cd9d5d52c29af3/out/w31b_x3-06cd9d5d52c29af3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/w32_gaps.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-app/ece812aa11727d07/out/w32_gaps-ece812aa11727d07)
+
+running 1 test
+test w32_g1_list_dir_root_of_100k_tree_within_20ms ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 7.10s
+
+     Running tests/w32_intel.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-app/d788d8f86709c7c9/out/w32_intel-d788d8f86709c7c9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
+
+     Running tests/w44_fix_app.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-app/28720fbc2c8997ea/out/w44_fix_app-28720fbc2c8997ea)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-index/873e7b547501223f/out/scode_index-873e7b547501223f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.00s
+
+     Running tests/grep_rule.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-index/d375eb97ecc15fa2/out/grep_rule-d375eb97ecc15fa2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/hooks.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-index/be8a44d2db81ae30/out/hooks-be8a44d2db81ae30)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/index_integration.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-index/b5a9bf0a8f1f321a/out/index_integration-b5a9bf0a8f1f321a)
+
+running 1 test
+test fff_stats_bytes_refresh_after_ttl_w14l1 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.36s
+
+     Running tests/rss.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-index/bb80829c89e3ed2c/out/rss-bb80829c89e3ed2c)
+
+running 1 test
+test rss_200k_within_80mb ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.36s
+
+     Running tests/w31b_perf.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-index/be3314d4ab6c274a/out/w31b_perf-be3314d4ab6c274a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/watch_idle.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-index/0d26da99e2f3274f/out/watch_idle-0d26da99e2f3274f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-workspace/b810e0d354a39daf/out/scode_workspace-b810e0d354a39daf)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 115 filtered out; finished in 0.00s
+
+     Running tests/ignore_set_alloc.rs (/home/thragg/cache/w45-review-app-target/debug/build/scode-workspace/a9fe48d57d40d49e/out/ignore_set_alloc-a9fe48d57d40d49e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+

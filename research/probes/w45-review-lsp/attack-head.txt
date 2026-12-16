@@ -1,0 +1,44 @@
+=== diaggen2 ===
+diaggen2 q="file:///my%20file.rs" gen_mock=1 gen_other=1 uri_gen=2 snap=2 has=true
+diaggen2 q="file:///my file.rs" gen_mock=1 gen_other=1 uri_gen=2 snap=2 has=true
+diaggen2 q="FILE:///my%20file.rs" gen_mock=1 gen_other=1 uri_gen=2 snap=2 has=true
+diaggen2 q="file:///x/../my%20file.rs" gen_mock=1 gen_other=1 uri_gen=2 snap=2 has=true
+diaggen2 q="file://localhost/my%20file.rs" gen_mock=1 gen_other=1 uri_gen=2 snap=2 has=true
+diaggen2 q="file:///my%2efile.rs" gen_mock=1 gen_other=0 uri_gen=1 snap=1 has=true
+diaggen2 q="file:///my%2Efile.rs" gen_mock=0 gen_other=0 uri_gen=0 snap=0 has=false
+diaggen2 q="file:///x/../my%2efile.rs" gen_mock=1 gen_other=0 uri_gen=1 snap=1 has=true
+diaggen2 q="file:///x/../my%2Efile.rs" gen_mock=0 gen_other=0 uri_gen=0 snap=0 has=false
+diaggen2 q="not a uri" gen_mock=0 gen_other=0 uri_gen=0 snap=0 has=false
+diaggen2 q="file:///never.rs" gen_mock=0 gen_other=0 uri_gen=0 snap=0 has=false
+diaggen2 after2aliaspub gen_canon=3 gen_space=3 gen_distinct=1 gen_unknown_server=0
+diaggen2 solo mismatches=0 of 11
+diaggen2 unparseable gen=1 uri_gen=1 snap=1
+=== genrace ===
+genrace final gen_canon=1001 gen_space=1001 uri_gen=1001 expected=1001 reader_bad=0
+=== fileopsalias ===
+fileopsalias open(space)=Ok(DidOpenOut { uri: "file:///home/thragg/cache/tmp/w35-probe-559092/fileopsalias/my%20file.rs", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true })
+fileopsalias version_of(canon)=Ok(Some(1)) version_of(space)=Ok(Some(1))
+fileopsalias read_text(canon)=Ok("fn main() {}\n") read_text(space)=Ok("fn main() {}\n")
+fileopsalias write_text(space)=Err(ScodeError { code: Permission, message: "open documents are written through the editor, not FileOps", detail: None, retryable: false, source_id: None }) disk_file_exists=false disk_content=None
+fileopsalias write_text(canon)=Err(ScodeError { code: Permission, message: "open documents are written through the editor, not FileOps", detail: None, retryable: false, source_id: None })
+=== diaggen ===
+diaggen publish(canonical) accepted=true
+diaggen alias="file:///my%20file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=1 last_update_some=true
+diaggen alias="file:///my file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=1 last_update_some=true
+diaggen alias="FILE:///my%20file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=1 last_update_some=true
+diaggen alias="file:///x/../my%20file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=1 last_update_some=true
+diaggen alias="file://localhost/my%20file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=1 last_update_some=true
+diaggen alias="file:///my%2efile.rs" snapshot=0 snapshot_shared=0 has_entry=false uri_generation=0 generation(mock)=0 last_update_some=false
+diaggen alias="file:///my%2Efile.rs" snapshot=0 snapshot_shared=0 has_entry=false uri_generation=0 generation(mock)=0 last_update_some=false
+diaggen clear_uri(space) then snapshot(canonical)=0 has_entry(canonical)=false
+diaggen publish(unparseable) accepted=true snapshot(unparseable)=1 generation(unparseable)=1
+=== fileopsdisk ===
+fileopsdisk open(space) ok=true uri=Ok("file:///home/thragg/cache/tmp/w35-probe-559107/fileopsdisk/disk%20ops.rs")
+fileopsdisk before disk_exists=false
+fileopsdisk create(space)=Ok(()) disk_exists=true
+fileopsdisk create(canon)=Err(ScodeError { code: Conflict, message: "file already exists: file:///home/thragg/cache/tmp/w35-probe-559107/fileopsdisk/disk%20ops.rs", detail: None, retryable: false, source_id: None })
+fileopsdisk create(FILE)=Err(ScodeError { code: Parse, message: "non-file URI: FILE:///home/thragg/cache/tmp/w35-probe-559107/fileopsdisk/disk%20ops.rs", detail: None, retryable: false, source_id: None })
+fileopsdisk delete(space)=Ok(()) disk_exists=false
+fileopsdisk recreate(canon)=Ok(()) disk_exists=true
+fileopsdisk rename(canon->moved)=Ok(()) moved_exists=true disk_exists=false
+fileopsdisk version_of(space) after disk ops=Ok(Some(1))
