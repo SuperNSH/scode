@@ -2234,8 +2234,11 @@ impl Client {
     /// error returned before any server is notified, leaving
     /// the sync mirror and uri map untouched; the mirror is
     /// re-pointed only when a server was actually notified and
-    /// the rename succeeds.
+    /// the rename succeeds. The whole validate, notify and
+    /// repoint sequence runs under flush_lock, serialized
+    /// against flush, open and close.
     pub fn did_rename_files(&self, old_uri: &str, new_uri: &str) -> ScodeResult<bool> {
+        let _guard = self.inner.flush_lock.lock();
         let canonical_new = crate::sync::canonical_document_uri(new_uri)?;
         let verbatim_doc = self.inner.uri_map.lock().get(old_uri).copied();
         let (doc, old_key) = match verbatim_doc {
