@@ -713,7 +713,7 @@ fn cursor_capabilities_round_trip_mock() {
         .completion(doc, LineCol::new(1, 10))
         .expect("completion issue");
     match wait_completed(&app, pend.id(), Duration::from_secs(15)) {
-        CompletedResult::Completion(items) => {
+        CompletedResult::Completion { items, .. } => {
             assert!(
                 items.iter().any(|i| i.label.as_ref() == "mock_item"),
                 "{items:?}"
@@ -1736,14 +1736,17 @@ fn w15_m1_pending_request_repeatable_regression() {
         assert!(Instant::now() < deadline, "try_result never ready");
         std::thread::sleep(Duration::from_millis(10));
     };
-    let first_items = first.expect("first try_result ok").len();
+    let first_items = first.expect("first try_result ok").items.len();
     // wait() after try_result() must return the same result.
     let waited = pend.wait(Duration::from_millis(500));
     assert!(
         waited.is_some(),
         "W15 M1 regression: wait() after try_result() returned None (one-shot consumed)"
     );
-    assert_eq!(waited.expect("waited").expect("wait ok").len(), first_items);
+    assert_eq!(
+        waited.expect("waited").expect("wait ok").items.len(),
+        first_items
+    );
     // And try_result() again must not yield a bogus disconnected Err.
     let again = pend.try_result();
     assert!(
@@ -1753,7 +1756,7 @@ fn w15_m1_pending_request_repeatable_regression() {
     let again = again
         .expect("again")
         .expect("second try_result must be the cached Ok, not a bogus task-dropped Err");
-    assert_eq!(again.len(), first_items);
+    assert_eq!(again.items.len(), first_items);
     let _ = fx;
 }
 
@@ -2387,7 +2390,7 @@ fn w16_h1_nested_revoke_stops_child_lsp_regression() {
         .wait(Duration::from_secs(10))
         .expect("control completion result")
         .expect("control completion must succeed before revoke");
-    assert!(!control.is_empty(), "control completion empty");
+    assert!(!control.items.is_empty(), "control completion empty");
     app.revoke_trust(&fx.root).expect("revoke parent");
     assert!(!app.capabilities(&fx.root).lsp, "parent caps must be off");
     assert!(

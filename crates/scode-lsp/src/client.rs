@@ -8,8 +8,8 @@
 //! no work runs on a caller/UI thread beyond enqueue.
 
 use crate::features::{
-    ApplyPlan, CodeActionOut, CommandOut, CompletionItemOut, DiagnosticOut, FileOps, HoverOut,
-    IncomingTextEdit, LocationOut, PathPolicy, convert_completion, convert_hover,
+    ApplyPlan, CodeActionOut, CommandOut, CompletionOut, DiagnosticOut, FileOps, HoverOut,
+    IncomingTextEdit, LocationOut, PathPolicy, PrepareRenameOut, convert_completion, convert_hover,
     convert_workspace_edit, plan_workspace_edit,
 };
 use crate::positions::{PositionEncoding, line_col_range_to_lsp, line_col_to_lsp};
@@ -1673,12 +1673,13 @@ impl Client {
         &self,
         doc: DocId,
         pos: LineCol,
-    ) -> ScodeResult<Pending<Vec<CompletionItemOut>>> {
+    ) -> ScodeResult<Pending<CompletionOut>> {
         let responded_at = self.capture_rev(doc);
         let (uri, lang) = self.uri_and_lang(doc)?;
         let server_id = self.server_id_for_capability(&lang, Capability::Completion)?;
         let enc = self.encoding_for(&server_id);
         let position = self.inner.position_for(doc, pos, enc)?;
+        let coords = self.inner.sync.coords(doc);
         let key: CoalesceKey = ("completion".into(), uri.clone().into_boxed_str(), pos);
         let issued = self.issue(
             Some(doc),
@@ -1695,11 +1696,14 @@ impl Client {
                 self.inner.config.request_timeout,
             ),
             responded_at,
-            |bytes| {
+            move |bytes| {
                 let resp = decode_response::<lsp_types::CompletionResponse>(&bytes, "completion")?;
                 Ok(match resp {
-                    Some(r) => convert_completion(r),
-                    None => Vec::new(),
+                    Some(r) => convert_completion(r, coords.as_deref(), enc),
+                    None => CompletionOut {
+                        items: Vec::new(),
+                        is_incomplete: false,
+                    },
                 })
             },
         )?;
@@ -1707,11 +1711,7 @@ impl Client {
     }
 
     /// Completion convenience wrapper (pending + finish).
-    pub async fn completion(
-        &self,
-        doc: DocId,
-        pos: LineCol,
-    ) -> ScodeResult<Vec<CompletionItemOut>> {
+    pub async fn completion(&self, doc: DocId, pos: LineCol) -> ScodeResult<CompletionOut> {
         let (uri, _lang) = self.uri_and_lang(doc)?;
         let pending = self.completion_pending(doc, pos)?;
         let _ = uri;
@@ -2101,6 +2101,63 @@ impl Client {
             router.record_timeout(&server_id, Instant::now());
         }
         result
+    }
+
+    /// `textDocument/prepareRename`: `Ok(None)` when the
+    /// ready server does not advertise `prepareProvider`
+    /// (callers fall back to a local word computation) or
+    /// answers null; an unconvertible range also yields
+    /// `Ok(None)`, matching the rename path's prepare handling.
+    pub async fn prepare_rename(
+        &self,
+        doc: DocId,
+        pos: LineCol,
+    ) -> ScodeResult<Option<PrepareRenameOut>> {
+        let responded_at = self.capture_rev(doc);
+        let (uri, lang) = self.uri_and_lang(doc)?;
+        let server_id = self.server_id_for_capability(&lang, Capability::Rename)?;
+        let advertised = self
+            .inner
+            .supervisor(&server_id)
+            .is_some_and(|sup| sup.capabilities().prepare_rename);
+        if !advertised {
+            return Ok(None);
+        }
+        let enc = self.encoding_for(&server_id);
+        let position = self.inner.position_for(doc, pos, enc)?;
+        let coords = self.inner.sync.coords(doc);
+        self.call(
+            Some(doc),
+            &lang,
+            "textDocument/prepareRename",
+            serde_json::json!({ "textDocument": { "uri": uri }, "position": position }),
+            None,
+            timeout_choice(
+                self.inner.config.feature_timeouts.rename,
+                self.inner.config.request_timeout,
+            ),
+            responded_at,
+            move |bytes| {
+                let Some(resp) =
+                    decode_response::<lsp_types::PrepareRenameResponse>(&bytes, "prepareRename")?
+                else {
+                    return Ok(None);
+                };
+                let (range, placeholder) = match resp {
+                    lsp_types::PrepareRenameResponse::Range(range) => (range, None),
+                    lsp_types::PrepareRenameResponse::RangeWithPlaceholder {
+                        range,
+                        placeholder,
+                    } => (range, Some(placeholder.into_boxed_str())),
+                    lsp_types::PrepareRenameResponse::DefaultBehavior { .. } => return Ok(None),
+                };
+                let converted = coords.as_ref().and_then(|c| {
+                    crate::positions::lsp_range_to_line_col_range(&range, c, enc).ok()
+                });
+                Ok(converted.map(|range| PrepareRenameOut { range, placeholder }))
+            },
+        )
+        .await
     }
 
     /// Rename: prepareRename then rename, returning a validated

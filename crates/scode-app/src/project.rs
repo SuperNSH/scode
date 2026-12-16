@@ -173,6 +173,7 @@ fn open_document_locked_inner(
         binary,
         tab_state: TabState::default(),
         backup: None,
+        read_only: state.readonly_paths.contains(&resolved),
     };
     state.docs.insert(handle, entry);
     // LSP open (trusted projects only; the client itself lazily
@@ -229,6 +230,12 @@ pub(crate) fn save_locked(
     if entry.shadow.pending {
         return Err(ScodeError::conflict(
             "editor value is ahead of the mirror (pending); drain via document_edited before saving",
+        ));
+    }
+    if entry.read_only {
+        return Err(ScodeError::new(
+            ErrorCode::Permission,
+            format!("{} is read-only", entry.path.display()),
         ));
     }
     let path = entry.path.clone();
@@ -361,6 +368,7 @@ fn document_info(e: &DocEntry) -> DocumentInfo {
         conflict: e.file_state.conflict(),
         binary: e.binary,
         tab_state: e.tab_state.clone(),
+        read_only: e.read_only,
     }
 }
 
@@ -386,7 +394,11 @@ impl App {
         let recipes = self.default_recipes();
         let (handle, root_for_session, index_storage) = {
             let mut state = self.state.lock();
-            if state.projects.values().any(|p| p.root == root_c) {
+            if state
+                .projects
+                .values()
+                .any(|p| p.root == root_c && !p.detached)
+            {
                 return Err(ScodeError::conflict(format!(
                     "project {} is already open",
                     root.display()
@@ -441,6 +453,8 @@ impl App {
                     .ext_projects
                     .get(&root_c)
                     .and_then(|ext| ext.window_layout.clone()),
+                detached: false,
+                detached_file: None,
             };
             state.projects.insert(handle, proj);
             (handle, root_c, index_storage)
@@ -663,7 +677,8 @@ impl App {
             let st = self.state.lock();
             st.project_live_trusted(handle)
         };
-        let client = if is_trusted {
+        let lsp_enabled = self.state.lock().settings.lsp_enabled;
+        let client = if is_trusted && lsp_enabled {
             self.make_client(&root_for_session, &recipes).ok()
         } else {
             None
@@ -740,6 +755,13 @@ impl App {
                             if let Some(e) = state.docs.get_mut(&h) {
                                 e.tab_state = restored.clone();
                                 tabs.push(e.path.clone());
+                            }
+                            if let Some(override_lang) = restored.language_override.as_deref() {
+                                let _ = crate::intel::apply_language_override_locked(
+                                    &mut state,
+                                    h,
+                                    Some(override_lang),
+                                );
                             }
                             tab_states.push(restored);
                         }
@@ -859,6 +881,7 @@ impl App {
             // so rebuild from closed_paths order is lost; instead
             // the session was persisted before extraction above).
             let _ = &client_arc;
+            state.searches.retain(|_, stream| stream.project != handle);
             if let Some(mut proj) = state.projects.remove(&handle) {
                 if let Some(index) = proj.index.take() {
                     drop(index);
@@ -934,7 +957,12 @@ impl App {
             state
                 .projects
                 .values()
-                .filter(|p| p.client.is_none() && state.trust.is_trusted(&p.root))
+                .filter(|p| {
+                    p.client.is_none()
+                        && !p.detached
+                        && state.settings.lsp_enabled
+                        && state.trust.is_trusted(&p.root)
+                })
                 .map(|p| (p.handle, p.root.clone(), p.recipes.clone()))
                 .collect()
         };
@@ -1086,13 +1114,32 @@ impl App {
         if let Some(name) = resolved.file_name() {
             scode_workspace::validate_name(&name.to_string_lossy())?;
         }
+        let settings = self.state.lock().settings.clone();
+        let bytes = {
+            let encoding = crate::intel::encoding_from_label(&settings.files_encoding)
+                .unwrap_or(scode_workspace::Encoding::Utf8);
+            let eol = crate::intel::eol_from_label(&settings.default_eol);
+            let template = Decoded {
+                text: content.to_string(),
+                encoding,
+                lossy: false,
+                bom: matches!(
+                    encoding,
+                    scode_workspace::Encoding::Utf8Bom
+                        | scode_workspace::Encoding::Utf16Le
+                        | scode_workspace::Encoding::Utf16Be
+                ),
+                eol,
+                dominant_eol: eol,
+                guessed_label: None,
+            };
+            encode_checked(&template, eol, false)?
+        };
         {
             let state = self.state.lock();
-            state.fs.create_new(
-                &resolved,
-                content.as_bytes(),
-                scode_workspace::WriteOptions::default(),
-            )?;
+            state
+                .fs
+                .create_new(&resolved, &bytes, scode_workspace::WriteOptions::default())?;
         }
         let handle = {
             let mut state = self.state.lock();

@@ -3,7 +3,9 @@
 //! owns document text beyond the `scode-doc` mirror: the Editor
 //! owns the buffer and undo (030 section 4, 040 section 9).
 
-use crate::types::{AppEvent, DocHandle, ProjectHandle, RecentProject, TabState};
+use crate::types::{
+    AppEvent, DocHandle, ProjectHandle, RecentProject, SearchHandle, Settings, TabState,
+};
 use scode_doc::ShadowDoc;
 use scode_index::{EngineId, FileIndex, WatchHandle};
 use scode_lsp::client::Client;
@@ -12,11 +14,13 @@ use scode_lsp::server::ServerStatus;
 use scode_proto::{ByteRange, DocId, Revision};
 use scode_syntax::{Document, Registry};
 use scode_workspace::{
-    Decoded, DocFileState, Encoding, Eol, FileSystem, Metadata, StoragePaths, TrustStore, Watcher,
+    Decoded, DocFileState, Encoding, Eol, FileSystem, Metadata, SettingsStore, StoragePaths,
+    TrustStore, Watcher,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
 /// Encoding/EOL template of a decoded file, preserved across saves.
 #[derive(Clone, Debug)]
@@ -172,6 +176,8 @@ pub(crate) struct DocEntry {
     /// Backup file currently offered for this document
     /// (`BackupOffered`), when any.
     pub backup: Option<PathBuf>,
+    /// Opened read-only; saves refuse `E_PERMISSION`.
+    pub read_only: bool,
 }
 
 impl DocEntry {
@@ -216,6 +222,22 @@ pub(crate) struct ProjectState {
     pub session_last_write: Option<std::time::Instant>,
     pub session_dirty: bool,
     pub window_layout: Option<String>,
+    /// Synthetic project for `open_document_read_only`
+    /// documents outside every root: no index, no client
+    /// attach, no session-restore identity of its own.
+    pub detached: bool,
+    pub detached_file: Option<PathBuf>,
+}
+
+pub(crate) enum SearchStreamMsg {
+    Rows(Vec<scode_search::FileMatch>),
+    Done,
+}
+
+pub(crate) struct SearchStream {
+    pub project: ProjectHandle,
+    pub token: scode_search::CancelToken,
+    pub rx: Receiver<SearchStreamMsg>,
 }
 
 impl AppState {
@@ -258,4 +280,9 @@ pub(crate) struct AppState {
     pub request_timeout: std::time::Duration,
     pub recents: Vec<RecentProject>,
     pub ext_projects: HashMap<PathBuf, ProjectExt>,
+    pub settings_store: SettingsStore,
+    pub settings: Arc<Settings>,
+    pub searches: HashMap<SearchHandle, SearchStream>,
+    pub next_search: u64,
+    pub readonly_paths: HashSet<PathBuf>,
 }

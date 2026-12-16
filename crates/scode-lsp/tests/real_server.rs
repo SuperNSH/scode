@@ -118,7 +118,7 @@ fn real_server_rust_analyzer_first_diagnostics() {
     eprintln!(
         "real_server elapsed_to_first_diagnostics={elapsed:?} rss_before_kb={rss_before} rss_after_kb={rss_after} rss_delta_kb={} completion={:?}",
         rss_after.saturating_sub(rss_before),
-        items.map(|v| v.len())
+        items.map(|v| v.items.len())
     );
     let _ = rt.block_on(client.shutdown());
     rt.shutdown_timeout(Duration::from_secs(3));

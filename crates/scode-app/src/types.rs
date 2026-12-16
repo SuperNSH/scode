@@ -55,6 +55,123 @@ impl DocHandle {
     }
 }
 
+/// Opaque handle to a streamed workspace search
+/// (`App::search_workspace_streamed`). Forgotten when its
+/// `done` rows drain through `poll_events`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SearchHandle(pub u64);
+
+impl SearchHandle {
+    /// Wraps a raw handle number.
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+    /// The raw handle number.
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+/// Effective per-app settings snapshot (`App::settings`).
+/// Plain crossable fields only; the bridge maps 1:1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Editor tab size in spaces (at least 1).
+    pub tab_size: u32,
+    /// Indent with spaces instead of tabs.
+    pub insert_spaces: bool,
+    /// EOL for new files: `lf`, `crlf`, `cr`, or `mixed`.
+    pub default_eol: String,
+    /// Encoding label for new files (`auto`, `utf8`,
+    /// `utf8bom`, `utf16le`, `utf16be`, `latin1`).
+    pub files_encoding: String,
+    /// `files.exclude` globs applied on top of the ignore
+    /// rules by workspace search (empty means unset).
+    pub files_exclude: Vec<String>,
+    /// `search.exclude` globs applied by workspace search.
+    pub search_exclude: Vec<String>,
+    /// Whether language servers may spawn.
+    pub lsp_enabled: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            tab_size: 4,
+            insert_spaces: true,
+            default_eol: "lf".to_string(),
+            files_encoding: "auto".to_string(),
+            files_exclude: Vec::new(),
+            search_exclude: Vec::new(),
+            lsp_enabled: true,
+        }
+    }
+}
+
+/// Patch for `App::update_settings`; `Some` fields replace.
+/// A refused patch (`E_PARSE`) applies nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettingsPatch {
+    /// New editor tab size.
+    pub tab_size: Option<u32>,
+    /// New insert-spaces flag.
+    pub insert_spaces: Option<bool>,
+    /// New default EOL label.
+    pub default_eol: Option<String>,
+    /// New files encoding label.
+    pub files_encoding: Option<String>,
+    /// Replacement `files.exclude` glob list.
+    pub files_exclude: Option<Vec<String>>,
+    /// Replacement `search.exclude` glob list.
+    pub search_exclude: Option<Vec<String>>,
+    /// Whether language servers may spawn.
+    pub lsp_enabled: Option<bool>,
+}
+
+/// One language-server recipe row (`App::lsp_recipes`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeInfo {
+    /// Language id the recipe serves.
+    pub language: String,
+    /// Server display name (recipe name).
+    pub display_name: String,
+    /// Whether the server binary resolves and is enabled.
+    pub available: bool,
+}
+
+/// Prepared rename target (`App::prepare_rename`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareRename {
+    /// UTF-16 range of the symbol at the cursor.
+    pub range: Utf16Range,
+    /// Placeholder name (server-supplied or the word itself).
+    pub placeholder: String,
+}
+
+/// Options for `App::rename_symbol_with_opts`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenameOpts {
+    /// Preview only: count editable occurrences, apply nothing.
+    pub dry_run: bool,
+}
+
+/// Outcome of `App::rename_symbol_with_opts`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RenameOutcome {
+    /// Rename applied; mirror edits are in the report.
+    Applied {
+        /// Applied rename report.
+        report: RenameReport,
+    },
+    /// Dry run: number of editable text occurrences.
+    Preview {
+        /// Editable occurrence count.
+        count: usize,
+    },
+}
+
 /// Trust decision supplied at `open_project` (090 section 11).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum TrustDecision {
@@ -147,6 +264,9 @@ pub struct DocumentInfo {
     /// Persisted per-tab UI state (cursor, anchor, scroll,
     /// language override, preview).
     pub tab_state: TabState,
+    /// Opened read-only outside every project root (or via
+    /// `open_document_read_only`); saves refuse `E_PERMISSION`.
+    pub read_only: bool,
 }
 
 /// One entry of an explorer directory listing (`App::list_dir`).
@@ -412,8 +532,20 @@ pub enum ReplaceScope {
 /// Typed payload of a completed async request (`AppEvent::Completed`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum CompletedResult {
-    /// Completion items.
-    Completion(Vec<CompletionItemOut>),
+    /// Completion items plus the server list flag.
+    Completion {
+        /// Completion items.
+        items: Vec<CompletionItemOut>,
+        /// `isIncomplete`: re-request on the next keystroke.
+        is_incomplete: bool,
+    },
+    /// Prepared rename target for the request position.
+    PrepareRename(PrepareRename),
+    /// Dry-run rename preview: editable occurrence count.
+    RenamePreview {
+        /// Editable occurrence count.
+        count: usize,
+    },
     /// Hover payload.
     Hover(Option<HoverOut>),
     /// Definition locations.
@@ -549,6 +681,20 @@ pub enum AppEvent {
         project: ProjectHandle,
         /// Root to rescan.
         root: PathBuf,
+    },
+    /// Settings changed via `update_settings` (live apply).
+    SettingsChanged {
+        /// New effective settings snapshot.
+        settings: Settings,
+    },
+    /// Streamed workspace-search rows for one handle.
+    SearchRows {
+        /// Stream the rows belong to.
+        handle: SearchHandle,
+        /// Matches in batch emission order.
+        rows: Vec<scode_search::FileMatch>,
+        /// Whether the stream finished after these rows.
+        done: bool,
     },
     /// A crash backup newer than its document is offered.
     BackupOffered {

@@ -11,7 +11,9 @@
 use crate::positions::{PositionEncoding, lsp_range_to_line_col_range};
 use parking_lot::Mutex;
 use scode_doc::DocCoords;
-use scode_proto::{ErrorCode, LineColRange, RequestId, Revision, ScodeError, ScodeResult};
+use scode_proto::{
+    ErrorCode, LineColRange, RequestId, Revision, ScodeError, ScodeResult, TextEdit,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -192,32 +194,79 @@ pub struct CompletionItemOut {
     pub documentation: Option<Box<str>>,
     /// Insert text when distinct from the label.
     pub insert_text: Option<Box<str>>,
+    /// `additionalTextEdits` converted to UTF-16 edits;
+    /// unconvertible edits are dropped, never fabricated.
+    pub additional_text_edits: Vec<TextEdit>,
 }
 
-pub(crate) fn convert_completion(resp: lsp_types::CompletionResponse) -> Vec<CompletionItemOut> {
-    let items: Vec<lsp_types::CompletionItem> = match resp {
-        lsp_types::CompletionResponse::Array(a) => a,
-        lsp_types::CompletionResponse::List(l) => l.items,
+/// Completion result: items plus the list-level
+/// `isIncomplete` flag (re-request on the next keystroke).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionOut {
+    /// Completion items.
+    pub items: Vec<CompletionItemOut>,
+    /// Server `isIncomplete`: the list is stale, recompute.
+    pub is_incomplete: bool,
+}
+
+/// `prepareRename` result in editor coordinates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareRenameOut {
+    /// Range of the symbol at the cursor.
+    pub range: LineColRange,
+    /// Placeholder name from the server, when sent.
+    pub placeholder: Option<Box<str>>,
+}
+
+pub(crate) fn convert_completion(
+    resp: lsp_types::CompletionResponse,
+    coords: Option<&DocCoords>,
+    enc: PositionEncoding,
+) -> CompletionOut {
+    let (raw_items, is_incomplete): (Vec<lsp_types::CompletionItem>, bool) = match resp {
+        lsp_types::CompletionResponse::Array(a) => (a, false),
+        lsp_types::CompletionResponse::List(l) => (l.items, l.is_incomplete),
     };
-    items
+    let items = raw_items
         .into_iter()
-        .map(|it| CompletionItemOut {
-            label: it.label.into_boxed_str(),
-            kind: it.kind.map(|k| match serde_json::to_value(k) {
-                Ok(serde_json::Value::Number(n)) => match n.as_u64() {
-                    Some(v) => v as u32,
-                    None => 0,
-                },
-                _ => 0,
-            }),
-            detail: it.detail.map(|s| s.into_boxed_str()),
-            documentation: it.documentation.map(|d| match d {
-                lsp_types::Documentation::String(s) => s.into_boxed_str(),
-                lsp_types::Documentation::MarkupContent(m) => m.value.into_boxed_str(),
-            }),
-            insert_text: it.insert_text.map(|s| s.into_boxed_str()),
+        .map(|it| {
+            let additional_text_edits = it
+                .additional_text_edits
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|edit| {
+                    let c = coords?;
+                    let range = lsp_range_to_line_col_range(&edit.range, c, enc).ok()?;
+                    Some(TextEdit {
+                        start_utf16: c.line_col_to_utf16(range.start).ok()?,
+                        end_utf16: c.line_col_to_utf16(range.end).ok()?,
+                        new_text: edit.new_text.into(),
+                    })
+                })
+                .collect();
+            CompletionItemOut {
+                label: it.label.into_boxed_str(),
+                kind: it.kind.map(|k| match serde_json::to_value(k) {
+                    Ok(serde_json::Value::Number(n)) => match n.as_u64() {
+                        Some(v) => v as u32,
+                        None => 0,
+                    },
+                    _ => 0,
+                }),
+                detail: it.detail.map(|s| s.into_boxed_str()),
+                documentation: it.documentation.map(|d| match d {
+                    lsp_types::Documentation::String(s) => s.into_boxed_str(),
+                    lsp_types::Documentation::MarkupContent(m) => m.value.into_boxed_str(),
+                }),
+                insert_text: it.insert_text.map(|s| s.into_boxed_str()),
+                additional_text_edits,
+            }
         })
-        .collect()
+        .collect();
+    CompletionOut {
+        items,
+        is_incomplete,
+    }
 }
 
 /// Hover result: rendered markdown text plus optional range.
@@ -1775,6 +1824,94 @@ mod tests {
             out_hover.range.is_none(),
             "unmirrored garbage hover range must be dropped, kept {:?}",
             out_hover.range
+        );
+    }
+
+    #[test]
+    fn w32_g18_convert_completion_decodes_both_optional_fields() {
+        let coords = DocCoords::new("héllo\n");
+        let item = lsp_types::CompletionItem {
+            label: "héllo".to_string(),
+            additional_text_edits: Some(vec![lsp_types::TextEdit {
+                range: lsp_types::Range {
+                    start: lsp_types::Position {
+                        line: 0,
+                        character: 0,
+                    },
+                    end: lsp_types::Position {
+                        line: 0,
+                        character: 2,
+                    },
+                },
+                new_text: "imported".to_string(),
+            }]),
+            ..Default::default()
+        };
+        let list = convert_completion(
+            lsp_types::CompletionResponse::List(lsp_types::CompletionList {
+                is_incomplete: true,
+                items: vec![item],
+            }),
+            Some(&coords),
+            PositionEncoding::Utf16,
+        );
+        assert!(list.is_incomplete, "{list:?}");
+        assert_eq!(list.items.len(), 1, "{list:?}");
+        assert_eq!(list.items[0].label.as_ref(), "héllo");
+        assert_eq!(
+            list.items[0].additional_text_edits.len(),
+            1,
+            "{:?}",
+            list.items[0]
+        );
+        let edit = &list.items[0].additional_text_edits[0];
+        assert_eq!((edit.start_utf16, edit.end_utf16), (0, 2), "{edit:?}");
+        assert_eq!(edit.new_text.as_ref(), "imported");
+
+        let array = convert_completion(
+            lsp_types::CompletionResponse::Array(vec![lsp_types::CompletionItem {
+                label: "plain".to_string(),
+                ..Default::default()
+            }]),
+            Some(&coords),
+            PositionEncoding::Utf16,
+        );
+        assert!(!array.is_incomplete, "{array:?}");
+        assert!(
+            array.items[0].additional_text_edits.is_empty(),
+            "{:?}",
+            array.items[0]
+        );
+
+        let unmirrored = convert_completion(
+            lsp_types::CompletionResponse::List(lsp_types::CompletionList {
+                is_incomplete: true,
+                items: vec![lsp_types::CompletionItem {
+                    label: "x".to_string(),
+                    additional_text_edits: Some(vec![lsp_types::TextEdit {
+                        range: lsp_types::Range {
+                            start: lsp_types::Position {
+                                line: 0,
+                                character: 0,
+                            },
+                            end: lsp_types::Position {
+                                line: 0,
+                                character: 1,
+                            },
+                        },
+                        new_text: "y".to_string(),
+                    }]),
+                    ..Default::default()
+                }],
+            }),
+            None,
+            PositionEncoding::Utf16,
+        );
+        assert!(unmirrored.is_incomplete, "{unmirrored:?}");
+        assert!(
+            unmirrored.items[0].additional_text_edits.is_empty(),
+            "no mirror, no fabricated edit: {:?}",
+            unmirrored.items[0]
         );
     }
 }

@@ -36,18 +36,22 @@
 
 mod features;
 mod gaps;
+mod intel;
 mod poll;
 mod project;
 mod search;
 mod state;
 mod types;
 
+pub use scode_lsp::features::CompletionOut;
 pub use search::{StructuralSearchOutcome, WorkspaceSearchOutcome};
 pub use types::{
     AppEvent, ApplyCodeAction, CloseReport, Completed, CompletedResult, ConflictResolution,
     DirEntry, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery,
-    HighlightRange, ListOpts, OpenOpts, PendingRequest, ProjectHandle, RecentProject, RenameReport,
-    ReplaceScope, SaveAllReport, SaveReport, ShutdownReport, TabState, TrustDecision, TrustState,
+    HighlightRange, ListOpts, OpenOpts, PendingRequest, PrepareRename, ProjectHandle,
+    RecentProject, RecipeInfo, RenameOpts, RenameOutcome, RenameReport, ReplaceScope,
+    SaveAllReport, SaveReport, SearchHandle, Settings, SettingsPatch, ShutdownReport, TabState,
+    TrustDecision, TrustState,
 };
 
 use scode_lsp::client::{Client, ClientConfig, WorkspaceTrust};
@@ -168,6 +172,7 @@ impl App {
             .build()
             .map_err(|e| ScodeError::new(ErrorCode::Internal, format!("tokio runtime: {e}")))?;
         let (recents, ext_projects) = load_ext_store(fs.as_ref(), &ext_store_path_for(&paths));
+        let (settings_store, settings) = intel::load_app_settings(fs.as_ref(), &paths);
         let state = AppState {
             fs,
             paths,
@@ -184,6 +189,11 @@ impl App {
             request_timeout: config.request_timeout,
             recents,
             ext_projects,
+            settings_store,
+            settings,
+            searches: std::collections::HashMap::new(),
+            next_search: 1,
+            readonly_paths: std::collections::HashSet::new(),
         };
         Ok(Self {
             state: Arc::new(parking_lot::Mutex::new(state)),

@@ -113,6 +113,8 @@ pub struct CapabilityCache {
     pub references: bool,
     /// textDocument/rename advertised.
     pub rename: bool,
+    /// renameProvider.prepareProvider advertised.
+    pub prepare_rename: bool,
     /// textDocument/formatting advertised.
     pub formatting: bool,
     /// textDocument/codeAction advertised.
@@ -142,6 +144,7 @@ impl Default for CapabilityCache {
             definition: false,
             references: false,
             rename: false,
+            prepare_rename: false,
             formatting: false,
             code_action: false,
             will_rename_files: false,
@@ -1625,6 +1628,13 @@ fn parse_capabilities(value: &serde_json::Value) -> CapabilityCache {
         has("definitionProvider") || has("declarationProvider") || has("typeDefinitionProvider");
     caps.references = has("referencesProvider");
     caps.rename = has("renameProvider");
+    let prepare_on = |obj: Option<&serde_json::Value>| {
+        obj.and_then(|t| t.get("renameProvider"))
+            .and_then(|r| r.get("prepareProvider"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+    };
+    caps.prepare_rename = prepare_on(Some(sc)) || prepare_on(td);
     caps.formatting = has("documentFormattingProvider");
     caps.code_action = has("codeActionProvider");
     // W13 file operations: capabilities.workspace.fileOperations.*
