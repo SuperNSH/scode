@@ -1,7 +1,7 @@
 # w60-review-app probe
 
 Closing re-audit of `scode-app` after W59 (`c83e411`); note `research/notes/w60-review-app.md`.
-All writes are under this directory; build scratch is `$HOME/cache/w60-review-app-{target,base,fuzz-work}`,
+All writes are under this directory; build scratch is `$HOME/cache/w60-review-app-{target,red-target,base,fuzz-work}`,
 logs are `logs/`. Every cargo passes through `cargo-gated.sh` (one cargo at a time, no sibling rustc/cargo,
 `MemAvailable >= 3 GiB`, `TMPDIR=$HOME/cache/tmp`; never `/tmp`).
 
@@ -27,3 +27,8 @@ Baselines: W58 main probe 64 PASS/0 FAIL/8 INFO (`probe-main-run1.txt`); W58 `w5
 (`probe-w58-baseline.txt`, rerun log after final build); W53 closure 63/0/17; W48 closure 91/0/1; prepfalse/prepnull exit 0.
 Red-proof on `c83e411^1`: `w59_fix_app` 2 passed / 2 failed, poll `w59_tests` 2 passed / 3 failed, watch 0 passed / 2
 failed (the W58-02 decision pins and exact-arm control pass on the parent by design).
+
+
+## Guards and fuzz (HEAD crates)
+
+Workspace `cargo test --workspace --no-fail-fast --offline`: **906 passed / 0 failed / 6 ignored** (59 binaries, exit 0, `logs/guards-workspace.txt`); clippy `--all-targets -D warnings` exit 0 (`logs/guards-clippy.txt`); fmt `--check` exit 0 (`logs/guards-fmt.txt`); touched crates `--tests -- --ignored` **5 passed / 0 failed** (`logs/guards-ignored.txt`). Operation-model fuzz (release, seed 20261215, `SCRATCH=$HOME/cache/w60-review-app-fuzz-work`): canonical **17 trials / 578 ops / 0 violations / 166.1 s** (`logs/fuzz-canonical.txt`), extended **13 trials / 442 ops / 0 violations / 129.2 s (>= 120 s)** (`logs/fuzz-extended.txt`), per-op counts identical to W58/W59.
