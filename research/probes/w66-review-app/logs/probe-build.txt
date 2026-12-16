@@ -1,0 +1,147 @@
+[23:10:21] start: cargo build --release --offline --manifest-path research/probes/w66-review-app/probe/Cargo.toml
+   Compiling scode-app-seam v0.1.0 (/home/thragg/nsh/scode/research/probes/w66-review-app/seam)
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w66-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w66-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:25:19
+   |
+25 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `p`
+    --> src/w60.rs:1198:19
+     |
+1198 |     let (fx, app, p, docs) = settled_docs("w60-dir-real-watcher", &files, &[false]);
+     |                   ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: unused variable: `src`
+   --> src/w64.rs:310:14
+    |
+310 |     let (fx, src, _backup, app, _p, doc) = hold_file_setup("w64-hold-refused-save", false);
+    |              ^^^ help: if this is intentional, prefix it with an underscore: `_src`
+
+warning: unused variable: `backup`
+   --> src/w64.rs:493:19
+    |
+493 |     let (fx, src, backup, app, p, doc) = hold_file_setup("w64-genuine-dir", false);
+    |                   ^^^^^^ help: if this is intentional, prefix it with an underscore: `_backup`
+
+warning: struct `CaseBad` is never constructed
+   --> src/w60.rs:135:8
+    |
+135 | struct CaseBad(String);
+    |        ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `coalesce` is never used
+   --> src/watch_seam.rs:860:8
+    |
+860 | pub fn coalesce(raw: &[FsEvent]) -> Vec<FsEvent> {
+    |        ^^^^^^^^
+
+warning: fields `receiver` and `root` are never read
+    --> src/watch_seam.rs:1107:5
+     |
+1105 | pub struct Watcher {
+     |            ------- fields in this struct
+1106 |     debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+1107 |     receiver: Receiver<DebounceEventResult>,
+     |     ^^^^^^^^
+1108 |     ignore: IgnoreSet,
+1109 |     root: PathBuf,
+     |     ^^^^
+
+warning: multiple associated items are never used
+    --> src/watch_seam.rs:1117:12
+     |
+1115 | impl Watcher {
+     | ------------ associated items in this implementation
+1116 |     /// Watches `root` recursively with the standard 75 ms debounce.
+1117 |     pub fn new(root: impl AsRef<Path>, user_excludes: &[String]) -> ScodeResult<Self> {
+     |            ^^^
+...
+1147 |     pub fn with_timeout(
+     |            ^^^^^^^^^^^^
+...
+1190 |     pub fn root(&self) -> &Path {
+     |            ^^^^
+...
+1201 |     pub fn set_only(&mut self, path: impl AsRef<Path>) {
+     |            ^^^^^^^^
+...
+1211 |     pub fn ignore(&self) -> &IgnoreSet {
+     |            ^^^^^^
+...
+1218 |     pub fn add_path(&mut self, path: impl AsRef<Path>) -> ScodeResult<()> {
+     |            ^^^^^^^^
+...
+1448 |     pub fn poll(&mut self) -> ScodeResult<Option<WatchEvent>> {
+     |            ^^^^
+...
+1465 |     pub fn recv_timeout(&mut self, wait: Duration) -> ScodeResult<Option<WatchEvent>> {
+     |            ^^^^^^^^^^^^
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 16 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 12 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.20s
+[23:10:22] exit 0

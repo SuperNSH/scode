@@ -1,0 +1,43 @@
+[23:19:57] start: cargo test --offline -p scode-app --test w64_fix_app
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-languages)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-search)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.46s
+     Running tests/w64_fix_app.rs (/home/thragg/cache/w66-review-app-red-target/debug/build/scode-app/b67a665e547ef8fb/out/w64_fix_app-b67a665e547ef8fb)
+
+running 2 tests
+test w64_04_detached_ro_rename_delete_unrelated_sibling_overwrite_no_repath ... FAILED
+test w64_03_detached_ro_old_name_recreate_with_atomic_replace_follows_moved_file ... FAILED
+
+failures:
+
+---- w64_04_detached_ro_rename_delete_unrelated_sibling_overwrite_no_repath stdout ----
+
+thread 'w64_04_detached_ro_rename_delete_unrelated_sibling_overwrite_no_repath' (2657028) panicked at crates/scode-app/tests/w64_fix_app.rs:116:5:
+assertion `left == right` failed: events=[FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w64-ro-sibling-overwrite-L4yqhi/sibling.txt" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }]
+  left: "/home/thragg/cache/tmp/w64-ro-sibling-overwrite-L4yqhi/sibling.txt"
+ right: "/home/thragg/cache/tmp/w64-ro-sibling-overwrite-L4yqhi/watched.txt"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- w64_03_detached_ro_old_name_recreate_with_atomic_replace_follows_moved_file stdout ----
+
+thread 'w64_03_detached_ro_old_name_recreate_with_atomic_replace_follows_moved_file' (2657027) panicked at crates/scode-app/tests/w64_fix_app.rs:91:9:
+assertion `left == right` failed: events=[DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }]
+  left: "/home/thragg/cache/tmp/w64-ro-old-recreate-.renamed.tmp-MPYxMT/watched.txt"
+ right: "/home/thragg/cache/tmp/w64-ro-old-recreate-.renamed.tmp-MPYxMT/renamed.txt"
+
+
+failures:
+    w64_03_detached_ro_old_name_recreate_with_atomic_replace_follows_moved_file
+    w64_04_detached_ro_rename_delete_unrelated_sibling_overwrite_no_repath
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.14s
+
+error: test failed, to rerun pass `-p scode-app --test w64_fix_app`
+[23:20:14] exit 101

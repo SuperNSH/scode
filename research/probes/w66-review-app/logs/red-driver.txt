@@ -1,0 +1,6 @@
+Preparing worktree (detached HEAD 31eaf78)
+worktree /home/thragg/cache/w66-review-app-base at 31eaf78 (becec10^1 = 31eaf787417abd7911dcb39a402e25d9f760a2c7)
+transplanted poll.rs w64_tests
+transplanted watch.rs W65 regression tests
+rcs app=101 poll=101 watch=101
+worktree removed: 1 worktree(s)
