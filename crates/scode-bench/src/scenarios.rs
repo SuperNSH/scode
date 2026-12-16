@@ -19,13 +19,15 @@
 
 use crate::alloc_tracker::{AllocDelta, AllocGuard};
 use crate::fixtures::{
-    SplitMix64, TraceStep, floor_char_boundary, generate_sorted_positions, generate_typing_trace,
-    rust_lines, single_line_json, sized_code, utf16le_bytes,
+    REPLAY_CASES, REPLAY_MIB, REPLAY_TAB_COUNT, REPLAY_TAB_WIDTH, SplitMix64, TraceStep,
+    floor_char_boundary, generate_sorted_positions, generate_typing_trace, replay_fixture_bytes,
+    replay_fixture_name, replay_rows, replay_tab_fixture_bytes, replay_tab_name, rust_lines,
+    sha256_hex, single_line_json, sized_code, utf16le_bytes,
 };
 use crate::stats::{BenchRecord, BuildInfo};
 use scode_doc::{DiffScratch, Rope, ShadowDoc, apply_byte_edits_to_string, diff_ropes};
 use scode_index::{FileIndex, StoragePaths};
-use scode_proto::{ByteRange, DocId, DocumentConfig, TextEdit};
+use scode_proto::{ByteRange, DocId, DocumentConfig, LineCol, TextEdit};
 use scode_syntax::{Document, InputEdit, Pack, Registry, input_edit};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -52,6 +54,7 @@ pub const ALL_SCENARIOS: &[&str] = &[
     "workspace_detect_encoding_1mb",
     "lsp_client_overhead",
     "lsp_diagnostics_5k",
+    "typing_replay",
 ];
 
 /// Fixture sizes and repetition counts for the scenarios. The
@@ -107,6 +110,11 @@ pub struct ScenarioScale {
     pub detect_bytes: usize,
     /// Diagnostics in the `lsp_diagnostics_5k` fixture (5,000 prod).
     pub diagnostics_count: usize,
+    pub replay_cases: [(usize, usize); 5],
+    pub replay_pairs: usize,
+    pub replay_paste_bytes: usize,
+    pub replay_tab_count: usize,
+    pub replay_tab_bytes: usize,
 }
 
 impl Default for ScenarioScale {
@@ -133,6 +141,11 @@ impl Default for ScenarioScale {
             workspace_save_bytes: 1024 * 1024,
             detect_bytes: 1024 * 1024,
             diagnostics_count: 5_000,
+            replay_cases: REPLAY_CASES,
+            replay_pairs: 500,
+            replay_paste_bytes: REPLAY_MIB,
+            replay_tab_count: REPLAY_TAB_COUNT,
+            replay_tab_bytes: REPLAY_MIB,
         }
     }
 }
@@ -162,6 +175,17 @@ impl ScenarioScale {
             workspace_save_bytes: 4096,
             detect_bytes: 4096,
             diagnostics_count: 24,
+            replay_cases: [
+                (4096, 64),
+                (8192, 64),
+                (16384, 64),
+                (16384, 1024),
+                (16384, 16384),
+            ],
+            replay_pairs: 4,
+            replay_paste_bytes: 4096,
+            replay_tab_count: 3,
+            replay_tab_bytes: 4096,
         }
     }
 
@@ -187,8 +211,18 @@ impl ScenarioScale {
             || self.workspace_save_bytes == 0
             || self.detect_bytes == 0
             || self.diagnostics_count == 0
+            || self.replay_pairs == 0
+            || self.replay_paste_bytes == 0
+            || self.replay_tab_count == 0
+            || self.replay_tab_bytes == 0
+            || !self.replay_tab_bytes.is_multiple_of(64)
         {
             return Err("scenario scale fields must all be non-zero".to_string());
+        }
+        for (size, width) in self.replay_cases {
+            if size == 0 || width == 0 || size % width != 0 {
+                return Err("replay cases must be non-zero width multiples".to_string());
+            }
         }
         Ok(())
     }
@@ -253,6 +287,7 @@ fn add_alloc_delta(total: &mut AllocDelta, delta: AllocDelta) {
     total.net_bytes += delta.net_bytes;
     total.live_bytes_end = delta.live_bytes_end;
     total.peak_live_bytes = total.peak_live_bytes.max(delta.peak_live_bytes);
+    total.large_bytes_allocated += delta.large_bytes_allocated;
 }
 
 /// Run one segment, returning its result, elapsed nanoseconds, and
@@ -1126,6 +1161,517 @@ fn lsp_diagnostics_record(scale: &ScenarioScale) -> Result<BenchRecord, String> 
     ))
 }
 
+#[cfg(target_os = "linux")]
+fn cpu_time_ns() -> u64 {
+    unsafe extern "C" {
+        fn getrusage(who: i32, usage: *mut std::ffi::c_void) -> i32;
+    }
+    let mut usage = [0u64; 32];
+    let rc = unsafe { getrusage(0, usage.as_mut_ptr().cast::<std::ffi::c_void>()) };
+    if rc != 0 {
+        return 0;
+    }
+    let user = usage[0]
+        .saturating_mul(1_000_000_000)
+        .saturating_add(usage[1].saturating_mul(1000));
+    let sys = usage[2]
+        .saturating_mul(1_000_000_000)
+        .saturating_add(usage[3].saturating_mul(1000));
+    user.saturating_add(sys)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cpu_time_ns() -> u64 {
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn peak_rss_bytes() -> u64 {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return 0;
+    };
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            let kib: u64 = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            return kib.saturating_mul(1024);
+        }
+    }
+    0
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peak_rss_bytes() -> u64 {
+    0
+}
+
+fn timed_replay_segment<F, R>(op: F) -> (R, u64, AllocDelta, u64)
+where
+    F: FnOnce() -> R,
+{
+    let guard = AllocGuard::start();
+    let cpu_start = cpu_time_ns();
+    let start = Instant::now();
+    let result = op();
+    let elapsed_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let cpu_ns = cpu_time_ns().saturating_sub(cpu_start);
+    let delta = guard.finish();
+    (result, elapsed_ns, delta, cpu_ns)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayPath {
+    Delta,
+    Echo,
+}
+
+impl ReplayPath {
+    fn label(self) -> &'static str {
+        match self {
+            ReplayPath::Delta => "delta",
+            ReplayPath::Echo => "echo",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct SegmentTotals {
+    samples_ns: Vec<u64>,
+    alloc: AllocDelta,
+    large_bytes: u64,
+    cpu_ns: u64,
+    flatten_calls: u64,
+    revisions: u64,
+}
+
+impl SegmentTotals {
+    fn add_segment(&mut self, delta: AllocDelta, cpu_ns: u64, flatten_calls: u64) {
+        add_alloc_delta(&mut self.alloc, delta);
+        self.large_bytes = self
+            .large_bytes
+            .saturating_add(delta.large_bytes_allocated as u64);
+        self.cpu_ns = self.cpu_ns.saturating_add(cpu_ns);
+        self.flatten_calls = self.flatten_calls.saturating_add(flatten_calls);
+    }
+}
+
+fn replay_pair(
+    doc: &mut ShadowDoc,
+    editor: &mut String,
+    byte_col: u32,
+    utf16_col: u32,
+    path: ReplayPath,
+    collect: bool,
+    totals: &mut SegmentTotals,
+) -> Result<(), String> {
+    let scenario = "typing_replay";
+    match path {
+        ReplayPath::Delta => {
+            let insert = TextEdit::insert(utf16_col, "x");
+            let delete = TextEdit::delete(utf16_col, utf16_col + 1)
+                .map_err(|e| format!("{scenario}: delete edit failed: {e}"))?;
+            if collect {
+                let before = doc.metrics.observe_calls;
+                let (applied, ns_insert, delta_insert, cpu_insert) =
+                    timed_replay_segment(|| doc.apply_local(std::slice::from_ref(&insert)));
+                applied.map_err(|e| format!("{scenario}: apply_local insert failed: {e}"))?;
+                let (applied, ns_delete, delta_delete, cpu_delete) =
+                    timed_replay_segment(|| doc.apply_local(std::slice::from_ref(&delete)));
+                applied.map_err(|e| format!("{scenario}: apply_local delete failed: {e}"))?;
+                totals.add_segment(delta_insert, cpu_insert, 0);
+                totals.add_segment(delta_delete, cpu_delete, 0);
+                totals.samples_ns.push(ns_insert + ns_delete);
+                totals.flatten_calls = totals
+                    .flatten_calls
+                    .saturating_add(doc.metrics.observe_calls.saturating_sub(before));
+                totals.revisions += 2;
+            } else {
+                doc.apply_local(std::slice::from_ref(&insert))
+                    .map_err(|e| format!("{scenario}: warmup insert failed: {e}"))?;
+                doc.apply_local(std::slice::from_ref(&delete))
+                    .map_err(|e| format!("{scenario}: warmup delete failed: {e}"))?;
+            }
+        }
+        ReplayPath::Echo => {
+            if collect {
+                let before = doc.metrics.observe_calls;
+                editor.insert(byte_col as usize, 'x');
+                let (observed, ns_insert, delta_insert, cpu_insert) = timed_replay_segment(|| {
+                    let whole = editor.clone();
+                    let observed = doc.observe(&whole);
+                    (observed, whole.len())
+                });
+                let (result, whole_len) = observed;
+                result.map_err(|e| format!("{scenario}: observe failed: {e}"))?;
+                if whole_len != editor.len() {
+                    return Err(format!("{scenario}: whole value length mismatch"));
+                }
+                editor.remove(byte_col as usize);
+                let (observed, ns_delete, delta_delete, cpu_delete) = timed_replay_segment(|| {
+                    let whole = editor.clone();
+                    let observed = doc.observe(&whole);
+                    (observed, whole.len())
+                });
+                let (result, whole_len) = observed;
+                result.map_err(|e| format!("{scenario}: observe failed: {e}"))?;
+                if whole_len != editor.len() {
+                    return Err(format!("{scenario}: whole value length mismatch"));
+                }
+                totals.add_segment(delta_insert, cpu_insert, 0);
+                totals.add_segment(delta_delete, cpu_delete, 0);
+                totals.samples_ns.push(ns_insert + ns_delete);
+                totals.flatten_calls = totals
+                    .flatten_calls
+                    .saturating_add(doc.metrics.observe_calls.saturating_sub(before));
+                totals.revisions += 2;
+            } else {
+                editor.insert(byte_col as usize, 'x');
+                doc.observe(editor)
+                    .map_err(|e| format!("{scenario}: warmup observe failed: {e}"))?;
+                editor.remove(byte_col as usize);
+                doc.observe(editor)
+                    .map_err(|e| format!("{scenario}: warmup observe failed: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct TypingReplayOutcome {
+    pair: SegmentTotals,
+    paste: SegmentTotals,
+    replace: SegmentTotals,
+    sha_after_pairs: String,
+    sha_final: String,
+}
+
+fn execute_typing_replay(
+    text: &str,
+    row: usize,
+    pairs: usize,
+    paste_bytes: usize,
+    path: ReplayPath,
+) -> Result<TypingReplayOutcome, String> {
+    let scenario = "typing_replay";
+    let mut doc = ShadowDoc::new(DocId(42), text);
+    let byte_col = doc
+        .line_col_to_byte(LineCol::new(row as u32, 7))
+        .map_err(|e| format!("{scenario}: row {row} col 7 failed: {e}"))?;
+    let utf16_col = doc
+        .byte_to_utf16(byte_col)
+        .map_err(|e| format!("{scenario}: byte_to_utf16 failed: {e}"))?;
+    let mut editor = if path == ReplayPath::Echo {
+        text.to_string()
+    } else {
+        String::new()
+    };
+    let mut discard = SegmentTotals::default();
+    for _ in 0..2 {
+        replay_pair(
+            &mut doc,
+            &mut editor,
+            byte_col,
+            utf16_col,
+            path,
+            false,
+            &mut discard,
+        )?;
+    }
+    let mut pair = SegmentTotals {
+        samples_ns: Vec::with_capacity(pairs),
+        ..SegmentTotals::default()
+    };
+    for _ in 0..pairs {
+        replay_pair(
+            &mut doc,
+            &mut editor,
+            byte_col,
+            utf16_col,
+            path,
+            true,
+            &mut pair,
+        )?;
+    }
+    let sha_after_pairs = sha256_hex(doc.text().as_bytes());
+    if sha_after_pairs != sha256_hex(text.as_bytes()) {
+        return Err(format!("{scenario}: text after pairs differs from fixture"));
+    }
+    if path == ReplayPath::Delta {
+        editor = text.to_string();
+    }
+    let mut payload = String::with_capacity(paste_bytes);
+    while payload.len() < paste_bytes {
+        payload.push_str("let p = 1; ");
+    }
+    payload.truncate(paste_bytes);
+    let mut paste = SegmentTotals::default();
+    match path {
+        ReplayPath::Delta => {
+            let edit = TextEdit::insert(utf16_col, std::sync::Arc::<str>::from(payload.as_str()));
+            let before = doc.metrics.observe_calls;
+            let (applied, ns, delta, cpu_ns) =
+                timed_replay_segment(|| doc.apply_local(std::slice::from_ref(&edit)));
+            applied.map_err(|e| format!("{scenario}: paste apply_local failed: {e}"))?;
+            paste.add_segment(
+                delta,
+                cpu_ns,
+                doc.metrics.observe_calls.saturating_sub(before),
+            );
+            paste.samples_ns.push(ns);
+            paste.revisions = 1;
+            editor.insert_str(byte_col as usize, &payload);
+        }
+        ReplayPath::Echo => {
+            editor.insert_str(byte_col as usize, &payload);
+            let before = doc.metrics.observe_calls;
+            let (observed, ns, delta, cpu_ns) = timed_replay_segment(|| {
+                let whole = editor.clone();
+                let observed = doc.observe(&whole);
+                (observed, whole.len())
+            });
+            let (result, whole_len) = observed;
+            result.map_err(|e| format!("{scenario}: paste observe failed: {e}"))?;
+            if whole_len != editor.len() {
+                return Err(format!("{scenario}: paste whole value length mismatch"));
+            }
+            paste.add_segment(
+                delta,
+                cpu_ns,
+                doc.metrics.observe_calls.saturating_sub(before),
+            );
+            paste.samples_ns.push(ns);
+            paste.revisions = 1;
+        }
+    }
+    let mut replace = SegmentTotals::default();
+    const REPLACEMENT: &str = "REPLACED";
+    match path {
+        ReplayPath::Delta => {
+            let edit =
+                TextEdit::replace(utf16_col, utf16_col + REPLACEMENT.len() as u32, REPLACEMENT)
+                    .map_err(|e| format!("{scenario}: replace edit failed: {e}"))?;
+            let before = doc.metrics.observe_calls;
+            let (applied, ns, delta, cpu_ns) =
+                timed_replay_segment(|| doc.apply_local(std::slice::from_ref(&edit)));
+            applied.map_err(|e| format!("{scenario}: replace apply_local failed: {e}"))?;
+            replace.add_segment(
+                delta,
+                cpu_ns,
+                doc.metrics.observe_calls.saturating_sub(before),
+            );
+            replace.samples_ns.push(ns);
+            replace.revisions = 1;
+            editor.replace_range(
+                byte_col as usize..byte_col as usize + REPLACEMENT.len(),
+                REPLACEMENT,
+            );
+        }
+        ReplayPath::Echo => {
+            editor.replace_range(
+                byte_col as usize..byte_col as usize + REPLACEMENT.len(),
+                REPLACEMENT,
+            );
+            let before = doc.metrics.observe_calls;
+            let (observed, ns, delta, cpu_ns) = timed_replay_segment(|| {
+                let whole = editor.clone();
+                let observed = doc.observe(&whole);
+                (observed, whole.len())
+            });
+            let (result, whole_len) = observed;
+            result.map_err(|e| format!("{scenario}: replace observe failed: {e}"))?;
+            if whole_len != editor.len() {
+                return Err(format!("{scenario}: replace whole value length mismatch"));
+            }
+            replace.add_segment(
+                delta,
+                cpu_ns,
+                doc.metrics.observe_calls.saturating_sub(before),
+            );
+            replace.samples_ns.push(ns);
+            replace.revisions = 1;
+        }
+    }
+    let final_text = doc.text();
+    if final_text != editor {
+        return Err(format!(
+            "{scenario}: mirror diverged from editor after paste/replace"
+        ));
+    }
+    let sha_final = sha256_hex(final_text.as_bytes());
+    Ok(TypingReplayOutcome {
+        pair,
+        paste,
+        replace,
+        sha_after_pairs,
+        sha_final,
+    })
+}
+
+const REPLAY_METHOD: &str = "w42 typing_replay; full_text=large_bytes/revision, large rule: alloc size>=1024 and align<=1 counts full size, realloc counts growth only when new size>=1024 and align<=1, counted only inside timed segments; cpu=getrusage RUSAGE_SELF user+sys summed around timed segments, scaled per 1000 edits/revisions; flatten=ShadowDoc observe_calls delta per revision (text() calls inside timed segments: 0); peak_rss=VmHWM process peak at record time; echo timed segment = whole-value clone + observe, delta timed segment = apply_local only; editor upkeep between segments untimed";
+
+fn replay_record(
+    metric: &str,
+    fixture: &str,
+    totals: &SegmentTotals,
+    sha_after_pairs: &str,
+    sha_final: &str,
+) -> BenchRecord {
+    let ops = totals.samples_ns.len();
+    let mut record = make_record(
+        "typing_replay",
+        metric,
+        fixture,
+        &totals.samples_ns,
+        &totals.alloc,
+        ops,
+    );
+    let revisions = totals.revisions.max(1) as f64;
+    record.full_text_bytes_per_rev = totals.large_bytes as f64 / revisions;
+    record.flatten_count_per_rev = totals.flatten_calls as f64 / revisions;
+    record.cpu_ms_per_1000_edits = totals.cpu_ns as f64 * 1000.0 / revisions / 1_000_000.0;
+    record.peak_rss_bytes = peak_rss_bytes();
+    record.method =
+        format!("{REPLAY_METHOD}; sha256_after_pairs={sha_after_pairs} sha256_final={sha_final}");
+    record
+}
+
+fn memcpy_oracle_record(text: &str, fixture: &str, scale: &ScenarioScale) -> BenchRecord {
+    let measured = measure_repeated(warmup_reps(scale.samples), scale.samples, || {
+        let copy = text.to_owned();
+        std::hint::black_box(&copy);
+        std::hint::black_box(copy.as_bytes()[copy.len() / 2]);
+        std::hint::black_box(copy.len());
+    });
+    let ops = measured.samples_ns.len();
+    let mut record = make_record(
+        "typing_replay",
+        "memcpy_oracle_ms",
+        fixture,
+        &measured.samples_ns,
+        &measured.alloc,
+        ops,
+    );
+    record.peak_rss_bytes = peak_rss_bytes();
+    record.method = format!(
+        "{REPLAY_METHOD}; oracle=function memcpy via String clone of doc, sampled {} times",
+        scale.samples
+    );
+    record
+}
+
+fn write_fixture_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.len() == bytes.len() as u64
+    {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("typing_replay: create {}: {e}", parent.display()))?;
+    }
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = PathBuf::from(format!(
+        "{}.tmp{}-{}",
+        path.display(),
+        std::process::id(),
+        n
+    ));
+    std::fs::write(&tmp, bytes)
+        .map_err(|e| format!("typing_replay: write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|e| format!("typing_replay: rename {}: {e}", path.display()))?;
+    Ok(())
+}
+
+fn ensure_replay_fixtures(scale: &ScenarioScale) -> Result<PathBuf, String> {
+    let production = scale
+        .replay_cases
+        .iter()
+        .any(|&(size, _)| size >= REPLAY_MIB);
+    let dir = if production {
+        home_cache_dir().join("w42-bench-fixtures")
+    } else {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("scode-bench-replay-{}-{n}", std::process::id()))
+    };
+    for (size, width) in scale.replay_cases {
+        let bytes = replay_fixture_bytes(size, width);
+        write_fixture_if_changed(&dir.join(replay_fixture_name(size, width)), &bytes)?;
+    }
+    for index in 0..scale.replay_tab_count {
+        let bytes = replay_tab_fixture_bytes(index, scale.replay_tab_bytes, REPLAY_TAB_WIDTH);
+        write_fixture_if_changed(&dir.join(replay_tab_name(index)), &bytes)?;
+    }
+    Ok(dir)
+}
+
+pub fn typing_replay_record_count(scale: &ScenarioScale) -> usize {
+    scale
+        .replay_cases
+        .iter()
+        .map(|&(size, width)| replay_rows(size, width).len() * 2 * 3 + 1)
+        .sum()
+}
+
+fn typing_replay_records(scale: &ScenarioScale) -> Result<Vec<BenchRecord>, String> {
+    let dir = ensure_replay_fixtures(scale)?;
+    let mut records = Vec::with_capacity(typing_replay_record_count(scale));
+    for (size, width) in scale.replay_cases {
+        let name = replay_fixture_name(size, width);
+        let fixture_path = dir.join(&name);
+        let bytes = std::fs::read(&fixture_path)
+            .map_err(|e| format!("typing_replay: read {}: {e}", fixture_path.display()))?;
+        if bytes.len() != size {
+            return Err(format!(
+                "typing_replay: fixture {name} has {} bytes, expected {size}",
+                bytes.len()
+            ));
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|e| format!("typing_replay: fixture {name} is not UTF-8: {e}"))?;
+        records.push(memcpy_oracle_record(&text, &name, scale));
+        for row in replay_rows(size, width) {
+            for path in [ReplayPath::Delta, ReplayPath::Echo] {
+                let outcome = execute_typing_replay(
+                    &text,
+                    row,
+                    scale.replay_pairs,
+                    scale.replay_paste_bytes,
+                    path,
+                )?;
+                let fixture = format!("{name}#r{row}/{}", path.label());
+                records.push(replay_record(
+                    "typing_pair_ms",
+                    &fixture,
+                    &outcome.pair,
+                    &outcome.sha_after_pairs,
+                    &outcome.sha_final,
+                ));
+                records.push(replay_record(
+                    "paste_ms",
+                    &fixture,
+                    &outcome.paste,
+                    &outcome.sha_after_pairs,
+                    &outcome.sha_final,
+                ));
+                records.push(replay_record(
+                    "same_len_replace_ms",
+                    &fixture,
+                    &outcome.replace,
+                    &outcome.sha_after_pairs,
+                    &outcome.sha_final,
+                ));
+            }
+        }
+    }
+    Ok(records)
+}
+
 /// Run one canonical scenario at `scale`, returning its record(s)
 /// (`observe_typing_large` returns the 1 MiB and 10 MiB records).
 pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord>, String> {
@@ -1196,6 +1742,7 @@ pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord
         "workspace_detect_encoding_1mb" => Ok(vec![workspace_detect_record(scale)?]),
         "lsp_client_overhead" => Ok(vec![lsp_overhead_record(scale)?]),
         "lsp_diagnostics_5k" => Ok(vec![lsp_diagnostics_record(scale)?]),
+        "typing_replay" => typing_replay_records(scale),
         other => Err(format!(
             "unknown scenario {other:?}; known scenarios: {}",
             ALL_SCENARIOS.join(", ")
@@ -1238,14 +1785,18 @@ mod tests {
         assert_eq!(scale.workspace_save_bytes, 1024 * 1024);
         assert_eq!(scale.detect_bytes, 1024 * 1024);
         assert_eq!(scale.diagnostics_count, 5_000);
+        assert_eq!(scale.replay_pairs, 500);
+        assert_eq!(scale.replay_paste_bytes, REPLAY_MIB);
+        assert_eq!(scale.replay_tab_count, 100);
+        assert_eq!(scale.replay_cases, REPLAY_CASES);
     }
 
     #[test]
     fn tiny_scale_runs_every_scenario() {
         let scale = ScenarioScale::tiny();
         let records = run_scenarios(ALL_SCENARIOS, &scale).expect("tiny scenarios run");
-        // 17 canonical scenarios; observe_typing_large yields 2 records.
-        assert_eq!(records.len(), ALL_SCENARIOS.len() + 1);
+        // 18 pre-W42 records plus the typing_replay records.
+        assert_eq!(records.len(), 18 + typing_replay_record_count(&scale));
         for record in &records {
             assert_eq!(record.schema, 1, "{record:?}");
             assert_eq!(record.unit, "ms", "{record:?}");
@@ -1264,6 +1815,11 @@ mod tests {
             .collect();
         assert_eq!(typing_large.len(), 2);
         assert_ne!(typing_large[0].fixture, typing_large[1].fixture);
+        let replay: Vec<_> = records
+            .iter()
+            .filter(|r| r.scenario == "typing_replay")
+            .collect();
+        assert_eq!(replay.len(), typing_replay_record_count(&scale));
     }
 
     #[test]
@@ -1303,6 +1859,71 @@ mod tests {
         assert!(records[4].fixture.contains("cached"), "{records:?}");
     }
 
+    #[test]
+    fn typing_replay_tiny_shapes_and_flatten_counts() {
+        let scale = ScenarioScale::tiny();
+        let records = run_scenario("typing_replay", &scale).expect("typing replay tiny");
+        assert_eq!(records.len(), typing_replay_record_count(&scale));
+        let pairs: Vec<_> = records
+            .iter()
+            .filter(|r| r.metric == "typing_pair_ms")
+            .collect();
+        let pastes: Vec<_> = records.iter().filter(|r| r.metric == "paste_ms").collect();
+        let replaces: Vec<_> = records
+            .iter()
+            .filter(|r| r.metric == "same_len_replace_ms")
+            .collect();
+        let oracles: Vec<_> = records
+            .iter()
+            .filter(|r| r.metric == "memcpy_oracle_ms")
+            .collect();
+        assert_eq!(oracles.len(), scale.replay_cases.len());
+        assert!(pairs.len() == pastes.len() && pastes.len() == replaces.len());
+        for record in &pairs {
+            assert_eq!(record.samples.len(), scale.replay_pairs, "{record:?}");
+            assert!(record.p95 >= record.p50, "{record:?}");
+        }
+        for record in pastes.iter().chain(replaces.iter()) {
+            assert_eq!(record.samples.len(), 1, "{record:?}");
+        }
+        for record in &pairs {
+            if record.fixture.ends_with("/delta") {
+                assert_eq!(record.flatten_count_per_rev, 0.0, "{record:?}");
+            } else if record.fixture.ends_with("/echo") {
+                assert_eq!(record.flatten_count_per_rev, 1.0, "{record:?}");
+                assert!(record.full_text_bytes_per_rev >= 4096.0, "{record:?}");
+            } else {
+                panic!("unexpected replay fixture label: {}", record.fixture);
+            }
+        }
+        for record in &records {
+            assert!(
+                record.method.contains("full_text=large_bytes"),
+                "{record:?}"
+            );
+            assert!(record.cpu_ms_per_1000_edits >= 0.0, "{record:?}");
+        }
+    }
+
+    #[test]
+    fn typing_replay_both_paths_return_to_original_and_match() {
+        let text = crate::fixtures::replay_fixture(4096, 64);
+        let original_sha = sha256_hex(text.as_bytes());
+        let delta =
+            execute_typing_replay(&text, 32, 8, 4096, ReplayPath::Delta).expect("delta replay");
+        let echo =
+            execute_typing_replay(&text, 32, 8, 4096, ReplayPath::Echo).expect("echo replay");
+        assert_eq!(delta.sha_after_pairs, original_sha);
+        assert_eq!(echo.sha_after_pairs, original_sha);
+        assert_eq!(delta.sha_final, echo.sha_final);
+        assert_ne!(delta.sha_final, original_sha);
+        let first_row_delta =
+            execute_typing_replay(&text, 0, 4, 4096, ReplayPath::Delta).expect("delta row 0");
+        let last_row_echo =
+            execute_typing_replay(&text, 63, 4, 4096, ReplayPath::Echo).expect("echo last row");
+        assert_eq!(first_row_delta.sha_after_pairs, original_sha);
+        assert_eq!(last_row_echo.sha_after_pairs, original_sha);
+    }
     #[test]
     fn unknown_scenario_is_rejected() {
         let scale = ScenarioScale::tiny();

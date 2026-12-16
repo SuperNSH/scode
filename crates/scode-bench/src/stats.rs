@@ -310,6 +310,14 @@ pub struct BenchRecord {
     pub allocs_per_op: f64,
     /// Mean bytes allocated per operation, `0.0` when unmeasured.
     pub bytes_per_op: f64,
+    #[serde(default)]
+    pub full_text_bytes_per_rev: f64,
+    #[serde(default)]
+    pub flatten_count_per_rev: f64,
+    #[serde(default)]
+    pub cpu_ms_per_1000_edits: f64,
+    #[serde(default)]
+    pub peak_rss_bytes: u64,
     pub method: String,
 }
 
@@ -343,6 +351,10 @@ impl BenchRecord {
             p99,
             allocs_per_op: 0.0,
             bytes_per_op: 0.0,
+            full_text_bytes_per_rev: 0.0,
+            flatten_count_per_rev: 0.0,
+            cpu_ms_per_1000_edits: 0.0,
+            peak_rss_bytes: 0,
             method: DEFAULT_METHOD.to_string(),
         }
     }
