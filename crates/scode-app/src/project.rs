@@ -211,12 +211,45 @@ fn open_document_shared_locked(
 ) -> ScodeResult<DocHandle> {
     let root = project_root(state, project)?;
     let resolved = resolve_inside(&root, path)?;
-    if let Some(existing) = state
+    if let Some(existing_handle) = state
         .docs
         .values()
         .find(|d| d.project == project && d.path == resolved)
+        .map(|d| d.handle)
     {
-        return Ok(existing.handle);
+        let initial = source.snapshot();
+        let entry = state
+            .docs
+            .get_mut(&existing_handle)
+            .expect("existing doc present");
+        match &entry.doc {
+            DocumentRef::Shared(shared) => {
+                if shared.source.id() == source.id() {
+                    return Ok(existing_handle);
+                }
+                return Err(ScodeError::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "{} is already shared with a different editor document",
+                        resolved.display()
+                    ),
+                ));
+            }
+            DocumentRef::Headless(_) => {
+                if initial.text() != entry.doc.text() {
+                    return Err(ScodeError::new(
+                        ErrorCode::Conflict,
+                        format!(
+                            "{} open document text does not match the editor snapshot",
+                            resolved.display()
+                        ),
+                    ));
+                }
+                entry.doc =
+                    DocumentRef::Shared(Box::new(SharedDocument::new(source, sink, initial)));
+                return Ok(existing_handle);
+            }
+        }
     }
     let initial = source.snapshot();
     let text = initial.text().to_string();
@@ -251,8 +284,8 @@ fn open_document_shared_locked(
             encoding: scode_workspace::Encoding::Utf8,
             bom: false,
             lossy: false,
-            eol: scode_workspace::Eol::Lf,
-            dominant_eol: scode_workspace::Eol::Lf,
+            eol: decoded.eol,
+            dominant_eol: decoded.dominant_eol,
             guessed_label: None,
         }
     };

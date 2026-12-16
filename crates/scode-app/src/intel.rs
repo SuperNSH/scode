@@ -12,7 +12,9 @@ use scode_proto::{
     EolKind, ErrorCode, LineCol, RequestId, Revision, ScodeError, ScodeResult, Utf16Range,
 };
 use scode_search::{FileMatch, MatchSink, TextQuery};
-use scode_workspace::{Encoding, Eol, FileSystem, SettingsStore, StoragePaths};
+use scode_workspace::{
+    Encoding, Eol, FileSystem, FsEvent, FsEventKind, SettingsStore, StoragePaths, hash_bytes,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
@@ -811,12 +813,46 @@ impl App {
                 .spawn(move || {
                     if let Ok(watcher) = scode_workspace::Watcher::new(&file, &[]) {
                         let mut state = state_arc.lock();
+                        let mut installed = false;
                         if let Some(proj) = state.projects.get_mut(&handle)
                             && proj.detached
                             && proj.detached_file.as_deref() == Some(file.as_path())
                             && proj.watcher.is_none()
                         {
                             proj.watcher = Some(watcher);
+                            installed = true;
+                        }
+                        if installed {
+                            let mirror_hash = state
+                                .docs
+                                .values()
+                                .find(|d| d.project == handle && d.path == file)
+                                .map(|d| d.file_state.disk_hash);
+                            if let Some(mirror_hash) = mirror_hash {
+                                let event_kind =
+                                    match state.fs.read(&file, crate::project::MAX_DOC_BYTES) {
+                                        Ok(bytes) => {
+                                            if hash_bytes(bytes.as_slice()) == mirror_hash {
+                                                None
+                                            } else {
+                                                Some(FsEventKind::Modified)
+                                            }
+                                        }
+                                        Err(e) if e.code == ErrorCode::NotFound => {
+                                            Some(FsEventKind::Removed)
+                                        }
+                                        Err(_) => None,
+                                    };
+                                if let Some(kind) = event_kind
+                                    && let Some(proj) = state.projects.get_mut(&handle)
+                                {
+                                    proj.pending_fs_events.push_back(FsEvent {
+                                        kind,
+                                        path: file.clone(),
+                                        old_path: None,
+                                    });
+                                }
+                            }
                         }
                         drop(state);
                         hub.notify_poll();

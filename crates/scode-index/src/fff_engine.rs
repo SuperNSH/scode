@@ -1036,19 +1036,19 @@ fn fff_ignore_file_changed(path: &Path) -> bool {
 
 fn build_dir_ignore_matcher(dir: &Path, is_root: bool) -> Gitignore {
     let mut builder = GitignoreBuilder::new(dir);
-    let _ = builder.add(dir.join(".gitignore"));
-    let _ = builder.add(dir.join(".ignore"));
     if is_root {
         let _ = builder.add(dir.join(".git").join("info").join("exclude"));
     }
+    let _ = builder.add(dir.join(".gitignore"));
+    let _ = builder.add(dir.join(".ignore"));
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
 fn build_root_ignore_matcher(root: &Path) -> Gitignore {
     let mut builder = GitignoreBuilder::new(root);
+    let _ = builder.add(root.join(".git").join("info").join("exclude"));
     let _ = builder.add(root.join(".gitignore"));
     let _ = builder.add(root.join(".ignore"));
-    let _ = builder.add(root.join(".git").join("info").join("exclude"));
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
@@ -1683,6 +1683,43 @@ mod tests {
             got,
             vec![true, false, true, false, true, false],
             "nested stack: root *.log, sub ignored.txt, sub !keep.log negation wins over root"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attack_list_dir_gitignore_negation_beats_info_exclude() {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("cache/tmp"))
+                    .filter(|p| !p.as_os_str().is_empty())
+            })
+            .unwrap_or_else(|| PathBuf::from("target/w51-index-tests"));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = base.join(format!("w51-ignore-exclude-{}-{nanos}", std::process::id()));
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join(".gitignore"), "!deep.txt\n").unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "deep.txt\n").unwrap();
+        std::fs::write(sub.join("deep.txt"), "d\n").unwrap();
+        std::fs::write(sub.join("keep.txt"), "k\n").unwrap();
+        let target = sub.join("deep.txt");
+        let root_matcher = build_root_ignore_matcher(&root);
+        assert!(
+            !matcher_ignores(&root_matcher, &target),
+            "attack-list-dir-gitignore-negation-beats-info-exclude: root builder ignored deep.txt"
+        );
+        let dir_matcher = build_dir_ignore_matcher(&root, true);
+        assert!(
+            !matcher_ignores(&dir_matcher, &target),
+            "attack-list-dir-gitignore-negation-beats-info-exclude: dir builder ignored deep.txt"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

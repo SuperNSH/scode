@@ -2192,7 +2192,6 @@ impl Client {
         let enc = self.encoding_for(&server_id);
         let position = self.inner.position_for(doc, pos, enc)?;
         let coords = self.inner.sync.coords(doc);
-        // prepareRename (best-effort validation surface)
         let _prepared: Option<LineColRange> = self
             .call(
                 Some(doc),
@@ -2206,21 +2205,8 @@ impl Client {
                     .rename, self.inner.config.request_timeout),
                 responded_at,
                 move |bytes| {
-                    // Range or {range, placeholder}
-                    if let Ok(Some(range)) =
-                        decode_response::<lsp_types::Range>(&bytes, "prepareRename")
-                    {
-                        // M1: unconvertible prepare range -> None.
-                        let converted = match &coords {
-                            Some(c) => crate::positions::lsp_range_to_line_col_range(
-                                &range, c, enc,
-                            )
-                            .ok(),
-                            None => None,
-                        };
-                        return Ok(converted);
-                    }
-                    Ok(None)
+                    decode_prepare_rename(&bytes, coords.as_deref(), enc)
+                        .map(|prepared| prepared.map(|out| out.range))
                 },
             )
             .await?;
