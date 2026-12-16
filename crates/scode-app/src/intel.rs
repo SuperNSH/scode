@@ -808,7 +808,7 @@ impl App {
             let state_arc = self.state.clone();
             let hub = self.hub.clone();
             let _ = scode_proto::thread_names::spawn_named("scode-app-ro-watch", move || {
-                if let Ok(watcher) = scode_workspace::Watcher::new(&file, &[]) {
+                if let Ok(watcher) = scode_workspace::Watcher::new_single_file(&file, &[]) {
                     let mut state = state_arc.lock();
                     let mut installed = false;
                     if let Some(proj) = state.projects.get_mut(&handle)

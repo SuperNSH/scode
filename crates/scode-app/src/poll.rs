@@ -3,13 +3,15 @@
 //! (silent reload / conflict), diagnostics and LSP status.
 //! One coalesced batch per call; never blocks past `timeout`.
 
-use crate::state::{AppState, DocEntry, EncodingInfo, SearchStreamMsg};
+use crate::state::{
+    AppState, DocEntry, EncodingInfo, SearchStreamMsg, external_write_without_reload,
+};
 use crate::types::{AppEvent, DocHandle, ProjectHandle, SearchHandle};
 use crate::{App, canon, lsp_forward_delta};
 use scode_index::IndexEventKind;
 use scode_proto::ChangeOrigin;
 use scode_workspace::{ConflictView, FsEventKind, WatchEvent, decode, hash_bytes};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn doc_info_conflict(entry: &DocEntry) -> ConflictView {
@@ -53,7 +55,7 @@ fn late_pair_matches(
     ) && read_doc_bytes(state, candidate).is_some_and(|b| hash_bytes(&b) == disk_hash)
 }
 
-fn find_late_pair(state: &AppState, missing: &std::path::Path) -> Option<PathBuf> {
+fn find_late_pair(state: &AppState, root: &Path, missing: &Path) -> Option<PathBuf> {
     let (disk_hash, stored_identity) = {
         let entry = state.docs.values().find(|d| d.path == missing)?;
         (entry.file_state.disk_hash, entry.file_identity)
@@ -61,15 +63,21 @@ fn find_late_pair(state: &AppState, missing: &std::path::Path) -> Option<PathBuf
     let mut found: Vec<PathBuf> = Vec::new();
     let mut ancestor = Some(missing);
     while let Some(gone) = ancestor {
+        if gone == root || !gone.starts_with(root) {
+            break;
+        }
         if state.fs.metadata(gone).is_err() {
             let parent = gone.parent()?;
             if state.fs.metadata(parent).is_ok() {
-                let entries = state.fs.read_dir(parent).ok()?;
-                if entries.len() > LATE_PAIR_MAX_DIR_ENTRIES {
+                let listing = state
+                    .fs
+                    .read_dir_bounded(parent, LATE_PAIR_MAX_DIR_ENTRIES)
+                    .ok()?;
+                if listing.truncated {
                     return None;
                 }
                 let suffix = missing.strip_prefix(gone).ok()?;
-                for entry in &entries {
+                for entry in &listing.entries {
                     if entry.is_symlink || entry.path == missing {
                         continue;
                     }
@@ -154,14 +162,12 @@ fn settle_deleted_after_repath(
                 }
                 entry.syntax_stale = true;
                 entry.file_state.external_write_observed(hash, mtime);
-                entry.doc.mark_saved(entry.doc.revision());
-                let rev = entry.doc.revision();
+                entry.doc.mark_saved_current(delta.to);
+                let rev = delta.to;
                 resync_delta = Some(delta);
                 out.push(AppEvent::DocumentReloaded { doc, rev });
             } else {
-                entry.file_state.external_write_observed(hash, mtime);
-                entry.file_state.conflict = true;
-                entry.file_state.consented = false;
+                external_write_without_reload(entry, hash, mtime);
                 out.push(AppEvent::Conflict {
                     doc,
                     view: ConflictView::ChangedOnDisk,
@@ -292,6 +298,143 @@ fn repath_doc(
         path: new_doc_path.to_path_buf(),
     });
 }
+
+fn doc_content_observed(
+    state: &mut AppState,
+    project: ProjectHandle,
+    doc: DocHandle,
+    path_c: &Path,
+    batch: Option<u64>,
+    out: &mut Vec<AppEvent>,
+) {
+    let Some(bytes) = read_doc_bytes(state, path_c) else {
+        // Vanished between event and read: treat as removed.
+        let root = state.projects.get(&project).map(|p| p.root.clone());
+        let late_pair = state
+            .docs
+            .get(&doc)
+            .filter(|e| !e.doc.is_dirty())
+            .and_then(|_| {
+                root.as_deref()
+                    .and_then(|root| find_late_pair(state, root, path_c))
+            });
+        let root_gone = root
+            .as_deref()
+            .is_some_and(|root| state.fs.metadata(root).is_err());
+        if let Some(e) = state.docs.get_mut(&doc) {
+            mark_deleted_on_disk(e, batch);
+        }
+        if let Some(new_doc_path) = late_pair {
+            let old_doc_path = path_c.to_path_buf();
+            repath_doc(state, project, doc, &old_doc_path, &new_doc_path, out);
+            crate::persist_session_locked(state, project);
+            return;
+        }
+        if root_gone {
+            out.push(AppEvent::RescanNeeded {
+                project,
+                root: root.unwrap_or_default(),
+            });
+        }
+        out.push(AppEvent::Conflict {
+            doc,
+            view: ConflictView::DeletedOnDisk,
+        });
+        return;
+    };
+    let hash = hash_bytes(&bytes);
+    let entry = state.docs.get(&doc).expect("doc present");
+    if hash == entry.file_state.disk_hash {
+        // W20-L4: snapshot identity at this path too
+        // (an atomic external rewrite with equal bytes
+        // still replaces the file).
+        // W22-L2: an identical recreate after a delete
+        // (file present again, bytes unchanged) must
+        // clear the DeletedOnDisk banner instead of
+        // stranding it until KeepMine/Reload (reviewer
+        // probe-recreate pre-fix): mirror
+        // settle_deleted_after_repath -- clear deleted
+        // and recompute the conflict flag as
+        // disk_rev != base_rev, so a dirty buffer shows
+        // its normal dirty state and saves again.
+        if entry.file_state.deleted {
+            let mtime = state.fs.metadata(path_c).ok().and_then(|m| m.modified);
+            let view = {
+                let e = state.docs.get_mut(&doc).expect("doc present");
+                e.file_state.deleted = false;
+                e.file_state.disk_mtime = mtime;
+                e.file_state.conflict = e.file_state.disk_rev != e.file_state.base_rev;
+                doc_info_conflict(e)
+            };
+            // W24-L2: the branch actually cleared
+            // deleted, so emit Conflict with the
+            // recomputed view (like dirty-changed and
+            // clean-changed below); returning silently
+            // left event-driven UIs showing the
+            // DeletedOnDisk banner until an unrelated
+            // event made them re-query.
+            out.push(AppEvent::Conflict { doc, view });
+        }
+        crate::state::refresh_file_identity(state, doc);
+        return; // our own write echo
+    }
+    let mtime = state.fs.metadata(path_c).ok().and_then(|m| m.modified);
+    if entry.doc.is_dirty() {
+        let e = state.docs.get_mut(&doc).expect("doc present");
+        e.file_state.external_write_observed(hash, mtime);
+        // W22-L2: the file is demonstrably present
+        // (bytes were just read at this path), so a
+        // recreate with changed bytes must surface
+        // ChangedOnDisk, not a stale DeletedOnDisk.
+        e.file_state.deleted = false;
+        out.push(AppEvent::Conflict {
+            doc,
+            view: ConflictView::ChangedOnDisk,
+        });
+        crate::state::refresh_file_identity(state, doc);
+    } else {
+        let decoded = decode(&bytes);
+        let e = state.docs.get_mut(&doc).expect("doc present");
+        e.encoding = EncodingInfo::from_decoded(&decoded);
+        // W14 task 3: same incremental path as typing —
+        // record the resync delta (a full replace) via
+        // `edited()`; the next query reparses once.
+        let pre_text = if e.syntax.is_some() {
+            e.doc.text()
+        } else {
+            String::new()
+        };
+        let resync_text = e.resync_text(&decoded.text, decoded.dominant_eol);
+        let resync_result = e
+            .doc
+            .resync(e.doc_id, &resync_text, ChangeOrigin::ExternalReload);
+        if let Ok(delta) = resync_result {
+            if e.syntax.is_some()
+                && let Ok(ies) =
+                    crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
+                && let Some(syntax) = &mut e.syntax
+            {
+                syntax.edited(&ies);
+            }
+            e.syntax_stale = true;
+            e.file_state.external_write_observed(hash, mtime);
+            e.doc.mark_saved_current(delta.to);
+            let rev = delta.to;
+            let entry_ref = state.docs.get(&doc).expect("doc present");
+            lsp_forward_delta(state, entry_ref, &delta);
+            out.push(AppEvent::DocumentReloaded { doc, rev });
+            crate::state::refresh_file_identity(state, doc);
+        } else {
+            external_write_without_reload(e, hash, mtime);
+            out.push(AppEvent::Conflict {
+                doc,
+                view: ConflictView::ChangedOnDisk,
+            });
+            crate::state::refresh_file_identity(state, doc);
+        }
+    }
+}
+
 pub(crate) fn process_fs_event(
     state: &mut AppState,
     project: ProjectHandle,
@@ -308,6 +451,36 @@ pub(crate) fn process_fs_event(
     if kind == FsEventKind::Renamed {
         if let Some(old) = old_path {
             let old_c = canon(old);
+            let root = state.projects.get(&project).map(|p| p.root.clone());
+            if root
+                .as_deref()
+                .is_some_and(|root| root == old_c || root.starts_with(&old_c))
+            {
+                let docs: Vec<DocHandle> = state
+                    .docs
+                    .values()
+                    .filter(|d| d.project == project)
+                    .map(|d| d.handle)
+                    .collect();
+                for doc in docs {
+                    if let Some(e) = state.docs.get_mut(&doc)
+                        && state.fs.metadata(&e.path).is_err()
+                    {
+                        mark_deleted_on_disk(e, batch);
+                    }
+                    if let Some(e) = state.docs.get(&doc) {
+                        out.push(AppEvent::Conflict {
+                            doc,
+                            view: doc_info_conflict(e),
+                        });
+                    }
+                }
+                out.push(AppEvent::RescanNeeded {
+                    project,
+                    root: root.unwrap_or_default(),
+                });
+                return;
+            }
             let affected: Vec<(DocHandle, std::path::PathBuf, std::path::PathBuf)> = state
                 .docs
                 .values()
@@ -557,121 +730,7 @@ pub(crate) fn process_fs_event(
     };
     match kind {
         FsEventKind::Created | FsEventKind::Modified => {
-            let Some(bytes) = read_doc_bytes(state, &path_c) else {
-                // Vanished between event and read: treat as removed.
-                let late_pair = state
-                    .docs
-                    .get(&doc)
-                    .filter(|e| !e.doc.is_dirty())
-                    .and_then(|_| find_late_pair(state, &path_c));
-                if let Some(e) = state.docs.get_mut(&doc) {
-                    mark_deleted_on_disk(e, batch);
-                }
-                if let Some(new_doc_path) = late_pair {
-                    let old_doc_path = path_c.clone();
-                    repath_doc(state, project, doc, &old_doc_path, &new_doc_path, out);
-                    crate::persist_session_locked(state, project);
-                    return;
-                }
-                out.push(AppEvent::Conflict {
-                    doc,
-                    view: ConflictView::DeletedOnDisk,
-                });
-                return;
-            };
-            let hash = hash_bytes(&bytes);
-            let entry = state.docs.get(&doc).expect("doc present");
-            if hash == entry.file_state.disk_hash {
-                // W20-L4: snapshot identity at this path too
-                // (an atomic external rewrite with equal bytes
-                // still replaces the file).
-                // W22-L2: an identical recreate after a delete
-                // (file present again, bytes unchanged) must
-                // clear the DeletedOnDisk banner instead of
-                // stranding it until KeepMine/Reload (reviewer
-                // probe-recreate pre-fix): mirror
-                // settle_deleted_after_repath -- clear deleted
-                // and recompute the conflict flag as
-                // disk_rev != base_rev, so a dirty buffer shows
-                // its normal dirty state and saves again.
-                if entry.file_state.deleted {
-                    let mtime = state.fs.metadata(&path_c).ok().and_then(|m| m.modified);
-                    let view = {
-                        let e = state.docs.get_mut(&doc).expect("doc present");
-                        e.file_state.deleted = false;
-                        e.file_state.disk_mtime = mtime;
-                        e.file_state.conflict = e.file_state.disk_rev != e.file_state.base_rev;
-                        doc_info_conflict(e)
-                    };
-                    // W24-L2: the branch actually cleared
-                    // deleted, so emit Conflict with the
-                    // recomputed view (like dirty-changed and
-                    // clean-changed below); returning silently
-                    // left event-driven UIs showing the
-                    // DeletedOnDisk banner until an unrelated
-                    // event made them re-query.
-                    out.push(AppEvent::Conflict { doc, view });
-                }
-                crate::state::refresh_file_identity(state, doc);
-                return; // our own write echo
-            }
-            let mtime = state.fs.metadata(&path_c).ok().and_then(|m| m.modified);
-            if entry.doc.is_dirty() {
-                let e = state.docs.get_mut(&doc).expect("doc present");
-                e.file_state.external_write_observed(hash, mtime);
-                // W22-L2: the file is demonstrably present
-                // (bytes were just read at this path), so a
-                // recreate with changed bytes must surface
-                // ChangedOnDisk, not a stale DeletedOnDisk.
-                e.file_state.deleted = false;
-                out.push(AppEvent::Conflict {
-                    doc,
-                    view: ConflictView::ChangedOnDisk,
-                });
-                crate::state::refresh_file_identity(state, doc);
-            } else {
-                let decoded = decode(&bytes);
-                let e = state.docs.get_mut(&doc).expect("doc present");
-                e.encoding = EncodingInfo::from_decoded(&decoded);
-                // W14 task 3: same incremental path as typing —
-                // record the resync delta (a full replace) via
-                // `edited()`; the next query reparses once.
-                let pre_text = if e.syntax.is_some() {
-                    e.doc.text()
-                } else {
-                    String::new()
-                };
-                let resync_text = e.resync_text(&decoded.text, decoded.dominant_eol);
-                let resync_result =
-                    e.doc
-                        .resync(e.doc_id, &resync_text, ChangeOrigin::ExternalReload);
-                if let Ok(delta) = resync_result {
-                    if e.syntax.is_some()
-                        && let Ok(ies) =
-                            crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
-                        && let Some(syntax) = &mut e.syntax
-                    {
-                        syntax.edited(&ies);
-                    }
-                    e.syntax_stale = true;
-                    e.file_state.external_write_observed(hash, mtime);
-                    e.doc.mark_saved(e.doc.revision());
-                    let rev = e.doc.revision();
-                    let entry_ref = state.docs.get(&doc).expect("doc present");
-                    lsp_forward_delta(state, entry_ref, &delta);
-                    out.push(AppEvent::DocumentReloaded { doc, rev });
-                    crate::state::refresh_file_identity(state, doc);
-                } else {
-                    e.file_state.external_write_observed(hash, mtime);
-                    e.file_state.conflict = true;
-                    e.file_state.consented = false;
-                    out.push(AppEvent::Conflict {
-                        doc,
-                        view: ConflictView::ChangedOnDisk,
-                    });
-                    crate::state::refresh_file_identity(state, doc);
-                }
-            }
+            doc_content_observed(state, project, doc, &path_c, batch, out);
         }
         FsEventKind::Removed => {
             // W26-M1 (split emission): same guard as the folder
@@ -697,8 +756,9 @@ pub(crate) fn process_fs_event(
         FsEventKind::Renamed => {
             // W20-L2 fall-through: a doc already sits at the
             // rename destination (the zero-affected case is
-            // handled by pairing above); surface the change
-            // instead of panicking on an unreachable arm.
+            // handled by pairing above).
+            // why: editors and write_atomic replace a file by renaming a temp file over it, which the debouncer reports as Renamed(tmp -> file), never as Modified.
+            doc_content_observed(state, project, doc, &path_c, batch, out);
             out.push(AppEvent::FileChanged {
                 project,
                 path: path_c,
@@ -1654,5 +1714,214 @@ mod w52_tests {
             "W52: in-window (same batch) pairing of a dirty doc must be unchanged"
         );
         assert_eq!(e.doc.text(), "v1 edited\n");
+    }
+}
+
+#[cfg(test)]
+mod w54_tests {
+    use super::*;
+    use crate::App;
+    use scode_proto::ErrorCode;
+    use scode_workspace::{
+        DirEntry, FileBytes, FileSystem, LocalFs, Metadata, WriteOptions, WriteReport,
+    };
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn inject(
+        app: &App,
+        project: ProjectHandle,
+        kind: FsEventKind,
+        path: &Path,
+        old: Option<&Path>,
+    ) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_event(&mut state, project, kind, path, old, None, &mut out);
+        out
+    }
+
+    #[test]
+    fn w53_06_rename_of_the_project_root_does_not_repath_docs_outside_the_root() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let x = root.join("x.rs");
+        std::fs::write(&x, "fn x() {}\n").unwrap();
+        let doc = app.open_document(project, &x).expect("open x");
+        let renamed = root.with_file_name("proj_r");
+        std::fs::rename(&root, &renamed).unwrap();
+        let out = inject(&app, project, FsEventKind::Modified, &x, None);
+        let info = app.document(doc).expect("info after replay");
+        assert_eq!(
+            info.path, x,
+            "W53-06 regression: a rename of the project root re-pathed the doc outside the root"
+        );
+        assert!(
+            info.path.starts_with(&root),
+            "the doc keeps an in-root path: {}",
+            info.path.display()
+        );
+        assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+        assert_eq!(app.document_text(doc).unwrap_or_default(), "fn x() {}\n");
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, AppEvent::RescanNeeded { project: p, .. } if *p == project)),
+            "a renamed root is a project-level rescan: {out:?}"
+        );
+        let save = app
+            .save_document(doc)
+            .map(|r| r.bytes_written)
+            .map_err(|e| e.code);
+        assert_eq!(
+            save,
+            Err(ErrorCode::Conflict),
+            "a doc that stayed inside the renamed root is DeletedOnDisk, never saved at the old path"
+        );
+        std::fs::rename(&renamed, &root).unwrap();
+    }
+
+    #[test]
+    fn w53_06_injected_rename_of_the_root_keeps_every_doc_inside_the_root() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let x = root.join("x.rs");
+        let y = root.join("sub/y.rs");
+        std::fs::create_dir_all(y.parent().unwrap()).unwrap();
+        std::fs::write(&x, "fn x() {}\n").unwrap();
+        std::fs::write(&y, "fn y() {}\n").unwrap();
+        let dx = app.open_document(project, &x).expect("open x");
+        let dy = app.open_document(project, &y).expect("open y");
+        let elsewhere = root.with_file_name("proj_r");
+        std::fs::rename(&root, &elsewhere).unwrap();
+        let out = inject(&app, project, FsEventKind::Renamed, &elsewhere, Some(&root));
+        for (doc, path) in [(dx, &x), (dy, &y)] {
+            let info = app.document(doc).expect("info");
+            assert_eq!(
+                info.path, *path,
+                "W53-06 regression: Renamed(root -> elsewhere) re-pathed docs outside the root"
+            );
+            assert_eq!(
+                info.conflict,
+                ConflictView::DeletedOnDisk,
+                "the files are gone from the project root"
+            );
+        }
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, AppEvent::RescanNeeded { project: p, .. } if *p == project)),
+            "events={out:?}"
+        );
+        std::fs::rename(&elsewhere, &root).unwrap();
+    }
+
+    #[test]
+    fn w53_06_control_rename_of_a_folder_inside_the_root_still_repaths() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let x = sub.join("x.rs");
+        std::fs::write(&x, "fn x() {}\n").unwrap();
+        let doc = app.open_document(project, &x).expect("open x");
+        std::fs::rename(&sub, root.join("sub_r")).unwrap();
+        inject(&app, project, FsEventKind::Modified, &x, None);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, root.join("sub_r/x.rs"));
+        assert_eq!(info.conflict, ConflictView::Clean);
+    }
+
+    struct NoUnboundedReadDirFs {
+        inner: LocalFs,
+        bounded_calls: AtomicUsize,
+    }
+
+    impl FileSystem for NoUnboundedReadDirFs {
+        fn read(&self, path: &Path, max: usize) -> scode_proto::ScodeResult<FileBytes> {
+            self.inner.read(path, max)
+        }
+        fn write_atomic(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+            opts: WriteOptions,
+        ) -> scode_proto::ScodeResult<WriteReport> {
+            self.inner.write_atomic(path, bytes, opts)
+        }
+        fn metadata(&self, path: &Path) -> scode_proto::ScodeResult<Metadata> {
+            self.inner.metadata(path)
+        }
+        fn read_dir(&self, path: &Path) -> scode_proto::ScodeResult<Vec<DirEntry>> {
+            panic!(
+                "W53-07 regression: unbounded read_dir of {} under the state lock",
+                path.display()
+            )
+        }
+        fn read_dir_bounded(
+            &self,
+            path: &Path,
+            max_entries: usize,
+        ) -> scode_proto::ScodeResult<scode_workspace::BoundedDirListing> {
+            self.bounded_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.read_dir_bounded(path, max_entries)
+        }
+        fn create_dir_all(&self, path: &Path) -> scode_proto::ScodeResult<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> scode_proto::ScodeResult<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove(&self, path: &Path, trash: bool) -> scode_proto::ScodeResult<()> {
+            self.inner.remove(path, trash)
+        }
+    }
+
+    #[test]
+    fn w53_07_late_pair_scan_uses_the_bounded_listing() {
+        let base = std::env::var_os("TMPDIR")
+            .map(std::path::PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| std::path::PathBuf::from(h).join("cache/tmp"))
+                    .filter(|p| !p.as_os_str().is_empty())
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from("target/w54-unit"));
+        let dir = base.join(format!(
+            "w54-late-pair-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(dir.join("storage")).unwrap();
+        let fs = Arc::new(NoUnboundedReadDirFs {
+            inner: LocalFs::new(),
+            bounded_calls: AtomicUsize::new(0),
+        });
+        let app =
+            App::new(crate::AppConfig::with_storage_root(dir.join("storage")).with_fs(fs.clone()))
+                .expect("app");
+        let project = app
+            .open_project(&root, crate::TrustDecision::Untrusted)
+            .expect("open project");
+        let a = root.join("a.rs");
+        let b = root.join("b.rs");
+        std::fs::write(&a, "v1\n").unwrap();
+        let doc = app.open_document(project, &a).expect("open a");
+        std::fs::rename(&a, &b).unwrap();
+        inject(&app, project, FsEventKind::Modified, &a, None);
+        let info = app.document(doc).expect("info after replay");
+        assert_eq!(
+            (info.path.as_path(), info.conflict),
+            (b.as_path(), ConflictView::Clean),
+            "the bounded listing still pairs a 2-entry parent"
+        );
+        assert_eq!(
+            fs.bounded_calls.load(Ordering::SeqCst),
+            1,
+            "exactly one bounded listing per missing doc"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

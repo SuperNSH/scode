@@ -33,7 +33,7 @@ pub(crate) fn is_binary_bytes(bytes: &[u8]) -> bool {
     sniff.contains(&0)
 }
 
-fn normalize_eol_text(raw: &str) -> String {
+pub(crate) fn normalize_eol_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -419,9 +419,10 @@ impl App {
         }
         let (rev, template, save_eol) = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+            let snapshot = entry.doc.snapshot();
             (
-                entry.doc.revision(),
-                entry.encoding.decoded_with(entry.doc.text()),
+                snapshot.revision(),
+                entry.encoding.decoded_with(snapshot.text().to_string()),
                 entry.encoding.save_eol(),
             )
         };
@@ -456,7 +457,7 @@ impl App {
             entry.path = target.clone();
             entry.file_state =
                 DocFileState::from_disk(target.clone(), report.hash, report.modified);
-            entry.doc.mark_saved(rev);
+            entry.doc.mark_saved_current(rev);
             entry.clear_code_actions();
             entry.backup = None;
             entry.binary = binary;
@@ -584,14 +585,14 @@ impl App {
             entry.encoding.guessed_label = guessed_label;
             entry.binary = binary;
             entry.file_state.external_write_observed(hash, mtime);
-            entry.doc.mark_saved(entry.doc.revision());
+            entry.doc.mark_saved_current(delta.to);
             delta
         };
-        let rev = {
+        let rev = resync_delta.to;
+        {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             lsp_forward_delta(&state, entry, &resync_delta);
-            entry.doc.revision()
-        };
+        }
         state
             .events
             .push_back(AppEvent::DocumentReloaded { doc, rev });
@@ -769,14 +770,14 @@ impl App {
             entry.binary = binary;
             entry.backup = None;
             entry.file_state.external_write_observed(hash, mtime);
-            entry.doc.mark_saved(entry.doc.revision());
+            entry.doc.mark_saved_current(delta.to);
             delta
         };
-        let rev = {
+        let rev = resync_delta.to;
+        {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             lsp_forward_delta(&state, entry, &resync_delta);
-            entry.doc.revision()
-        };
+        }
         state
             .events
             .push_back(AppEvent::DocumentReloaded { doc, rev });
