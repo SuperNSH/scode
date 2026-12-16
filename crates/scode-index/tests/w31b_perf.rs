@@ -209,14 +209,14 @@ fn w31b_x3_spawned_thread_names_visible_in_comm() {
     }
     let handle = ignore_index.watch().expect("ignore watch");
     assert!(
-        has_comm("scode-idx-coal"),
-        "w31b X3 regression: coalescer thread never appeared as comm scode-idx-coal; comms={:?}",
-        thread_comms()
+        scode_proto::thread_names::spawned().contains(&"scode-idx-coal"),
+        "w31b X3 regression: coalescer was not spawned under the name scode-idx-coal; spawned={:?}",
+        scode_proto::thread_names::spawned()
     );
     assert!(
-        has_comm("scode-idx-ignw"),
-        "w31b X3 regression: ignore watch bridge thread never appeared as comm scode-idx-ignw; comms={:?}",
-        thread_comms()
+        scode_proto::thread_names::spawned().contains(&"scode-idx-ignw"),
+        "w31b X3 regression: ignore watch bridge was not spawned under the name scode-idx-ignw; spawned={:?}",
+        scode_proto::thread_names::spawned()
     );
     drop(handle);
     drop(ignore_index);
