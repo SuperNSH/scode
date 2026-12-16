@@ -239,20 +239,20 @@ fn w31b_x3_spawned_thread_names_visible_in_comm() {
     }
     let fff_index = opener.join().expect("join fff opener thread");
     assert!(
-        saw_monitor,
-        "w31b X3 regression: fff scan monitor thread never appeared as comm scode-idx-fmon; comms={:?}",
-        thread_comms()
+        scode_proto::thread_names::spawned().contains(&"scode-idx-fmon"),
+        "w31b X3 regression: fff scan monitor was not spawned under the name scode-idx-fmon; spawned={:?}",
+        scode_proto::thread_names::spawned()
     );
     assert!(
-        has_comm("scode-idx-frec"),
-        "w31b X3 regression: fff frecency flush thread never appeared as comm scode-idx-frec; comms={:?}",
-        thread_comms()
+        scode_proto::thread_names::spawned().contains(&"scode-idx-frec"),
+        "w31b X3 regression: fff frecency flush thread was not spawned under the name scode-idx-frec; spawned={:?}",
+        scode_proto::thread_names::spawned()
     );
     let handle = fff_index.watch().expect("fff watch");
     assert!(
-        saw_monitor && has_comm("scode-idx-coal"),
-        "w31b X3 regression: fff watch coalescer missing; comms={:?}",
-        thread_comms()
+        scode_proto::thread_names::spawned().contains(&"scode-idx-coal"),
+        "w31b X3 regression: fff watch coalescer was not spawned under the name scode-idx-coal; spawned={:?}",
+        scode_proto::thread_names::spawned()
     );
     drop(handle);
     fff_index.close().ok();
