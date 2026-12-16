@@ -1,0 +1,27 @@
+A snapshot_isolation warm_mm=0 new_mm=0 retained_old_mm=168 c0_after_mm=168 retained_line2col2=Ok(15) want=Ok(14) new_line2col2=Ok(15) want_new=Ok(15)
+A example byte_to_line_col text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineCol { line: 0, column_utf16: 6 }) want=Some(LineCol { line: 1, column_utf16: 0 })
+A example byte_to_line_col_byte text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineColByte { line: 0, column_byte: 6 }) want=Some(LineColByte { line: 1, column_byte: 0 })
+A example byte_to_line_col text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineCol { line: 1, column_utf16: 0 }) want=Some(LineCol { line: 1, column_utf16: 1 })
+A example byte_to_line_col_byte text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineColByte { line: 1, column_byte: 0 }) want=Some(LineColByte { line: 1, column_byte: 1 })
+A example byte_to_line_col text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineCol { line: 1, column_utf16: 1 }) want=Some(LineCol { line: 1, column_utf16: 2 })
+A example byte_to_line_col_byte text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineColByte { line: 1, column_byte: 1 }) want=Some(LineColByte { line: 1, column_byte: 2 })
+B failed_did_change warm_mm=0 bad_is_err=true bad_code=Some("E_CONFLICT") after_mm=160 retained_mm=160 after_line2col2=Ok(15) retained_line2col2=Ok(15) want=Ok(14)
+B2 successful_did_change warm_mm=0 good_is_ok=true new_mm=0 retained_old_mm=168 retained_line2col2=Ok(15) want=Ok(14) snapshot_ok=true
+B example byte_to_line_col text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineCol { line: 1, column_utf16: 0 }) want=Some(LineCol { line: 1, column_utf16: 1 })
+B example byte_to_line_col_byte text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineColByte { line: 1, column_byte: 0 }) want=Some(LineColByte { line: 1, column_byte: 1 })
+B example byte_to_line_col text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineCol { line: 1, column_utf16: 1 }) want=Some(LineCol { line: 1, column_utf16: 2 })
+B example byte_to_line_col_byte text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineColByte { line: 1, column_byte: 1 }) want=Some(LineColByte { line: 1, column_byte: 2 })
+B example byte_to_line_col text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineCol { line: 1, column_utf16: 2 }) want=Some(LineCol { line: 1, column_utf16: 3 })
+B example byte_to_line_col_byte text="alpha\nbbbbb\nccccc\nddddd\neeeee\n" got=Ok(LineColByte { line: 1, column_byte: 2 }) want=Some(LineColByte { line: 1, column_byte: 3 })
+C single_sweep cases=4590 warm_mm=0 new_mm=0 retained_mm=33803 retained_bad_cases=1472
+C2 multi cases=1076 new_mm=0 retained_mm=0 undo_cases=687 undo_mm=0 warm_mm_total=0
+C example line_col_to_utf16_line0 text="a" got=Err(ScodeError { code: Parse, message: "column 1 exceeds length of line 0", detail: None, retryable: false, source_id: None }) want=Some(1)
+C example line_col_to_byte text="a" got=Err(ScodeError { code: Parse, message: "column 1 exceeds length of line 0", detail: None, retryable: false, source_id: None }) want=Some(1)
+C example line_col_to_utf16 text="a" got=Err(ScodeError { code: Parse, message: "column 1 exceeds length of line 0", detail: None, retryable: false, source_id: None }) want=Some(1)
+C example line_col_byte_to_byte text="a" got=Err(ScodeError { code: Parse, message: "byte column 1 exceeds length of line 0", detail: None, retryable: false, source_id: None }) want=Some(1)
+C example batch_line_col_to_byte text="a" got_err=true want_err=true got_len=1 want_len=2
+C example byte_to_line_col text="\n\n" got=Ok(LineCol { line: 0, column_utf16: 1 }) want=Some(LineCol { line: 1, column_utf16: 0 })
+D chunk_boundary cases=26003 mismatches=0
+E concurrent_retained warm_mm=0 checks=3257170 mismatches=1482511 first=Some("line_col_to_byte 150,2 got=Ok(1953) want=Ok(1952)")
+F flush_full warm_mm=0 did_change_ok=true snapshot_ok=true flush_full_text_ok=true new_mm=0 flush_batches=1
+F2 collapse_full ok=true batches=1

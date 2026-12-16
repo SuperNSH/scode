@@ -1,0 +1,16 @@
+[package]
+name = "w49-review-coords-probe"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+scode-doc = { path = "../../../crates/scode-doc" }
+scode-lsp = { path = "../../../crates/scode-lsp" }
+scode-proto = { path = "../../../crates/scode-proto" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
