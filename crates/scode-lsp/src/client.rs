@@ -2547,7 +2547,8 @@ pub struct ClientFileOps {
 
 impl FileOps for ClientFileOps {
     fn version_of(&self, uri: &str) -> ScodeResult<Option<i32>> {
-        let doc = self.inner.uri_map.lock().get(uri).copied();
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        let doc = self.inner.uri_map.lock().get(canonical.as_str()).copied();
         match doc {
             Some(d) => Ok(self.inner.sync.server_version(d)),
             None => Ok(None),
@@ -2555,7 +2556,8 @@ impl FileOps for ClientFileOps {
     }
 
     fn read_text(&self, uri: &str) -> ScodeResult<String> {
-        if let Some(doc) = self.inner.uri_map.lock().get(uri).copied()
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        if let Some(doc) = self.inner.uri_map.lock().get(canonical.as_str()).copied()
             && let Some(text) = self.inner.sync.text_snapshot(doc)
         {
             return Ok(text);
@@ -2567,7 +2569,8 @@ impl FileOps for ClientFileOps {
     }
 
     fn write_text(&self, uri: &str, text: &str) -> ScodeResult<()> {
-        if self.inner.uri_map.lock().contains_key(uri) {
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        if self.inner.uri_map.lock().contains_key(canonical.as_str()) {
             return Err(ScodeError::new(
                 ErrorCode::Permission,
                 "open documents are written through the editor, not FileOps",
