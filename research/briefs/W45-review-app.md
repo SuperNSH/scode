@@ -1,5 +1,5 @@
-# W33 — independent audit of the W30 performance changes (`- `scode-lsp` (merge `6e3c1bc`, note `research/notes/w30-fix-lsp.md`, report `research/notes/w29-perf-lsp.md`) and the allocator fix `207e885`
-- `scode-doc` + `scode-proto` (merge `90a24a0`, note `research/notes/w30-fix-doc-proto.md`, report `research/notes/w29-perf-doc-proto.md`)`)
+# W45 — re-audit of scode-app after the W44 fixes
+- W44 merge `a989331` (closes W40-01..11): `research/notes/w40-review-app.md`, `research/notes/w44-fix-app.md`, probes `research/probes/w40-review-app/`
 
 | | |
 |---|---|
