@@ -247,10 +247,12 @@ impl DocumentSync {
     }
 
     /// Opens a document at LSP version 1 (client revision zero).
-    /// Re-opening a live DocId is E_CONFLICT. An invalid document
-    /// URI is E_LSP and leaves no document state behind. A
-    /// parseable URI is stored in its canonical serialized form,
-    /// so didOpen, didChange and didClose carry the same string.
+    /// Re-opening a live DocId is E_CONFLICT, as is opening a
+    /// canonical URI held by another DocId; a closed document's
+    /// URI may be reopened. An invalid document URI is E_LSP and
+    /// leaves no document state behind. A parseable URI is stored
+    /// in its canonical serialized form, so didOpen, didChange
+    /// and didClose carry the same string.
     pub fn did_open(
         &self,
         doc: DocId,
@@ -277,6 +279,14 @@ impl DocumentSync {
             did_save_registered: false,
             did_save_include_text: false,
         };
+        let mut index = self.uri_index.lock();
+        if let Some(other) = index.get(canonical.as_ref())
+            && *other != doc
+        {
+            return Err(ScodeError::conflict(format!(
+                "uri {canonical} already open as {other}"
+            )));
+        }
         let mut guard = self.docs.lock();
         if guard.contains_key(&doc) {
             return Err(ScodeError::conflict(format!(
@@ -284,8 +294,7 @@ impl DocumentSync {
             )));
         }
         guard.insert(doc, state);
-        drop(guard);
-        self.uri_index.lock().insert(canonical.clone(), doc);
+        index.insert(canonical.clone(), doc);
         Ok(DidOpenOut {
             uri: canonical,
             language_id: language_id.into(),
@@ -693,9 +702,11 @@ impl DocumentSync {
     /// Closes a document, dropping its pending changes. Returns
     /// the didClose parameters; unknown docs are E_NOT_FOUND.
     pub fn did_close(&self, doc: DocId) -> ScodeResult<DidCloseOut> {
-        match self.docs.lock().remove(&doc) {
+        let mut index = self.uri_index.lock();
+        let removed = self.docs.lock().remove(&doc);
+        match removed {
             Some(st) => {
-                self.uri_index.lock().remove(st.uri.as_ref());
+                index.remove(st.uri.as_ref());
                 Ok(DidCloseOut { uri: st.uri })
             }
             None => Err(ScodeError::new(

@@ -281,6 +281,8 @@ impl DiagnosticsStore {
         floor: Option<i32>,
         diagnostics: Vec<DiagnosticOut>,
     ) -> bool {
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        let uri = canonical.as_str();
         let accepted = {
             let mut guard = self.entries.lock();
             let existing = guard
@@ -344,6 +346,8 @@ impl DiagnosticsStore {
     /// entry this clones one Arc, not every DiagnosticOut.
     #[must_use]
     pub fn snapshot_shared(&self, uri: &str) -> Arc<[DiagnosticOut]> {
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        let uri = canonical.as_str();
         let guard = self.entries.lock();
         let mut servers: Vec<&Box<str>> = guard
             .keys()
@@ -374,6 +378,8 @@ impl DiagnosticsStore {
     /// for determinism).
     #[must_use]
     pub fn snapshot(&self, uri: &str) -> Vec<DiagnosticOut> {
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        let uri = canonical.as_str();
         let guard = self.entries.lock();
         let mut servers: Vec<&Box<str>> = guard
             .keys()
@@ -396,6 +402,8 @@ impl DiagnosticsStore {
     /// Whether any publish (even empty) arrived for this uri.
     #[must_use]
     pub fn has_entry(&self, uri: &str) -> bool {
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        let uri = canonical.as_str();
         self.entries
             .lock()
             .values()
@@ -405,6 +413,8 @@ impl DiagnosticsStore {
     /// Last publish instant for a uri across servers.
     #[must_use]
     pub fn last_update(&self, uri: &str) -> Option<Instant> {
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        let uri = canonical.as_str();
         self.entries
             .lock()
             .values()
@@ -441,6 +451,8 @@ impl DiagnosticsStore {
     /// published for the uri (or all entries were cleared).
     #[must_use]
     pub fn uri_generation(&self, uri: &str) -> u64 {
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        let uri = canonical.as_str();
         self.entries
             .lock()
             .values()
@@ -457,6 +469,8 @@ impl DiagnosticsStore {
 
     /// Clears one document's diagnostics (close path).
     pub fn clear_uri(&self, uri: &str) {
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        let uri = canonical.as_str();
         let mut removed = false;
         self.entries.lock().retain(|_, by_uri| {
             if by_uri.remove(uri).is_some() {

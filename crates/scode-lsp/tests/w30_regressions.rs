@@ -11,7 +11,7 @@ use scode_proto::{
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -388,21 +388,19 @@ fn o7_large_frame_read_time_min() {
         .enable_all()
         .build()
         .unwrap();
-    let (best_fast, best_checked) = rt.block_on(async {
+    let (mut fast_frames, mut checked_frames) = rt.block_on(async {
         let mut stream = Vec::with_capacity(framed.len() * 40);
         for _ in 0..40 {
             stream.extend_from_slice(&framed);
         }
-        let mut best_fast = Duration::MAX;
-        let mut best_checked = Duration::MAX;
-        for _ in 0..3 {
+        let mut fast_frames: Vec<Duration> = Vec::new();
+        let mut checked_frames: Vec<Duration> = Vec::new();
+        for _ in 0..25 {
             let mut reader =
                 CappedLspReader::new(BufReader::new(std::io::Cursor::new(stream.clone())));
             let mut cursor = BufReader::new(std::io::Cursor::new(stream.clone()));
             let mut body: Vec<u8> = Vec::with_capacity(envelope.len());
             let mut checked_body: Vec<u8> = Vec::with_capacity(envelope.len());
-            let mut fast_total = Duration::ZERO;
-            let mut checked_total = Duration::ZERO;
             for _ in 0..40 {
                 let started = Instant::now();
                 reader
@@ -410,7 +408,7 @@ fn o7_large_frame_read_time_min() {
                     .await
                     .unwrap()
                     .unwrap();
-                fast_total += started.elapsed();
+                fast_frames.push(started.elapsed());
                 assert_eq!(body, envelope.as_bytes());
                 std::hint::black_box(body.len());
                 let started = Instant::now();
@@ -429,27 +427,45 @@ fn o7_large_frame_read_time_min() {
                 checked_body.clear();
                 checked_body.resize(content_len, 0);
                 cursor.read_exact(&mut checked_body).await.unwrap();
-                checked_total += started.elapsed();
+                checked_frames.push(started.elapsed());
                 assert_eq!(checked_body, envelope.as_bytes());
                 std::hint::black_box(checked_body.len());
             }
-            best_fast = best_fast.min(fast_total / 40);
-            best_checked = best_checked.min(checked_total / 40);
         }
-        (best_fast, best_checked)
+        (fast_frames, checked_frames)
     });
     let ceiling = if cfg!(debug_assertions) {
         Duration::from_millis(10)
     } else {
         Duration::from_micros(250)
     };
-    let ratio = best_checked.as_nanos() as f64 / best_fast.as_nanos() as f64;
+    let mut paired_ratios: Vec<f64> = fast_frames
+        .iter()
+        .zip(&checked_frames)
+        .map(|(fast, checked)| checked.as_nanos() as f64 / fast.as_nanos() as f64)
+        .collect();
+    paired_ratios.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median_paired_ratio = paired_ratios[paired_ratios.len() / 2];
+    fast_frames.sort();
+    checked_frames.sort();
+    let median_fast = fast_frames[fast_frames.len() / 2];
+    let median_checked = checked_frames[checked_frames.len() / 2];
+    let median_ratio = median_checked.as_nanos() as f64 / median_fast.as_nanos() as f64;
     eprintln!(
-        "o7 frame650k fast={best_fast:?} checked={best_checked:?} ratio={ratio:.2} ceiling={ceiling:?}"
+        "o7 frame650k median_fast={median_fast:?} median_checked={median_checked:?} median_ratio={median_ratio:.3} median_paired_ratio={median_paired_ratio:.3} n_fast={} n_checked={} ceiling={ceiling:?}",
+        fast_frames.len(),
+        checked_frames.len()
     );
+    if !cfg!(debug_assertions) {
+        assert!(
+            median_paired_ratio >= 1.00,
+            "O7 regression: median paired fast/checked ratio {median_paired_ratio:.3} (fast median {median_fast:?}, checked median {median_checked:?}, unpaired median ratio {median_ratio:.3}, bound >= 1.00 median of {} interleaved per-frame read pairs over 25 runs in-process)",
+            fast_frames.len()
+        );
+    }
     assert!(
-        best_fast <= ceiling,
-        "O7 regression: 650KB frame read avg {best_fast:?} (ceiling {ceiling:?}, HEAD reused-stream avg ~56us release at load 11)"
+        median_fast <= ceiling,
+        "O7 regression: 650KB frame read median avg {median_fast:?} (ceiling {ceiling:?}, HEAD reused-stream avg ~56us release at load 11)"
     );
 }
 
@@ -1070,4 +1086,348 @@ fn w36_client_rename_to_invalid_uri_fails_before_notifying() {
         "W36 R3 regression: didChange after refused invalid rename never reached the wire"
     );
     teardown(h);
+}
+
+#[test]
+fn w38_r1_close_rename_watchdog_no_deadlock() {
+    let sync = Arc::new(DocumentSync::new(SyncConfig::default()));
+    let ops = Arc::new(AtomicU64::new(0));
+    let idgen = Arc::new(AtomicU64::new(72000));
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let mut handles = Vec::new();
+    for t in 0..4u32 {
+        let sync_c = Arc::clone(&sync);
+        let ops_c = Arc::clone(&ops);
+        let tx_c = tx.clone();
+        handles.push(std::thread::spawn(move || {
+            let doc = DocId::new(7100 + t);
+            let u1 = format!("file:///w38-dl{t}a.rs");
+            let u2 = format!("file:///w38-dl{t}b.rs");
+            if sync_c.did_open(doc, &u1, "rust", "fn main() {}\n").is_ok() {
+                let mut flip = false;
+                for _ in 0..4000 {
+                    let target = if flip { &u1 } else { &u2 };
+                    let _ = sync_c.rename_uri(doc, target);
+                    flip = !flip;
+                    ops_c.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            let _ = tx_c.send(());
+        }));
+    }
+    for _ in 0..4 {
+        let sync_c = Arc::clone(&sync);
+        let ops_c = Arc::clone(&ops);
+        let idgen_c = Arc::clone(&idgen);
+        let tx_c = tx.clone();
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..3000 {
+                let id = idgen_c.fetch_add(1, Ordering::Relaxed);
+                let doc = DocId::new(id as u32);
+                let uri = format!("file:///w38-dlopen{id}.rs");
+                if sync_c.did_open(doc, &uri, "rust", "fn main() {}\n").is_ok() {
+                    let _ = sync_c.did_close(doc);
+                    ops_c.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            let _ = tx_c.send(());
+        }));
+    }
+    drop(tx);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut completed = 0usize;
+    while completed < 8 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok(()) => completed += 1,
+            Err(_) => {
+                panic!(
+                    "W38 R1 regression: close/rename threads stalled (deadlock watchdog 15s, completed {completed}/8, ops={})",
+                    ops.load(Ordering::Relaxed)
+                );
+            }
+        }
+    }
+    for handle in handles {
+        let _ = handle.join();
+    }
+    let total_ops = ops.load(Ordering::Relaxed);
+    assert!(
+        total_ops >= 16000,
+        "W38 R1 regression: watchdog test was vacuous, ops={total_ops}"
+    );
+}
+
+#[test]
+fn w38_r3_did_open_duplicate_canonical_uri_conflicts() {
+    let _serial = serial();
+    let sync = DocumentSync::new(SyncConfig::default());
+    let a = DocId::new(9701);
+    let b = DocId::new(9702);
+    sync.did_open(a, "file:///my file.rs", "rust", "fn main() {}\n")
+        .unwrap();
+    let err = sync
+        .did_open(b, "file:///my%20file.rs", "rust", "fn main() {}\n")
+        .expect_err(
+            "W38 R3 regression: did_open accepted a second DocId for the same canonical uri",
+        );
+    assert_eq!(
+        err.code,
+        ErrorCode::Conflict,
+        "W38 R3 regression: duplicate canonical uri open must be E_CONFLICT, got {err:?}"
+    );
+    assert!(
+        err.message.contains("file:///my%20file.rs"),
+        "W38 R3 regression: duplicate uri error must name the canonical uri, got {err:?}"
+    );
+    assert_eq!(
+        sync.uri_of(b),
+        None,
+        "W38 R3 regression: refused second open left uri_of(B) behind"
+    );
+    assert_eq!(sync.uri_of(a).as_deref(), Some("file:///my%20file.rs"));
+    let err_same_doc = sync
+        .did_open(a, "file:///w38-other.rs", "rust", "fn main() {}\n")
+        .expect_err("W38 R3 regression: did_open accepted an already-open DocId");
+    assert_eq!(err_same_doc.code, ErrorCode::Conflict);
+    sync.did_close(a).unwrap();
+    sync.did_open(b, "file:///my file.rs", "rust", "fn main() {}\n")
+        .unwrap();
+    assert_eq!(sync.uri_of(b).as_deref(), Some("file:///my%20file.rs"));
+    sync.did_change(&make_delta(b, 0, vec![TextEdit::insert(13, "x")], 14))
+        .unwrap();
+    let out = sync.flush_due(Instant::now(), true).unwrap();
+    assert_eq!(out.len(), 1);
+    sync.commit_flush(&out, Instant::now());
+    assert_eq!(
+        sync.pending_count(b),
+        0,
+        "W38 R3 regression: survivor flush commit did not land (pending stuck)"
+    );
+    assert!(sync.flush_due(Instant::now(), true).unwrap().is_empty());
+}
+
+#[test]
+fn w38_r5_diagnostics_lookup_canonicalizes_uri() {
+    let _serial = serial();
+    let store = DiagnosticsStore::new();
+    let range = scode_proto::LineColRange::new(LineCol::new(0, 0), LineCol::new(0, 1)).unwrap();
+    let diag = scode_lsp::features::DiagnosticOut {
+        range,
+        severity: 1,
+        message: "boom".into(),
+        source: None,
+        code: None,
+    };
+    assert!(store.publish("mock", "file:///my%20file.rs", None, vec![diag.clone()]));
+    assert_eq!(
+        store.snapshot("file:///my file.rs").len(),
+        1,
+        "W38 R5 regression: snapshot(space-form) missed canonical diagnostics"
+    );
+    assert_eq!(
+        store.snapshot("FILE:///my%20file.rs").len(),
+        1,
+        "W38 R5 regression: snapshot(FILE-scheme) missed canonical diagnostics"
+    );
+    assert_eq!(store.snapshot_shared("file:///my file.rs").len(), 1);
+    assert!(
+        store.has_entry("file:///my file.rs"),
+        "W38 R5 regression: has_entry(space-form) missed canonical diagnostics"
+    );
+    assert_eq!(
+        store.uri_generation("file:///my file.rs"),
+        1,
+        "W38 R5 regression: uri_generation(space-form) missed canonical diagnostics"
+    );
+    assert!(
+        store.last_update("file:///my file.rs").is_some(),
+        "W38 R5 regression: last_update(space-form) missed canonical diagnostics"
+    );
+    assert!(store.publish("mock", "file:///my file.rs", None, vec![diag.clone()]));
+    assert_eq!(
+        store.uri_generation("file:///my%20file.rs"),
+        2,
+        "W38 R5 regression: publish(space-form) did not insert under the canonical key"
+    );
+    assert!(store.snapshot("not a uri").is_empty());
+    assert_eq!(store.uri_generation("not a uri"), 0);
+    assert!(!store.has_entry("not a uri"));
+    let h = mock_client("normal", &|config| {
+        config.sync_config.debounce = Duration::from_secs(3600);
+    });
+    let doc = h.doc;
+    h.client
+        .open_document(doc, &h.uri, "rust", "fn main() {}\n")
+        .unwrap();
+    wait_ready(&h);
+    std::thread::sleep(Duration::from_millis(200));
+    h.client
+        .did_change(&make_delta(doc, 0, vec![TextEdit::insert(13, "x")], 14))
+        .unwrap();
+    assert_eq!(h.client.flush_documents(true), Ok(1));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !h.client.has_diagnostics(&h.uri) {
+        assert!(
+            Instant::now() < deadline,
+            "W38 R5 setup: diagnostics never arrived for canonical uri"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let alias = h.uri.replacen("file://", "FILE://", 1);
+    let canonical_count = h.client.diagnostics(&h.uri).len();
+    let alias_count = h.client.diagnostics(&alias).len();
+    let canonical_generation = h.client.diagnostics_generation(&h.uri);
+    let alias_generation = h.client.diagnostics_generation(&alias);
+    let debounced_count = h.rt.block_on(h.client.diagnostics_debounced(&alias)).len();
+    let unparseable_empty = h.client.diagnostics("not a uri").is_empty()
+        && !h.client.has_diagnostics("not a uri")
+        && h.client.diagnostics_generation("not a uri") == 0;
+    teardown(h);
+    assert!(
+        canonical_count > 0,
+        "W38 R5 setup: canonical diagnostics count was zero"
+    );
+    assert_eq!(
+        alias_count, canonical_count,
+        "W38 R5 regression: client diagnostics(FILE-scheme alias) missed canonical diagnostics"
+    );
+    assert_eq!(
+        alias_generation, canonical_generation,
+        "W38 R5 regression: client diagnostics_generation(FILE-scheme alias) missed canonical diagnostics"
+    );
+    assert!(
+        alias_generation > 0,
+        "W38 R5 regression: client diagnostics_generation(alias) was zero"
+    );
+    assert_eq!(
+        debounced_count, canonical_count,
+        "W38 R5 regression: client diagnostics_debounced(FILE-scheme alias) missed canonical diagnostics"
+    );
+    assert!(
+        unparseable_empty,
+        "W38 R5 regression: unparseable uri lookup must stay empty/0"
+    );
+}
+
+#[test]
+fn w38_r2_rename_race_no_stale_didchange() {
+    let _serial = serial();
+    let h = mock_client("normal", &|config| {
+        config.sync_config.debounce = Duration::from_secs(3600);
+    });
+    let doc = DocId::new(9751);
+    let uri1 = "file:///w38-race1.rs";
+    let uri2 = "file:///w38-race2.rs";
+    h.client
+        .open_document(doc, uri1, "rust", "fn main() {}\n")
+        .unwrap();
+    wait_ready(&h);
+    std::thread::sleep(Duration::from_millis(200));
+    let stop = Arc::new(AtomicBool::new(false));
+    let edits = Arc::new(AtomicU64::new(0));
+    let flush_errs = Arc::new(AtomicU64::new(0));
+    let renames = Arc::new(AtomicU64::new(0));
+    let rename_errs = Arc::new(AtomicU64::new(0));
+    let edit_client = Arc::clone(&h.client);
+    let stop_e = Arc::clone(&stop);
+    let edits_t = Arc::clone(&edits);
+    let ferr_t = Arc::clone(&flush_errs);
+    let edit_thread = std::thread::spawn(move || {
+        let mut len: u32 = 13;
+        let mut rev: u64 = 0;
+        while !stop_e.load(Ordering::Relaxed) {
+            let d = make_delta(doc, rev, vec![TextEdit::insert(len, "x")], len + 1);
+            match edit_client.did_change(&d) {
+                Ok(()) => {
+                    rev += 1;
+                    len += 1;
+                }
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+            }
+            if edit_client.flush_documents(true).is_err() {
+                ferr_t.fetch_add(1, Ordering::Relaxed);
+            }
+            edits_t.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_micros(400));
+        }
+    });
+    let rename_client = Arc::clone(&h.client);
+    let stop_r = Arc::clone(&stop);
+    let renames_t = Arc::clone(&renames);
+    let rerr_t = Arc::clone(&rename_errs);
+    let rename_thread = std::thread::spawn(move || {
+        let mut cur = uri1;
+        while !stop_r.load(Ordering::Relaxed) {
+            let other = if cur == uri1 { uri2 } else { uri1 };
+            match rename_client.did_rename_files(cur, other) {
+                Ok(true) => {
+                    cur = other;
+                    renames_t.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    rerr_t.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            std::thread::sleep(Duration::from_micros(900));
+        }
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    stop.store(true, Ordering::Relaxed);
+    let _ = edit_thread.join();
+    let _ = rename_thread.join();
+    std::thread::sleep(Duration::from_millis(500));
+    let record = std::fs::read_to_string(&h.record).unwrap_or_default();
+    let mut current = uri1.to_string();
+    let mut violations = 0usize;
+    let mut n_change = 0usize;
+    let mut n_rename = 0usize;
+    let mut first_violation = String::new();
+    for (i, line) in record.lines().enumerate() {
+        if line.contains("method=didRenameFiles") {
+            n_rename += 1;
+            current = if current == uri1 {
+                uri2.to_string()
+            } else {
+                uri1.to_string()
+            };
+        } else if line.contains("method=didChange") {
+            n_change += 1;
+            if let Some(pos) = line.rfind("uri=") {
+                let u = line[pos + 4..].trim();
+                if u != current {
+                    violations += 1;
+                    if first_violation.is_empty() {
+                        first_violation = format!(
+                            "line={i} didChange uri={u} expected-current={current} :: {line}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let edit_count = edits.load(Ordering::Relaxed);
+    let rename_count = renames.load(Ordering::Relaxed);
+    let rename_err_count = rename_errs.load(Ordering::Relaxed);
+    let flush_err_count = flush_errs.load(Ordering::Relaxed);
+    eprintln!(
+        "w38_r2 edits={edit_count} renames_ok={rename_count} rename_errs={rename_err_count} flush_errs={flush_err_count} didChange={n_change} didRenameFiles={n_rename} violations={violations} first={first_violation}"
+    );
+    teardown(h);
+    assert!(
+        edit_count > 0 && rename_count > 0 && n_change > 0 && n_rename > 0,
+        "W38 R2 regression: race test was vacuous edits={edit_count} renames_ok={rename_count} didChange={n_change} didRenameFiles={n_rename}"
+    );
+    assert_eq!(
+        violations, 0,
+        "W38 R2 regression: stale-URI didChanges on mock wire violations={violations} first: {first_violation} edits={edit_count} renames_ok={rename_count} rename_errs={rename_err_count} flush_errs={flush_err_count}"
+    );
+    assert_eq!(
+        flush_err_count, 0,
+        "W38 R2 regression: flush errors during rename race flush_errs={flush_err_count}"
+    );
 }
