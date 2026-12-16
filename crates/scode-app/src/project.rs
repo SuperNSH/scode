@@ -212,6 +212,9 @@ fn close_document_locked(
     }
     let project = entry.project;
     let path = entry.path.clone();
+    if !state.docs.values().any(|d| d.path == path) {
+        state.readonly_paths.remove(&path);
+    }
     if persist_after {
         persist_session_locked(state, project);
     }
@@ -728,7 +731,7 @@ impl App {
                         if let Ok(h) =
                             open_document_locked_opts(&mut state, handle, &tab.path, false, true)
                         {
-                            let restored = state
+                            let mut restored = state
                                 .ext_projects
                                 .get(&root_for_session)
                                 .and_then(|ext| {
@@ -752,6 +755,11 @@ impl App {
                                     language_override: tab.language_override.clone(),
                                     preview: tab.preview,
                                 });
+                            if let Some(override_lang) = restored.language_override.as_deref()
+                                && !crate::intel::known_language(&state, handle, override_lang)
+                            {
+                                restored.language_override = None;
+                            }
                             if let Some(e) = state.docs.get_mut(&h) {
                                 e.tab_state = restored.clone();
                                 tabs.push(e.path.clone());
@@ -881,7 +889,13 @@ impl App {
             // so rebuild from closed_paths order is lost; instead
             // the session was persisted before extraction above).
             let _ = &client_arc;
-            state.searches.retain(|_, stream| stream.project != handle);
+            for stream in state
+                .searches
+                .values()
+                .filter(|stream| stream.project == handle)
+            {
+                stream.token.cancel();
+            }
             if let Some(mut proj) = state.projects.remove(&handle) {
                 if let Some(index) = proj.index.take() {
                     drop(index);
@@ -892,6 +906,7 @@ impl App {
             }
             (client_arc, closed_paths)
         };
+        self.hub.notify_poll();
         if let Some(client) = &client {
             let runtime = self.runtime();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -943,7 +958,7 @@ impl App {
     /// (pre-fix `trusted=true` was unconditional).
     pub fn trust(&self, root: &Path, trust_parent: bool) -> ScodeResult<()> {
         let target = canon(root);
-        let candidates: Vec<(ProjectHandle, PathBuf, scode_lsp::router::Recipes)> = {
+        {
             let state = self.state.lock();
             if trust_parent {
                 let _ = state.trust.trust_parent_of(&target);
@@ -954,6 +969,14 @@ impl App {
             state
                 .trust
                 .save(state.fs.as_ref(), &state.paths.trust_file())?;
+        }
+        self.attach_clients_to_live_trusted();
+        Ok(())
+    }
+
+    pub(crate) fn attach_clients_to_live_trusted(&self) {
+        let candidates: Vec<(ProjectHandle, PathBuf, scode_lsp::router::Recipes)> = {
+            let state = self.state.lock();
             state
                 .projects
                 .values()
@@ -1015,7 +1038,6 @@ impl App {
             }
         }
         self.hub.notify_poll();
-        Ok(())
     }
 
     /// Revokes trust at `root`, effective immediately (PRD 090

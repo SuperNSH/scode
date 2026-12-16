@@ -779,6 +779,16 @@ impl FffIndex {
         &self.root
     }
 
+    /// Whether each candidate is ignored by the root ignore files.
+    #[must_use]
+    pub fn root_ignore_matches(root: &Path, candidates: &[(PathBuf, bool)]) -> Vec<bool> {
+        let matcher = build_root_ignore_matcher(root);
+        candidates
+            .iter()
+            .map(|(path, is_dir)| matcher.matched(path, *is_dir).is_ignore())
+            .collect()
+    }
+
     /// Persistent-state locations owned by this index.
     #[must_use]
     pub fn storage(&self) -> &StoragePaths {

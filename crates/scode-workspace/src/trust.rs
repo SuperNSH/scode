@@ -275,6 +275,12 @@ impl TrustStore {
     /// untrusted (prompt state).
     #[must_use]
     pub fn is_trusted(&self, path: &Path) -> bool {
+        self.decision_for(path).is_some_and(|(_, trusted)| trusted)
+    }
+
+    /// Longest-prefix decision for `path`: `Some((deciding_path, trusted))`, or `None` when no decision applies.
+    #[must_use]
+    pub fn decision_for(&self, path: &Path) -> Option<(PathBuf, bool)> {
         let target = canonical_ish(path);
         let decisions = self.decisions.lock();
         // W9 MEDIUM-3: re-canonicalise stored keys at query time.
@@ -311,7 +317,7 @@ impl TrustStore {
                 }
             }
         }
-        best.map(|(_, d)| d.trusted).unwrap_or(false)
+        best.map(|(path, decision)| (path, decision.trusted))
     }
 
     /// Capabilities for `path`: all true iff trusted (090 §11).
@@ -374,6 +380,27 @@ mod tests {
         assert!(!store.is_trusted(Path::new("/home/u/proj/src")));
         // ...but the longer trusted subfolder decision still wins there.
         assert!(store.is_trusted(Path::new("/home/u/proj/restricted/x")));
+    }
+
+    #[test]
+    fn decision_for_returns_explicit_untrusted_and_none_without_decision() {
+        let store = TrustStore::new();
+        assert_eq!(
+            store.decision_for(Path::new("/home/u/proj/src")),
+            None,
+            "no decision on the path"
+        );
+        store.revoke(Path::new("/home/u/proj"));
+        assert_eq!(
+            store.decision_for(Path::new("/home/u/proj/src/main.rs")),
+            Some((PathBuf::from("/home/u/proj"), false)),
+            "explicit untrusted decision is the longest-prefix winner"
+        );
+        store.trust(Path::new("/home/u/proj/src"));
+        assert_eq!(
+            store.decision_for(Path::new("/home/u/proj/src/main.rs")),
+            Some((PathBuf::from("/home/u/proj/src"), true))
+        );
     }
 
     #[test]

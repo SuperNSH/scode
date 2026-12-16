@@ -95,7 +95,10 @@ fn encoding_error(detail: String) -> ScodeError {
     ScodeError::new(ErrorCode::Encoding, detail)
 }
 
-pub(crate) fn decode_as_encoding(bytes: &[u8], encoding: Encoding) -> ScodeResult<(String, bool)> {
+pub(crate) fn decode_as_encoding(
+    bytes: &[u8],
+    encoding: Encoding,
+) -> ScodeResult<(String, bool, Eol, Eol)> {
     let (raw, bom) = match encoding {
         Encoding::Utf8 | Encoding::Utf8Bom => {
             let has_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
@@ -146,10 +149,11 @@ pub(crate) fn decode_as_encoding(bytes: &[u8], encoding: Encoding) -> ScodeResul
         }
         Encoding::Guessed => {
             let decoded = decode(bytes);
-            return Ok((decoded.text, decoded.bom));
+            return Ok((decoded.text, decoded.bom, decoded.eol, decoded.dominant_eol));
         }
     };
-    Ok((normalize_eol_text(&raw), bom))
+    let (eol, dominant_eol) = eol_views(&raw);
+    Ok((normalize_eol_text(&raw), bom, eol, dominant_eol))
 }
 
 fn root_of(state: &AppState, project: ProjectHandle) -> ScodeResult<PathBuf> {
@@ -188,11 +192,16 @@ impl App {
         path: &Path,
         opts: &ListOpts,
     ) -> ScodeResult<Vec<DirEntry>> {
-        let (root_c, fs, resolved) = {
+        let (root_c, fs, resolved, files_exclude) = {
             let state = self.state.lock();
             let root = root_of(&state, project)?;
             let resolved = resolve_inside(&root, path)?;
-            (canon(&root), state.fs.clone(), resolved)
+            (
+                canon(&root),
+                state.fs.clone(),
+                resolved,
+                state.settings.files_exclude.clone(),
+            )
         };
         if let Ok(meta) = fs.metadata(&resolved)
             && !meta.is_dir
@@ -204,22 +213,11 @@ impl App {
             .with_detail(resolved.display().to_string()));
         }
         let raw_entries = fs.read_dir(&resolved)?;
-        let ignore = opts.use_ignore_rules.then(|| IgnoreSet::new(&[]));
         let mut work: Vec<(bool, Vec<u8>, DirEntry)> = Vec::new();
         for entry in raw_entries {
             let name_bytes = entry.file_name.as_encoded_bytes().to_vec();
             if !opts.show_hidden && name_bytes.first() == Some(&b'.') {
                 continue;
-            }
-            if let Some(ignore) = &ignore {
-                let rel = entry
-                    .path
-                    .strip_prefix(&root_c)
-                    .unwrap_or(&entry.path)
-                    .to_path_buf();
-                if ignore.is_ignored(&rel) {
-                    continue;
-                }
             }
             let (len, modified_ms) =
                 std::fs::symlink_metadata(&entry.path).map_or((0, None), |meta| {
@@ -242,6 +240,23 @@ impl App {
                     modified_ms,
                 },
             ));
+        }
+        if opts.use_ignore_rules {
+            let ignore = IgnoreSet::new(&files_exclude);
+            let candidates: Vec<(PathBuf, bool)> = work
+                .iter()
+                .map(|(is_dir, _, entry)| (entry.path.clone(), *is_dir))
+                .collect();
+            let git_matches = scode_index::FffIndex::root_ignore_matches(&root_c, &candidates);
+            work = work
+                .into_iter()
+                .zip(git_matches)
+                .filter(|((_, _, entry), git_ignored)| {
+                    let rel = entry.path.strip_prefix(&root_c).unwrap_or(&entry.path);
+                    !git_ignored && !ignore.is_ignored(rel)
+                })
+                .map(|(item, _)| item)
+                .collect();
         }
         work.sort_by(|a, b| (!a.0).cmp(&(!b.0)).then_with(|| a.1.cmp(&b.1)));
         Ok(work.into_iter().map(|(_, _, entry)| entry).collect())
@@ -357,6 +372,12 @@ impl App {
         let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
         if entry.project != project {
             return Err(not_found("document in project"));
+        }
+        if entry.read_only {
+            return Err(ScodeError::new(
+                ErrorCode::Permission,
+                format!("{} is read-only", entry.path.display()),
+            ));
         }
         if let Some(err) = pending_conflict(entry.shadow.pending) {
             return Err(err);
@@ -514,8 +535,7 @@ impl App {
                 decoded.dominant_eol,
             )
         } else {
-            let (text, bom) = decode_as_encoding(&bytes, encoding)?;
-            let (eol, dominant_eol) = eol_views(&text);
+            let (text, bom, eol, dominant_eol) = decode_as_encoding(&bytes, encoding)?;
             (text, bom, None, eol, dominant_eol)
         };
         let hash = hash_bytes(&bytes);
@@ -787,13 +807,26 @@ impl App {
         tab_state: TabState,
     ) -> ScodeResult<()> {
         let mut state = self.state.lock();
+        {
+            let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+            if entry.project != project {
+                return Err(not_found("document in project"));
+            }
+        }
+        if let Some(override_lang) = tab_state.language_override.as_deref()
+            && !crate::intel::known_language(&state, project, override_lang)
+        {
+            let message =
+                format!("unknown language id {override_lang:?} (no syntax pack or LSP recipe)");
+            return Err(with_detail(
+                ScodeError::new(ErrorCode::Parse, message.clone()),
+                message,
+            ));
+        }
         let entry = state
             .docs
             .get_mut(&doc)
             .ok_or_else(|| not_found("document"))?;
-        if entry.project != project {
-            return Err(not_found("document in project"));
-        }
         entry.tab_state = tab_state;
         persist_session_locked(&mut state, project);
         Ok(())
@@ -865,18 +898,7 @@ impl App {
     pub fn trust_state(&self, root: &Path) -> TrustState {
         let target = canon(root);
         let state = self.state.lock();
-        let mut chain: Vec<PathBuf> = target.ancestors().map(Path::to_path_buf).collect();
-        chain.reverse();
-        let mut deepest: Option<(PathBuf, bool)> = None;
-        let mut prev = false;
-        for prefix in &chain {
-            let trusted = state.trust.is_trusted(prefix);
-            if trusted != prev {
-                deepest = Some((prefix.clone(), trusted));
-            }
-            prev = trusted;
-        }
-        match deepest {
+        match state.trust.decision_for(&target) {
             Some((parent, true)) => TrustState::Trusted { parent },
             Some((_, false)) => TrustState::Untrusted,
             None => TrustState::Undecided,
