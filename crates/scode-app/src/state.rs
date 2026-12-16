@@ -473,73 +473,74 @@ impl DocumentRef {
         match self {
             Self::Headless(shadow) => Ok(shadow.resync(value, origin)),
             Self::Shared(shared) => {
-                let mut last_err: Option<ScodeError> = None;
-                for _ in 0..3 {
-                    let snapshot = shared.source.snapshot();
-                    if snapshot.text() == value {
-                        let rev = snapshot.revision();
-                        return Ok(DocDelta::new(
-                            doc_id,
-                            rev,
-                            rev,
-                            origin,
-                            EditList::new(),
-                            snapshot.len_utf16(),
-                        ));
-                    }
-                    let base = snapshot.revision().as_u64();
-                    let old_len_utf16 = snapshot.len_utf16();
-                    let old_len_bytes = u32::try_from(snapshot.len_utf8()).unwrap_or(u32::MAX);
-                    let batch = EditBatch {
-                        document_id: shared.source.id(),
-                        base_revision: base,
-                        new_revision: base.saturating_add(1),
-                        changes: [ByteChange {
-                            start_byte: 0,
-                            end_byte_exclusive: old_len_bytes,
-                            inserted: Box::from(value),
-                        }]
-                        .into_iter()
-                        .collect(),
-                    };
-                    let result = {
-                        let mut guard = shared
-                            .sink
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        guard.edit(batch)
-                    };
-                    match result {
-                        Ok(()) => {
-                            let post = shared.source.snapshot();
-                            if post.revision().as_u64() == base.saturating_add(1) {
-                                shared.last_seen = post.revision().as_u64();
-                                shared.base_snapshot = Some(post.clone());
-                            } else {
-                                shared.base_snapshot = None;
-                            }
-                            let edits = if old_len_utf16 == 0 && value.is_empty() {
-                                EditList::new()
-                            } else {
-                                EditList::from(vec![TextEdit {
-                                    start_utf16: 0,
-                                    end_utf16: old_len_utf16,
-                                    new_text: Arc::from(value),
-                                }])
-                            };
-                            return Ok(DocDelta::new(
-                                doc_id,
-                                Revision(base),
-                                Revision(base.saturating_add(1)),
-                                origin,
-                                edits,
-                                post.len_utf16(),
-                            ));
-                        }
-                        Err(e) => last_err = Some(e),
-                    }
+                let snapshot = shared.source.snapshot();
+                if snapshot.text() == value {
+                    let rev = snapshot.revision();
+                    return Ok(DocDelta::new(
+                        doc_id,
+                        rev,
+                        rev,
+                        origin,
+                        EditList::new(),
+                        snapshot.len_utf16(),
+                    ));
                 }
-                Err(last_err.unwrap_or_else(|| ScodeError::conflict("shared resync failed")))
+                if shared.source.is_dirty() {
+                    return Err(ScodeError::conflict(
+                        "shared resync refused: document is dirty",
+                    ));
+                }
+                let base = snapshot.revision().as_u64();
+                let old_len_utf16 = snapshot.len_utf16();
+                let old_len_bytes = u32::try_from(snapshot.len_utf8()).unwrap_or(u32::MAX);
+                let batch = EditBatch {
+                    document_id: shared.source.id(),
+                    base_revision: base,
+                    new_revision: base.saturating_add(1),
+                    changes: [ByteChange {
+                        start_byte: 0,
+                        end_byte_exclusive: old_len_bytes,
+                        inserted: Box::from(value),
+                    }]
+                    .into_iter()
+                    .collect(),
+                };
+                let result = {
+                    let mut guard = shared
+                        .sink
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.edit(batch)
+                };
+                match result {
+                    Ok(()) => {
+                        let post = shared.source.snapshot();
+                        if post.revision().as_u64() == base.saturating_add(1) {
+                            shared.last_seen = post.revision().as_u64();
+                            shared.base_snapshot = Some(post.clone());
+                        } else {
+                            shared.base_snapshot = None;
+                        }
+                        let edits = if old_len_utf16 == 0 && value.is_empty() {
+                            EditList::new()
+                        } else {
+                            EditList::from(vec![TextEdit {
+                                start_utf16: 0,
+                                end_utf16: old_len_utf16,
+                                new_text: Arc::from(value),
+                            }])
+                        };
+                        Ok(DocDelta::new(
+                            doc_id,
+                            Revision(base),
+                            Revision(base.saturating_add(1)),
+                            origin,
+                            edits,
+                            post.len_utf16(),
+                        ))
+                    }
+                    Err(e) => Err(e),
+                }
             }
         }
     }
@@ -599,6 +600,17 @@ pub(crate) struct DocEntry {
 }
 
 impl DocEntry {
+    pub(crate) fn resync_text(&self, normalized: &str, dominant_eol: Eol) -> String {
+        if !self.doc.is_shared() {
+            return normalized.to_string();
+        }
+        match dominant_eol {
+            Eol::Crlf => normalized.replace('\n', "\r\n"),
+            Eol::Cr => normalized.replace('\n', "\r"),
+            Eol::Lf | Eol::Mixed => normalized.to_string(),
+        }
+    }
+
     /// Clears the stored code-action offer (W24-M1): used
     /// on trust revocation and on every re-path (watcher
     /// `repath_doc` and api `rename_file`), mirroring the

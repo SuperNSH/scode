@@ -60,7 +60,8 @@ fn settle_deleted_after_repath(
         let hash = hash_bytes(&bytes);
         let mtime = state.fs.metadata(new_path).ok().and_then(|m| m.modified);
         let decoded_text = if !entry.doc.is_dirty() && hash != entry.file_state.disk_hash {
-            Some(decode(&bytes).text)
+            let decoded = decode(&bytes);
+            Some((decoded.text, decoded.dominant_eol))
         } else {
             None
         };
@@ -72,16 +73,17 @@ fn settle_deleted_after_repath(
             return;
         };
         entry.file_state.deleted = false;
-        if let Some(text) = decoded_text {
+        if let Some((normalized_text, dominant_eol)) = decoded_text {
             let pre_text = if entry.syntax.is_some() {
                 entry.doc.text()
             } else {
                 String::new()
             };
-            if let Ok(delta) = entry
+            let text = entry.resync_text(&normalized_text, dominant_eol);
+            let resync_result = entry
                 .doc
-                .resync(entry.doc_id, &text, ChangeOrigin::ExternalReload)
-            {
+                .resync(entry.doc_id, &text, ChangeOrigin::ExternalReload);
+            if let Ok(delta) = resync_result {
                 if entry.syntax.is_some()
                     && let Ok(ies) =
                         crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
@@ -95,6 +97,14 @@ fn settle_deleted_after_repath(
                 let rev = entry.doc.revision();
                 resync_delta = Some(delta);
                 out.push(AppEvent::DocumentReloaded { doc, rev });
+            } else {
+                entry.file_state.external_write_observed(hash, mtime);
+                entry.file_state.conflict = true;
+                entry.file_state.consented = false;
+                out.push(AppEvent::Conflict {
+                    doc,
+                    view: ConflictView::ChangedOnDisk,
+                });
             }
         } else if hash == entry.file_state.disk_hash {
             entry.file_state.disk_mtime = mtime;
@@ -556,10 +566,11 @@ pub(crate) fn process_fs_event(
                 } else {
                     String::new()
                 };
-                if let Ok(delta) =
+                let resync_text = e.resync_text(&decoded.text, decoded.dominant_eol);
+                let resync_result =
                     e.doc
-                        .resync(e.doc_id, &decoded.text, ChangeOrigin::ExternalReload)
-                {
+                        .resync(e.doc_id, &resync_text, ChangeOrigin::ExternalReload);
+                if let Ok(delta) = resync_result {
                     if e.syntax.is_some()
                         && let Ok(ies) =
                             crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
@@ -574,6 +585,15 @@ pub(crate) fn process_fs_event(
                     let entry_ref = state.docs.get(&doc).expect("doc present");
                     lsp_forward_delta(state, entry_ref, &delta);
                     out.push(AppEvent::DocumentReloaded { doc, rev });
+                    crate::state::refresh_file_identity(state, doc);
+                } else {
+                    e.file_state.external_write_observed(hash, mtime);
+                    e.file_state.conflict = true;
+                    e.file_state.consented = false;
+                    out.push(AppEvent::Conflict {
+                        doc,
+                        view: ConflictView::ChangedOnDisk,
+                    });
                     crate::state::refresh_file_identity(state, doc);
                 }
             }

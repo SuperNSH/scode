@@ -563,9 +563,11 @@ impl App {
             } else {
                 String::new()
             };
-            let delta = entry
-                .doc
-                .resync(entry.doc_id, &raw_text, ChangeOrigin::ExternalReload)?;
+            let resync_text = entry.resync_text(&raw_text, dominant_eol);
+            let delta =
+                entry
+                    .doc
+                    .resync(entry.doc_id, &resync_text, ChangeOrigin::ExternalReload)?;
             if entry.syntax.is_some()
                 && let Ok(ies) =
                     crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
@@ -750,10 +752,11 @@ impl App {
             } else {
                 String::new()
             };
+            let resync_text = entry.resync_text(&decoded.text, decoded.dominant_eol);
             let delta =
                 entry
                     .doc
-                    .resync(entry.doc_id, &decoded.text, ChangeOrigin::ExternalReload)?;
+                    .resync(entry.doc_id, &resync_text, ChangeOrigin::ExternalReload)?;
             if entry.syntax.is_some()
                 && let Ok(ies) =
                     crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
