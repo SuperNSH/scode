@@ -182,3 +182,85 @@ The app crate went through the same loop as the cores: W14 audit 0/3/7/12 -> W16
 
 ### Owner decisions (unchanged, texts in the fix notes)
 `docs/START-HERE.md` gate; ADR-0004 (async-lsp removed) and the 060 amendments; `LspSync.tla` text invariant; ADR-0010 cap/dotfile/notify-rc pin; ADR-0008 trust.json carve-out; PRD 050 register_pack budget and the "always advances next_from" contract; PRD 100 first-results budget on a worst-case fixture and the fresh-vs-warm index method (direct 100k open->first-rows p50 83-107 ms on this loaded VM vs 100 ms); `register_pack` and the marginal reparse p95 need reference hardware.
+
+## 13. The deep pass (2026-12-15 → 2026-12-16): performance to the floor, UI-ready core, one shared document, NSH 0.10
+
+Sixty waves after §12 (W29–W64), 70+ agents on three harnesses (opencode muse-ember until its endpoint dropped
+long sessions, then pi/GLM-5.4 and opencode DeepSeek-V4.1-flash at the owner's direction). Every number below is
+from a probe or harness row with its command in the cited note; "floor" means measured against an oracle.
+
+### What changed, by the numbers (quiet box unless noted)
+| Path | Before | After | Where |
+|---|---|---|---|
+| Typing at 10 MiB / 163 840 rows, CPU per 1 000 edits — bridge echo path (whole value → diff) | 1 694 ms, 10 485 760 B/rev | unchanged (the echo path is untouched) | `w42-bench-replay` |
+| Same, **shared document** (ADR-0013: `EditBatch` from the mutation site, no copy) | — | 1 890 ms → **57–62 ms**, **1 536 B/rev** after W47 (lazy `DocCoords`) | `w43-shared-doc-app`, `w47-lazy-coords` |
+| Pure delta floor (rope edit only) | 1.6–1.8 ms | — | `w42-bench-replay` |
+| 100k-file open → first rows (L6) | 82.9–107 ms | **16.1 ms** (ignore index first, fff swap) | `w31-fix-app` |
+| Idle wake-ups: LSP client / workspace watcher / app poll / fff tick | 523 / 1 180 / 310 per s / 40 per s | 3 per 10 s / 1 per 10 s / ~0 / gone | `w30-fix-lsp`, `w30-fix-ws-index`, `w31`, `w31b` |
+| LSP didChange on 1 MB (allocs / time) | 1 109 / 923 µs | 11 / 239 µs; typed encode 10×, decode 2.4×; diagnostics allocs 20 004 → 10 004 | `w30-fix-lsp`, `w31b` |
+| Search: absent 5 MB slice; 2 000-file sweep allocations | 17.8 ms / 2.19 MB; 159.5 MB | 0.43 ms / 13 KB; 6.24 MB | `w30-fix-search` |
+| scode-doc: observe_scattered_10MB; text() 10 MiB; UTF-16→byte | 1.06 MB/op; 2.77 ms; per-char scan | 11.5 KB/op; 1.28 ms; 2.8–60× (SWAR) | `w30-fix-doc-proto` |
+| `register_pack` / `reparse_1char` p95 (budget 5 / 8 ms) | 23.9 / 8.3–9.5 ms | 17.0 / **7.6 ms** | `w30-fix-syntax` |
+| Ignore-set pass over 101 101 paths (allocs) | 518 610 | 0 | `w30-fix-ws-index` |
+| Upstream editor typing path (nsh fork, 0.10 baseline → rebased, paired low load) | 32.30 s CPU / 1 000 edits | **24.78 s** (×0.77); 0.9 baseline was 36.70 | `w41`, `w41c`, `w56-nsh010-migrate` |
+
+Harness at the final HEAD (quiet box, `--all --audit`): **11 of 12 budgeted rows PASS**; the one FAIL is
+`register_pack` 17.0 ms vs the 5 ms line — the measured floor of tree-sitter's `Query::new` (owner budget).
+
+### Verification at the end of the pass
+`cargo test --workspace`: **931 passed** (0 failed, 6 ignored) at `becec10`; release `--ignored` 6/6 (real rust-analyzer
+round trips, RSS, p95 probes); clippy `-D warnings` 0 warnings; fmt clean; TLC 5/5 (`DocSync` 363/114,
+`ExtRpc` 848/227, `LspSync` 13 701/2 461, `SaveWatch` 6 564/1 202, `SearchCancel` 126/28). Every load-flaky test
+seen during the pass was made deterministic (thread-name spawn record, watcher-event settling, paired-median
+ratio proofs, deadline widening) rather than retried.
+
+### What the loop found (and closed), by area
+- **LSP** (W33→W45, 7 waves): a watchdog that parked forever after a Degraded transition (a lost wake-up the old
+  25 ms poll had hidden), a didChange wedge on an unparsable URI, a **close/rename lock-order deadlock** that
+  predated the pass, a non-atomic `did_rename_files` that could desync two documents, a family of URI-alias
+  lookups (file ops, diagnostics store), void red-proofs, flaky ratio asserts. Converged: W45 0/0/0/1, the low
+  fixed in W46.
+- **scode-doc / proto** (W33→W35): verified PASS; a real CR-CR tier-2 segmentation bug found by the perf audit.
+- **syntax / workspace / index / search** (W33→W35): void proofs replaced, a fff watch-retry shutdown race,
+  mid-char token clipping, cancel-before-done on every path. PASS.
+- **app** (W40→W64, 12 waves): a **critical trust bypass** (`update_settings(lsp_enabled=true)` granted trust),
+  read-only enforcement holes, a CRLF-destroying `reopen_with_encoding`, the external-rename spawn-to-watch gap,
+  the vim/emacs backup-rename mis-pairing and its per-component/directory/hold-memory edge cases, SaveAll closing a
+  still-dirty shared doc, a save/revision TOCTOU in the shared path. Trend: 1/6/4/0 → 0/1/4/1 → 0/2/5/1 →
+  0/0/2/6 → 0/1/2/2 → 0/1/2/1 → 0/0/2/0 → 0/0/3/1 → 0/0/4/0 → **0/0/6/2 (W66: zero highs for the fourth consecutive audit)**.
+- **lazy DocCoords** (W47→W53b): shared-cache rewrite on narrow edits (copy-on-write fix); PASS 0/0/0/2.
+
+### UI readiness (what "connect the UI" binds to)
+- `research/notes/w29-bind.md`: the real nshm spike — `nsh check` passes, `.d.ts` generated, the D1 script ran
+  through QuickJS and the real bridge (`nsh test` 4/4), bridge floor 0.2 µs sync / 8 µs async.
+- `research/notes/w29-uiready.md` + `research/probes/w29-uiready/contract/`: the binding contract (57 PRD lines
+  mapped; DTOs with exact JS shapes; event, lifecycle and error contracts; first-connection checklist).
+- Twenty feature gaps closed (W32a/b: `list_dir`, byte↔UTF-16 converters, `save_as`, `reopen_with_encoding`,
+  `set_eol`, `disk_text`, backup restore/discard, binary guard, tab/layout session state, recents, `trust_state`,
+  `shutdown`, settings in core, `restart_lsp`, `lsp_recipes`, `set_language`, prepare-rename/preview,
+  completion fidelity, streamed search + cancel, read-only outside-root open).
+- ADR-0013 in the core (W42/W43): `scode_proto::{DocumentSource, DocumentSink, EditBatch, TextSnapshot}` with the
+  headless `ShadowDoc` implementation and a public `document_source_conformance` suite the bridge's nsh
+  implementation must pass. `research/notes/W42-bridge-plan.md` is the `ext/scode-native` plan.
+- NSH v0.10.0 evaluated (W56): no upstream `EditBatch`/`EditorDocument` (our three patches stay necessary and are
+  rebased: branch `scode/shared-document-0.10` @ `654a176`); bridge deltas in `w56-nsh010-platform.md`; WebGPU is
+  web-only via Rust `gpuView` and the web target is research, not a milestone.
+
+### Residual risk, stated plainly
+The external-editor pairing logic (vim/emacs backup-rename saves, atomic replaces, rename chains under
+collapsed inotify batches) is the one area where adversarial audits still compose new **medium** cases after
+nine fix waves (W55–W66). Every high-severity case is closed (no silent overwrite, no save to the wrong file, no
+lost terminal event, no dirty doc closed); the remaining mediums are rare compositions in which a *clean* document
+can be re-pathed onto the wrong file or left `DeletedOnDisk` when a `RescanNeeded` should have fired
+(`research/notes/w66-review-app.md`, probes under `research/probes/w66-review-app/`). Recommended structural
+follow-up (owner ADR): stop auto-pairing under ambiguity entirely — pair only on an explicit, unambiguous
+`Renamed` event; otherwise surface `DeletedOnDisk`/`ChangedOnDisk` with a user-facing "file moved/changed on
+disk" prompt and a periodic content-identity reconcile, as VS Code does. That converts the residual class into
+UI copy instead of heuristics.
+
+### Owner decisions
+`research/notes/OWNER-DECISIONS.md` (53 items, 4 groups) plus: pin NSH `v0.10.0` (done in ADR-0013/0012); host
+the nsh fork (branch `scode/shared-document-0.10`) or vendor the patch series; the `register_pack` budget line
+(measured floor 16.3 ms vs 5 ms); the keystroke typing-path line from ADR-0013 (zero full-text crossings per
+revision — met: 1 536 B/rev); the W41 step-3 accessibility snapshot (still open upstream: every revision still
+materializes the a11y string); how the bridge exposes the Rust `WorkCounts`; the START-HERE gate.
