@@ -338,6 +338,16 @@ fn shared_ingestion_allocates_no_large_text() {
     let _ = app.document(doc).expect("warmup drain");
     fake.delete_utf16(10, 1).expect("warmup delete");
     let _ = app.document(doc).expect("warmup drain");
+    // Let the fixture's own file-write watcher events drain before measuring: the
+    // reconcile pass reads and hashes a file on a `Modified` observation, which is
+    // watcher work, not text ingestion, and under parallel load it landed inside
+    // the measured window.
+    for _ in 0..40 {
+        let events = app.poll_events(Duration::from_millis(50));
+        if events.is_empty() {
+            break;
+        }
+    }
     reset_large_bytes();
     for _ in 0..500 {
         set_alloc_measuring(false);
