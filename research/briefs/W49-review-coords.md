@@ -1,5 +1,5 @@
-# W33 — independent audit of the W30 performance changes (`- `scode-lsp` (merge `6e3c1bc`, note `research/notes/w30-fix-lsp.md`, report `research/notes/w29-perf-lsp.md`) and the allocator fix `207e885`
-- `scode-doc` + `scode-proto` (merge `90a24a0`, note `research/notes/w30-fix-doc-proto.md`, report `research/notes/w29-perf-doc-proto.md`)`)
+# W49 — independent audit of the lazy DocCoords change (W47, merge `1de2068`)
+- `scode-doc/src/coords.rs` and `crates/scode-lsp/src/sync.rs` as changed by `1de2068` (W47), with the eager implementation at `1de2068^1` as the oracle
 
 | | |
 |---|---|
