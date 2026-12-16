@@ -19,3 +19,5 @@ copied into `logs/`). Every cargo goes through `cargo-gated.sh` (one cargo at a 
 
 Order used in the audit: `make-seam.sh`; build `probe/`; run it; `closure.sh`; `fuzz.sh`; `guards.sh`; `red-proof.sh`.
 `logs/seam-diff.txt` is the seam diff at HEAD (`584b4b4`; crates identical to `7909e1c`).
+
+W57 fix-side expectation change (`missed.rs`, dirty backup-rename case): the assertion now requires `ChangedOnDisk`, a refused save (`E_CONFLICT`), then `KeepMine` + save writing the source (`USER EDITS\n`) with the backup unchanged — SaveWatch `NoUnconsentedOverwrite` and the W53-05 contract forbid saving while a conflict is visible without consent. Pre-fix red run on `81bc1f8` (`logs/probe-w57-prefix-red.txt`) and final green run are stored under `logs/`.
