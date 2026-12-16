@@ -36,6 +36,88 @@ fn read_doc_bytes(state: &AppState, path: &std::path::Path) -> Option<Vec<u8>> {
 
 const LATE_PAIR_MAX_DIR_ENTRIES: usize = 1000;
 
+fn is_timestamp_suffix(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text.bytes().all(|b| {
+            b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b':' | b'T' | b'Z' | b'+')
+        })
+        && text.bytes().filter(|b| b.is_ascii_digit()).count() >= 6
+}
+
+fn backup_name_matches(source: &str, dest: &str) -> bool {
+    if source.is_empty() || dest.is_empty() {
+        return false;
+    }
+    if let Some(ext) = dest.strip_prefix(&format!(".{source}.")) {
+        return matches!(ext, "swp" | "swo" | "swx");
+    }
+    if dest
+        .strip_prefix(&format!("#{source}#"))
+        .is_some_and(|s| s.is_empty())
+    {
+        return true;
+    }
+    let Some(rest) = dest.strip_prefix(source) else {
+        return false;
+    };
+    if rest == "~" {
+        return true;
+    }
+    if let Some(nums) = rest.strip_prefix(".~").and_then(|r| r.strip_suffix('~'))
+        && !nums.is_empty()
+        && nums.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    for marker in [".bak", ".orig"] {
+        if let Some(tail) = rest.strip_prefix(marker) {
+            if tail.is_empty() {
+                return true;
+            }
+            if let Some(ts) = tail.strip_prefix(['.', '~', '-', '_'])
+                && (is_timestamp_suffix(ts)
+                    || (!ts.is_empty() && ts.bytes().all(|b| b.is_ascii_digit())))
+            {
+                return true;
+            }
+        }
+        if let Some(head) = rest.strip_suffix(marker)
+            && let Some(ts) = head.strip_prefix(['.', '~', '-', '_'])
+            && is_timestamp_suffix(ts)
+        {
+            return true;
+        }
+    }
+    rest.strip_prefix(['.', '~', '-', '_'])
+        .is_some_and(is_timestamp_suffix)
+}
+
+// why: Emacs backup-by-copying:nil and Vim backupcopy=auto save by renaming the original to a backup and writing a new file at the original name.
+fn is_backup_destination(source: &Path, dest: &Path) -> bool {
+    if source.parent() != dest.parent() {
+        return false;
+    }
+    let (Some(src), Some(dst)) = (
+        source.file_name().and_then(|n| n.to_str()),
+        dest.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return false;
+    };
+    backup_name_matches(src, dst)
+}
+
+fn same_batch_rewrites_source(state: &AppState, project: ProjectHandle, source: &Path) -> bool {
+    state.projects.get(&project).is_some_and(|proj| {
+        proj.pending_fs_events.iter().any(|ev| {
+            matches!(
+                ev.kind,
+                FsEventKind::Created | FsEventKind::Modified | FsEventKind::Renamed
+            ) && crate::canon(&ev.path) == source
+        })
+    })
+}
+
 fn late_pair_allowed(entry: &DocEntry, batch: Option<u64>) -> bool {
     match (entry.deleted_batch, batch) {
         (Some(deleted_in), Some(current)) if deleted_in == current => true,
@@ -259,6 +341,18 @@ fn repath_doc(
         // sentinel recreated at the old location.
         e.clear_code_actions();
         e.backup = None;
+    }
+    let retargeted = state
+        .projects
+        .get(&project)
+        .is_some_and(|p| p.watcher.as_ref().is_some_and(|w| w.only().is_some()));
+    if retargeted && let Some(proj) = state.projects.get_mut(&project) {
+        if let Some(watcher) = proj.watcher.as_mut() {
+            watcher.set_only(new_doc_path);
+        }
+        if proj.detached {
+            proj.detached_file = Some(new_doc_path.to_path_buf());
+        }
     }
     crate::state::refresh_readonly_path(state, old_doc_path);
     crate::state::refresh_readonly_path(state, new_doc_path);
@@ -500,14 +594,51 @@ pub(crate) fn process_fs_event(
                 })
                 .collect();
             let had_docs = !affected.is_empty();
+            let mut repathed = 0usize;
             for (doc, old_doc_path, new_doc_path) in affected {
+                if old_doc_path == old_c && is_backup_destination(&old_c, &path_c) {
+                    let Some((disk_hash, stored_identity)) = state
+                        .docs
+                        .get(&doc)
+                        .map(|e| (e.file_state.disk_hash, e.file_identity))
+                    else {
+                        continue;
+                    };
+                    let dest_matches = read_doc_bytes(state, &path_c)
+                        .is_some_and(|b| hash_bytes(&b) == disk_hash)
+                        || identity_positive(
+                            stored_identity,
+                            crate::state::identity_at(state.fs.as_ref(), &path_c),
+                        );
+                    let source_bytes = read_doc_bytes(state, &old_c);
+                    let source_present = source_bytes.is_some();
+                    let source_already_observed = source_bytes
+                        .as_deref()
+                        .is_some_and(|b| hash_bytes(b) == disk_hash);
+                    let same_batch_source = same_batch_rewrites_source(state, project, &old_c);
+                    if dest_matches || source_already_observed || same_batch_source {
+                        if source_present {
+                            doc_content_observed(state, project, doc, &old_c, batch, out);
+                        } else if let Some(e) = state.docs.get_mut(&doc) {
+                            mark_deleted_on_disk(e, batch);
+                            out.push(AppEvent::Conflict {
+                                doc,
+                                view: doc_info_conflict(e),
+                            });
+                        }
+                        continue;
+                    }
+                }
                 repath_doc(state, project, doc, &old_doc_path, &new_doc_path, out);
+                repathed += 1;
             }
             // W16-L2: persist the re-pathed tabs (pre-fix the
             // session still held the old path, so a fresh App
             // reopened the renamed folder with no tabs).
-            if had_docs {
+            if repathed > 0 {
                 crate::persist_session_locked(state, project);
+            }
+            if had_docs {
                 return;
             }
             // W20-L2: zero affected docs. An api rename plus
@@ -1923,5 +2054,192 @@ mod w54_tests {
             "exactly one bounded listing per missing doc"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod w57_tests {
+    use super::*;
+    use crate::types::ConflictResolution;
+    use crate::{App, AppConfig, TrustDecision};
+    use scode_proto::ErrorCode;
+    use std::path::PathBuf;
+
+    fn inject_batch(
+        app: &App,
+        project: ProjectHandle,
+        kind: FsEventKind,
+        path: &Path,
+        old: Option<&Path>,
+        batch: u64,
+    ) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_event(&mut state, project, kind, path, old, Some(batch), &mut out);
+        out
+    }
+
+    fn fixture(label: &str) -> (App, PathBuf, ProjectHandle) {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("cache/tmp"));
+        std::fs::create_dir_all(&base).unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = base.join(format!("w57-{label}-{}-{nanos}", std::process::id()));
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(dir.join("storage")).unwrap();
+        let app = App::new(AppConfig::with_storage_root(dir.join("storage"))).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open project");
+        (app, root, project)
+    }
+
+    #[test]
+    fn w55_01_backup_destination_variants_keep_doc_on_source() {
+        for (i, name) in [
+            "a.txt~",
+            ".a.txt.swp",
+            "#a.txt#",
+            "a.txt.orig",
+            "a.txt.bak",
+            "a.txt.20261216-120000",
+            "a.txt.bak.2026-12-16_12-00-00",
+            "a.txt.~1~",
+            "a.txt.orig.20261216T120000",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (app, root, project) = fixture("backup-variant");
+            let path = root.join("a.txt");
+            std::fs::write(&path, "v1\n").unwrap();
+            let doc = app.open_document(project, &path).expect("open");
+            let backup = root.join(name);
+            std::fs::rename(&path, &backup).unwrap();
+            std::fs::write(&path, "v2\n").unwrap();
+            inject_batch(
+                &app,
+                project,
+                FsEventKind::Renamed,
+                &backup,
+                Some(&path),
+                i as u64 + 1,
+            );
+            let info = app.document(doc).expect("info");
+            assert_eq!(
+                info.path, path,
+                "W55-01 regression: backup shape {name} moved the document to the backup"
+            );
+            assert_eq!(
+                app.document_text(doc).unwrap_or_default(),
+                "v2\n",
+                "backup shape {name} must reload the rewritten source"
+            );
+            assert_eq!(info.conflict, ConflictView::Clean);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), "v1\n");
+        }
+    }
+
+    #[test]
+    fn w55_01_backup_rename_following_batch_reloads_source() {
+        let (app, root, project) = fixture("backup-following");
+        let path = root.join("a.txt");
+        let backup = root.join("a.txt~");
+        std::fs::write(&path, "v1\n").unwrap();
+        let doc = app.open_document(project, &path).expect("open");
+        std::fs::rename(&path, &backup).unwrap();
+        inject_batch(&app, project, FsEventKind::Renamed, &backup, Some(&path), 1);
+        let gone = app.document(doc).expect("info gone");
+        assert_eq!(gone.path, path);
+        assert_eq!(gone.conflict, ConflictView::DeletedOnDisk);
+        std::fs::write(&path, "v3\n").unwrap();
+        inject_batch(&app, project, FsEventKind::Created, &path, None, 2);
+        let info = app.document(doc).expect("info restored");
+        assert_eq!(info.path, path);
+        assert_eq!(info.conflict, ConflictView::Clean);
+        assert_eq!(app.document_text(doc).unwrap_or_default(), "v3\n");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "v1\n");
+    }
+
+    #[test]
+    fn w55_01_dirty_backup_rename_surfaces_conflict_and_keepmine_saves_source() {
+        let (app, root, project) = fixture("backup-dirty");
+        let path = root.join("a.txt");
+        let backup = root.join("a.txt~");
+        std::fs::write(&path, "v1\n").unwrap();
+        let doc = app.open_document(project, &path).expect("open");
+        app.document_edited(doc, "USER EDITS\n").unwrap();
+        std::fs::rename(&path, &backup).unwrap();
+        std::fs::write(&path, "EXTERNAL v2\n").unwrap();
+        let out = inject_batch(&app, project, FsEventKind::Renamed, &backup, Some(&path), 1);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, path);
+        assert_eq!(info.conflict, ConflictView::ChangedOnDisk);
+        assert!(info.dirty);
+        assert_eq!(
+            out.iter()
+                .filter(|e| matches!(e, AppEvent::Conflict { doc: d, view: ConflictView::ChangedOnDisk } if *d == doc))
+                .count(),
+            1
+        );
+        assert_eq!(
+            app.save_document(doc).map_err(|e| e.code),
+            Err(ErrorCode::Conflict)
+        );
+        app.resolve_conflict(doc, ConflictResolution::KeepMine)
+            .unwrap();
+        let saved = app.save_document(doc).expect("save after keep mine");
+        assert_eq!(saved.path, path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "USER EDITS\n");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "v1\n");
+    }
+
+    #[test]
+    fn w55_01_dirty_backup_rename_following_batch_conflicts() {
+        let (app, root, project) = fixture("backup-dirty-following");
+        let path = root.join("a.txt");
+        let backup = root.join("a.txt~");
+        std::fs::write(&path, "v1\n").unwrap();
+        let doc = app.open_document(project, &path).expect("open");
+        app.document_edited(doc, "USER EDITS\n").unwrap();
+        std::fs::rename(&path, &backup).unwrap();
+        inject_batch(&app, project, FsEventKind::Renamed, &backup, Some(&path), 1);
+        std::fs::write(&path, "EXTERNAL\n").unwrap();
+        inject_batch(&app, project, FsEventKind::Modified, &path, None, 2);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, path);
+        assert_eq!(info.conflict, ConflictView::ChangedOnDisk);
+        assert_eq!(
+            app.save_document(doc).map_err(|e| e.code),
+            Err(ErrorCode::Conflict)
+        );
+    }
+
+    #[test]
+    fn w55_01_control_non_backup_rename_still_repaths() {
+        let (app, root, project) = fixture("normal-rename");
+        let path = root.join("a.txt");
+        let renamed = root.join("b.txt");
+        std::fs::write(&path, "v1\n").unwrap();
+        let doc = app.open_document(project, &path).expect("open");
+        std::fs::rename(&path, &renamed).unwrap();
+        inject_batch(
+            &app,
+            project,
+            FsEventKind::Renamed,
+            &renamed,
+            Some(&path),
+            1,
+        );
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, renamed);
+        assert_eq!(info.conflict, ConflictView::Clean);
+        assert_eq!(app.document_text(doc).unwrap_or_default(), "v1\n");
     }
 }

@@ -1076,6 +1076,7 @@ impl Watcher {
             user_excludes,
         )?;
         watcher.only = Some(file);
+        watcher.ignore = IgnoreSet::empty();
         Ok(watcher)
     }
 
@@ -1130,6 +1131,11 @@ impl Watcher {
     #[must_use]
     pub fn only(&self) -> Option<&Path> {
         self.only.as_deref()
+    }
+
+    /// Retargets a single-file watcher at `path`.
+    pub fn set_only(&mut self, path: impl AsRef<Path>) {
+        self.only = Some(path.as_ref().to_path_buf());
     }
 
     /// The ignore matcher in effect.
@@ -1940,6 +1946,100 @@ mod tests {
                 .all(|e| e.path != sibling && e.old_path.as_deref() != Some(sibling.as_path())),
             "sibling events must be filtered: {seen:?}"
         );
+    }
+
+    #[test]
+    fn single_file_watcher_set_only_follows_a_rename() {
+        let dir = TestDir::new("watch-single-retarget");
+        let root = dir.path().to_path_buf();
+        let file = root.join("watched.txt");
+        let renamed = root.join("watched2.txt");
+        std::fs::write(&file, b"v1").unwrap();
+        let mut watcher = Watcher::new_single_file(&file, &[]).unwrap();
+        std::fs::rename(&file, &renamed).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let hit = match watcher.recv_timeout(Duration::from_millis(200)).unwrap() {
+                Some(WatchEvent::Batch(batch)) => batch.iter().any(|e| {
+                    e.kind == FsEventKind::Renamed
+                        && e.path == renamed
+                        && e.old_path.as_deref() == Some(file.as_path())
+                }),
+                _ => false,
+            };
+            if hit {
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for rename");
+        }
+        watcher.set_only(&renamed);
+        assert_eq!(watcher.only(), Some(renamed.as_path()));
+        std::fs::write(&renamed, b"v2").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let hit = match watcher.recv_timeout(Duration::from_millis(200)).unwrap() {
+                Some(WatchEvent::Batch(batch)) => batch
+                    .iter()
+                    .any(|e| e.kind == FsEventKind::Modified && e.path == renamed),
+                _ => false,
+            };
+            if hit {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for modify after set_only"
+            );
+        }
+    }
+
+    #[test]
+    fn single_file_watcher_under_default_ignored_component_reports_changes() {
+        let dir = TestDir::new("watch-single-ignored");
+        let root = dir.path().to_path_buf();
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let file = target.join("build.log");
+        std::fs::write(&file, b"v1").unwrap();
+        let mut watcher = Watcher::new_single_file(&file, &[]).unwrap();
+        assert!(!watcher.ignore().is_ignored(&file));
+        std::fs::write(&file, b"v2").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let hit = match watcher.recv_timeout(Duration::from_millis(200)).unwrap() {
+                Some(WatchEvent::Batch(batch)) => batch
+                    .iter()
+                    .any(|e| e.kind == FsEventKind::Modified && e.path == file),
+                _ => false,
+            };
+            if hit {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for ignored-component file event"
+            );
+        }
+    }
+
+    #[test]
+    fn backup_rename_then_rewrite_at_source_keeps_rename_and_source_event() {
+        let src = p("a.txt");
+        let backup = p("a.txt~");
+        let raw = vec![
+            FsEvent::renamed(src.clone(), backup.clone()),
+            FsEvent::created(src.clone()),
+            FsEvent::modified(src.clone()),
+        ];
+        let out = coalesce(&raw);
+        assert!(out.iter().any(|e| {
+            e.kind == FsEventKind::Renamed
+                && e.old_path.as_deref() == Some(src.as_path())
+                && e.path == backup
+        }));
+        assert!(out.iter().any(|e| {
+            e.path == src && matches!(e.kind, FsEventKind::Created | FsEventKind::Modified)
+        }));
     }
 
     #[test]

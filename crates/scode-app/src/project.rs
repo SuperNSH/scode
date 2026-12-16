@@ -428,7 +428,7 @@ pub(crate) fn save_locked(
 ) -> ScodeResult<SaveReport> {
     crate::shared::drain_shared_doc_locked(state, doc);
     let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-    if entry.doc.pending() {
+    if !entry.doc.is_shared() && entry.doc.pending() {
         return Err(ScodeError::conflict(
             "editor value is ahead of the mirror (pending); drain via document_edited before saving",
         ));
@@ -441,6 +441,7 @@ pub(crate) fn save_locked(
     }
     let path = entry.path.clone();
     let snapshot = entry.doc.snapshot();
+    let shared_was_pending = entry.doc.is_shared() && entry.doc.pending();
     let text = snapshot.text().to_string();
     let rev = snapshot.revision();
     // Backup the on-disk bytes before the first dirty write.
@@ -472,21 +473,30 @@ pub(crate) fn save_locked(
     };
     let encoded: Decoded = template;
     let bytes = encode_checked(&encoded, save_eol, allow_lossy)?;
-    let entry = state
-        .docs
-        .get_mut(&doc)
-        .ok_or_else(|| not_found("document"))?;
-    let report = entry.file_state.save(state.fs.as_ref(), &bytes)?;
-    entry.doc.mark_saved_current(rev);
-    if allow_lossy {
-        // The consented U+FFFD bytes are now validly encoded
-        // on disk; later saves need no renewed consent (W15 M5).
-        entry.encoding.lossy = false;
+    let (report, marked, overwrote, consented, doc_id, project) = {
+        let entry = state
+            .docs
+            .get_mut(&doc)
+            .ok_or_else(|| not_found("document"))?;
+        let report = entry.file_state.save(state.fs.as_ref(), &bytes)?;
+        let marked = entry.doc.mark_saved_current(rev);
+        if allow_lossy {
+            // The consented U+FFFD bytes are now validly encoded
+            // on disk; later saves need no renewed consent (W15 M5).
+            entry.encoding.lossy = false;
+        }
+        (
+            report,
+            marked,
+            entry.file_state.last_overwrote,
+            entry.file_state.last_consented,
+            entry.doc_id,
+            entry.project,
+        )
+    };
+    if shared_was_pending && !marked {
+        crate::shared::drain_shared_doc_locked(state, doc);
     }
-    let overwrote = entry.file_state.last_overwrote;
-    let consented = entry.file_state.last_consented;
-    let doc_id = entry.doc_id;
-    let project = entry.project;
     // W20-L4: the atomic save replaced the inode at this
     // path; re-snapshot identity so a later unpaired rename
     // of the saved file still pairs by identity.
@@ -564,6 +574,29 @@ pub(crate) fn apply_edits_locked(
 
 fn is_dirty_entry(entry: &DocEntry) -> bool {
     entry.doc.is_dirty()
+}
+
+fn retry_still_dirty_for_close_locked(
+    state: &mut AppState,
+    doc: DocHandle,
+    action: &str,
+) -> ScodeResult<()> {
+    save_locked(state, doc, false)?;
+    let path = state
+        .docs
+        .get(&doc)
+        .map(|d| d.path.clone())
+        .unwrap_or_default();
+    let still_dirty = state.docs.get(&doc).is_some_and(is_dirty_entry);
+    let reason = if still_dirty {
+        "document is still dirty after saving"
+    } else {
+        "document changed while saving"
+    };
+    Err(ScodeError::conflict(format!(
+        "{action} {}: {reason}",
+        path.display()
+    )))
 }
 
 fn document_info(e: &DocEntry) -> DocumentInfo {
@@ -1074,11 +1107,24 @@ impl App {
                 match dirty {
                     DirtyPolicy::SaveAll => {
                         save_locked(&mut state, *doc, false)?;
-                        saved.push(path.clone());
                     }
                     DirtyPolicy::Discard => discarded.push(path.clone()),
                     DirtyPolicy::Prompt => {}
                 }
+            }
+            if dirty == DirtyPolicy::SaveAll {
+                let project_docs: Vec<DocHandle> = state
+                    .docs
+                    .values()
+                    .filter(|d| d.project == handle)
+                    .map(|d| d.handle)
+                    .collect();
+                for doc in project_docs {
+                    if state.docs.get(&doc).is_some_and(is_dirty_entry) {
+                        retry_still_dirty_for_close_locked(&mut state, doc, "close_project")?;
+                    }
+                }
+                saved.extend(dirty_docs.iter().map(|(_, p)| p.clone()));
             }
             flush_session_locked(&mut state, handle);
         }
@@ -1653,22 +1699,28 @@ impl App {
                 resolved.display()
             )));
         }
+        if dirty == DirtyPolicy::SaveAll {
+            for doc in &affected {
+                if state.docs.get(doc).is_some_and(is_dirty_entry) {
+                    save_locked(&mut state, *doc, false)?;
+                }
+            }
+            for doc in &affected {
+                if state.docs.get(doc).is_some_and(is_dirty_entry) {
+                    retry_still_dirty_for_close_locked(&mut state, *doc, "delete_file")?;
+                }
+            }
+        }
         let mut uris_to_notify: Vec<String> = vec![path_to_file_uri(&resolved)];
         for doc in affected {
-            let is_dirty = state.docs.get(&doc).map(is_dirty_entry).unwrap_or(false);
-            if is_dirty {
-                match dirty {
-                    DirtyPolicy::Prompt => {
-                        return Err(ScodeError::conflict(format!(
-                            "delete_file {}: document is dirty (Prompt policy)",
-                            resolved.display()
-                        )));
-                    }
-                    DirtyPolicy::SaveAll => {
-                        save_locked(&mut state, doc, false)?;
-                    }
-                    DirtyPolicy::Discard => {}
-                }
+            if dirty == DirtyPolicy::Prompt && state.docs.get(&doc).is_some_and(is_dirty_entry) {
+                return Err(ScodeError::conflict(format!(
+                    "delete_file {}: document is dirty (Prompt policy)",
+                    resolved.display()
+                )));
+            }
+            if dirty == DirtyPolicy::SaveAll && state.docs.get(&doc).is_some_and(is_dirty_entry) {
+                retry_still_dirty_for_close_locked(&mut state, doc, "delete_file")?;
             }
             if let Some(e) = state.docs.get(&doc) {
                 let uri = path_to_file_uri(&e.path);
@@ -1723,20 +1775,26 @@ impl App {
     ) -> ScodeResult<()> {
         let mut state = self.state.lock();
         crate::shared::drain_shared_doc_locked(&mut state, doc);
-        let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-        if entry.project != p {
-            return Err(not_found("document in project"));
-        }
-        if is_dirty_entry(entry) {
+        let (dirty_flag, path) = {
+            let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+            if entry.project != p {
+                return Err(not_found("document in project"));
+            }
+            (is_dirty_entry(entry), entry.path.clone())
+        };
+        if dirty_flag {
             match dirty {
                 DirtyPolicy::Prompt => {
                     return Err(ScodeError::conflict(format!(
                         "close_document {}: document is dirty (Prompt policy)",
-                        entry.path.display()
+                        path.display()
                     )));
                 }
                 DirtyPolicy::SaveAll => {
                     save_locked(&mut state, doc, false)?;
+                    if state.docs.get(&doc).is_some_and(is_dirty_entry) {
+                        retry_still_dirty_for_close_locked(&mut state, doc, "close_document")?;
+                    }
                 }
                 DirtyPolicy::Discard => {}
             }
@@ -1841,16 +1899,35 @@ impl App {
         };
         let mut report = SaveAllReport::default();
         for doc in handles {
+            let path = state
+                .docs
+                .get(&doc)
+                .map(|d| d.path.clone())
+                .unwrap_or_default();
             match save_locked(&mut state, doc, false) {
-                Ok(rep) => report.saved.push(rep),
-                Err(e) => {
-                    let path = state
-                        .docs
-                        .get(&doc)
-                        .map(|d| d.path.clone())
-                        .unwrap_or_default();
-                    report.failed.push((path, e.message));
+                Ok(rep) => {
+                    if !state.docs.get(&doc).is_some_and(is_dirty_entry) {
+                        report.saved.push(rep);
+                        continue;
+                    }
+                    match save_locked(&mut state, doc, false) {
+                        Ok(retry_rep) => {
+                            if state.docs.get(&doc).is_some_and(is_dirty_entry) {
+                                report.failed.push((
+                                    path.clone(),
+                                    format!(
+                                        "document {} is still dirty after saving",
+                                        path.display()
+                                    ),
+                                ));
+                            } else {
+                                report.saved.push(retry_rep);
+                            }
+                        }
+                        Err(e) => report.failed.push((path, e.message)),
+                    }
                 }
+                Err(e) => report.failed.push((path, e.message)),
             }
         }
         Ok(report)
