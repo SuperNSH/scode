@@ -623,6 +623,12 @@ pub(crate) struct DocEntry {
     /// Backup file currently offered for this document
     /// (`BackupOffered`), when any.
     pub backup: Option<PathBuf>,
+    /// Backup destinations this document is held away from
+    /// (W62-02): recorded on a backup-shaped rename hold and
+    /// cleared on source reappearance, reopen/reload, or
+    /// explicit conflict resolution. Later events sourced
+    /// from or targeting these paths never re-pair the doc.
+    pub held_backups: HashSet<PathBuf>,
     /// Opened read-only; saves refuse `E_PERMISSION`.
     pub read_only: bool,
     pub deleted_batch: Option<u64>,

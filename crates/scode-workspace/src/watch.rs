@@ -1168,21 +1168,29 @@ impl Watcher {
                     let mut resolved = only.clone();
                     let mut seen: HashSet<PathBuf> = HashSet::new();
                     seen.insert(resolved.clone());
+                    let mut entered: Vec<(PathBuf, usize)> = Vec::new();
                     let mut hops = 0usize;
-                    while let Some(next) = raw.iter().find_map(|event| {
-                        (event.kind == FsEventKind::Renamed
-                            && event.old_path.as_deref() == Some(resolved.as_path())
-                            && !seen.contains(&event.path))
-                        .then(|| event.path.clone())
-                    }) {
+                    loop {
+                        let found = raw.iter().enumerate().find_map(|(idx, event)| {
+                            (event.kind == FsEventKind::Renamed
+                                && event.old_path.as_deref() == Some(resolved.as_path())
+                                && !seen.contains(&event.path))
+                            .then(|| (idx, event.path.clone()))
+                        });
+                        let Some((idx, next)) = found else {
+                            break;
+                        };
                         seen.insert(next.clone());
-                        resolved = next;
+                        resolved = next.clone();
+                        entered.push((next, idx));
                         hops += 1;
                     }
                     if hops > 0 {
-                        let content_seen = raw.iter().any(|event| {
+                        let content_seen = raw.iter().enumerate().any(|(idx, event)| {
                             matches!(event.kind, FsEventKind::Created | FsEventKind::Modified)
-                                && seen.contains(&event.path)
+                                && entered.iter().any(|(path, entered_at)| {
+                                    event.path == *path && idx > *entered_at
+                                })
                         });
                         if hops > 1 {
                             synthetic_batch =
@@ -1211,11 +1219,24 @@ impl Watcher {
                             }
                             if candidates.len() == 1 {
                                 let new_only = candidates.remove(0);
-                                synthetic_batch =
-                                    Some(vec![FsEvent::renamed(only.clone(), new_only.clone())]);
-                                self.only = Some(new_only.clone());
-                                retargeted_to = Some(new_only);
-                                content_changed = true;
+                                let overwritten_here = raw
+                                    .iter()
+                                    .any(|e| e.kind == FsEventKind::Removed && e.path == new_only)
+                                    && raw.iter().any(|e| {
+                                        matches!(
+                                            e.kind,
+                                            FsEventKind::Created | FsEventKind::Modified
+                                        ) && e.path == new_only
+                                    });
+                                if overwritten_here {
+                                    synthetic_batch = Some(vec![FsEvent::renamed(
+                                        only.clone(),
+                                        new_only.clone(),
+                                    )]);
+                                    self.only = Some(new_only.clone());
+                                    retargeted_to = Some(new_only);
+                                    content_changed = true;
+                                }
                             }
                         }
                     }
@@ -2660,6 +2681,152 @@ mod tests {
                     watcher.only()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn w62_03_single_file_created_only_sibling_fallback_does_not_hijack() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let dir = TestDir::new("watch-w62-sibling");
+        let root = dir.path().to_path_buf();
+        let only = root.join("a.txt");
+        let sibling = root.join("sibling.txt");
+        std::fs::write(&sibling, b"sib\n").unwrap();
+        let mut watcher = Watcher::new_single_file(&only, &[]).unwrap();
+        let batch = vec![deb(
+            EventKind::Create(notify::event::CreateKind::Any),
+            &[sibling.to_str().unwrap()],
+        )];
+        match watcher.convert(Ok(batch)) {
+            WatchEvent::RescanNeeded => {}
+            other => panic!("W62-03 regression: created-only sibling must not retarget: {other:?}"),
+        }
+        assert_eq!(watcher.only(), Some(only.as_path()));
+    }
+
+    #[test]
+    fn w62_03_single_file_fallback_requires_overwrite_shape_and_rejects_ambiguity() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let dir = TestDir::new("watch-w62-overwrite");
+        let root = dir.path().to_path_buf();
+        let only = root.join("a.txt");
+        let moved = root.join("b.txt");
+        std::fs::write(&moved, b"v2\n").unwrap();
+        let mut watcher = Watcher::new_single_file(&only, &[]).unwrap();
+        let batch = vec![
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[moved.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Create(notify::event::CreateKind::Any),
+                &[moved.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(batch)) {
+            WatchEvent::Batch(events) => {
+                assert_eq!(watcher.only(), Some(moved.as_path()));
+                assert!(events.iter().any(|e| {
+                    e.kind == FsEventKind::Renamed
+                        && e.path == moved
+                        && e.old_path.as_deref() == Some(only.as_path())
+                }));
+                assert!(
+                    events
+                        .iter()
+                        .any(|e| { e.kind == FsEventKind::Modified && e.path == moved })
+                );
+            }
+            other => {
+                panic!("W62-03 control: overwrite-shaped candidate should retarget: {other:?}")
+            }
+        }
+
+        let dir = TestDir::new("watch-w62-ambiguous");
+        let root = dir.path().to_path_buf();
+        let only = root.join("a.txt");
+        let moved = root.join("b.txt");
+        let other = root.join("other.txt");
+        std::fs::write(&moved, b"v2\n").unwrap();
+        std::fs::write(&other, b"other\n").unwrap();
+        let mut watcher = Watcher::new_single_file(&only, &[]).unwrap();
+        let batch = vec![
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[moved.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Create(notify::event::CreateKind::Any),
+                &[moved.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Create(notify::event::CreateKind::Any),
+                &[other.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(batch)) {
+            WatchEvent::RescanNeeded => {}
+            other => panic!("W62-03 control: ambiguous candidates must rescan: {other:?}"),
+        }
+        assert_eq!(watcher.only(), Some(only.as_path()));
+    }
+
+    #[test]
+    fn w62_04_old_name_recreate_emits_no_synthetic_modified_at_new_name() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let dir = TestDir::new("watch-w62-old-recreate");
+        let root = dir.path().to_path_buf();
+        let old = root.join("a.txt");
+        let new = root.join("b.txt");
+        std::fs::write(&old, b"old-recreated\n").unwrap();
+        std::fs::write(&new, b"v1\n").unwrap();
+        let mut watcher = Watcher::new_single_file(&old, &[]).unwrap();
+        let batch = vec![
+            deb(
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                &[old.to_str().unwrap(), new.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Create(notify::event::CreateKind::Any),
+                &[old.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(batch)) {
+            WatchEvent::Batch(events) => {
+                assert_eq!(watcher.only(), Some(new.as_path()));
+                assert_eq!(events, vec![FsEvent::renamed(old.clone(), new.clone())]);
+            }
+            other => panic!("W62-04 regression: expected rename-only batch, got {other:?}"),
         }
     }
 
