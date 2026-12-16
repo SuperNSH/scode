@@ -373,6 +373,161 @@ pub fn utf16le_bytes(text: &str, target_bytes: usize) -> Vec<u8> {
     out
 }
 
+pub const REPLAY_MIB: usize = 1024 * 1024;
+pub const REPLAY_TAB_COUNT: usize = 100;
+pub const REPLAY_TAB_WIDTH: usize = 64;
+pub const REPLAY_CASES: [(usize, usize); 5] = [
+    (128 * 1024, 64),
+    (REPLAY_MIB, 64),
+    (10 * REPLAY_MIB, 64),
+    (10 * REPLAY_MIB, 1024),
+    (10 * REPLAY_MIB, 10 * REPLAY_MIB),
+];
+
+pub fn replay_fixture_name(size: usize, width: usize) -> String {
+    format!("edit-{size}-{width}.js")
+}
+
+pub fn replay_tab_name(index: usize) -> String {
+    format!("tabs/tab-{index:03}.js")
+}
+
+pub fn replay_fixture_bytes(size: usize, width: usize) -> Vec<u8> {
+    assert!(width > 0, "replay fixture width must be non-zero");
+    assert_eq!(
+        size % width,
+        0,
+        "replay fixture size must be a width multiple"
+    );
+    if size == 0 {
+        return Vec::new();
+    }
+    let mut line = Vec::with_capacity(width - 1);
+    line.extend_from_slice(b"let value = 1; // ");
+    line.resize(width - 1, b'x');
+    line.truncate(width - 1);
+    let block_lines = (512).min(size / width);
+    let mut block = Vec::with_capacity(block_lines * width);
+    for _ in 0..block_lines {
+        block.extend_from_slice(&line);
+        block.push(b'\n');
+    }
+    let mut out = Vec::with_capacity(size);
+    let full = size / block.len();
+    let extra = size % block.len();
+    for _ in 0..full {
+        out.extend_from_slice(&block);
+    }
+    out.extend_from_slice(&block[..extra]);
+    if let Some(last) = out.last_mut() {
+        *last = b' ';
+    }
+    debug_assert_eq!(out.len(), size);
+    out
+}
+
+pub fn replay_fixture(size: usize, width: usize) -> String {
+    String::from_utf8(replay_fixture_bytes(size, width)).expect("replay fixtures are ASCII")
+}
+
+pub fn replay_tab_fixture_bytes(index: usize, size: usize, width: usize) -> Vec<u8> {
+    let mut bytes = replay_fixture_bytes(size, width);
+    let tag = format!("{index:03}");
+    assert!(bytes.len() >= 23, "tab fixture must cover offset 20");
+    bytes[20..23].copy_from_slice(tag.as_bytes());
+    bytes
+}
+
+pub fn replay_rows(size: usize, width: usize) -> Vec<usize> {
+    assert!(width > 0 && size > 0);
+    let rows = size / width;
+    let mut out = vec![0usize, rows / 2, rows - 1];
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        out.push_str(&format!("{word:08x}"));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,6 +709,61 @@ mod tests {
         assert_eq!(bytes[1], 0, "ASCII as UTF-16LE has zero high bytes");
         assert_eq!(utf16le_bytes("ab", 3).len(), 2, "odd target rounds down");
         assert_eq!(utf16le_bytes("ab", 100).len(), 4);
+    }
+
+    #[test]
+    fn replay_fixtures_match_brief_assertions() {
+        assert_eq!(REPLAY_CASES.len(), 5);
+        for (size, width) in REPLAY_CASES {
+            let bytes = replay_fixture_bytes(size, width);
+            assert_eq!(bytes.len(), size, "{size}/{width}");
+            assert_eq!(*bytes.last().unwrap(), b' ', "last byte must be a space");
+            assert_eq!(replay_fixture_bytes(size, width), bytes, "deterministic");
+            let text = replay_fixture(size, width);
+            assert_eq!(text.len(), size);
+        }
+        assert_eq!(
+            replay_fixture_name(10 * REPLAY_MIB, 64),
+            "edit-10485760-64.js"
+        );
+        assert_eq!(replay_fixture_name(128 * 1024, 64), "edit-131072-64.js");
+        let single = replay_fixture(10 * REPLAY_MIB, 10 * REPLAY_MIB);
+        assert!(!single.contains('\n'));
+        assert_eq!(replay_rows(10 * REPLAY_MIB, 10 * REPLAY_MIB), vec![0]);
+        assert_eq!(replay_rows(10 * REPLAY_MIB, 64), vec![0, 81920, 163839]);
+        assert_eq!(replay_rows(128 * 1024, 64), vec![0, 1024, 2047]);
+    }
+
+    #[test]
+    fn replay_tab_fixtures_are_distinct_at_offset_20() {
+        let mut tags = std::collections::BTreeSet::new();
+        for n in 0..REPLAY_TAB_COUNT {
+            let bytes = replay_tab_fixture_bytes(n, REPLAY_MIB, 64);
+            assert_eq!(bytes.len(), REPLAY_MIB);
+            assert_eq!(*bytes.last().unwrap(), b' ');
+            let tag = String::from_utf8(bytes[20..23].to_vec()).unwrap();
+            assert_eq!(tag, format!("{n:03}"));
+            tags.insert(tag);
+        }
+        assert_eq!(tags.len(), 100);
+        assert_eq!(replay_tab_name(7), "tabs/tab-007.js");
+        assert_eq!(replay_tab_name(99), "tabs/tab-099.js");
+    }
+
+    #[test]
+    fn sha256_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
     }
 
     #[test]

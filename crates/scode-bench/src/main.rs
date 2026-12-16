@@ -68,6 +68,9 @@ Scenarios:
   workspace_detect_encoding_1mb  detect on 1 MiB UTF-8 + UTF-16LE
   lsp_client_overhead        encode+decode vs in-process mock reply
   lsp_diagnostics_5k         5k JSON diagnostics to typed records
+  typing_replay              brief fixtures: insert/backspace pairs at first/mid/last row
+                             on delta (apply_local) vs echo (observe whole value), plus
+                             1 MiB paste, same-length replacement, memcpy oracle
 
 Options:
   --audit            Print the PRD budget audit table; exit 1 if any
@@ -293,6 +296,23 @@ fn self_test_fixtures() -> Result<(), String> {
         "floor_char_boundary",
     )?;
 
+    for (size, width) in fixtures::REPLAY_CASES {
+        let bytes = fixtures::replay_fixture_bytes(size, width);
+        check(bytes.len() == size, "replay fixture exact size")?;
+        check(
+            *bytes.last().expect("non-empty replay fixture") == b' ',
+            "replay fixture last byte space",
+        )?;
+    }
+    check(
+        fixtures::replay_fixture(4096, 64).len() == 4096,
+        "replay_fixture String exact size",
+    )?;
+    check(
+        fixtures::sha256_hex(b"abc")
+            == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "sha256 abc vector",
+    )?;
     println!(
         "fixtures: PASS (rust_lines(10k) = {} B, {:.1} B/line; mixed_unicode(1k) = {} B; 1 MB JSON parses; trace kinds all present)",
         code10k.len(),
@@ -453,7 +473,7 @@ fn self_test_stats() -> Result<(), String> {
 }
 
 fn self_test_scenarios() -> Result<(), String> {
-    // Every scenario at tiny scale (17 canonical names, 18 records:
+    // Every scenario at tiny scale (18 pre-W42 records plus typing_replay:
     // observe_typing_large yields the 1 MiB and 10 MiB records).
     let tiny = scenarios::ScenarioScale::tiny();
     let mut records: Vec<BenchRecord> = Vec::new();
@@ -463,7 +483,7 @@ fn self_test_scenarios() -> Result<(), String> {
         records.append(&mut recs);
     }
     check(
-        records.len() == scenarios::ALL_SCENARIOS.len() + 1,
+        records.len() == 18 + scenarios::typing_replay_record_count(&tiny),
         "tiny scenario record count",
     )?;
     for record in &records {

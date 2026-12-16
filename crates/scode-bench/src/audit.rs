@@ -66,6 +66,8 @@ pub struct AuditRow {
     pub p99: f64,
     pub budget_p95: Option<f64>,
     pub verdict: Verdict,
+    pub full_text_bytes_per_rev: Option<f64>,
+    pub note: String,
 }
 
 /// The p95 budget (ms) applying to a record, if any. Matching is on
@@ -101,9 +103,26 @@ pub fn verdict_for(p95: f64, budget_p95: Option<f64>) -> Verdict {
     }
 }
 
+pub const ADR0013_SHARED_DOC_FULL_TEXT_BYTES_PER_REV: f64 = 0.0;
+
 /// Audit one record.
 pub fn audit_record(record: &BenchRecord) -> AuditRow {
     let budget_p95 = budget_p95_for(record);
+    let is_replay = record.scenario == "typing_replay";
+    let is_oracle = record.metric == "memcpy_oracle_ms";
+    let (full_text_bytes_per_rev, note) = if is_replay && is_oracle {
+        (None, "oracle: memcpy of doc, not a revision".to_string())
+    } else if is_replay {
+        (
+            Some(record.full_text_bytes_per_rev),
+            format!(
+                "ADR-0013 shared-doc reference: {} B/rev",
+                ADR0013_SHARED_DOC_FULL_TEXT_BYTES_PER_REV as u64
+            ),
+        )
+    } else {
+        (None, String::new())
+    };
     AuditRow {
         scenario: record.scenario.clone(),
         fixture: record.fixture.clone(),
@@ -113,6 +132,8 @@ pub fn audit_record(record: &BenchRecord) -> AuditRow {
         p99: record.p99,
         budget_p95,
         verdict: verdict_for(record.p95, budget_p95),
+        full_text_bytes_per_rev,
+        note,
     }
 }
 
@@ -132,13 +153,13 @@ pub fn format_audit_table(rows: &[AuditRow]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{:<32} {:<36} {:<22} {:>10} {:>10} {:>10} {:>10}  Verdict",
-        "Scenario", "Fixture", "Metric", "p50", "p95", "p99", "Budget p95"
+        "{:<32} {:<36} {:<22} {:>10} {:>10} {:>10} {:>10} {:>16}  Verdict   Note",
+        "Scenario", "Fixture", "Metric", "p50", "p95", "p99", "Budget p95", "full_text_B/rev"
     );
     let _ = writeln!(
         out,
-        "{:-<32} {:-<36} {:-<22} {:->10} {:->10} {:->10} {:->10}  {:-<9}",
-        "", "", "", "", "", "", "", ""
+        "{:-<32} {:-<36} {:-<22} {:->10} {:->10} {:->10} {:->10} {:->16}  {:-<9}  {:-<24}",
+        "", "", "", "", "", "", "", "", "", ""
     );
     if rows.is_empty() {
         let _ = writeln!(out, "(no records)");
@@ -149,9 +170,18 @@ pub fn format_audit_table(rows: &[AuditRow]) -> String {
             Some(budget) => format!("{budget:.2}"),
             None => "-".to_string(),
         };
+        let full_text = match row.full_text_bytes_per_rev {
+            Some(value) => format!("{value:.0}"),
+            None => "-".to_string(),
+        };
+        let note = if row.note.is_empty() {
+            "-"
+        } else {
+            row.note.as_str()
+        };
         let _ = writeln!(
             out,
-            "{:<32} {:<36} {:<22} {:>10.4} {:>10.4} {:>10.4} {:>10}  {}",
+            "{:<32} {:<36} {:<22} {:>10.4} {:>10.4} {:>10.4} {:>10} {:>16}  {}  {}",
             row.scenario,
             row.fixture,
             row.metric,
@@ -159,7 +189,9 @@ pub fn format_audit_table(rows: &[AuditRow]) -> String {
             row.p95,
             row.p99,
             budget,
-            row.verdict.flag()
+            full_text,
+            row.verdict.flag(),
+            note
         );
     }
     out
@@ -290,6 +322,24 @@ mod tests {
         let row = audit_record(&record_unit("diff_10mb", "diff_ms", "us", 1.0));
         assert_eq!(row.budget_p95, None);
         assert_eq!(row.verdict, Verdict::NoBudget);
+    }
+
+    #[test]
+    fn typing_replay_rows_are_no_budget_with_full_text_and_adr_note() {
+        let mut rec = record("typing_replay", "typing_pair_ms", 12.0);
+        rec.full_text_bytes_per_rev = 10_485_760.0;
+        let row = audit_record(&rec);
+        assert_eq!(row.verdict, Verdict::NoBudget);
+        assert_eq!(row.full_text_bytes_per_rev, Some(10_485_760.0));
+        assert!(row.note.contains("ADR-0013"), "{}", row.note);
+        assert!(row.note.contains("0 B/rev"), "{}", row.note);
+        let table = format_audit_table(&[row]);
+        assert!(table.contains("full_text_B/rev"), "{table}");
+        assert!(table.contains("10485760"), "{table}");
+        assert!(table.contains("ADR-0013"), "{table}");
+        let oracle = audit_record(&record("typing_replay", "memcpy_oracle_ms", 1.0));
+        assert_eq!(oracle.full_text_bytes_per_rev, None);
+        assert_eq!(oracle.verdict, Verdict::NoBudget);
     }
 
     #[test]

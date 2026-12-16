@@ -29,6 +29,15 @@ static BYTES_ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 static BYTES_DEALLOCATED: AtomicUsize = AtomicUsize::new(0);
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static PEAK_LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+static LARGE_BYTES_ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+
+pub const LARGE_ALLOC_MIN_BYTES: usize = 1024;
+
+fn record_large_alloc(size: usize, align: usize) {
+    if size >= LARGE_ALLOC_MIN_BYTES && align <= 1 {
+        LARGE_BYTES_ALLOCATED.fetch_add(size, Ordering::Relaxed);
+    }
+}
 
 fn record_alloc(size: usize) {
     ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -43,10 +52,13 @@ fn record_dealloc(size: usize) {
     LIVE_BYTES.fetch_sub(size, Ordering::Relaxed);
 }
 
-fn record_realloc(old_size: usize, new_size: usize) {
+fn record_realloc(old_size: usize, new_size: usize, align: usize) {
     REALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
     if new_size > old_size {
         let delta = new_size - old_size;
+        if new_size >= LARGE_ALLOC_MIN_BYTES && align <= 1 {
+            LARGE_BYTES_ALLOCATED.fetch_add(delta, Ordering::Relaxed);
+        }
         BYTES_ALLOCATED.fetch_add(delta, Ordering::Relaxed);
         let live = LIVE_BYTES.fetch_add(delta, Ordering::Relaxed) + delta;
         PEAK_LIVE_BYTES.fetch_max(live, Ordering::Relaxed);
@@ -66,6 +78,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             record_alloc(layout.size());
+            record_large_alloc(layout.size(), layout.align());
         }
         ptr
     }
@@ -83,7 +96,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         // is the caller's requested size, matching the trait contract.
         let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() {
-            record_realloc(layout.size(), new_size);
+            record_realloc(layout.size(), new_size, layout.align());
         }
         new_ptr
     }
@@ -106,6 +119,7 @@ pub struct AllocSnapshot {
     pub live_bytes: usize,
     /// Historical peak of `live_bytes` since process start (or last reset).
     pub peak_live_bytes: usize,
+    pub large_bytes_allocated: usize,
 }
 
 impl AllocSnapshot {
@@ -121,6 +135,7 @@ impl AllocSnapshot {
             bytes_deallocated: BYTES_DEALLOCATED.load(Ordering::Relaxed),
             live_bytes: LIVE_BYTES.load(Ordering::Relaxed),
             peak_live_bytes: PEAK_LIVE_BYTES.load(Ordering::Relaxed),
+            large_bytes_allocated: LARGE_BYTES_ALLOCATED.load(Ordering::Relaxed),
         }
     }
 
@@ -180,6 +195,7 @@ pub struct AllocDelta {
     /// start snapshot's peak, a new peak was reached inside the window; if
     /// not, the peak may predate the window.
     pub peak_live_bytes: usize,
+    pub large_bytes_allocated: usize,
 }
 
 impl AllocDelta {
@@ -202,6 +218,9 @@ impl AllocDelta {
             live_bytes_start: start.live_bytes,
             live_bytes_end: end.live_bytes,
             peak_live_bytes: end.peak_live_bytes,
+            large_bytes_allocated: end
+                .large_bytes_allocated
+                .saturating_sub(start.large_bytes_allocated),
         }
     }
 
@@ -284,13 +303,16 @@ mod tests {
             bytes_deallocated,
             live_bytes,
             peak_live_bytes,
+            large_bytes_allocated: 0,
         }
     }
 
     #[test]
     fn delta_between_is_saturating_and_signed() {
-        let start = snap(10, 2, 8, 1_000, 500, 500, 800);
-        let end = snap(15, 4, 20, 1_300, 1_000, 300, 900);
+        let mut start = snap(10, 2, 8, 1_000, 500, 500, 800);
+        start.large_bytes_allocated = 2_000;
+        let mut end = snap(15, 4, 20, 1_300, 1_000, 300, 900);
+        end.large_bytes_allocated = 5_500;
         let d = AllocDelta::between(start, end);
         assert_eq!(d.alloc_count, 5);
         assert_eq!(d.realloc_count, 2);
@@ -301,6 +323,7 @@ mod tests {
         assert_eq!(d.live_bytes_start, 500);
         assert_eq!(d.live_bytes_end, 300);
         assert_eq!(d.peak_live_bytes, 900);
+        assert_eq!(d.large_bytes_allocated, 3_500);
         assert_eq!(d.allocs_per_op(5), 1.0);
         assert_eq!(d.bytes_per_op(5), 60.0);
         assert_eq!(d.bytes_per_op(0), 0.0);
@@ -310,6 +333,15 @@ mod tests {
         assert_eq!(backwards.alloc_count, 0);
         assert_eq!(backwards.bytes_allocated, 0);
         assert_eq!(backwards.net_bytes, 200);
+    }
+
+    #[test]
+    fn large_bytes_count_u8_allocations_at_least_1024() {
+        let guard = AllocGuard::start();
+        let buf = vec![3u8; 2048];
+        std::hint::black_box(&buf);
+        let d = guard.finish();
+        assert!(d.large_bytes_allocated >= 2048, "delta: {d:?}");
     }
 
     #[test]
