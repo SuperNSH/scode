@@ -259,48 +259,46 @@ pub(crate) fn watch_channel() -> (mpsc::Sender<RawWatchItem>, WatchHandle, Arc<A
     let alive = Arc::new(AtomicBool::new(true));
     let worker_alive = Arc::clone(&alive);
     let wake_tx = raw_tx.clone();
-    std::thread::Builder::new()
-        .name("scode-idx-coal".to_string())
-        .spawn(move || {
+    scode_proto::thread_names::spawn_named("scode-idx-coal", move || {
+        loop {
+            let first = match raw_rx.recv() {
+                Ok(RawWatchItem::Event(ev)) => ev,
+                Ok(RawWatchItem::Wake) => return,
+                Err(_) => return,
+            };
+            let mut batch = vec![first];
+            let deadline = std::time::Instant::now() + Duration::from_millis(75);
             loop {
-                let first = match raw_rx.recv() {
-                    Ok(RawWatchItem::Event(ev)) => ev,
-                    Ok(RawWatchItem::Wake) => return,
-                    Err(_) => return,
-                };
-                let mut batch = vec![first];
-                let deadline = std::time::Instant::now() + Duration::from_millis(75);
-                loop {
-                    if !worker_alive.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let now = std::time::Instant::now();
-                    if now >= deadline {
-                        break;
-                    }
-                    match raw_rx.recv_timeout(deadline - now) {
-                        Ok(RawWatchItem::Event(ev)) => batch.push(ev),
-                        Ok(RawWatchItem::Wake) => return,
-                        Err(mpsc::RecvTimeoutError::Timeout) => break,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            let coalesced = watch::coalesce(batch);
-                            if !coalesced.is_empty() {
-                                let _ = out_tx.send(coalesced);
-                            }
-                            return;
-                        }
-                    }
-                }
-                let coalesced = watch::coalesce(batch);
-                if coalesced.is_empty() {
-                    continue;
-                }
-                if out_tx.send(coalesced).is_err() {
+                if !worker_alive.load(Ordering::Acquire) {
                     return;
                 }
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                match raw_rx.recv_timeout(deadline - now) {
+                    Ok(RawWatchItem::Event(ev)) => batch.push(ev),
+                    Ok(RawWatchItem::Wake) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        let coalesced = watch::coalesce(batch);
+                        if !coalesced.is_empty() {
+                            let _ = out_tx.send(coalesced);
+                        }
+                        return;
+                    }
+                }
             }
-        })
-        .expect("spawn index coalescer thread");
+            let coalesced = watch::coalesce(batch);
+            if coalesced.is_empty() {
+                continue;
+            }
+            if out_tx.send(coalesced).is_err() {
+                return;
+            }
+        }
+    })
+    .expect("spawn index coalescer thread");
     (
         raw_tx,
         WatchHandle {

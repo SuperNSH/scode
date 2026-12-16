@@ -674,27 +674,25 @@ impl App {
             handle
         };
         let hub = self.hub.clone();
-        let spawned = std::thread::Builder::new()
-            .name("scode-search-stream".to_string())
-            .spawn(move || {
-                let mut sink = StreamSink {
-                    tx: tx.clone(),
-                    hub: hub.clone(),
-                    dirty_paths: dirty.iter().map(|(path, _)| path.clone()).collect(),
-                    delivered: 0,
-                    stopped: false,
-                };
-                let _ = run_stream(
-                    index.as_deref(),
-                    &root,
-                    &effective,
-                    &dirty,
-                    &token,
-                    &mut sink,
-                );
-                let _ = tx.send(SearchStreamMsg::Done);
-                hub.notify_poll();
-            });
+        let spawned = scode_proto::thread_names::spawn_named("scode-search-stream", move || {
+            let mut sink = StreamSink {
+                tx: tx.clone(),
+                hub: hub.clone(),
+                dirty_paths: dirty.iter().map(|(path, _)| path.clone()).collect(),
+                delivered: 0,
+                stopped: false,
+            };
+            let _ = run_stream(
+                index.as_deref(),
+                &root,
+                &effective,
+                &dirty,
+                &token,
+                &mut sink,
+            );
+            let _ = tx.send(SearchStreamMsg::Done);
+            hub.notify_poll();
+        });
         if let Err(e) = spawned {
             self.state.lock().searches.remove(&handle);
             return Err(ScodeError::new(
@@ -808,56 +806,54 @@ impl App {
         if let Some(file) = fresh_detached {
             let state_arc = self.state.clone();
             let hub = self.hub.clone();
-            let _ = std::thread::Builder::new()
-                .name("scode-app-ro-watch".to_string())
-                .spawn(move || {
-                    if let Ok(watcher) = scode_workspace::Watcher::new(&file, &[]) {
-                        let mut state = state_arc.lock();
-                        let mut installed = false;
-                        if let Some(proj) = state.projects.get_mut(&handle)
-                            && proj.detached
-                            && proj.detached_file.as_deref() == Some(file.as_path())
-                            && proj.watcher.is_none()
-                        {
-                            proj.watcher = Some(watcher);
-                            installed = true;
-                        }
-                        if installed {
-                            let mirror_hash = state
-                                .docs
-                                .values()
-                                .find(|d| d.project == handle && d.path == file)
-                                .map(|d| d.file_state.disk_hash);
-                            if let Some(mirror_hash) = mirror_hash {
-                                let event_kind =
-                                    match state.fs.read(&file, crate::project::MAX_DOC_BYTES) {
-                                        Ok(bytes) => {
-                                            if hash_bytes(bytes.as_slice()) == mirror_hash {
-                                                None
-                                            } else {
-                                                Some(FsEventKind::Modified)
-                                            }
+            let _ = scode_proto::thread_names::spawn_named("scode-app-ro-watch", move || {
+                if let Ok(watcher) = scode_workspace::Watcher::new(&file, &[]) {
+                    let mut state = state_arc.lock();
+                    let mut installed = false;
+                    if let Some(proj) = state.projects.get_mut(&handle)
+                        && proj.detached
+                        && proj.detached_file.as_deref() == Some(file.as_path())
+                        && proj.watcher.is_none()
+                    {
+                        proj.watcher = Some(watcher);
+                        installed = true;
+                    }
+                    if installed {
+                        let mirror_hash = state
+                            .docs
+                            .values()
+                            .find(|d| d.project == handle && d.path == file)
+                            .map(|d| d.file_state.disk_hash);
+                        if let Some(mirror_hash) = mirror_hash {
+                            let event_kind =
+                                match state.fs.read(&file, crate::project::MAX_DOC_BYTES) {
+                                    Ok(bytes) => {
+                                        if hash_bytes(bytes.as_slice()) == mirror_hash {
+                                            None
+                                        } else {
+                                            Some(FsEventKind::Modified)
                                         }
-                                        Err(e) if e.code == ErrorCode::NotFound => {
-                                            Some(FsEventKind::Removed)
-                                        }
-                                        Err(_) => None,
-                                    };
-                                if let Some(kind) = event_kind
-                                    && let Some(proj) = state.projects.get_mut(&handle)
-                                {
-                                    proj.pending_fs_events.push_back(FsEvent {
-                                        kind,
-                                        path: file.clone(),
-                                        old_path: None,
-                                    });
-                                }
+                                    }
+                                    Err(e) if e.code == ErrorCode::NotFound => {
+                                        Some(FsEventKind::Removed)
+                                    }
+                                    Err(_) => None,
+                                };
+                            if let Some(kind) = event_kind
+                                && let Some(proj) = state.projects.get_mut(&handle)
+                            {
+                                proj.pending_fs_events.push_back(FsEvent {
+                                    kind,
+                                    path: file.clone(),
+                                    old_path: None,
+                                });
                             }
                         }
-                        drop(state);
-                        hub.notify_poll();
                     }
-                });
+                    drop(state);
+                    hub.notify_poll();
+                }
+            });
         }
         Ok(doc)
     }

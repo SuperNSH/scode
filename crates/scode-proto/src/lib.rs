@@ -22,6 +22,8 @@ pub mod error;
 pub mod id;
 /// Text coordinates: byte/UTF-16 offsets, ranges and lines.
 pub mod position;
+/// Named worker-thread spawn record (test observability).
+pub mod thread_names;
 
 pub use config::{
     DocumentConfig, DocumentConfigPatch, EditorConfig, EditorConfigPatch, WorkspaceConfig,

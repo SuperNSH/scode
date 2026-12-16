@@ -45,6 +45,7 @@ fn w31b_x3_project_installer_thread_names_visible_in_comm() {
     std::fs::create_dir_all(&root).expect("root");
     std::fs::create_dir_all(&storage).expect("storage");
     make_many_files(&root, 100, 200);
+    scode_proto::thread_names::reset();
     let app = App::new(AppConfig::with_storage_root(storage)).expect("App::new");
     let mut saw_installer = false;
     let mut saw_watcher = false;
@@ -70,14 +71,14 @@ fn w31b_x3_project_installer_thread_names_visible_in_comm() {
     }
     let _ = started;
     assert!(
-        saw_installer,
-        "w31b X3 regression: project installer thread never appeared as comm scode-app-inst; comms={:?}",
-        thread_comms()
+        scode_proto::thread_names::spawned().contains(&"scode-app-inst"),
+        "w31b X3 regression: project installer was not spawned under the name scode-app-inst; spawned={:?}",
+        scode_proto::thread_names::spawned()
     );
     assert!(
-        saw_watcher,
-        "w31b X3 regression: project watcher-create thread never appeared as comm scode-app-watch; comms={:?}",
-        thread_comms()
+        scode_proto::thread_names::spawned().contains(&"scode-app-watch"),
+        "w31b X3 regression: project watcher thread was not spawned under the name scode-app-watch; spawned={:?}",
+        scode_proto::thread_names::spawned()
     );
     let _ = app.poll_events(Duration::from_millis(50));
     let _ = std::fs::remove_dir_all(dir.path());

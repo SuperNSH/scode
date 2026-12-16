@@ -614,34 +614,32 @@ impl FffIndex {
         {
             let monitor_picker = picker.clone();
             let stop = Arc::clone(&shutdown);
-            std::thread::Builder::new()
-                .name("scode-idx-fmon".to_string())
-                .spawn(move || {
-                    loop {
-                        if stop.load(Ordering::Acquire) {
-                            return;
-                        }
-                        let (scanning, count) = match monitor_picker.read() {
-                            Ok(guard) => match guard.as_ref() {
-                                Some(p) => {
-                                    let progress = p.get_scan_progress();
-                                    (progress.is_scanning, progress.scanned_files_count)
-                                }
-                                None => return,
-                            },
-                            Err(_) => return,
-                        };
-                        if !scanning {
-                            return;
-                        }
-                        if count > cap {
-                            monitor_picker.cancel();
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(2));
+            scode_proto::thread_names::spawn_named("scode-idx-fmon", move || {
+                loop {
+                    if stop.load(Ordering::Acquire) {
+                        return;
                     }
-                })
-                .expect("spawn fff scan monitor thread");
+                    let (scanning, count) = match monitor_picker.read() {
+                        Ok(guard) => match guard.as_ref() {
+                            Some(p) => {
+                                let progress = p.get_scan_progress();
+                                (progress.is_scanning, progress.scanned_files_count)
+                            }
+                            None => return,
+                        },
+                        Err(_) => return,
+                    };
+                    if !scanning {
+                        return;
+                    }
+                    if count > cap {
+                        monitor_picker.cancel();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            })
+            .expect("spawn fff scan monitor thread");
         }
         // M2 supplement: already collected by the merged
         // pre-pass above (`supplement.complete` is set), so no
@@ -655,19 +653,17 @@ impl FffIndex {
             let worker_pending = Arc::clone(&frecency_flush_pending);
             let worker_counts = Arc::clone(&frecency_counts);
             let worker_root = canonical.clone();
-            std::thread::Builder::new()
-                .name("scode-idx-frec".to_string())
-                .spawn(move || {
-                    frecency_flush_loop(
-                        worker_picker,
-                        worker_frecency,
-                        worker_counts,
-                        worker_root,
-                        worker_pending,
-                        frecency_flush_rx,
-                    );
-                })
-                .expect("spawn fff frecency flush thread");
+            scode_proto::thread_names::spawn_named("scode-idx-frec", move || {
+                frecency_flush_loop(
+                    worker_picker,
+                    worker_frecency,
+                    worker_counts,
+                    worker_root,
+                    worker_pending,
+                    frecency_flush_rx,
+                );
+            })
+            .expect("spawn fff frecency flush thread");
         }
         let watch_registry = Arc::new(Mutex::new(Vec::new()));
         let (watch_stop, watch_started) = match start_fff_watch_bridge(
@@ -887,11 +883,11 @@ impl FffIndex {
             let _ = std::fs::remove_dir_all(&base);
             Ok(())
         })();
-        let joined = std::thread::Builder::new()
-            .name("scode-idx-stest".to_string())
-            .spawn(|| panic!("scode-index self-test controlled panic"))
-            .expect("spawn self-test panic thread")
-            .join();
+        let joined = scode_proto::thread_names::spawn_named("scode-idx-stest", || {
+            panic!("scode-index self-test controlled panic")
+        })
+        .expect("spawn self-test panic thread")
+        .join();
         let installed = std::panic::take_hook();
         drop(installed);
         std::panic::set_hook(Box::new(move |info| previous(info)));
@@ -1002,24 +998,22 @@ fn start_fff_watch_bridge(
             retryable: false,
         })?;
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    std::thread::Builder::new()
-        .name("scode-idx-fffw".to_string())
-        .spawn(move || {
-            fff_watch_bridge_loop(FffWatchBridge {
-                root,
-                picker,
-                frecency,
-                registry,
-                shutdown,
-                debouncer,
-                event_rx,
-                stop_rx,
-            });
-        })
-        .map_err(|e| WatchFailure {
-            error: err(ErrorCode::Io, format!("fff watch spawn bridge thread: {e}")),
-            retryable: false,
-        })?;
+    scode_proto::thread_names::spawn_named("scode-idx-fffw", move || {
+        fff_watch_bridge_loop(FffWatchBridge {
+            root,
+            picker,
+            frecency,
+            registry,
+            shutdown,
+            debouncer,
+            event_rx,
+            stop_rx,
+        });
+    })
+    .map_err(|e| WatchFailure {
+        error: err(ErrorCode::Io, format!("fff watch spawn bridge thread: {e}")),
+        retryable: false,
+    })?;
     Ok((stop_tx, wake_tx))
 }
 
@@ -1796,13 +1790,11 @@ mod tests {
         let worker = {
             let index = Arc::clone(&index);
             let path = path.clone();
-            std::thread::Builder::new()
-                .name("scode-idx-stest".to_string())
-                .spawn(move || {
-                    index.record_open(&path);
-                    let _ = done_tx.send(());
-                })
-                .expect("spawn record_open test thread")
+            scode_proto::thread_names::spawn_named("scode-idx-stest", move || {
+                index.record_open(&path);
+                let _ = done_tx.send(());
+            })
+            .expect("spawn record_open test thread")
         };
         let completed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
         drop(read_guard);
@@ -1833,13 +1825,11 @@ mod tests {
         let worker = {
             let index = Arc::clone(&index);
             let lib_path = lib_path.clone();
-            std::thread::Builder::new()
-                .name("scode-idx-stest".to_string())
-                .spawn(move || {
-                    index.record_open(&lib_path);
-                    let _ = done_tx.send(());
-                })
-                .expect("spawn record_open test thread")
+            scode_proto::thread_names::spawn_named("scode-idx-stest", move || {
+                index.record_open(&lib_path);
+                let _ = done_tx.send(());
+            })
+            .expect("spawn record_open test thread")
         };
         let completed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
         drop(counts_guard);

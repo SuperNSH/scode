@@ -655,207 +655,202 @@ impl App {
                 (handle, root_for_session.clone(), index_storage);
             let state_arc = self.state.clone();
             let hub = self.hub.clone();
-            std::thread::Builder::new()
-                .name("scode-app-inst".to_string())
-                .spawn(move || {
-                    let _ = index_storage.ensure();
-                    let placeholder: Option<Arc<dyn scode_index::FileIndex>> =
-                        scode_index::IgnoreIndex::open(&root_c2)
-                            .ok()
-                            .map(|idx| Arc::new(idx) as Arc<dyn scode_index::FileIndex>);
-                    if let Some(ph) = &placeholder {
-                        let mut st = state_arc.lock();
-                        if let Some(proj) = st.projects.get_mut(&handle)
-                            && proj.index.is_none()
-                        {
-                            proj.index = Some(ph.clone());
-                            proj.engine = scode_index::EngineId::Ignore;
-                        }
-                        hub.notify_poll();
+            scode_proto::thread_names::spawn_named("scode-app-inst", move || {
+                let _ = index_storage.ensure();
+                let placeholder: Option<Arc<dyn scode_index::FileIndex>> =
+                    scode_index::IgnoreIndex::open(&root_c2)
+                        .ok()
+                        .map(|idx| Arc::new(idx) as Arc<dyn scode_index::FileIndex>);
+                if let Some(ph) = &placeholder {
+                    let mut st = state_arc.lock();
+                    if let Some(proj) = st.projects.get_mut(&handle)
+                        && proj.index.is_none()
+                    {
+                        proj.index = Some(ph.clone());
+                        proj.engine = scode_index::EngineId::Ignore;
                     }
-                    // W18-M2: start creating the workspace watcher
-                    // FIRST, on its own thread, before the scan.
-                    // Its debouncer queues events on an unbounded
-                    // channel while `open_best` + `index.watch()`
-                    // lag, so a rename landing at IndexReady-
-                    // complete is buffered and re-paths the doc on
-                    // install — pre-fix the watcher was created
-                    // after publish, and the Modified-only
-                    // reconcile missed renames for good (reviewer
-                    // probe: missed 5/5 at 12k). The registration
-                    // runs parallel to the scan (a sequential
-                    // create-before-publish cost ~400ms at 100k,
-                    // blowing the first-rows budget); the join
-                    // below happens after publish.
-                    let root_watch = root_c2.clone();
-                    let watcher_thread = std::thread::Builder::new()
-                        .name("scode-app-watch".to_string())
-                        .spawn(move || Watcher::new(&root_watch, &[]))
-                        .expect("spawn project watcher-create thread");
-                    let opened = scode_index::open_best(&root_c2, &index_storage);
-                    match opened {
-                        Ok((boxed, engine)) => {
-                            let index: Arc<dyn scode_index::FileIndex> = Arc::from(boxed);
-                            // Publish the index FIRST (off-lock
-                            // work above aside, this lock hold is
-                            // O(1)) so `poll_events` can emit
-                            // partial IndexReady rows while the
-                            // slow watcher-ready wait below runs.
-                            // Publishing only after `index.watch()`
-                            // would delay first rows by ~1s at 100k
-                            // (watcher-ready lags scan completion).
-                            {
-                                let mut st = state_arc.lock();
-                                if let Some(proj) = st.projects.get_mut(&handle) {
-                                    let is_placeholder = placeholder.as_ref().is_some_and(|ph| {
-                                        proj.index.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, ph))
-                                    });
-                                    if proj.index.is_none() || is_placeholder {
-                                        proj.index = Some(index.clone());
-                                        proj.engine = engine;
-                                    }
-                                }
-                            }
-                            drop(placeholder);
-                            hub.notify_poll();
-                            let index_watch = index.watch();
-                            // W18-M2: join the parallel watcher
-                            // creation now (after publish); events
-                            // buffered during registration drain
-                            // below, before the Modified replay.
-                            let watcher = watcher_thread.join().unwrap_or_else(|_| {
-                                Err(scode_proto::ScodeError::new(
-                                    scode_proto::ErrorCode::Io,
-                                    "watcher creation thread panicked",
-                                ))
-                            });
-                            let failed = index_watch.is_err() || watcher.is_err();
+                    hub.notify_poll();
+                }
+                // W18-M2: start creating the workspace watcher
+                // FIRST, on its own thread, before the scan.
+                // Its debouncer queues events on an unbounded
+                // channel while `open_best` + `index.watch()`
+                // lag, so a rename landing at IndexReady-
+                // complete is buffered and re-paths the doc on
+                // install — pre-fix the watcher was created
+                // after publish, and the Modified-only
+                // reconcile missed renames for good (reviewer
+                // probe: missed 5/5 at 12k). The registration
+                // runs parallel to the scan (a sequential
+                // create-before-publish cost ~400ms at 100k,
+                // blowing the first-rows budget); the join
+                // below happens after publish.
+                let root_watch = root_c2.clone();
+                let watcher_thread =
+                    scode_proto::thread_names::spawn_named("scode-app-watch", move || {
+                        Watcher::new(&root_watch, &[])
+                    })
+                    .expect("spawn project watcher-create thread");
+                let opened = scode_index::open_best(&root_c2, &index_storage);
+                match opened {
+                    Ok((boxed, engine)) => {
+                        let index: Arc<dyn scode_index::FileIndex> = Arc::from(boxed);
+                        // Publish the index FIRST (off-lock
+                        // work above aside, this lock hold is
+                        // O(1)) so `poll_events` can emit
+                        // partial IndexReady rows while the
+                        // slow watcher-ready wait below runs.
+                        // Publishing only after `index.watch()`
+                        // would delay first rows by ~1s at 100k
+                        // (watcher-ready lags scan completion).
+                        {
                             let mut st = state_arc.lock();
-                            let doc_paths: Vec<PathBuf> = st
-                                .docs
-                                .values()
-                                .filter(|d| d.project == handle)
-                                .map(|d| d.path.clone())
-                                .collect();
                             if let Some(proj) = st.projects.get_mut(&handle) {
-                                if proj.index_watch.is_none() {
-                                    proj.index_watch = index_watch.ok();
-                                }
-                                if proj.watcher.is_none() {
-                                    proj.watcher = watcher.ok();
-                                }
-                            }
-                            if failed {
-                                st.events.push_back(crate::types::AppEvent::RescanNeeded {
-                                    project: handle,
-                                    root: root_c2.clone(),
+                                let is_placeholder = placeholder.as_ref().is_some_and(|ph| {
+                                    proj.index.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, ph))
                                 });
-                            }
-                            if let Some(idx) =
-                                st.projects.get(&handle).and_then(|p| p.index.clone())
-                            {
-                                for path in &doc_paths {
-                                    idx.record_open(path);
+                                if proj.index.is_none() || is_placeholder {
+                                    proj.index = Some(index.clone());
+                                    proj.engine = engine;
                                 }
                             }
-                            // W18-M2 (ordering): drain the events
-                            // the early watcher buffered during the
-                            // scan BEFORE the Modified replay below,
-                            // so window renames re-path first and the
-                            // replay then reads CURRENT paths.
-                            // Replay-first would mark a renamed file
-                            // DeletedOnDisk from its stale snapshot
-                            // path, and that banner stuck even after
-                            // the buffered rename re-pathed the doc.
-                            let mut buffered: Vec<scode_workspace::FsEvent> = Vec::new();
-                            let mut buffered_rescan = false;
-                            {
-                                let installed = st
-                                    .projects
-                                    .get_mut(&handle)
-                                    .and_then(|p| p.watcher.as_mut());
-                                if let Some(w) = installed {
-                                    for _ in 0..64 {
-                                        match w.poll() {
-                                            Ok(Some(scode_workspace::WatchEvent::Batch(
-                                                events,
-                                            ))) => {
-                                                buffered.extend(events);
-                                            }
-                                            Ok(Some(scode_workspace::WatchEvent::RescanNeeded)) => {
-                                                buffered_rescan = true;
-                                            }
-                                            _ => break,
-                                        }
-                                    }
-                                }
-                            }
-                            // W16-L3: reconcile open docs against disk
-                            // now that the watcher is installed. Writes
-                            // between index publish (IndexReady may
-                            // already have fired) and watcher install
-                            // were permanently missed pre-fix (probe
-                            // P11: write at complete+0ms lost 10/10);
-                            // replaying each open path through the same
-                            // Modified handling as a watcher event
-                            // resyncs clean docs and surfaces conflicts
-                            // for dirty ones. Writes after Watcher::new
-                            // are captured by the watcher itself.
-                            // W18-M2: renames in this window are now
-                            // buffered by the early watcher (above) and
-                            // drained just above; this replay stays as
-                            // belt-and-braces for writes in the
-                            // spawn-to-watch gap.
-                            let mut reconcile_events: Vec<crate::types::AppEvent> = Vec::new();
-                            for ev in &buffered {
-                                crate::poll::process_fs_event(
-                                    &mut st,
-                                    handle,
-                                    ev.kind,
-                                    &ev.path,
-                                    ev.old_path.as_deref(),
-                                    &mut reconcile_events,
-                                );
-                            }
-                            if buffered_rescan {
-                                reconcile_events.push(crate::types::AppEvent::RescanNeeded {
-                                    project: handle,
-                                    root: root_c2.clone(),
-                                });
-                            }
-                            let replay_paths: Vec<PathBuf> = st
-                                .docs
-                                .values()
-                                .filter(|d| d.project == handle)
-                                .map(|d| d.path.clone())
-                                .collect();
-                            for path in &replay_paths {
-                                crate::poll::process_fs_event(
-                                    &mut st,
-                                    handle,
-                                    FsEventKind::Modified,
-                                    path,
-                                    None,
-                                    &mut reconcile_events,
-                                );
-                            }
-                            st.events.extend(reconcile_events);
-                            hub.notify_poll();
                         }
-                        Err(_) => {
-                            // why: the placeholder stays installed in the project so quick-open and search keep working when the best engine fails to open.
-                            drop(placeholder);
-                            let _ = watcher_thread.join();
-                            let mut st = state_arc.lock();
+                        drop(placeholder);
+                        hub.notify_poll();
+                        let index_watch = index.watch();
+                        // W18-M2: join the parallel watcher
+                        // creation now (after publish); events
+                        // buffered during registration drain
+                        // below, before the Modified replay.
+                        let watcher = watcher_thread.join().unwrap_or_else(|_| {
+                            Err(scode_proto::ScodeError::new(
+                                scode_proto::ErrorCode::Io,
+                                "watcher creation thread panicked",
+                            ))
+                        });
+                        let failed = index_watch.is_err() || watcher.is_err();
+                        let mut st = state_arc.lock();
+                        let doc_paths: Vec<PathBuf> = st
+                            .docs
+                            .values()
+                            .filter(|d| d.project == handle)
+                            .map(|d| d.path.clone())
+                            .collect();
+                        if let Some(proj) = st.projects.get_mut(&handle) {
+                            if proj.index_watch.is_none() {
+                                proj.index_watch = index_watch.ok();
+                            }
+                            if proj.watcher.is_none() {
+                                proj.watcher = watcher.ok();
+                            }
+                        }
+                        if failed {
                             st.events.push_back(crate::types::AppEvent::RescanNeeded {
                                 project: handle,
                                 root: root_c2.clone(),
                             });
-                            hub.notify_poll();
                         }
+                        if let Some(idx) = st.projects.get(&handle).and_then(|p| p.index.clone()) {
+                            for path in &doc_paths {
+                                idx.record_open(path);
+                            }
+                        }
+                        // W18-M2 (ordering): drain the events
+                        // the early watcher buffered during the
+                        // scan BEFORE the Modified replay below,
+                        // so window renames re-path first and the
+                        // replay then reads CURRENT paths.
+                        // Replay-first would mark a renamed file
+                        // DeletedOnDisk from its stale snapshot
+                        // path, and that banner stuck even after
+                        // the buffered rename re-pathed the doc.
+                        let mut buffered: Vec<scode_workspace::FsEvent> = Vec::new();
+                        let mut buffered_rescan = false;
+                        {
+                            let installed = st
+                                .projects
+                                .get_mut(&handle)
+                                .and_then(|p| p.watcher.as_mut());
+                            if let Some(w) = installed {
+                                for _ in 0..64 {
+                                    match w.poll() {
+                                        Ok(Some(scode_workspace::WatchEvent::Batch(events))) => {
+                                            buffered.extend(events);
+                                        }
+                                        Ok(Some(scode_workspace::WatchEvent::RescanNeeded)) => {
+                                            buffered_rescan = true;
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                            }
+                        }
+                        // W16-L3: reconcile open docs against disk
+                        // now that the watcher is installed. Writes
+                        // between index publish (IndexReady may
+                        // already have fired) and watcher install
+                        // were permanently missed pre-fix (probe
+                        // P11: write at complete+0ms lost 10/10);
+                        // replaying each open path through the same
+                        // Modified handling as a watcher event
+                        // resyncs clean docs and surfaces conflicts
+                        // for dirty ones. Writes after Watcher::new
+                        // are captured by the watcher itself.
+                        // W18-M2: renames in this window are now
+                        // buffered by the early watcher (above) and
+                        // drained just above; this replay stays as
+                        // belt-and-braces for writes in the
+                        // spawn-to-watch gap.
+                        let mut reconcile_events: Vec<crate::types::AppEvent> = Vec::new();
+                        for ev in &buffered {
+                            crate::poll::process_fs_event(
+                                &mut st,
+                                handle,
+                                ev.kind,
+                                &ev.path,
+                                ev.old_path.as_deref(),
+                                &mut reconcile_events,
+                            );
+                        }
+                        if buffered_rescan {
+                            reconcile_events.push(crate::types::AppEvent::RescanNeeded {
+                                project: handle,
+                                root: root_c2.clone(),
+                            });
+                        }
+                        let replay_paths: Vec<PathBuf> = st
+                            .docs
+                            .values()
+                            .filter(|d| d.project == handle)
+                            .map(|d| d.path.clone())
+                            .collect();
+                        for path in &replay_paths {
+                            crate::poll::process_fs_event(
+                                &mut st,
+                                handle,
+                                FsEventKind::Modified,
+                                path,
+                                None,
+                                &mut reconcile_events,
+                            );
+                        }
+                        st.events.extend(reconcile_events);
+                        hub.notify_poll();
                     }
-                })
-                .expect("spawn project installer thread");
+                    Err(_) => {
+                        // why: the placeholder stays installed in the project so quick-open and search keep working when the best engine fails to open.
+                        drop(placeholder);
+                        let _ = watcher_thread.join();
+                        let mut st = state_arc.lock();
+                        st.events.push_back(crate::types::AppEvent::RescanNeeded {
+                            project: handle,
+                            root: root_c2.clone(),
+                        });
+                        hub.notify_poll();
+                    }
+                }
+            })
+            .expect("spawn project installer thread");
         }
         // Client creation outside the first lock (Client::start
         // only reads config; still, keep the critical section

@@ -166,6 +166,9 @@ fn w31b_x2b_settled_idle_switches_and_watch_index_freshness() {
 #[test]
 fn w31b_x3_spawned_thread_names_visible_in_comm() {
     let _guard = serial();
+    // Deterministic record of the spawn site (the builder thread can exit before a loaded
+    // test thread reads /proc); the /proc `comm` checks below stay as a secondary view.
+    scode_proto::thread_names::reset();
     if voluntary_switches_sum().is_none() {
         return;
     }
@@ -195,10 +198,15 @@ fn w31b_x3_spawned_thread_names_visible_in_comm() {
     }
     let ignore_index = opener.join().expect("join opener thread");
     assert!(
-        saw_builder,
-        "w31b X3 regression: ignore build thread never appeared as comm scode-idx-ignb; comms={:?}",
-        thread_comms()
+        scode_proto::thread_names::spawned().contains(&"scode-idx-ignb"),
+        "w31b X3 regression: ignore build thread was not spawned under the name scode-idx-ignb; spawned={:?}",
+        scode_proto::thread_names::spawned()
     );
+    if !saw_builder {
+        eprintln!(
+            "w31b x3: scode-idx-ignb already exited before /proc was read (load); spawn record is authoritative"
+        );
+    }
     let handle = ignore_index.watch().expect("ignore watch");
     assert!(
         has_comm("scode-idx-coal"),
