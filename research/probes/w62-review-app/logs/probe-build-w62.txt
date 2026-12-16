@@ -1,0 +1,378 @@
+[19:12:39] start: cargo build --release --offline --manifest-path research/probes/w62-review-app/probe/Cargo.toml
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w62-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w62-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:18:19
+   |
+18 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0308]: `if` and `else` have incompatible types
+   --> src/w62.rs:367:136
+    |
+367 | ...isk && text == if dirty { "USER EDITS 0\n" } else { "v1\n".to_string() } && disk_text(&moved_file) == "v1\n",
+    |                              ----------------          ^^^^^^^^^^^^^^^^^^ expected `&str`, found `String`
+    |                              |
+    |                              expected because of this
+    |
+help: consider borrowing here
+    |
+367 |             mid_ok && info.path == src && info.conflict == ConflictView::DeletedOnDisk && text == if dirty { "USER EDITS 0\n" } else { &"v1\n".to_string() } && disk_text(&moved_file) == "v1\n",
+    |                                                                                                                                        +
+
+error[E0308]: `if` and `else` have incompatible types
+   --> src/w62.rs:392:136
+    |
+392 | ...isk && text == if dirty { "USER EDITS 0\n" } else { "v1\n".to_string() } && disk_text(&moved_file) == "v1\n",
+    |                              ----------------          ^^^^^^^^^^^^^^^^^^ expected `&str`, found `String`
+    |                              |
+    |                              expected because of this
+    |
+help: consider borrowing here
+    |
+392 |             mid_ok && info.path == src && info.conflict == ConflictView::DeletedOnDisk && text == if dirty { "USER EDITS 0\n" } else { &"v1\n".to_string() } && disk_text(&moved_file) == "v1\n",
+    |                                                                                                                                        +
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `p`
+    --> src/w60.rs:1198:19
+     |
+1198 |     let (fx, app, p, docs) = settled_docs("w60-dir-real-watcher", &files, &[false]);
+     |                   ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+For more information about this error, try `rustc --explain E0308`.
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 10 warnings
+error: could not compile `w55-review-app-probe` (bin "w55-review-app-probe") due to 2 previous errors; 10 warnings emitted
+[19:12:40] exit 101
+[19:13:06] start: cargo build --release --offline --manifest-path research/probes/w62-review-app/probe/Cargo.toml
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w62-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w62-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:18:19
+   |
+18 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0308]: `if` and `else` have incompatible types
+   --> src/w62.rs:392:136
+    |
+392 | ...isk && text == if dirty { "USER EDITS 0\n" } else { "v1\n".to_string() } && disk_text(&moved_file) == "v1\n",
+    |                              ----------------          ^^^^^^^^^^^^^^^^^^ expected `&str`, found `String`
+    |                              |
+    |                              expected because of this
+    |
+help: consider borrowing here
+    |
+392 |             mid_ok && info.path == src && info.conflict == ConflictView::DeletedOnDisk && text == if dirty { "USER EDITS 0\n" } else { &"v1\n".to_string() } && disk_text(&moved_file) == "v1\n",
+    |                                                                                                                                        +
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `p`
+    --> src/w60.rs:1198:19
+     |
+1198 |     let (fx, app, p, docs) = settled_docs("w60-dir-real-watcher", &files, &[false]);
+     |                   ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+For more information about this error, try `rustc --explain E0308`.
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 10 warnings
+error: could not compile `w55-review-app-probe` (bin "w55-review-app-probe") due to 1 previous error; 10 warnings emitted
+[19:13:07] exit 101
+[19:13:49] start: cargo build --release --offline --manifest-path research/probes/w62-review-app/probe/Cargo.toml
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w62-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w62-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:18:19
+   |
+18 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `p`
+    --> src/w60.rs:1198:19
+     |
+1198 |     let (fx, app, p, docs) = settled_docs("w60-dir-real-watcher", &files, &[false]);
+     |                   ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: struct `CaseBad` is never constructed
+   --> src/w60.rs:135:8
+    |
+135 | struct CaseBad(String);
+    |        ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `dir` is never read
+   --> src/w62.rs:489:5
+    |
+485 | struct WatchRun {
+    |        -------- field in this struct
+...
+489 |     dir: PathBuf,
+    |     ^^^
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 12 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 10 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 13s
+[19:15:03] exit 0
+[19:17:21] start: cargo build --release --offline --manifest-path research/probes/w62-review-app/probe/Cargo.toml
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w62-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w62-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:18:19
+   |
+18 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `p`
+    --> src/w60.rs:1198:19
+     |
+1198 |     let (fx, app, p, docs) = settled_docs("w60-dir-real-watcher", &files, &[false]);
+     |                   ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: struct `CaseBad` is never constructed
+   --> src/w60.rs:135:8
+    |
+135 | struct CaseBad(String);
+    |        ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 11 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 10 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 13s
+[19:18:35] exit 0
