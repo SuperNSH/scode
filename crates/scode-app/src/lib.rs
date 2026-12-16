@@ -190,6 +190,7 @@ impl App {
             next_doc_id: 1,
             next_request: 1,
             next_open_seq: 1,
+            fs_batch_seq: 0,
             request_timeout: config.request_timeout,
             recents,
             ext_projects,

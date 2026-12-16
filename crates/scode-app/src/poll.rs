@@ -16,9 +16,10 @@ fn doc_info_conflict(entry: &DocEntry) -> ConflictView {
     entry.file_state.conflict()
 }
 
-fn mark_deleted_on_disk(entry: &mut DocEntry) {
+fn mark_deleted_on_disk(entry: &mut DocEntry, batch: Option<u64>) {
     let was_deleted = entry.file_state.deleted;
     entry.file_state.deleted_on_disk();
+    entry.deleted_batch = batch;
     if !was_deleted {
         entry.file_state.consented = false;
     }
@@ -29,6 +30,66 @@ fn read_doc_bytes(state: &AppState, path: &std::path::Path) -> Option<Vec<u8>> {
         Ok(b) => Some(b.as_slice().to_vec()),
         Err(_) => None,
     }
+}
+
+const LATE_PAIR_MAX_DIR_ENTRIES: usize = 1000;
+
+fn late_pair_allowed(entry: &DocEntry, batch: Option<u64>) -> bool {
+    match (entry.deleted_batch, batch) {
+        (Some(deleted_in), Some(current)) if deleted_in == current => true,
+        _ => !entry.doc.is_dirty(),
+    }
+}
+
+fn late_pair_matches(
+    state: &AppState,
+    candidate: &std::path::Path,
+    disk_hash: u64,
+    stored_identity: Option<crate::state::FileIdentity>,
+) -> bool {
+    identity_allows(
+        stored_identity,
+        crate::state::identity_at(state.fs.as_ref(), candidate),
+    ) && read_doc_bytes(state, candidate).is_some_and(|b| hash_bytes(&b) == disk_hash)
+}
+
+fn find_late_pair(state: &AppState, missing: &std::path::Path) -> Option<PathBuf> {
+    let (disk_hash, stored_identity) = {
+        let entry = state.docs.values().find(|d| d.path == missing)?;
+        (entry.file_state.disk_hash, entry.file_identity)
+    };
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut ancestor = Some(missing);
+    while let Some(gone) = ancestor {
+        if state.fs.metadata(gone).is_err() {
+            let parent = gone.parent()?;
+            if state.fs.metadata(parent).is_ok() {
+                let entries = state.fs.read_dir(parent).ok()?;
+                if entries.len() > LATE_PAIR_MAX_DIR_ENTRIES {
+                    return None;
+                }
+                let suffix = missing.strip_prefix(gone).ok()?;
+                for entry in &entries {
+                    if entry.is_symlink || entry.path == missing {
+                        continue;
+                    }
+                    let candidate = if suffix.as_os_str().is_empty() {
+                        entry.path.clone()
+                    } else if entry.is_dir {
+                        entry.path.join(suffix)
+                    } else {
+                        continue;
+                    };
+                    if late_pair_matches(state, &candidate, disk_hash, stored_identity) {
+                        found.push(candidate);
+                    }
+                }
+                break;
+            }
+        }
+        ancestor = gone.parent();
+    }
+    (found.len() == 1).then(|| found.remove(0))
 }
 
 /// After a watcher rename re-paths a doc, a `deleted` flag
@@ -237,6 +298,7 @@ pub(crate) fn process_fs_event(
     kind: FsEventKind,
     path: &std::path::Path,
     old_path: Option<&std::path::Path>,
+    batch: Option<u64>,
     out: &mut Vec<AppEvent>,
 ) {
     let path_c = canon(path);
@@ -326,7 +388,7 @@ pub(crate) fn process_fs_event(
             if !descendants.is_empty() {
                 for (_, descendant) in descendants {
                     if let Some(e) = state.docs.get_mut(&descendant) {
-                        mark_deleted_on_disk(e);
+                        mark_deleted_on_disk(e, batch);
                         out.push(AppEvent::Conflict {
                             doc: descendant,
                             view: doc_info_conflict(e),
@@ -385,6 +447,7 @@ pub(crate) fn process_fs_event(
                         .filter(|d| {
                             d.project == project
                                 && (d.file_state.deleted || state.fs.metadata(&d.path).is_err())
+                                && late_pair_allowed(d, batch)
                         })
                         .map(|d| {
                             (
@@ -465,6 +528,7 @@ pub(crate) fn process_fs_event(
                             && (d.file_state.deleted || state.fs.metadata(&d.path).is_err())
                             && d.file_state.disk_hash == hash
                             && identity_allows(d.file_identity, dest_identity)
+                            && late_pair_allowed(d, batch)
                             && (d.path.parent() == path_c.parent()
                                 || d.path.file_name() == path_c.file_name()
                                 || identity_positive(d.file_identity, dest_identity))
@@ -495,8 +559,19 @@ pub(crate) fn process_fs_event(
         FsEventKind::Created | FsEventKind::Modified => {
             let Some(bytes) = read_doc_bytes(state, &path_c) else {
                 // Vanished between event and read: treat as removed.
+                let late_pair = state
+                    .docs
+                    .get(&doc)
+                    .filter(|e| !e.doc.is_dirty())
+                    .and_then(|_| find_late_pair(state, &path_c));
                 if let Some(e) = state.docs.get_mut(&doc) {
-                    mark_deleted_on_disk(e);
+                    mark_deleted_on_disk(e, batch);
+                }
+                if let Some(new_doc_path) = late_pair {
+                    let old_doc_path = path_c.clone();
+                    repath_doc(state, project, doc, &old_doc_path, &new_doc_path, out);
+                    crate::persist_session_locked(state, project);
+                    return;
                 }
                 out.push(AppEvent::Conflict {
                     doc,
@@ -613,7 +688,7 @@ pub(crate) fn process_fs_event(
                 return;
             }
             let e = state.docs.get_mut(&doc).expect("doc present");
-            mark_deleted_on_disk(e);
+            mark_deleted_on_disk(e, batch);
             out.push(AppEvent::Conflict {
                 doc,
                 view: doc_info_conflict(e),
@@ -858,7 +933,10 @@ impl App {
                         };
                         match watch_ev {
                             Some(WatchEvent::Batch(events)) => {
+                                state.fs_batch_seq = state.fs_batch_seq.saturating_add(1);
+                                let seq = state.fs_batch_seq;
                                 if let Some(proj) = state.projects.get_mut(&handle) {
+                                    proj.pending_fs_batch = Some(seq);
                                     proj.pending_fs_events.extend(events);
                                 }
                             }
@@ -878,6 +956,7 @@ impl App {
                     }
                     {
                         let mut budget = MAX_FS_EVENTS_PER_POLL;
+                        let fs_batch = state.projects.get(&handle).and_then(|p| p.pending_fs_batch);
                         while budget > 0 {
                             let next = state
                                 .projects
@@ -893,6 +972,7 @@ impl App {
                                 ev.kind,
                                 &ev.path,
                                 ev.old_path.as_deref(),
+                                fs_batch,
                                 &mut out,
                             );
                         }
@@ -1045,6 +1125,7 @@ mod w26_tests {
                 FsEventKind::Removed,
                 &root.join("g1"),
                 None,
+                None,
                 &mut out,
             );
             assert!(
@@ -1066,6 +1147,7 @@ mod w26_tests {
                 project,
                 FsEventKind::Removed,
                 &root.join("g2/b.rs"),
+                None,
                 None,
                 &mut out,
             );
@@ -1090,6 +1172,7 @@ mod w26_tests {
                 FsEventKind::Removed,
                 &root.join("g3/c.rs"),
                 None,
+                None,
                 &mut out,
             );
         }
@@ -1107,6 +1190,7 @@ mod w26_tests {
                 project,
                 FsEventKind::Removed,
                 &root.join("g4"),
+                None,
                 None,
                 &mut out,
             );
@@ -1131,6 +1215,7 @@ mod w26_tests {
                 project,
                 FsEventKind::Removed,
                 &root.join("g5dest"),
+                None,
                 None,
                 &mut out,
             );
@@ -1159,6 +1244,7 @@ mod w26_tests {
                 FsEventKind::Removed,
                 &root.join("g6dest"),
                 None,
+                None,
                 &mut out,
             );
         }
@@ -1180,6 +1266,7 @@ mod w26_tests {
                 project,
                 FsEventKind::Removed,
                 &root.join("g7/dest.rs"),
+                None,
                 None,
                 &mut out,
             );
@@ -1208,6 +1295,7 @@ mod w26_tests {
                 FsEventKind::Renamed,
                 &b,
                 Some(a.as_path()),
+                None,
                 &mut out,
             );
         }
@@ -1309,5 +1397,262 @@ mod w31_poll_tests {
                 "w31 poll wake: voluntary context switches {delta} during poll to hub push at 800ms (bound 10; pre-fix 3ms sleep loop >= 100, condvar wait <= 2)"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod w52_tests {
+    use super::*;
+    use crate::App;
+    use std::path::Path;
+
+    fn inject(
+        app: &App,
+        project: ProjectHandle,
+        kind: FsEventKind,
+        path: &Path,
+        old: Option<&Path>,
+        batch: Option<u64>,
+    ) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_event(&mut state, project, kind, path, old, batch, &mut out);
+        out
+    }
+
+    fn write_tree(root: &Path, dirs: usize, files_per_dir: usize) {
+        for d in 0..dirs {
+            let subdir = root.join(format!("pkg{d}"));
+            std::fs::create_dir_all(&subdir).unwrap();
+            for f in 0..files_per_dir {
+                std::fs::write(subdir.join(format!("m{f}.rs")), "fn f() {}\n").unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn w52_rename_before_watch_registration_reconciled_by_content() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        write_tree(&root, 120, 10);
+        let a = root.join("a.rs");
+        let b = root.join("b.rs");
+        std::fs::write(&a, "v1\n").unwrap();
+        let doc = app.open_document(project, &a).expect("open a");
+        std::fs::rename(&a, &b).unwrap();
+        let started = Instant::now();
+        inject(&app, project, FsEventKind::Modified, &a, None, None);
+        eprintln!(
+            "w52 late pair over a 121-entry parent took {:?}",
+            started.elapsed()
+        );
+        let info = app.document(doc).expect("info after replay");
+        assert_eq!(
+            info.path, b,
+            "W52 regression: install-time replay of a rename that landed before the watch was registered left the doc at a.rs"
+        );
+        assert_eq!(
+            info.conflict,
+            ConflictView::Clean,
+            "W52 regression: late-paired doc must be Clean at b.rs"
+        );
+        assert_eq!(app.document_text(doc).expect("text kept"), "v1\n");
+        app.save_document(doc).expect("save at the new path");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "v1\n");
+    }
+
+    #[test]
+    fn w52_folder_rename_before_watch_registration_reconciled_by_content() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let x = sub.join("x.rs");
+        std::fs::write(&x, "fn x() {}\n").unwrap();
+        let doc = app.open_document(project, &x).expect("open x");
+        std::fs::rename(&sub, root.join("sub_r")).unwrap();
+        inject(&app, project, FsEventKind::Modified, &x, None, None);
+        let info = app.document(doc).expect("info after replay");
+        assert_eq!(
+            info.path,
+            root.join("sub_r/x.rs"),
+            "W52 regression: folder rename before the watch was registered left the doc under the missing folder"
+        );
+        assert_eq!(info.conflict, ConflictView::Clean);
+        assert_eq!(app.document_text(doc).expect("text kept"), "fn x() {}\n");
+    }
+
+    #[test]
+    fn w52_late_pairing_refuses_doc_edited_since_last_disk_hash() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let a = root.join("a.rs");
+        let b = root.join("b.rs");
+        std::fs::write(&a, "v1\n").unwrap();
+        let doc = app.open_document(project, &a).expect("open a");
+        app.document_edited(doc, "v1 edited\n").expect("edit");
+        let mut state = app.state.lock();
+        std::fs::rename(&a, &b).unwrap();
+        let mut out = Vec::new();
+        process_fs_event(
+            &mut state,
+            project,
+            FsEventKind::Modified,
+            &a,
+            None,
+            None,
+            &mut out,
+        );
+        let e = state.docs.get(&doc).expect("info after replay");
+        assert_eq!(
+            e.path, a,
+            "W52: a doc edited since its last known disk hash must not late-pair"
+        );
+        assert_eq!(e.file_state.conflict(), ConflictView::DeletedOnDisk);
+        assert_eq!(e.doc.text(), "v1 edited\n");
+    }
+
+    #[test]
+    fn w52_late_pairing_refuses_recreated_identical_sibling() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let a = root.join("a.rs");
+        let b = root.join("b.rs");
+        std::fs::write(&a, "v1\n").unwrap();
+        let doc = app.open_document(project, &a).expect("open a");
+        let mut state = app.state.lock();
+        std::fs::remove_file(&a).unwrap();
+        std::fs::write(&b, "v1\n").unwrap();
+        let mut out = Vec::new();
+        process_fs_event(
+            &mut state,
+            project,
+            FsEventKind::Modified,
+            &a,
+            None,
+            None,
+            &mut out,
+        );
+        let e = state.docs.get(&doc).expect("info after replay");
+        assert_eq!(
+            e.path, a,
+            "W52: delete+create of identical bytes (new inode) must not late-pair"
+        );
+        assert_eq!(e.file_state.conflict(), ConflictView::DeletedOnDisk);
+    }
+
+    #[test]
+    fn w52_split_emission_removed_then_created_pairs_clean_doc() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let a = root.join("a.rs");
+        let b = root.join("b.rs");
+        std::fs::write(&a, "v1\n").unwrap();
+        let doc = app.open_document(project, &a).expect("open a");
+        let mut state = app.state.lock();
+        std::fs::rename(&a, &b).unwrap();
+        let mut out = Vec::new();
+        process_fs_event(
+            &mut state,
+            project,
+            FsEventKind::Removed,
+            &a,
+            None,
+            Some(1),
+            &mut out,
+        );
+        assert_eq!(
+            state.docs.get(&doc).expect("info").file_state.conflict(),
+            ConflictView::DeletedOnDisk,
+            "control: Removed(a) alone marks DeletedOnDisk"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        process_fs_event(
+            &mut state,
+            project,
+            FsEventKind::Created,
+            &b,
+            None,
+            Some(2),
+            &mut out,
+        );
+        let e = state.docs.get(&doc).expect("info after Created(b)");
+        assert_eq!(
+            e.path, b,
+            "W52: split emission must late-pair a clean doc (path stuck at a.rs)"
+        );
+        assert_eq!(e.file_state.conflict(), ConflictView::Clean);
+        assert_eq!(e.doc.text(), "v1\n");
+    }
+
+    #[test]
+    fn w52_split_emission_does_not_pair_doc_edited_since_deletion() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let a = root.join("a.rs");
+        let b = root.join("b.rs");
+        std::fs::write(&a, "v1\n").unwrap();
+        let doc = app.open_document(project, &a).expect("open a");
+        app.document_edited(doc, "v1 edited\n").expect("edit");
+        let mut state = app.state.lock();
+        std::fs::rename(&a, &b).unwrap();
+        let mut out = Vec::new();
+        process_fs_event(
+            &mut state,
+            project,
+            FsEventKind::Removed,
+            &a,
+            None,
+            Some(1),
+            &mut out,
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        process_fs_event(
+            &mut state,
+            project,
+            FsEventKind::Created,
+            &b,
+            None,
+            Some(2),
+            &mut out,
+        );
+        let e = state.docs.get(&doc).expect("info after Created(b)");
+        assert_eq!(
+            e.path, a,
+            "W52: a doc edited since its last known disk hash must not late-pair"
+        );
+        assert_eq!(e.file_state.conflict(), ConflictView::DeletedOnDisk);
+        assert_eq!(e.doc.text(), "v1 edited\n");
+    }
+
+    #[test]
+    fn w52_same_batch_removed_created_keeps_pairing_for_dirty_doc() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let a = root.join("a.rs");
+        let b = root.join("b.rs");
+        std::fs::write(&a, "v1\n").unwrap();
+        let doc = app.open_document(project, &a).expect("open a");
+        app.document_edited(doc, "v1 edited\n").expect("edit");
+        let mut state = app.state.lock();
+        std::fs::rename(&a, &b).unwrap();
+        let mut out = Vec::new();
+        process_fs_event(
+            &mut state,
+            project,
+            FsEventKind::Removed,
+            &a,
+            None,
+            Some(7),
+            &mut out,
+        );
+        process_fs_event(
+            &mut state,
+            project,
+            FsEventKind::Created,
+            &b,
+            None,
+            Some(7),
+            &mut out,
+        );
+        let e = state.docs.get(&doc).expect("info after Created(b)");
+        assert_eq!(
+            e.path, b,
+            "W52: in-window (same batch) pairing of a dirty doc must be unchanged"
+        );
+        assert_eq!(e.doc.text(), "v1 edited\n");
     }
 }

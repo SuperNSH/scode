@@ -597,6 +597,7 @@ pub(crate) struct DocEntry {
     pub backup: Option<PathBuf>,
     /// Opened read-only; saves refuse `E_PERMISSION`.
     pub read_only: bool,
+    pub deleted_batch: Option<u64>,
 }
 
 impl DocEntry {
@@ -649,6 +650,7 @@ pub(crate) struct ProjectState {
     /// bounds work per call and defers the remainder here
     /// instead of holding the lock through a whole batch).
     pub pending_fs_events: std::collections::VecDeque<scode_workspace::FsEvent>,
+    pub pending_fs_batch: Option<u64>,
     pub session_last_write: Option<std::time::Instant>,
     pub session_dirty: bool,
     pub window_layout: Option<String>,
@@ -707,6 +709,7 @@ pub(crate) struct AppState {
     pub next_doc_id: u32,
     pub next_request: u64,
     pub next_open_seq: u64,
+    pub fs_batch_seq: u64,
     pub request_timeout: std::time::Duration,
     pub recents: Vec<RecentProject>,
     pub ext_projects: HashMap<PathBuf, ProjectExt>,
