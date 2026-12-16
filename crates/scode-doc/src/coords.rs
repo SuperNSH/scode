@@ -2202,6 +2202,124 @@ struct LineCacheState {
     computations: AtomicU64,
 }
 
+fn clone_line_cache_state(state: &LineCacheState) -> Arc<LineCacheState> {
+    let entries = state
+        .entries
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let memo = *state
+        .memo
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::new(LineCacheState {
+        entries: Mutex::new(entries),
+        memo: Mutex::new(memo),
+        computations: AtomicU64::new(state.computations.load(Ordering::Relaxed)),
+    })
+}
+
+fn adjust_line_cache_narrow(
+    state: &LineCacheState,
+    self_epoch: u64,
+    new_epoch: u64,
+    touched: Option<(u32, u32)>,
+    single_delta: Option<(usize, i64, i64)>,
+) {
+    {
+        let mut entries = state
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.retain(|line, entry| {
+            if entry.epoch != self_epoch {
+                return false;
+            }
+            if let Some((first_line, last_line)) = touched
+                && *line >= first_line
+                && *line <= last_line
+            {
+                return false;
+            }
+            if let Some((_, last_line)) = touched
+                && *line > last_line
+                && let Some((_, byte_delta, utf16_delta)) = single_delta
+            {
+                entry.start_byte = (entry.start_byte as i64 + byte_delta) as usize;
+                entry.bound_byte = (entry.bound_byte as i64 + byte_delta) as usize;
+                entry.start_utf16 =
+                    u32_saturating((entry.start_utf16 as i64 + utf16_delta).max(0) as usize);
+            }
+            entry.epoch = new_epoch;
+            true
+        });
+    }
+    let mut memo_guard = state
+        .memo
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (memo_matches_self, memo_touched) = match memo_guard.as_ref() {
+        Some(memo) => (
+            memo.epoch == self_epoch,
+            touched.is_some_and(|(first, last)| memo.line >= first && memo.line <= last),
+        ),
+        None => (false, false),
+    };
+    if !memo_matches_self || memo_touched {
+        *memo_guard = None;
+    } else if let Some(memo) = memo_guard.as_mut() {
+        if let Some((end_byte, byte_delta, utf16_delta)) = single_delta
+            && end_byte <= memo.start_byte
+        {
+            memo.start_byte = (memo.start_byte as i64 + byte_delta) as usize;
+            memo.bound_byte = (memo.bound_byte as i64 + byte_delta) as usize;
+            memo.start_utf16 =
+                u32_saturating((memo.start_utf16 as i64 + utf16_delta).max(0) as usize);
+        }
+        memo.epoch = new_epoch;
+    }
+}
+
+fn line_cache_cap(line_count: usize) -> usize {
+    line_count.saturating_mul(2)
+}
+
+fn evict_line_cache_to_cap(entries: &mut HashMap<u32, LineCacheEntry>, cap: usize) {
+    if entries.len() <= cap {
+        return;
+    }
+    let excess = entries.len() - cap;
+    let mut keys: Vec<(u64, u32)> = entries
+        .iter()
+        .map(|(&line, entry)| (entry.epoch, line))
+        .collect();
+    keys.sort_unstable();
+    for &(_, line) in keys.iter().take(excess) {
+        entries.remove(&line);
+    }
+}
+
+fn prune_line_cache_wide(state: &LineCacheState, new_epoch: u64, new_line_count: usize) {
+    {
+        let mut entries = state
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.retain(|line, entry| (*line as usize) < new_line_count && entry.epoch != new_epoch);
+        evict_line_cache_to_cap(&mut entries, line_cache_cap(new_line_count));
+    }
+    let mut memo_guard = state
+        .memo
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if memo_guard
+        .as_ref()
+        .is_some_and(|memo| memo.epoch == new_epoch)
+    {
+        *memo_guard = None;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct LineInfo {
     start_byte: usize,
@@ -2481,6 +2599,7 @@ impl DocCoords {
                 len_utf16,
             },
         );
+        evict_line_cache_to_cap(&mut entries, line_cache_cap(total_lines));
         Ok(LineInfo {
             start_byte,
             bound_byte,
@@ -2632,14 +2751,27 @@ impl DocCoords {
 
     /// Coordinates for the given rope after applying edits in
     /// this snapshot's UTF-16 coordinates to this snapshot: the
-    /// rope is adopted as-is, cache entries for edited lines are
-    /// dropped (or the cache epoch advances when the total line
-    /// count changes or several edits land at once), and a known
-    /// exotic-break count is carried forward from the edited
-    /// slices only. Callers pass the same
-    /// edits they applied to build the rope; malformed ranges
-    /// only widen invalidation and drop the exotic count to
-    /// unknown, never panic.
+    /// rope is adopted as-is and the cache epoch advances on
+    /// every edit. Narrow edits drop entries for edited lines
+    /// and shift later entries by the edit delta, retagging the
+    /// survivors to the new epoch; when the cache state is
+    /// shared (Arc::strong_count above 1) the entries map and
+    /// memo are cloned first (an O(entries) copy paid only in
+    /// that case) so retained snapshots keep their own entries,
+    /// and when it is not shared the survivors are rewritten in
+    /// place under the new epoch, so any other holder of this
+    /// snapshot misses by epoch and recomputes from its own
+    /// rope. Wide invalidations (total line count changes,
+    /// several edits at once, or a span over the wide threshold)
+    /// advance the epoch, prune entries at or beyond the new
+    /// line count, and cap the map at twice the new line count
+    /// evicting the oldest epoch first; inserts apply the same
+    /// cap at twice the inserting snapshot's line count. A
+    /// known exotic-break count is
+    /// carried forward from the edited slices only. Callers
+    /// pass the same edits they applied to build the rope;
+    /// malformed ranges only widen invalidation and drop the
+    /// exotic count to unknown, never panic.
     #[must_use]
     pub fn apply_edit(&self, rope: Rope, edits: &[TextEdit]) -> Self {
         let is_ascii = rope_is_ascii(&rope);
@@ -2700,50 +2832,22 @@ impl DocCoords {
         {
             wide_invalidation = true;
         }
-        let mut epoch = self.line_cache_epoch;
-        if wide_invalidation {
-            epoch += 1;
+        let new_epoch = self.line_cache_epoch + 1;
+        let line_cache = if Arc::strong_count(&self.line_cache) > 1 {
+            clone_line_cache_state(&self.line_cache)
         } else {
-            let mut entries = self.lock_line_cache();
-            if let Some(&(first_line, last_line)) = touched.first() {
-                let epoch = self.line_cache_epoch;
-                entries.retain(|line, entry| {
-                    if entry.epoch != epoch {
-                        return false;
-                    }
-                    if *line >= first_line && *line <= last_line {
-                        return false;
-                    }
-                    if *line > last_line
-                        && let Some((_, byte_delta, utf16_delta)) = single_delta
-                    {
-                        entry.start_byte = (entry.start_byte as i64 + byte_delta) as usize;
-                        entry.bound_byte = (entry.bound_byte as i64 + byte_delta) as usize;
-                        entry.start_utf16 = u32_saturating(
-                            (entry.start_utf16 as i64 + utf16_delta).max(0) as usize,
-                        );
-                    }
-                    true
-                });
-            }
-            drop(entries);
-            let mut memo_guard = self.lock_memo();
-            let touched_memo = memo_guard.as_ref().is_some_and(|memo| {
-                touched
-                    .iter()
-                    .any(|&(first, last)| memo.line >= first && memo.line <= last)
-            });
-            if touched_memo {
-                *memo_guard = None;
-            } else if let (Some(memo), Some((end_byte, byte_delta, utf16_delta))) =
-                (memo_guard.as_mut(), single_delta)
-                && end_byte <= memo.start_byte
-            {
-                memo.start_byte = (memo.start_byte as i64 + byte_delta) as usize;
-                memo.bound_byte = (memo.bound_byte as i64 + byte_delta) as usize;
-                memo.start_utf16 =
-                    u32_saturating((memo.start_utf16 as i64 + utf16_delta).max(0) as usize);
-            }
+            Arc::clone(&self.line_cache)
+        };
+        if wide_invalidation {
+            prune_line_cache_wide(&line_cache, new_epoch, rope.len_lines());
+        } else {
+            adjust_line_cache_narrow(
+                &line_cache,
+                self.line_cache_epoch,
+                new_epoch,
+                touched.first().copied(),
+                single_delta,
+            );
         }
         Self {
             rope,
@@ -2754,8 +2858,8 @@ impl DocCoords {
             },
             line_starts_cache: OnceLock::new(),
             utf16_index_cache: OnceLock::new(),
-            line_cache: Arc::clone(&self.line_cache),
-            line_cache_epoch: epoch,
+            line_cache,
+            line_cache_epoch: new_epoch,
         }
     }
 
@@ -3529,6 +3633,95 @@ mod tests {
         crate::diff::apply_edits_to_rope(&mut rope, std::slice::from_ref(&edit)).unwrap();
         lazy = lazy.apply_edit(rope, &[edit]);
         assert_coords_match_eager(&lazy, "hexllo\u{1f980}\nnew\r\n");
+    }
+
+    #[test]
+    fn w50_h01_retained_clone_keeps_old_coordinates_after_narrow_edit() {
+        let text = "alpha\nbbbbb\nccccc\nddddd\neeeee\n";
+        let c0 = DocCoords::new(text);
+        assert_coords_match_eager(&c0, text);
+        let retained = c0.clone();
+        let edit = TextEdit::insert(0, "x");
+        let mut rope = c0.rope().clone();
+        crate::diff::apply_edits_to_rope(&mut rope, std::slice::from_ref(&edit)).unwrap();
+        let c1 = c0.apply_edit(rope, &[edit]);
+        assert_eq!(
+            retained.line_col_to_byte(LineCol::new(2, 2)),
+            Ok(14),
+            "retained snapshot line 2 col 2 after a narrow edit on its lineage"
+        );
+        assert_eq!(c0.line_col_to_byte(LineCol::new(2, 2)), Ok(14));
+        assert_eq!(c1.line_col_to_byte(LineCol::new(2, 2)), Ok(15));
+        assert_coords_match_eager(&retained, text);
+        assert_coords_match_eager(&c0, text);
+        assert_coords_match_eager(&c1, "xalpha\nbbbbb\nccccc\nddddd\neeeee\n");
+    }
+
+    #[test]
+    fn w50_h01_retained_snapshot_readers_survive_narrow_edit_toggles() {
+        let mut text = String::new();
+        for i in 0..200usize {
+            text.push_str(&format!("line{i:03}xxxxx\n"));
+        }
+        let c0 = DocCoords::new(&text);
+        assert_coords_match_eager(&c0, &text);
+        let retained = Arc::new(c0.clone());
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mismatches = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let retained = Arc::clone(&retained);
+            let stop = Arc::clone(&stop);
+            let mismatches = Arc::clone(&mismatches);
+            handles.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if retained.line_col_to_byte(LineCol::new(150, 2)) != Ok(1952)
+                        || retained.byte_to_line_col(1303) != Ok(LineCol::new(100, 3))
+                    {
+                        mismatches.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }));
+        }
+        let mut cur = c0.clone();
+        for step in 0..60usize {
+            let edit = if step % 2 == 0 {
+                TextEdit::insert(0, "x")
+            } else {
+                TextEdit::delete(0, 1).unwrap()
+            };
+            let mut rope = cur.rope().clone();
+            crate::diff::apply_edits_to_rope(&mut rope, std::slice::from_ref(&edit)).unwrap();
+            cur = cur.apply_edit(rope, &[edit]);
+        }
+        stop.store(true, Ordering::Relaxed);
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(mismatches.load(Ordering::Relaxed), 0);
+        assert_eq!(retained.line_col_to_byte(LineCol::new(150, 2)), Ok(1952));
+    }
+
+    #[test]
+    fn w50_l01_wide_shrink_prunes_line_cache_to_bound() {
+        let big = "x\n".repeat(100_000);
+        let c0 = DocCoords::new(&big);
+        for line in 0..100_000u32 {
+            c0.line_info_cached(line).unwrap();
+        }
+        assert_eq!(c0.lock_line_cache().len(), 100_000);
+        let new_text = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj";
+        let edit = TextEdit::replace(0, c0.len_utf16(), new_text).unwrap();
+        let mut rope = c0.rope().clone();
+        crate::diff::apply_edits_to_rope(&mut rope, std::slice::from_ref(&edit)).unwrap();
+        let c1 = c0.apply_edit(rope, &[edit]);
+        let entries = c1.lock_line_cache().len();
+        assert!(
+            entries <= 2 * c1.rope().len_lines(),
+            "entries {entries} exceed bound {}",
+            2 * c1.rope().len_lines()
+        );
+        assert_coords_match_eager(&c1, new_text);
     }
 
     use proptest::prelude::*;

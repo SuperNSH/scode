@@ -339,14 +339,14 @@ impl DocumentSync {
             }
             let mut rope = st.coords.rope().clone();
             apply_edits_to_rope(&mut rope, delta.edits_slice())?;
-            let new_coords = Arc::new(st.coords.apply_edit(rope, delta.edits_slice()));
-            if new_coords.len_utf16() != delta.full_len_utf16 {
+            let mirrored_len = u32::try_from(rope.len_utf16_cu()).unwrap_or(u32::MAX);
+            if mirrored_len != delta.full_len_utf16 {
                 return Err(ScodeError::conflict(format!(
                     "delta full_len_utf16 {} != mirrored length {}",
-                    delta.full_len_utf16,
-                    new_coords.len_utf16()
+                    delta.full_len_utf16, mirrored_len
                 )));
             }
+            let new_coords = Arc::new(st.coords.apply_edit(rope, delta.edits_slice()));
             st.coords = new_coords;
             st.client_rev = delta.to;
             return Ok(());
@@ -403,14 +403,14 @@ impl DocumentSync {
         // coalesced) edit list, so they cannot diverge here.
         let mut rope = old_coords.rope().clone();
         apply_edits_to_rope(&mut rope, source_edits)?;
-        let new_coords = Arc::new(old_coords.apply_edit(rope, source_edits));
-        if new_coords.len_utf16() != delta.full_len_utf16 {
+        let mirrored_len = u32::try_from(rope.len_utf16_cu()).unwrap_or(u32::MAX);
+        if mirrored_len != delta.full_len_utf16 {
             return Err(ScodeError::conflict(format!(
                 "delta full_len_utf16 {} != mirrored length {}",
-                delta.full_len_utf16,
-                new_coords.len_utf16()
+                delta.full_len_utf16, mirrored_len
             )));
         }
+        let new_coords = Arc::new(old_coords.apply_edit(rope, source_edits));
         let lsp_version = lsp_version_of(delta.to)?;
         // L8: debounce counts from the LAST edit (060 section 5),
         // so every change restarts the window.
@@ -853,7 +853,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use scode_doc::apply_edits_to_string;
-    use scode_proto::{EditList, TextEdit};
+    use scode_proto::{EditList, LineCol, TextEdit};
 
     fn delta(doc: DocId, from: u64, edits: Vec<TextEdit>, full_len: u32) -> DocDelta {
         let mut list = EditList::new();
@@ -918,6 +918,38 @@ mod tests {
         let bad = delta(doc, 5, vec![TextEdit::insert(3, "x")], 4);
         assert_eq!(sync.did_change(&bad).unwrap_err().code, ErrorCode::Conflict);
         assert_eq!(sync.text_snapshot(doc).unwrap(), "abc");
+    }
+
+    #[test]
+    fn w50_h01_rejected_did_change_leaves_installed_coords_unchanged() {
+        let text = "alpha\nbbbbb\nccccc\nddddd\neeeee\n";
+        let sync = DocumentSync::new(SyncConfig::default());
+        let doc = DocId::new(50);
+        sync.did_open(doc, "file:///w50.rs", "rust", text).unwrap();
+        let installed = sync.coords(doc).unwrap();
+        assert_eq!(installed.line_col_to_byte(LineCol::new(2, 2)), Ok(14));
+        assert_eq!(installed.byte_to_line_col(14), Ok(LineCol::new(2, 2)));
+        let retained = sync.coords(doc).unwrap();
+        let len_utf16 = installed.len_utf16();
+        let bad = delta(doc, 0, vec![TextEdit::insert(0, "y")], len_utf16 + 999);
+        assert_eq!(sync.did_change(&bad).unwrap_err().code, ErrorCode::Conflict);
+        let after = sync.coords(doc).unwrap();
+        assert_eq!(after.line_col_to_byte(LineCol::new(2, 2)), Ok(14));
+        assert_eq!(retained.line_col_to_byte(LineCol::new(2, 2)), Ok(14));
+        assert_eq!(sync.text_snapshot(doc).unwrap(), text);
+        let good = delta(doc, 0, vec![TextEdit::insert(0, "x")], len_utf16 + 1);
+        sync.did_change(&good).unwrap();
+        assert_eq!(
+            sync.coords(doc)
+                .unwrap()
+                .line_col_to_byte(LineCol::new(2, 2)),
+            Ok(15)
+        );
+        assert_eq!(retained.line_col_to_byte(LineCol::new(2, 2)), Ok(14));
+        assert_eq!(
+            sync.text_snapshot(doc).unwrap(),
+            "xalpha\nbbbbb\nccccc\nddddd\neeeee\n"
+        );
     }
 
     /// W15 M4 regression (red on pre-fix code): a conflicted
