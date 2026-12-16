@@ -247,7 +247,7 @@ impl App {
                 .iter()
                 .map(|(is_dir, _, entry)| (entry.path.clone(), *is_dir))
                 .collect();
-            let git_matches = scode_index::FffIndex::root_ignore_matches(&root_c, &candidates);
+            let git_matches = scode_index::FffIndex::ignore_matches(&root_c, &candidates);
             work = work
                 .into_iter()
                 .zip(git_matches)
@@ -447,11 +447,12 @@ impl App {
             let _ = backups.mark_saved(&target, now_secs);
         }
         let binary = is_binary_bytes(&bytes);
-        let (lang, doc_id, len16) = {
+        let (lang, doc_id, len16, old_path) = {
             let entry = state
                 .docs
                 .get_mut(&doc)
                 .ok_or_else(|| not_found("document"))?;
+            let old_path = entry.path.clone();
             entry.path = target.clone();
             entry.file_state =
                 DocFileState::from_disk(target.clone(), report.hash, report.modified);
@@ -463,8 +464,11 @@ impl App {
                 entry.language_name.clone(),
                 entry.doc_id,
                 entry.doc.len_utf16(),
+                old_path,
             )
         };
+        crate::state::refresh_readonly_path(&mut state, &old_path);
+        crate::state::refresh_readonly_path(&mut state, &target);
         crate::state::refresh_file_identity(&mut state, doc);
         if let Some(client) = state.live_client(project) {
             let _ = client.close_document(doc_id);
@@ -530,20 +534,22 @@ impl App {
             entry.path.clone()
         };
         let bytes = state.fs.read(&path, MAX_DOC_BYTES)?.as_slice().to_vec();
-        let (raw_text, bom, guessed_label, eol, dominant_eol) = if encoding == Encoding::Guessed {
-            let decoded = decode(&bytes);
-            let guessed_label = decoded.guessed_label.clone();
-            (
-                decoded.text,
-                decoded.bom,
-                guessed_label,
-                decoded.eol,
-                decoded.dominant_eol,
-            )
-        } else {
-            let (text, bom, eol, dominant_eol) = decode_as_encoding(&bytes, encoding)?;
-            (text, bom, None, eol, dominant_eol)
-        };
+        let (raw_text, bom, guessed_label, eol, dominant_eol, store_encoding) =
+            if encoding == Encoding::Guessed {
+                let decoded = decode(&bytes);
+                let guessed_label = decoded.guessed_label.clone();
+                (
+                    decoded.text,
+                    decoded.bom,
+                    guessed_label,
+                    decoded.eol,
+                    decoded.dominant_eol,
+                    decoded.encoding,
+                )
+            } else {
+                let (text, bom, eol, dominant_eol) = decode_as_encoding(&bytes, encoding)?;
+                (text, bom, None, eol, dominant_eol, encoding)
+            };
         let hash = hash_bytes(&bytes);
         let mtime = state.fs.metadata(&path).ok().and_then(|m| m.modified);
         let binary = is_binary_bytes(&bytes);
@@ -568,7 +574,7 @@ impl App {
                 syntax.edited(&ies);
             }
             entry.syntax_stale = true;
-            entry.encoding.encoding = encoding;
+            entry.encoding.encoding = store_encoding;
             entry.encoding.bom = bom;
             entry.encoding.lossy = false;
             entry.encoding.eol = eol;

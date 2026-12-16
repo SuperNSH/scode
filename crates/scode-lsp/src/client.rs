@@ -849,6 +849,46 @@ where
     Ok(envelope.result)
 }
 
+fn decode_prepare_rename(
+    bytes: &[u8],
+    coords: Option<&DocCoords>,
+    enc: PositionEncoding,
+) -> ScodeResult<Option<PrepareRenameOut>> {
+    if let Ok(Some(allowed)) = decode_response::<bool>(bytes, "prepareRename") {
+        if allowed {
+            return Ok(None);
+        }
+        return Err(ScodeError::new(
+            ErrorCode::Lsp,
+            "prepareRename: position is not renameable (server returned false)",
+        )
+        .with_detail("textDocument/prepareRename returned false"));
+    }
+    let Some(resp) = decode_response::<lsp_types::PrepareRenameResponse>(bytes, "prepareRename")?
+    else {
+        return Ok(None);
+    };
+    let (range, placeholder) = match resp {
+        lsp_types::PrepareRenameResponse::Range(range) => (range, None),
+        lsp_types::PrepareRenameResponse::RangeWithPlaceholder { range, placeholder } => {
+            (range, Some(placeholder.into_boxed_str()))
+        }
+        lsp_types::PrepareRenameResponse::DefaultBehavior { default_behavior } => {
+            if default_behavior {
+                return Ok(None);
+            }
+            return Err(ScodeError::new(
+                ErrorCode::Lsp,
+                "prepareRename: position is not renameable (server returned defaultBehavior false)",
+            )
+            .with_detail("textDocument/prepareRename returned defaultBehavior false"));
+        }
+    };
+    let converted =
+        coords.and_then(|c| crate::positions::lsp_range_to_line_col_range(&range, c, enc).ok());
+    Ok(converted.map(|range| PrepareRenameOut { range, placeholder }))
+}
+
 struct Issued<T> {
     pending: Pending<T>,
     timeout: Duration,
@@ -2137,25 +2177,7 @@ impl Client {
                 self.inner.config.request_timeout,
             ),
             responded_at,
-            move |bytes| {
-                let Some(resp) =
-                    decode_response::<lsp_types::PrepareRenameResponse>(&bytes, "prepareRename")?
-                else {
-                    return Ok(None);
-                };
-                let (range, placeholder) = match resp {
-                    lsp_types::PrepareRenameResponse::Range(range) => (range, None),
-                    lsp_types::PrepareRenameResponse::RangeWithPlaceholder {
-                        range,
-                        placeholder,
-                    } => (range, Some(placeholder.into_boxed_str())),
-                    lsp_types::PrepareRenameResponse::DefaultBehavior { .. } => return Ok(None),
-                };
-                let converted = coords.as_ref().and_then(|c| {
-                    crate::positions::lsp_range_to_line_col_range(&range, c, enc).ok()
-                });
-                Ok(converted.map(|range| PrepareRenameOut { range, placeholder }))
-            },
+            move |bytes| decode_prepare_rename(&bytes, coords.as_deref(), enc),
         )
         .await
     }
@@ -2634,6 +2656,80 @@ mod tests {
                 .unwrap()
         });
         rt.handle().clone()
+    }
+
+    #[test]
+    fn decode_prepare_rename_bare_bool_and_default_behavior() {
+        let coords = DocCoords::new("hello world\n");
+        let bare_false = decode_prepare_rename(
+            br#"{"jsonrpc":"2.0","id":1,"result":false}"#,
+            Some(&coords),
+            PositionEncoding::Utf16,
+        )
+        .expect_err("bare false must be not-renameable");
+        assert_eq!(
+            bare_false.code,
+            ErrorCode::Lsp,
+            "bare false: {bare_false:?}"
+        );
+        assert!(
+            bare_false.message.contains("not renameable"),
+            "bare false: {bare_false:?}"
+        );
+        assert_eq!(
+            bare_false.detail.as_deref(),
+            Some("textDocument/prepareRename returned false")
+        );
+        assert_eq!(
+            decode_prepare_rename(
+                br#"{"jsonrpc":"2.0","id":1,"result":true}"#,
+                Some(&coords),
+                PositionEncoding::Utf16,
+            ),
+            Ok(None),
+            "bare true keeps the local fallback"
+        );
+        let object_false = decode_prepare_rename(
+            br#"{"jsonrpc":"2.0","id":1,"result":{"defaultBehavior":false}}"#,
+            Some(&coords),
+            PositionEncoding::Utf16,
+        )
+        .expect_err("defaultBehavior false must be not-renameable");
+        assert_eq!(
+            object_false.code,
+            ErrorCode::Lsp,
+            "objfalse: {object_false:?}"
+        );
+        assert!(
+            object_false.message.contains("not renameable"),
+            "objfalse: {object_false:?}"
+        );
+        assert_eq!(
+            decode_prepare_rename(
+                br#"{"jsonrpc":"2.0","id":1,"result":{"defaultBehavior":true}}"#,
+                Some(&coords),
+                PositionEncoding::Utf16,
+            ),
+            Ok(None),
+            "defaultBehavior true keeps the local fallback"
+        );
+        let ranged = decode_prepare_rename(
+            br#"{"jsonrpc":"2.0","id":1,"result":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}}}"#,
+            Some(&coords),
+            PositionEncoding::Utf16,
+        )
+        .expect("range decodes")
+        .expect("range converts");
+        assert_eq!(ranged.range.start, LineCol::new(0, 0));
+        assert_eq!(ranged.range.end, LineCol::new(0, 5));
+        assert_eq!(
+            decode_prepare_rename(
+                br#"{"jsonrpc":"2.0","id":1,"result":null}"#,
+                Some(&coords),
+                PositionEncoding::Utf16,
+            ),
+            Ok(None)
+        );
     }
 
     #[test]

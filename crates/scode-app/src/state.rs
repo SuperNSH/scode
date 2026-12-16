@@ -21,7 +21,7 @@ use scode_workspace::{
     TrustStore, Watcher,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
@@ -109,6 +109,14 @@ impl FileIdentity {
         field_eq(self.dev, other.dev)
             && field_eq(self.ino, other.ino)
             && field_eq(self.created, other.created)
+    }
+}
+
+pub(crate) fn refresh_readonly_path(state: &mut AppState, path: &Path) {
+    if state.docs.values().any(|d| d.path == path && d.read_only) {
+        state.readonly_paths.insert(path.to_path_buf());
+    } else {
+        state.readonly_paths.remove(path);
     }
 }
 
