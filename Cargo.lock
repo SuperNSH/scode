@@ -1743,6 +1743,7 @@ dependencies = [
 name = "scode-bench"
 version = "0.1.0"
 dependencies = [
+ "scode-app",
  "scode-doc",
  "scode-index",
  "scode-languages",

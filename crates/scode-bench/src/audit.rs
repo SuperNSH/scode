@@ -108,7 +108,7 @@ pub const ADR0013_SHARED_DOC_FULL_TEXT_BYTES_PER_REV: f64 = 0.0;
 /// Audit one record.
 pub fn audit_record(record: &BenchRecord) -> AuditRow {
     let budget_p95 = budget_p95_for(record);
-    let is_replay = record.scenario == "typing_replay";
+    let is_replay = record.scenario.starts_with("typing_replay");
     let is_oracle = record.metric == "memcpy_oracle_ms";
     let (full_text_bytes_per_rev, note) = if is_replay && is_oracle {
         (None, "oracle: memcpy of doc, not a revision".to_string())

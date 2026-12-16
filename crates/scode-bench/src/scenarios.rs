@@ -55,6 +55,7 @@ pub const ALL_SCENARIOS: &[&str] = &[
     "lsp_client_overhead",
     "lsp_diagnostics_5k",
     "typing_replay",
+    "typing_replay_shared",
 ];
 
 /// Fixture sizes and repetition counts for the scenarios. The
@@ -1513,6 +1514,8 @@ fn execute_typing_replay(
 const REPLAY_METHOD: &str = "w42 typing_replay; full_text=large_bytes/revision, large rule: alloc size>=1024 and align<=1 counts full size, realloc counts growth only when new size>=1024 and align<=1, counted only inside timed segments; cpu=getrusage RUSAGE_SELF user+sys summed around timed segments, scaled per 1000 edits/revisions; flatten=ShadowDoc observe_calls delta per revision (text() calls inside timed segments: 0); peak_rss=VmHWM process peak at record time; echo timed segment = whole-value clone + observe, delta timed segment = apply_local only; editor upkeep between segments untimed";
 
 fn replay_record(
+    scenario: &str,
+    method: &str,
     metric: &str,
     fixture: &str,
     totals: &SegmentTotals,
@@ -1521,7 +1524,7 @@ fn replay_record(
 ) -> BenchRecord {
     let ops = totals.samples_ns.len();
     let mut record = make_record(
-        "typing_replay",
+        scenario,
         metric,
         fixture,
         &totals.samples_ns,
@@ -1534,7 +1537,7 @@ fn replay_record(
     record.cpu_ms_per_1000_edits = totals.cpu_ns as f64 * 1000.0 / revisions / 1_000_000.0;
     record.peak_rss_bytes = peak_rss_bytes();
     record.method =
-        format!("{REPLAY_METHOD}; sha256_after_pairs={sha_after_pairs} sha256_final={sha_final}");
+        format!("{method}; sha256_after_pairs={sha_after_pairs} sha256_final={sha_final}");
     record
 }
 
@@ -1646,6 +1649,8 @@ fn typing_replay_records(scale: &ScenarioScale) -> Result<Vec<BenchRecord>, Stri
                 )?;
                 let fixture = format!("{name}#r{row}/{}", path.label());
                 records.push(replay_record(
+                    "typing_replay",
+                    REPLAY_METHOD,
                     "typing_pair_ms",
                     &fixture,
                     &outcome.pair,
@@ -1653,6 +1658,8 @@ fn typing_replay_records(scale: &ScenarioScale) -> Result<Vec<BenchRecord>, Stri
                     &outcome.sha_final,
                 ));
                 records.push(replay_record(
+                    "typing_replay",
+                    REPLAY_METHOD,
                     "paste_ms",
                     &fixture,
                     &outcome.paste,
@@ -1660,6 +1667,8 @@ fn typing_replay_records(scale: &ScenarioScale) -> Result<Vec<BenchRecord>, Stri
                     &outcome.sha_final,
                 ));
                 records.push(replay_record(
+                    "typing_replay",
+                    REPLAY_METHOD,
                     "same_len_replace_ms",
                     &fixture,
                     &outcome.replace,
@@ -1672,6 +1681,191 @@ fn typing_replay_records(scale: &ScenarioScale) -> Result<Vec<BenchRecord>, Stri
     Ok(records)
 }
 
+const SHARED_METHOD: &str = "w43 typing_replay_shared; timed segment = scode-app poll_events drain per edit (syntax Document::edited from snapshot coords + LSP didChange forwarded to the mock server); editor publish (ShadowFakeDocument insert/delete) untimed between segments; full_text=large_bytes/revision, large rule: alloc size>=1024B and align<=1 counts full size, realloc counts growth only when new size>=1024B and align<=1, counted only inside timed segments; cpu=getrusage RUSAGE_SELF user+sys summed around timed segments, scaled per 1000 edits; flatten=0 by construction (drain never calls text() or observe; snapshot text materializes only at open/resync); mock must record didOpen before pairs and didChange after pairs";
+
+fn shared_mock_recipes(record: &Path) -> scode_lsp::router::Recipes {
+    let mut recipe = scode_lsp::router::Recipe::new(
+        "mock",
+        &scode_lsp::mock_server::mock_exe().to_string_lossy(),
+        &["rust"],
+    );
+    recipe.args = scode_lsp::mock_server::mock_args();
+    recipe.env.insert("SCODE_MOCK_LSP".into(), "default".into());
+    recipe.env.insert(
+        "SCODE_MOCK_RECORD".into(),
+        record.to_string_lossy().into_owned().into(),
+    );
+    let mut recipes = scode_lsp::router::Recipes::empty();
+    recipes.upsert(recipe);
+    recipes
+}
+
+fn execute_typing_replay_shared(
+    text: &str,
+    row: usize,
+    pairs: usize,
+) -> Result<TypingReplayOutcome, String> {
+    let scenario = "typing_replay_shared";
+    let scratch = ShadowDoc::new(DocId(42), text);
+    let byte_col = scratch
+        .line_col_to_byte(LineCol::new(row as u32, 7))
+        .map_err(|e| format!("{scenario}: row {row} col 7 failed: {e}"))?;
+    let utf16_col = scratch
+        .byte_to_utf16(byte_col)
+        .map_err(|e| format!("{scenario}: byte_to_utf16 failed: {e}"))?;
+    drop(scratch);
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "scode-bench-shared-{}-{n}-r{row}-{}",
+        std::process::id(),
+        text.len()
+    ));
+    let proj = dir.join("proj");
+    let storage = dir.join("storage");
+    std::fs::create_dir_all(&proj)
+        .map_err(|e| format!("{scenario}: create {}: {e}", proj.display()))?;
+    std::fs::create_dir_all(&storage)
+        .map_err(|e| format!("{scenario}: create {}: {e}", storage.display()))?;
+    let path = proj.join("main.rs");
+    std::fs::write(&path, text)
+        .map_err(|e| format!("{scenario}: write {}: {e}", path.display()))?;
+    let record = dir.join("mock-record.txt");
+    let app = scode_app::App::new(
+        scode_app::AppConfig::with_storage_root(storage.clone())
+            .with_recipes(shared_mock_recipes(&record)),
+    )
+    .map_err(|e| format!("{scenario}: app new failed: {e}"))?;
+    let project = app
+        .open_project(&proj, scode_app::TrustDecision::Trusted)
+        .map_err(|e| format!("{scenario}: open_project failed: {e}"))?;
+    let fake = scode_app::testing::ShadowFakeDocument::new(DocId::new(42), text);
+    let source: std::sync::Arc<dyn scode_proto::DocumentSource> = std::sync::Arc::new(fake.clone());
+    let sink: scode_app::SharedSink = std::sync::Arc::new(std::sync::Mutex::new(fake.clone()));
+    let doc = app
+        .open_document_shared(
+            project,
+            &path,
+            &scode_app::OpenOpts::default(),
+            source,
+            sink,
+        )
+        .map_err(|e| format!("{scenario}: open_document_shared failed: {e}"))?;
+    let cleanup = |app: scode_app::App| {
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    };
+    if !scode_lsp::mock_server::wait_for_record(&record, "method=didOpen", Duration::from_secs(30))
+    {
+        let seen = scode_lsp::mock_server::read_record(&record);
+        cleanup(app);
+        return Err(format!("{scenario}: mock never saw didOpen: {seen}"));
+    }
+    for _ in 0..2 {
+        fake.insert_utf16(utf16_col, "x")
+            .map_err(|e| format!("{scenario}: warmup insert failed: {e}"))?;
+        let _ = app.poll_events(Duration::ZERO);
+        fake.delete_utf16(utf16_col, 1)
+            .map_err(|e| format!("{scenario}: warmup delete failed: {e}"))?;
+        let _ = app.poll_events(Duration::ZERO);
+    }
+    let mut pair = SegmentTotals {
+        samples_ns: Vec::with_capacity(pairs),
+        ..SegmentTotals::default()
+    };
+    for _ in 0..pairs {
+        fake.insert_utf16(utf16_col, "x")
+            .map_err(|e| format!("{scenario}: insert failed: {e}"))?;
+        let (_events, ns_insert, delta_insert, cpu_insert) =
+            timed_replay_segment(|| app.poll_events(Duration::ZERO));
+        fake.delete_utf16(utf16_col, 1)
+            .map_err(|e| format!("{scenario}: delete failed: {e}"))?;
+        let (_events, ns_delete, delta_delete, cpu_delete) =
+            timed_replay_segment(|| app.poll_events(Duration::ZERO));
+        pair.add_segment(delta_insert, cpu_insert, 0);
+        pair.add_segment(delta_delete, cpu_delete, 0);
+        pair.samples_ns.push(ns_insert + ns_delete);
+        pair.revisions += 2;
+    }
+    let sha_after_pairs = sha256_hex(text.as_bytes());
+    let current = app
+        .document_text(doc)
+        .map_err(|e| format!("{scenario}: document_text failed: {e}"))?;
+    if current != text || fake.text() != text {
+        cleanup(app);
+        return Err(format!("{scenario}: text after pairs differs from fixture"));
+    }
+    if !scode_lsp::mock_server::wait_for_record(
+        &record,
+        "method=didChange",
+        Duration::from_secs(30),
+    ) {
+        let seen = scode_lsp::mock_server::read_record(&record);
+        cleanup(app);
+        return Err(format!("{scenario}: mock never saw didChange: {seen}"));
+    }
+    let highlight_end = u32::try_from(text.len().min(4096)).unwrap_or(u32::MAX);
+    let _ = app
+        .highlight(
+            doc,
+            ByteRange {
+                start: 0,
+                end: highlight_end,
+            },
+            Duration::from_millis(50),
+        )
+        .map_err(|e| format!("{scenario}: highlight after pairs failed: {e}"))?;
+    let outcome = TypingReplayOutcome {
+        pair,
+        paste: SegmentTotals::default(),
+        replace: SegmentTotals::default(),
+        sha_after_pairs: sha_after_pairs.clone(),
+        sha_final: sha_after_pairs,
+    };
+    cleanup(app);
+    Ok(outcome)
+}
+
+pub fn typing_replay_shared_record_count(scale: &ScenarioScale) -> usize {
+    scale
+        .replay_cases
+        .iter()
+        .map(|&(size, width)| replay_rows(size, width).len())
+        .sum()
+}
+
+fn typing_replay_shared_records(scale: &ScenarioScale) -> Result<Vec<BenchRecord>, String> {
+    let dir = ensure_replay_fixtures(scale)?;
+    let mut records = Vec::with_capacity(typing_replay_shared_record_count(scale));
+    for (size, width) in scale.replay_cases {
+        let name = replay_fixture_name(size, width);
+        let fixture_path = dir.join(&name);
+        let bytes = std::fs::read(&fixture_path)
+            .map_err(|e| format!("typing_replay_shared: read {}: {e}", fixture_path.display()))?;
+        if bytes.len() != size {
+            return Err(format!(
+                "typing_replay_shared: fixture {name} has {} bytes, expected {size}",
+                bytes.len()
+            ));
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|e| format!("typing_replay_shared: fixture {name} is not UTF-8: {e}"))?;
+        for row in replay_rows(size, width) {
+            let outcome = execute_typing_replay_shared(&text, row, scale.replay_pairs)?;
+            let fixture = format!("{name}#r{row}/shared");
+            records.push(replay_record(
+                "typing_replay_shared",
+                SHARED_METHOD,
+                "typing_pair_ms",
+                &fixture,
+                &outcome.pair,
+                &outcome.sha_after_pairs,
+                &outcome.sha_final,
+            ));
+        }
+    }
+    Ok(records)
+}
 /// Run one canonical scenario at `scale`, returning its record(s)
 /// (`observe_typing_large` returns the 1 MiB and 10 MiB records).
 pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord>, String> {
@@ -1743,6 +1937,7 @@ pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord
         "lsp_client_overhead" => Ok(vec![lsp_overhead_record(scale)?]),
         "lsp_diagnostics_5k" => Ok(vec![lsp_diagnostics_record(scale)?]),
         "typing_replay" => typing_replay_records(scale),
+        "typing_replay_shared" => typing_replay_shared_records(scale),
         other => Err(format!(
             "unknown scenario {other:?}; known scenarios: {}",
             ALL_SCENARIOS.join(", ")
@@ -1796,7 +1991,10 @@ mod tests {
         let scale = ScenarioScale::tiny();
         let records = run_scenarios(ALL_SCENARIOS, &scale).expect("tiny scenarios run");
         // 18 pre-W42 records plus the typing_replay records.
-        assert_eq!(records.len(), 18 + typing_replay_record_count(&scale));
+        assert_eq!(
+            records.len(),
+            18 + typing_replay_record_count(&scale) + typing_replay_shared_record_count(&scale)
+        );
         for record in &records {
             assert_eq!(record.schema, 1, "{record:?}");
             assert_eq!(record.unit, "ms", "{record:?}");

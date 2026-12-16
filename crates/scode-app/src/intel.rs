@@ -338,7 +338,7 @@ impl App {
                         entry.doc_id,
                         entry.path.clone(),
                         lang.clone(),
-                        entry.shadow.text(),
+                        entry.doc.text(),
                     ));
                 }
             }
@@ -460,10 +460,7 @@ impl App {
             if entry.project != project {
                 return Err(not_found("document in project"));
             }
-            (
-                entry.shadow.utf16_to_line_col(utf16_offset)?,
-                entry.shadow.text(),
-            )
+            (entry.doc.utf16_to_line_col(utf16_offset)?, entry.doc.text())
         };
         let timeout = self.state.lock().request_timeout;
         let reg = register::<PrepareRename>(self, doc, rev);
@@ -483,7 +480,8 @@ impl App {
             }
             .await;
             let cancelled_stamp = if result.is_ok() {
-                let rev_fresh = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev) == Some(rev);
+                let rev_fresh =
+                    state_arc.lock().docs.get(&doc).map(|e| e.doc.revision()) == Some(rev);
                 let cancelled_now = hub.is_cancelled(req_id);
                 if cancelled_now || !rev_fresh {
                     result = Err(ScodeError::cancelled());
@@ -547,7 +545,7 @@ impl App {
                 let mut state = state_arc.lock();
                 let project = {
                     let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-                    if entry.shadow.rev != rev {
+                    if entry.doc.revision() != rev {
                         return Err(ScodeError::cancelled());
                     }
                     entry.project
@@ -582,7 +580,7 @@ impl App {
                     .lock()
                     .docs
                     .get(&doc)
-                    .map(|e| e.shadow.rev)
+                    .map(|e| e.doc.revision())
                     .unwrap_or(rev)
             } else {
                 rev
@@ -591,7 +589,7 @@ impl App {
                 hub.forget(req_id);
                 false
             } else if result.is_ok() {
-                let cur = state_arc.lock().docs.get(&doc).map(|e| e.shadow.rev);
+                let cur = state_arc.lock().docs.get(&doc).map(|e| e.doc.revision());
                 let cancelled_now = hub.is_cancelled(req_id);
                 if cancelled_now || cur != Some(effective_rev) {
                     result = Err(ScodeError::cancelled());
@@ -633,7 +631,8 @@ impl App {
         q: &TextQuery,
     ) -> ScodeResult<SearchHandle> {
         let (index, root, dirty, effective) = {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
+            crate::shared::drain_all_shared_locked(&mut state);
             let proj = state
                 .projects
                 .get(&project)
@@ -641,8 +640,8 @@ impl App {
             let mut dirty: Vec<(PathBuf, String)> = state
                 .docs
                 .values()
-                .filter(|d| d.project == project && d.shadow.is_dirty())
-                .map(|d| (d.path.clone(), d.shadow.text()))
+                .filter(|d| d.project == project && d.doc.is_dirty())
+                .map(|d| (d.path.clone(), d.doc.text()))
                 .collect();
             dirty.sort_by(|a, b| a.0.cmp(&b.0));
             (
@@ -845,7 +844,7 @@ pub(crate) fn apply_language_override_locked(
             entry.doc_id,
             entry.path.clone(),
             entry.project,
-            entry.shadow.text(),
+            entry.doc.text(),
         )
     };
     if let Some(name) = lang
