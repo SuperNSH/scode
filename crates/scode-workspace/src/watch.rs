@@ -16,6 +16,7 @@
 //! NOT parsed here — the `ignore` crate is deliberately not a
 //! dependency of this crate; the gap is documented in the W5 report.
 
+use crate::hash_bytes;
 use notify::event::{ModifyKind, RenameMode};
 use notify::{EventKind, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
@@ -1039,6 +1040,66 @@ fn notify_error(action: &str, path: &Path, error: &notify::Error) -> ScodeError 
         .with_source(path.display().to_string())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ContentStamp {
+    hash: u64,
+    len: u64,
+}
+
+impl ContentStamp {
+    fn at(path: &Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        Some(Self {
+            hash: hash_bytes(&bytes),
+            len: bytes.len() as u64,
+        })
+    }
+}
+
+fn overwrite_candidate(raw: &[FsEvent], only: &Path, ignore: &IgnoreSet) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for event in raw {
+        let path = &event.path;
+        if path == only || path.parent() != only.parent() {
+            continue;
+        }
+        if ignore.is_ignored(path) || candidates.contains(path) {
+            continue;
+        }
+        if path.is_file() {
+            candidates.push(path.clone());
+        }
+    }
+    if candidates.len() != 1 {
+        return None;
+    }
+    let candidate = candidates.remove(0);
+    let overwritten = raw
+        .iter()
+        .any(|event| event.kind == FsEventKind::Removed && event.path == candidate)
+        && raw.iter().any(|event| {
+            matches!(event.kind, FsEventKind::Created | FsEventKind::Modified)
+                && event.path == candidate
+        });
+    overwritten.then_some(candidate)
+}
+
+fn has_disappeared_sibling(raw: &[FsEvent], only: &Path, candidate: &Path) -> bool {
+    raw.iter().any(|event| {
+        let gone = match event.kind {
+            FsEventKind::Removed => Some(event.path.as_path()),
+            FsEventKind::Renamed => event.old_path.as_deref(),
+            _ => None,
+        };
+        gone.is_some_and(|gone| {
+            gone.parent() == only.parent()
+                && gone != only
+                && gone != candidate
+                && std::fs::symlink_metadata(gone).is_err()
+        })
+    })
+}
+
 /// Watcher for one workspace root (090 §3: one watcher per root;
 /// the caller owns the one-per-root discipline).
 pub struct Watcher {
@@ -1048,6 +1109,7 @@ pub struct Watcher {
     root: PathBuf,
     pending_rescan: bool,
     only: Option<PathBuf>,
+    only_content: Option<ContentStamp>,
 }
 
 impl Watcher {
@@ -1076,6 +1138,7 @@ impl Watcher {
             user_excludes,
         )?;
         watcher.only = Some(file);
+        watcher.only_content = watcher.only.as_deref().and_then(ContentStamp::at);
         watcher.ignore = IgnoreSet::empty();
         Ok(watcher)
     }
@@ -1118,6 +1181,7 @@ impl Watcher {
             root: root_buf,
             pending_rescan: false,
             only: None,
+            only_content: None,
         })
     }
 
@@ -1135,7 +1199,11 @@ impl Watcher {
 
     /// Retargets a single-file watcher at `path`.
     pub fn set_only(&mut self, path: impl AsRef<Path>) {
-        self.only = Some(path.as_ref().to_path_buf());
+        let path = path.as_ref().to_path_buf();
+        if let Some(stamp) = ContentStamp::at(&path) {
+            self.only_content = Some(stamp);
+        }
+        self.only = Some(path);
     }
 
     /// The ignore matcher in effect.
@@ -1203,40 +1271,59 @@ impl Watcher {
                         let only_named = raw.iter().any(|event| {
                             event.path == only || event.old_path.as_deref() == Some(only.as_path())
                         });
-                        if !only_named {
-                            let mut candidates: Vec<PathBuf> = Vec::new();
-                            for event in &raw {
-                                let path = &event.path;
-                                if path == &only || path.parent() != only.parent() {
-                                    continue;
-                                }
-                                if self.ignore.is_ignored(path) || candidates.contains(path) {
-                                    continue;
-                                }
-                                if path.is_file() {
-                                    candidates.push(path.clone());
-                                }
-                            }
-                            if candidates.len() == 1 {
-                                let new_only = candidates.remove(0);
-                                let overwritten_here = raw
-                                    .iter()
-                                    .any(|e| e.kind == FsEventKind::Removed && e.path == new_only)
-                                    && raw.iter().any(|e| {
-                                        matches!(
-                                            e.kind,
-                                            FsEventKind::Created | FsEventKind::Modified
-                                        ) && e.path == new_only
-                                    });
-                                if overwritten_here {
-                                    synthetic_batch = Some(vec![FsEvent::renamed(
-                                        only.clone(),
-                                        new_only.clone(),
-                                    )]);
-                                    self.only = Some(new_only.clone());
-                                    retargeted_to = Some(new_only);
-                                    content_changed = true;
-                                }
+                        if !only_named
+                            && let Some(new_only) = overwrite_candidate(&raw, &only, &self.ignore)
+                            && !has_disappeared_sibling(&raw, &only, &new_only)
+                            && (!raw.iter().any(|event| {
+                                event.kind == FsEventKind::Modified && event.path == new_only
+                            }) || self
+                                .only_content
+                                .is_some_and(|stamp| ContentStamp::at(&new_only) == Some(stamp)))
+                        {
+                            synthetic_batch =
+                                Some(vec![FsEvent::renamed(only.clone(), new_only.clone())]);
+                            self.only = Some(new_only.clone());
+                            retargeted_to = Some(new_only);
+                            content_changed = true;
+                        }
+                    } else {
+                        let current_stamp = ContentStamp::at(&only);
+                        let only_events: Vec<&FsEvent> = raw
+                            .iter()
+                            .filter(|event| {
+                                event.path == only
+                                    || event.old_path.as_deref() == Some(only.as_path())
+                            })
+                            .collect();
+                        let old_name_noise = !only_events.is_empty()
+                            && only_events.iter().all(|event| {
+                                event.kind == FsEventKind::Created
+                                    && event.path == only
+                                    && event.old_path.is_none()
+                            })
+                            && !raw.iter().any(|event| {
+                                event.kind == FsEventKind::Renamed
+                                    && event.old_path.as_deref() == Some(only.as_path())
+                            });
+                        if old_name_noise
+                            && current_stamp.is_some()
+                            && self.only_content != current_stamp
+                        {
+                            if let Some(new_only) = overwrite_candidate(&raw, &only, &self.ignore)
+                                .filter(|new_only| !has_disappeared_sibling(&raw, &only, new_only))
+                            {
+                                synthetic_batch =
+                                    Some(vec![FsEvent::renamed(only.clone(), new_only.clone())]);
+                                self.only = Some(new_only.clone());
+                                retargeted_to = Some(new_only);
+                                content_changed = true;
+                            } else if raw.iter().any(|event| {
+                                event.path.parent() == only.parent()
+                                    && event.path != only
+                                    && event.path.is_file()
+                                    && !self.ignore.is_ignored(&event.path)
+                            }) {
+                                return WatchEvent::RescanNeeded;
                             }
                         }
                     }
@@ -1345,6 +1432,11 @@ impl Watcher {
                 }
                 if overflow || outcome.rescan_needed || scan_truncated {
                     self.pending_rescan = true;
+                }
+                if let Some(only) = &self.only
+                    && let Some(stamp) = ContentStamp::at(only)
+                {
+                    self.only_content = Some(stamp);
                 }
                 WatchEvent::Batch(events)
             }
@@ -2851,5 +2943,179 @@ mod tests {
             elapsed < Duration::from_millis(250),
             "coalesce burst took {elapsed:?} (>250ms, quadratic rebuild)"
         );
+    }
+
+    #[test]
+    fn w64_03_old_name_recreate_with_atomic_replace_retargets_and_reports_write() {
+        for temp_name in [".b.tmp", "tmp.txt"] {
+            let dir = TestDir::new("watch-w64-old-recreate");
+            let root = dir.path().to_path_buf();
+            let file = root.join("watched.txt");
+            let renamed = root.join("watched2.txt");
+            let tmp = root.join(temp_name);
+            std::fs::write(
+                &file, b"v1
+",
+            )
+            .unwrap();
+            let mut watcher = Watcher::new_single_file(&file, &[]).unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = watcher.poll();
+            std::fs::rename(&file, &renamed).unwrap();
+            std::fs::write(
+                &tmp, b"v2
+",
+            )
+            .unwrap();
+            std::fs::rename(&tmp, &renamed).unwrap();
+            std::fs::write(
+                &file,
+                b"old-recreated
+",
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let batch = match watcher.recv_timeout(Duration::from_millis(200)).unwrap() {
+                    Some(WatchEvent::Batch(batch)) => batch,
+                    _ => Vec::new(),
+                };
+                let hit = batch.iter().any(|e| {
+                    e.kind == FsEventKind::Renamed
+                        && e.path == renamed
+                        && e.old_path.as_deref() == Some(file.as_path())
+                });
+                if hit {
+                    assert_eq!(watcher.only(), Some(renamed.as_path()));
+                    assert!(
+                        batch
+                            .iter()
+                            .any(|e| e.kind != FsEventKind::Renamed && e.path == renamed),
+                        "W64-03: write at retargeted name lost: {batch:?}"
+                    );
+                    assert!(
+                        batch.iter().all(|e| e.path != file),
+                        "W64-03: old-name recreation noise survived: {batch:?}"
+                    );
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "W64-03: timed out waiting for old-name recreate + atomic replace; only={:?} batch={batch:?}",
+                    watcher.only()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn w64_04_fallback_rejects_unrelated_sibling_overwrite_after_rename_delete() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let dir = TestDir::new("watch-w64-sibling-overwrite");
+        let root = dir.path().to_path_buf();
+        let only = root.join("a.txt");
+        let renamed = root.join("renamed.txt");
+        let sibling = root.join("sibling.txt");
+        std::fs::write(
+            &only, b"v1
+",
+        )
+        .unwrap();
+        std::fs::write(
+            &sibling, b"sib1
+",
+        )
+        .unwrap();
+        let mut watcher = Watcher::new_single_file(&only, &[]).unwrap();
+        std::fs::rename(&only, &renamed).unwrap();
+        std::fs::remove_file(&renamed).unwrap();
+        std::fs::remove_file(&sibling).unwrap();
+        std::fs::write(
+            &sibling, b"sib2
+",
+        )
+        .unwrap();
+        let batch = vec![
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[renamed.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[sibling.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Create(notify::event::CreateKind::Any),
+                &[sibling.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Modify(ModifyKind::Any),
+                &[sibling.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(batch)) {
+            WatchEvent::RescanNeeded => {}
+            other => panic!("W64-04 regression: sibling overwrite retargeted: {other:?}"),
+        }
+        assert_eq!(watcher.only(), Some(only.as_path()));
+    }
+
+    #[test]
+    fn w64_03_old_name_recreate_with_ambiguous_overwrite_rescans() {
+        use notify::Event;
+        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
+            let mut event = Event::new(kind);
+            for path in paths {
+                event = event.add_path(PathBuf::from(path));
+            }
+            notify_debouncer_full::DebouncedEvent {
+                event,
+                time: Instant::now(),
+            }
+        }
+        let dir = TestDir::new("watch-w64-old-recreate-ambiguous");
+        let root = dir.path().to_path_buf();
+        let only = root.join("a.txt");
+        let moved = root.join("b.txt");
+        let other = root.join("other.txt");
+        std::fs::write(&only, b"v1\n").unwrap();
+        let mut watcher = Watcher::new_single_file(&only, &[]).unwrap();
+        std::fs::rename(&only, &moved).unwrap();
+        std::fs::write(&moved, b"v2\n").unwrap();
+        std::fs::write(&only, b"old-recreated\n").unwrap();
+        std::fs::write(&other, b"other\n").unwrap();
+        let batch = vec![
+            deb(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                &[moved.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Create(notify::event::CreateKind::Any),
+                &[moved.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Create(notify::event::CreateKind::Any),
+                &[only.to_str().unwrap()],
+            ),
+            deb(
+                EventKind::Create(notify::event::CreateKind::Any),
+                &[other.to_str().unwrap()],
+            ),
+        ];
+        match watcher.convert(Ok(batch)) {
+            WatchEvent::RescanNeeded => {}
+            other => panic!("W64-03 regression: ambiguous old-name overwrite guessed: {other:?}"),
+        }
+        assert_eq!(watcher.only(), Some(only.as_path()));
     }
 }

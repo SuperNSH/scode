@@ -84,6 +84,21 @@ pub(crate) struct FileIdentity {
     pub created: Option<std::time::SystemTime>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ContentIdentity {
+    pub hash: u64,
+    pub len: u64,
+}
+
+impl ContentIdentity {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        Self {
+            hash: scode_workspace::hash_bytes(bytes),
+            len: bytes.len() as u64,
+        }
+    }
+}
+
 impl FileIdentity {
     pub(crate) fn from_metadata(m: &Metadata) -> Option<Self> {
         if m.dev.is_none() && m.ino.is_none() && m.created.is_none() {
@@ -629,6 +644,8 @@ pub(crate) struct DocEntry {
     /// explicit conflict resolution. Later events sourced
     /// from or targeting these paths never re-pair the doc.
     pub held_backups: HashSet<PathBuf>,
+    pub held_backup_contents: HashSet<ContentIdentity>,
+    pub held_backup_source_removal: bool,
     /// Opened read-only; saves refuse `E_PERMISSION`.
     pub read_only: bool,
     pub deleted_batch: Option<u64>,
@@ -655,6 +672,12 @@ impl DocEntry {
         self.last_code_actions_rev = None;
         self.last_code_actions_consumed.clear();
         self.last_code_actions_path = None;
+    }
+
+    pub(crate) fn clear_held_backups(&mut self) {
+        self.held_backups.clear();
+        self.held_backup_contents.clear();
+        self.held_backup_source_removal = false;
     }
 }
 
