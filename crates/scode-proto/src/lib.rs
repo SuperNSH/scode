@@ -12,6 +12,8 @@
 
 /// Configuration schema and layered-merge patches.
 pub mod config;
+/// The shared-document abstraction: batches, snapshots, source/sink.
+pub mod document;
 /// Text edits and document deltas.
 pub mod edit;
 /// Stable error codes and the core error type.
@@ -24,6 +26,10 @@ pub mod position;
 pub use config::{
     DocumentConfig, DocumentConfigPatch, EditorConfig, EditorConfigPatch, WorkspaceConfig,
     WorkspaceConfigPatch,
+};
+pub use document::{
+    ByteChange, DocumentSink, DocumentSource, EditBatch, Subscription, TextSnapshot,
+    TextSnapshotBackend,
 };
 pub use edit::{
     ByteEdit, ByteEditList, ChangeOrigin, DocDelta, EditList, TextEdit, coalesce_edits,
