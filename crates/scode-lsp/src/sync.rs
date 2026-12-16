@@ -339,7 +339,7 @@ impl DocumentSync {
             }
             let mut rope = st.coords.rope().clone();
             apply_edits_to_rope(&mut rope, delta.edits_slice())?;
-            let new_coords = Arc::new(DocCoords::from_rope(rope));
+            let new_coords = Arc::new(st.coords.apply_edit(rope, delta.edits_slice()));
             if new_coords.len_utf16() != delta.full_len_utf16 {
                 return Err(ScodeError::conflict(format!(
                     "delta full_len_utf16 {} != mirrored length {}",
@@ -403,7 +403,7 @@ impl DocumentSync {
         // coalesced) edit list, so they cannot diverge here.
         let mut rope = old_coords.rope().clone();
         apply_edits_to_rope(&mut rope, source_edits)?;
-        let new_coords = Arc::new(DocCoords::from_rope(rope));
+        let new_coords = Arc::new(old_coords.apply_edit(rope, source_edits));
         if new_coords.len_utf16() != delta.full_len_utf16 {
             return Err(ScodeError::conflict(format!(
                 "delta full_len_utf16 {} != mirrored length {}",
