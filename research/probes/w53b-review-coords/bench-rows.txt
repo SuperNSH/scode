@@ -1,0 +1,31 @@
+loadavg before: 1.62 1.37 1.50 1/723 1651754
+loadavg after:  1.71 1.62 1.58 2/719 1653085
+typing_replay_shared typing_pair_ms fixture=edit-131072-64.js#r0/shared p50=0.1012 p95=0.1433 p99=0.1654 ms allocs/op=74.13 bytes/op=16178.2 outliers=1 n=500
+typing_replay_shared typing_pair_ms fixture=edit-131072-64.js#r1024/shared p50=0.1000 p95=0.1223 p99=0.1553 ms allocs/op=74.10 bytes/op=16227.5 outliers=1 n=500
+typing_replay_shared typing_pair_ms fixture=edit-131072-64.js#r2047/shared p50=0.1005 p95=0.1348 p99=0.1488 ms allocs/op=74.01 bytes/op=15430.2 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-1048576-64.js#r0/shared p50=0.1017 p95=0.1299 p99=0.1471 ms allocs/op=76.07 bytes/op=17453.3 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-1048576-64.js#r8192/shared p50=0.1025 p95=0.1381 p99=0.1567 ms allocs/op=76.09 bytes/op=17511.9 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-1048576-64.js#r16383/shared p50=0.1022 p95=0.1355 p99=0.1571 ms allocs/op=76.08 bytes/op=17525.5 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-64.js#r0/shared p50=0.1016 p95=0.1241 p99=0.1467 ms allocs/op=78.06 bytes/op=19511.7 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-64.js#r81920/shared p50=0.1027 p95=0.1288 p99=0.1391 ms allocs/op=78.06 bytes/op=19583.8 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-64.js#r163839/shared p50=0.1055 p95=0.1379 p99=0.1634 ms allocs/op=78.06 bytes/op=19601.8 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-1024.js#r0/shared p50=0.1019 p95=0.1334 p99=0.1461 ms allocs/op=78.02 bytes/op=19507.2 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-1024.js#r5120/shared p50=0.1054 p95=0.1275 p99=0.1519 ms allocs/op=78.06 bytes/op=19583.8 outliers=1 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-1024.js#r10239/shared p50=0.1036 p95=0.1329 p99=0.1443 ms allocs/op=78.10 bytes/op=19606.4 outliers=0 n=500
+typing_replay_shared typing_pair_ms fixture=edit-10485760-10485760.js#r0/shared p50=0.1030 p95=0.1274 p99=0.1469 ms allocs/op=78.06 bytes/op=19529.7 outliers=0 n=500
+wrote 13 records to /home/thragg/cache/w53b-review-coords-out/bench.json
+EXIT=0
+
+edit-131072-64.js#r0/shared cpu_ms_per_1000_edits=57.924 allocs_per_op=74.126 bytes_per_op=16178.234
+edit-131072-64.js#r1024/shared cpu_ms_per_1000_edits=54.088 allocs_per_op=74.104 bytes_per_op=16227.536
+edit-131072-64.js#r2047/shared cpu_ms_per_1000_edits=54.654 allocs_per_op=74.01 bytes_per_op=15430.24
+edit-1048576-64.js#r0/shared cpu_ms_per_1000_edits=55.13 allocs_per_op=76.074 bytes_per_op=17453.298
+edit-1048576-64.js#r8192/shared cpu_ms_per_1000_edits=56.456 allocs_per_op=76.092 bytes_per_op=17511.88
+edit-1048576-64.js#r16383/shared cpu_ms_per_1000_edits=55.747 allocs_per_op=76.076 bytes_per_op=17525.464
+edit-10485760-64.js#r0/shared cpu_ms_per_1000_edits=54.051 allocs_per_op=78.058 bytes_per_op=19511.728
+edit-10485760-64.js#r81920/shared cpu_ms_per_1000_edits=55.208 allocs_per_op=78.058 bytes_per_op=19583.76
+edit-10485760-64.js#r163839/shared cpu_ms_per_1000_edits=57.35 allocs_per_op=78.058 bytes_per_op=19601.768
+edit-10485760-1024.js#r0/shared cpu_ms_per_1000_edits=55.199 allocs_per_op=78.018 bytes_per_op=19507.184
+edit-10485760-1024.js#r5120/shared cpu_ms_per_1000_edits=55.803 allocs_per_op=78.058 bytes_per_op=19583.76
+edit-10485760-1024.js#r10239/shared cpu_ms_per_1000_edits=55.943 allocs_per_op=78.098 bytes_per_op=19606.352
+edit-10485760-10485760.js#r0/shared cpu_ms_per_1000_edits=54.99 allocs_per_op=78.058 bytes_per_op=19529.736
