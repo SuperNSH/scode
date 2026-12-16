@@ -1,0 +1,1 @@
+preprename mode=null prepare_frame=true rename_frame_sent=true prepare=Ok(None) rename=Err(ScodeError { code: Parse, message: "rename response: null result", detail: None, retryable: false, source_id: None })

@@ -1,0 +1,11 @@
+test poll::w54_tests::w53_06_control_rename_of_a_folder_inside_the_root_still_repaths ... ok
+test poll::w54_tests::w53_06_injected_rename_of_the_root_keeps_every_doc_inside_the_root ... FAILED
+test poll::w54_tests::w53_06_rename_of_the_project_root_does_not_repath_docs_outside_the_root ... FAILED
+thread 'poll::w54_tests::w53_06_injected_rename_of_the_root_keeps_every_doc_inside_the_root' (1850626) panicked at crates/scode-app/src/poll.rs:1738:13:
+  left: "/home/thragg/cache/tmp/w26-poll-1850624-1797428165980820050/proj_r/x.rs"
+ right: "/home/thragg/cache/tmp/w26-poll-1850624-1797428165980820050/proj/x.rs"
+thread 'poll::w54_tests::w53_06_rename_of_the_project_root_does_not_repath_docs_outside_the_root' (1850627) panicked at crates/scode-app/src/poll.rs:1695:9:
+  left: "/home/thragg/cache/tmp/w26-poll-1850624-1797428165980820070/proj_r/x.rs"
+ right: "/home/thragg/cache/tmp/w26-poll-1850624-1797428165980820070/proj/x.rs"
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.11s
+error: test failed, to rerun pass `-p scode-app --lib`

@@ -1,0 +1,28 @@
+[package]
+name = "scode-app-seam"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+
+[lib]
+name = "scode_app_seam"
+path = "src/lib.rs"
+
+[dependencies]
+scode-proto = { path = "../../../../crates/scode-proto" }
+scode-doc = { path = "../../../../crates/scode-doc" }
+scode-syntax = { path = "../../../../crates/scode-syntax" }
+scode-languages = { path = "../../../../crates/scode-languages" }
+scode-workspace = { path = "../../../../crates/scode-workspace" }
+scode-index = { path = "../../../../crates/scode-index" }
+scode-lsp = { path = "../../../../crates/scode-lsp" }
+scode-search = { path = "../../../../crates/scode-search" }
+tokio = { version = "1.54", features = ["rt-multi-thread", "io-util", "process", "sync", "time", "macros"] }
+parking_lot = "0.13"
+regex = "=1.13.2"
+memchr = "=2.8.4"
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+
+[workspace]
