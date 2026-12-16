@@ -5,8 +5,8 @@ use crate::state::{
     AppState, DocEntry, DocumentRef, EncodingInfo, ProjectState, SharedDocument, SharedSink,
 };
 use crate::types::{
-    CloseReport, ConflictResolution, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, OpenOpts,
-    ProjectHandle, RenameReport, SaveAllReport, SaveReport, TabState, TrustDecision,
+    AppEvent, CloseReport, ConflictResolution, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin,
+    OpenOpts, ProjectHandle, RenameReport, SaveAllReport, SaveReport, TabState, TrustDecision,
 };
 use crate::{
     App, canon, flush_session_locked, lsp_forward_delta, persist_session_locked,
@@ -17,8 +17,8 @@ use scode_index::StoragePaths as IndexStorage;
 use scode_lsp::features::path_to_file_uri;
 use scode_proto::{DocDelta, DocumentSource, ErrorCode, ScodeError, ScodeResult, TextEdit};
 use scode_workspace::{
-    BackupManager, Capabilities, Decoded, DocFileState, FsEventKind, Session, Watcher, decode,
-    encode_checked, hash_bytes,
+    BackupManager, Capabilities, ConflictView, Decoded, DocFileState, FsEventKind, Session,
+    Watcher, decode, encode_checked, hash_bytes,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -246,6 +246,15 @@ fn open_document_shared_locked(
                         ),
                     ));
                 }
+                if entry.doc.is_dirty() && !source.is_dirty() {
+                    return Err(ScodeError::new(
+                        ErrorCode::Conflict,
+                        format!(
+                            "{} open document has unsaved changes the editor does not own",
+                            resolved.display()
+                        ),
+                    ));
+                }
                 entry.doc =
                     DocumentRef::Shared(Box::new(SharedDocument::new(source, sink, initial)));
                 return Ok(existing_handle);
@@ -324,9 +333,18 @@ fn open_document_shared_locked(
     state.next_doc_handle = state.next_doc_handle.saturating_add(1);
     let open_seq = state.next_open_seq;
     state.next_open_seq = state.next_open_seq.saturating_add(1);
-    let file_state = DocFileState::from_disk(resolved.clone(), hash_bytes(&raw), mtime);
+    let disk_hash = hash_bytes(&raw);
+    let file_state = DocFileState::from_disk(resolved.clone(), disk_hash, mtime);
+    let disk_differs = existed && {
+        let disk_text = if binary {
+            String::from_utf8_lossy(&raw).into_owned()
+        } else {
+            decoded.text.clone()
+        };
+        crate::gaps::normalize_eol_text(&disk_text) != crate::gaps::normalize_eol_text(&text)
+    };
     let shared = SharedDocument::new(source, sink, initial);
-    let entry = DocEntry {
+    let mut entry = DocEntry {
         handle,
         doc_id,
         project,
@@ -353,7 +371,16 @@ fn open_document_shared_locked(
         read_only: state.readonly_paths.contains(&resolved),
         deleted_batch: None,
     };
+    if disk_differs {
+        crate::state::external_write_without_reload(&mut entry, disk_hash, mtime);
+    }
     state.docs.insert(handle, entry);
+    if disk_differs {
+        state.events.push_back(AppEvent::Conflict {
+            doc: handle,
+            view: ConflictView::ChangedOnDisk,
+        });
+    }
     if let Some(lang) = &language_name {
         let client = state.live_client(project);
         if let Some(client) = client {
@@ -413,8 +440,9 @@ pub(crate) fn save_locked(
         ));
     }
     let path = entry.path.clone();
-    let text = entry.doc.text();
-    let rev = entry.doc.revision();
+    let snapshot = entry.doc.snapshot();
+    let text = snapshot.text().to_string();
+    let rev = snapshot.revision();
     // Backup the on-disk bytes before the first dirty write.
     let is_dirty = entry.doc.is_dirty();
     let original: Option<Vec<u8>> = if is_dirty {
@@ -449,7 +477,7 @@ pub(crate) fn save_locked(
         .get_mut(&doc)
         .ok_or_else(|| not_found("document"))?;
     let report = entry.file_state.save(state.fs.as_ref(), &bytes)?;
-    entry.doc.mark_saved(rev);
+    entry.doc.mark_saved_current(rev);
     if allow_lossy {
         // The consented U+FFFD bytes are now validly encoded
         // on disk; later saves need no renewed consent (W15 M5).

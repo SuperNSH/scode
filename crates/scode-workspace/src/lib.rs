@@ -46,8 +46,8 @@ pub use encoding::{
     Decoded, Encoding, Eol, decode, detect, detect_eol, dominant_eol, encode, encode_checked,
 };
 pub use fs::{
-    DirEntry, FaultAction, FaultInjectingFs, FaultStep, FileBytes, FileSystem, FsyncPolicy,
-    LocalFs, Metadata, WriteOptions, WriteReport, hash_bytes,
+    BoundedDirListing, DirEntry, FaultAction, FaultInjectingFs, FaultStep, FileBytes, FileSystem,
+    FsyncPolicy, LocalFs, Metadata, WriteOptions, WriteReport, hash_bytes,
 };
 pub use ops::{
     OptimisticOp, create_file, create_folder, delete_file, delete_folder, rename_checked, rollback,

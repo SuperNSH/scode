@@ -215,9 +215,14 @@ fn session_restore_shared(failures: &mut Vec<String>) {
     let fresh_info = fresh.as_ref().ok().and_then(|h| app.document(*h).ok());
     let fresh_handle = fresh.unwrap();
     let text_at_open = app.document_text(fresh_handle).unwrap_or_default();
+    let conflict_at_open = conflict_of(&app, fresh_handle);
+    let dirty_at_open = fresh_info.as_ref().map(|i| i.dirty).unwrap_or(false);
     fake_b2.insert_utf16(0, "T").unwrap();
     let _ = app.poll_events(Duration::ZERO);
-    let saved = app.save_document(fresh_handle).map(|r| (r.overwrote_external, r.consented));
+    let save_before_consent = app.save_document(fresh_handle).map(|r| (r.overwrote_external, r.consented)).map_err(|e| e.code);
+    let disk_before_consent = disk_text(&b);
+    let kept = app.resolve_conflict(fresh_handle, ConflictResolution::KeepMine).map(|h| h == fresh_handle);
+    let saved = app.save_document(fresh_handle).map(|r| (r.overwrote_external, r.consented)).map_err(|e| e.code);
     let disk_after_save = disk_text(&b);
     std::fs::write(&b, "b2\n").unwrap();
     let ev = settle(&app, 3);
@@ -225,8 +230,14 @@ fn session_restore_shared(failures: &mut Vec<String>) {
     check(
         failures,
         "attack-missed-fresh-shared-open-over-a-clean-editor-buffer-that-differs-from-disk",
-        closed.is_ok() && fresh_handle != attach_b.1 && text_at_open == "b typed\n" && saved == Ok((true, false)),
-        format!("closed={closed:?} fresh_handle={fresh_handle:?} doc_dirty_at_open={} disk_at_open={:?} editor_text_at_open={text_at_open:?} save_after_typing={saved:?} disk_after_save={disk_after_save:?} editor_text_after_later_external_write={:?} reload_events={reloads}", fresh_info.as_ref().map(|i| i.dirty).unwrap_or(false), "b\n", fake_b2.text()),
+        closed.is_ok() && fresh_handle != attach_b.1 && text_at_open == "b typed\n" && conflict_at_open == Some(ConflictView::ChangedOnDisk) && save_before_consent == Err(ErrorCode::Conflict) && disk_before_consent == "b\n",
+        format!("closed={closed:?} fresh_handle={fresh_handle:?} doc_dirty_at_open={dirty_at_open} disk_at_open={:?} editor_text_at_open={text_at_open:?} conflict_at_open={conflict_at_open:?} save_after_typing={save_before_consent:?} disk_after_that_save={disk_before_consent:?} editor_text_after_later_external_write={:?} reload_events={reloads}", "b\n", fake_b2.text()),
+    );
+    check(
+        failures,
+        "attack-missed-keepmine-save-after-fresh-shared-conflict-reports-the-overwrite",
+        kept == Ok(true) && saved == Ok((true, true)) && disk_after_save == "Tb typed\n",
+        format!("kept={kept:?} saved={saved:?} disk={disk_after_save:?}"),
     );
     let _ = (fake_a_text, handle_a, fake_a2);
 }

@@ -120,6 +120,18 @@ pub(crate) fn refresh_readonly_path(state: &mut AppState, path: &Path) {
     }
 }
 
+pub(crate) fn external_write_without_reload(
+    entry: &mut DocEntry,
+    disk_hash: u64,
+    mtime: Option<std::time::SystemTime>,
+) {
+    entry.file_state.disk_rev = entry.file_state.disk_rev.saturating_add(1);
+    entry.file_state.disk_hash = disk_hash;
+    entry.file_state.disk_mtime = mtime;
+    entry.file_state.conflict = true;
+    entry.file_state.consented = false;
+}
+
 /// Identity currently observable at `path`, if the fs reports any.
 pub(crate) fn identity_at(fs: &dyn FileSystem, path: &std::path::Path) -> Option<FileIdentity> {
     fs.metadata(path)
@@ -452,6 +464,22 @@ impl DocumentRef {
         match self {
             Self::Headless(shadow) => ShadowDoc::mark_saved(shadow, rev),
             Self::Shared(shared) => shared.source.note_saved(rev),
+        }
+    }
+
+    pub(crate) fn mark_saved_current(&mut self, rev: Revision) -> bool {
+        match self {
+            Self::Headless(shadow) => {
+                ShadowDoc::mark_saved(shadow, rev);
+                true
+            }
+            Self::Shared(shared) => {
+                if shared.source.revision() != rev {
+                    return false;
+                }
+                shared.source.note_saved(rev);
+                true
+            }
         }
     }
 

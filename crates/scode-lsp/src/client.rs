@@ -866,7 +866,11 @@ fn decode_prepare_rename(
     }
     let Some(resp) = decode_response::<lsp_types::PrepareRenameResponse>(bytes, "prepareRename")?
     else {
-        return Ok(None);
+        return Err(ScodeError::new(
+            ErrorCode::Lsp,
+            "prepareRename: position is not renameable (server returned null)",
+        )
+        .with_detail("textDocument/prepareRename returned null"));
     };
     let (range, placeholder) = match resp {
         lsp_types::PrepareRenameResponse::Range(range) => (range, None),
@@ -2145,9 +2149,11 @@ impl Client {
 
     /// `textDocument/prepareRename`: `Ok(None)` when the
     /// ready server does not advertise `prepareProvider`
-    /// (callers fall back to a local word computation) or
-    /// answers null; an unconvertible range also yields
-    /// `Ok(None)`, matching the rename path's prepare handling.
+    /// (callers fall back to a local word computation); an
+    /// unconvertible range also yields `Ok(None)`, matching
+    /// the rename path's prepare handling. A `null`, `false`
+    /// or `defaultBehavior: false` answer is `E_LSP`: the
+    /// position is not renameable and no rename is sent.
     pub async fn prepare_rename(
         &self,
         doc: DocId,
@@ -2708,13 +2714,22 @@ mod tests {
         .expect("range converts");
         assert_eq!(ranged.range.start, LineCol::new(0, 0));
         assert_eq!(ranged.range.end, LineCol::new(0, 5));
+    }
+
+    #[test]
+    fn decode_prepare_rename_null_is_not_renameable() {
+        let coords = DocCoords::new("hello world\n");
+        let null = decode_prepare_rename(
+            br#"{"jsonrpc":"2.0","id":1,"result":null}"#,
+            Some(&coords),
+            PositionEncoding::Utf16,
+        )
+        .expect_err("null must be not-renameable (W53-08)");
+        assert_eq!(null.code, ErrorCode::Lsp, "{null:?}");
+        assert!(null.message.contains("not renameable"), "{null:?}");
         assert_eq!(
-            decode_prepare_rename(
-                br#"{"jsonrpc":"2.0","id":1,"result":null}"#,
-                Some(&coords),
-                PositionEncoding::Utf16,
-            ),
-            Ok(None)
+            null.detail.as_deref(),
+            Some("textDocument/prepareRename returned null")
         );
     }
 

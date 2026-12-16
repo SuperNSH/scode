@@ -269,6 +269,9 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("prepfalse-rename") {
         std::process::exit(if w51::prepfalse_rename() { 0 } else { 1 });
     }
+    if args.get(1).map(String::as_str) == Some("prepnull-rename") {
+        std::process::exit(if w51::prepnull_rename() { 0 } else { 1 });
+    }
     let mut failures: Vec<String> = Vec::new();
     let started = Instant::now();
     measure_window();
