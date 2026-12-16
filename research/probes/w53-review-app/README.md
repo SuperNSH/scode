@@ -23,3 +23,10 @@ Probe lines: `PASS` = control or confirmed closure, `FAIL` = finding (the reprod
 is on the line), `INFO` = observation. Exit code 1 when any check FAILs. `logs/probe-head-run5.txt`
 is the quoted run (`53 PASS / 8 FAIL / 10 INFO`); run 4 is the same tree before two probe-side
 expectation bugs were fixed (see the note's method paragraph).
+
+W54 (`research/notes/w54-fix-app.md`) probe-side expectation changes, each red on the pre-fix tree (`logs/probe-w54-red-8ce4a92.txt`)
+and green on the fixed tree (`logs/probe-w54-green.txt`): the 100k late-pair check asserts the brief's budget (`inject <= 10 ms` per missing doc,
+`<= 200 ms` for 20; pre-fix 266 ms / 4.7 s); the fresh-shared-open check (`missed.rs`) asserts the fixed contract — the conflict is
+visible at open, a save before KeepMine is `E_CONFLICT` with the disk untouched, KeepMine + Save reports `(true, true)` — because the
+reviewer's `Ok((true, false))` would violate SaveWatch `NoUnconsentedOverwrite`; and `prepnull-rename` (a mode of the W48 fake server,
+`FAKE_PREPARE=null`) asserts `prepare_rename`/`rename` stop with `E_LSP` and no rename frame (W53-08).

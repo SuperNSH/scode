@@ -472,13 +472,21 @@ fn ignore_precedence(failures: &mut Vec<String>) {
 }
 
 pub fn prepfalse_rename() -> bool {
+    prep_rename_modes(&["false", "objfalse", "true", "objtrue", "range", "null"])
+}
+
+pub fn prepnull_rename() -> bool {
+    prep_rename_modes(&["null"])
+}
+
+fn prep_rename_modes(modes: &[&str]) -> bool {
     use scode_lsp::router::{Recipe, Recipes};
     use scode_proto::LineCol;
     let root = tmp_base().join(format!("w53-preprename-{}-{}", std::process::id(), nanos()));
     std::fs::create_dir_all(&root).unwrap();
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("fake_server.py");
     let mut ok_all = true;
-    for mode in ["false", "objfalse", "true", "objtrue", "range", "null"] {
+    for &mode in modes {
         let dir = root.join(mode);
         std::fs::create_dir_all(&dir).unwrap();
         let record = dir.join("record.txt");
@@ -513,7 +521,11 @@ pub fn prepfalse_rename() -> bool {
         let prep_frame = record_text.contains("textDocument/prepareRename");
         println!("preprename mode={mode} prepare_frame={prep_frame} rename_frame_sent={frame_sent} prepare={prep:?} rename={renamed:?}");
         let ok = match mode {
-            "false" | "objfalse" => !frame_sent && renamed.as_ref().is_err_and(|e| e.code == ErrorCode::Lsp),
+            "false" | "objfalse" | "null" => {
+                !frame_sent
+                    && renamed.as_ref().is_err_and(|e| e.code == ErrorCode::Lsp)
+                    && prep.as_ref().is_err_and(|e| e.code == ErrorCode::Lsp)
+            }
             "true" | "objtrue" | "range" => frame_sent,
             _ => true,
         };
@@ -534,4 +546,5 @@ pub fn run_all(failures: &mut Vec<String>) {
     detached_ro_variants(failures);
     ignore_precedence(failures);
     check(failures, "attack-w51-rename-stops-on-not-renameable-prepare-no-frame", prepfalse_rename(), "see preprename lines".to_string());
+    check(failures, "attack-w51-null-preparerename-stops-rename-no-frame", prepnull_rename(), "see preprename mode=null line".to_string());
 }

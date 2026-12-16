@@ -271,8 +271,8 @@ fn bounded_100k(failures: &mut Vec<String>) {
     check(
         failures,
         "attack-w52-late-pair-bounded-on-100k-entry-directory",
-        took < Duration::from_secs(2) && total < Duration::from_secs(30),
-        format!("single={took:?} twenty_docs_summed={total:?} (read_dir+sort of the whole directory happens before the 1000-entry check)"),
+        took <= Duration::from_millis(10) && total <= Duration::from_millis(200),
+        format!("single={took:?} budget=10ms twenty_docs_summed={total:?} budget=200ms (pre-fix: read_dir+sort of the whole directory before the 1000-entry check, 222-279 ms per doc)"),
     );
     for d in &docs {
         let i = info_of(&app, *d);
