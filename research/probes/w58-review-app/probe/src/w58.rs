@@ -113,20 +113,21 @@ fn backup_variants(failures: &mut Vec<String>) {
     for (i, (doc, src, dest)) in docs.iter().enumerate() {
         let info = app.document(*doc).expect("doc");
         let text = app.document_text(*doc).unwrap_or_default();
-        if info.path != *dest || text != format!("content{i}\n") || info.conflict != ConflictView::Clean {
+        if info.path != *src || text != format!("content{i}\n") || info.conflict != ConflictView::DeletedOnDisk || disk_text(dest) != format!("content{i}\n") {
             bad.push(format!(
-                "variant {}: expected dest={} got path={} view={:?} text={:?}",
+                "variant {}: expected source={} got path={} view={:?} text={:?} backup={:?}",
                 variants[i],
-                dest.file_name().unwrap().to_string_lossy(),
+                src.file_name().unwrap().to_string_lossy(),
                 info.path.file_name().unwrap().to_string_lossy(),
                 info.conflict,
-                text
+                text,
+                disk_text(dest)
             ));
         }
     }
     check(
         failures,
-        "attack-w58-genuine-external-rename-to-each-backup-shape-follows-the-file",
+        "decision-w58-genuine-external-rename-to-each-backup-shape-stays-deleted-at-source",
         bad.is_empty(),
         format!("failures={bad:?}"),
     );
@@ -143,16 +144,17 @@ fn genuine_rename_real_watcher(failures: &mut Vec<String>) {
     let text = app.document_text(doc).unwrap_or_default();
     check(
         failures,
-        "attack-w58-genuine-real-watcher-rename-to-backup-shaped-name-follows-the-file",
-        info.path == dest && text == "v1\n" && info.conflict == ConflictView::Clean && !info.dirty,
+        "decision-w58-genuine-real-watcher-rename-to-backup-shaped-name-stays-deleted-at-source",
+        info.path == path && text == "v1\n" && info.conflict == ConflictView::DeletedOnDisk && !info.dirty && !path.exists() && dest.exists() && disk_text(&dest) == "v1\n",
         format!(
-            "path={:?} text={text:?} view={:?} dirty={} events={} old_exists={} dest_exists={}",
+            "path={:?} text={text:?} view={:?} dirty={} events={} old_exists={} dest_exists={} backup={:?}",
             info.path.file_name().unwrap().to_string_lossy(),
             info.conflict,
             info.dirty,
             short(&ev, doc),
             path.exists(),
-            dest.exists()
+            dest.exists(),
+            disk_text(&dest)
         ),
     );
     let (_fx2, app2, p2, path2) = quiet_project("w58-genuine-real-dirty", "d.txt", "v1\n");
@@ -165,15 +167,16 @@ fn genuine_rename_real_watcher(failures: &mut Vec<String>) {
     let inf2 = app2.document(doc2).unwrap();
     check(
         failures,
-        "attack-w58-genuine-real-watcher-dirty-rename-to-backup-shaped-name-follows-the-file",
-        inf2.path == dest2 && inf2.dirty && inf2.conflict == ConflictView::Clean && !path2.exists(),
+        "decision-w58-genuine-real-watcher-dirty-rename-to-backup-shaped-name-stays-deleted-at-source",
+        inf2.path == path2 && inf2.dirty && inf2.conflict == ConflictView::DeletedOnDisk && !path2.exists() && dest2.exists() && disk_text(&dest2) == "v1\n",
         format!(
-            "path={:?} view={:?} dirty={} events={} old_exists={}",
+            "path={:?} view={:?} dirty={} events={} old_exists={} backup={:?}",
             inf2.path.file_name().unwrap().to_string_lossy(),
             inf2.conflict,
             inf2.dirty,
             short(&ev2, doc2),
-            path2.exists()
+            path2.exists(),
+            disk_text(&dest2)
         ),
     );
 }
@@ -447,9 +450,9 @@ fn watcher_retarget_attacks(failures: &mut Vec<String>) {
     let view3 = conflict_of(&app3, doc3);
     check(
         failures,
-        "attack-w58-detached-ro-genuine-rename-to-backup-shaped-name-follows-and-retargets-watch",
-        installed3 && path3.as_deref() == Some(file3b.as_path()) && only3 == Some(Some(file3b.clone())) && text3 == "v1\n" && view3 == Some(ConflictView::Clean),
-        format!("installed={installed3} path={:?} only={only3:?} text={text3:?} view={view3:?} events={}", path3.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()), short(&ev3, doc3)),
+        "decision-w58-detached-ro-genuine-rename-to-backup-shaped-name-stays-deleted-at-source",
+        installed3 && path3.as_deref() == Some(file3.as_path()) && only3 == Some(Some(file3.clone())) && text3 == "v1\n" && view3 == Some(ConflictView::DeletedOnDisk) && disk_text(&file3b) == "v1\n",
+        format!("installed={installed3} path={:?} only={only3:?} text={text3:?} view={view3:?} backup={:?} events={}", path3.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()), disk_text(&file3b), short(&ev3, doc3)),
     );
 }
 

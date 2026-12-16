@@ -25,3 +25,11 @@ with siblings silent, SaveAll multi-doc close referee + retry bounds + delete_pr
 shared save once-per-call with keystrokes at guard/mark-saved-current and SaveAll retry-once.
 
 Baselines: W55 main probe 64 PASS/0 FAIL/8 INFO; W53 closure 63/0/17; W48 closure 91/0/1; workspace guard 895 passed/0 failed/6 ignored; clippy/fmt exit 0; ignored 5 passed/0 failed; fuzz canonical 17 trials/578 ops/0 violations (166.9 s), extended 13 trials/442 ops/0 violations (127.2 s).
+
+## W59 expectation correction
+
+W58-02 owner decision (see `research/notes/w59-fix-app.md`): a backup-shaped destination is never followed even when the source is absent; the doc stays `DeletedOnDisk` at the old path and the user reopens/finds the moved file. The four genuine-rename probes were therefore renamed `decision-w58-*` and now expect the old path + `DeletedOnDisk`, the backup file untouched, and the detached RO `only` filter still on the old path. The W58-01 unpaired/watcher probes and all other W58 controls are unchanged (`logs/w59-*`).
+
+## W59 fix results
+
+Final `w58` group: 29 PASS / 0 FAIL (`logs/w59-probe-final-w58.txt`, 43 s); main probe 64 PASS / 0 FAIL / 8 INFO (`logs/w59-probe-final-main.txt`, 72 s); workspace 906 passed / 0 failed / 6 ignored; touched crates 520 passed / 0 failed / 5 ignored + ignored 5 passed / 0 failed; clippy/fmt exit 0; TLC 5/5 (DocSync 363/114, ExtRpc 848/227, LspSync 13701/2461, SaveWatch 6564/1202, SearchCancel 126/28); fuzz canonical 17 trials/578 ops/0 violations (165.8 s), extended 13 trials/442 ops/0 violations (127.6 s, >= 120 s), counts identical to W58. Pre-fix red: `logs/w59-red-w58-prefix.txt` (7 FAIL lines), `logs/w59-red-poll-w59-prefix.txt`, `logs/w59-integration-prefix-w58-04.txt`.

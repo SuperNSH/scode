@@ -384,13 +384,21 @@ impl App {
                 format!("{} is read-only", entry.path.display()),
             ));
         }
-        if let Some(err) = pending_conflict(entry.doc.pending()) {
-            return Err(err);
-        }
+        let entry_path = entry.path.clone();
         let target = resolve_inside(&root, path)?;
-        if target == entry.path {
+        if target == entry_path {
             return save_locked(&mut state, doc, false);
         }
+        let (snapshot, shared_was_pending) = {
+            let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+            let shared = entry.doc.is_shared();
+            if !shared && let Some(err) = pending_conflict(entry.doc.pending()) {
+                return Err(err);
+            }
+            let snapshot = entry.doc.snapshot();
+            let shared_was_pending = shared && entry.doc.pending();
+            (snapshot, shared_was_pending)
+        };
         if state
             .docs
             .values()
@@ -419,7 +427,6 @@ impl App {
         }
         let (rev, template, save_eol) = {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-            let snapshot = entry.doc.snapshot();
             (
                 snapshot.revision(),
                 entry.encoding.decoded_with(snapshot.text().to_string()),
@@ -448,7 +455,7 @@ impl App {
             let _ = backups.mark_saved(&target, now_secs);
         }
         let binary = is_binary_bytes(&bytes);
-        let (lang, doc_id, len16, old_path) = {
+        let (lang, doc_id, old_path, marked) = {
             let entry = state
                 .docs
                 .get_mut(&doc)
@@ -457,17 +464,20 @@ impl App {
             entry.path = target.clone();
             entry.file_state =
                 DocFileState::from_disk(target.clone(), report.hash, report.modified);
-            entry.doc.mark_saved_current(rev);
+            let marked = entry.doc.mark_saved_current(rev);
             entry.clear_code_actions();
             entry.backup = None;
             entry.binary = binary;
-            (
-                entry.language_name.clone(),
-                entry.doc_id,
-                entry.doc.len_utf16(),
-                old_path,
-            )
+            (entry.language_name.clone(), entry.doc_id, old_path, marked)
         };
+        if shared_was_pending && !marked {
+            crate::shared::drain_shared_doc_locked(&mut state, doc);
+        }
+        let len16 = state
+            .docs
+            .get(&doc)
+            .map(|e| e.doc.len_utf16())
+            .unwrap_or_default();
         crate::state::refresh_readonly_path(&mut state, &old_path);
         crate::state::refresh_readonly_path(&mut state, &target);
         crate::state::refresh_file_identity(&mut state, doc);
