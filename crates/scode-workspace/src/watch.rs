@@ -1162,47 +1162,95 @@ impl Watcher {
                 let raw = translate(&debounced);
                 let mut retargeted_to: Option<PathBuf> = None;
                 let mut content_changed = false;
-                if let Some(mut only) = self.only.clone() {
-                    let mut retargeted = false;
-                    let mut content_seen = false;
-                    for event in &raw {
-                        if event.kind == FsEventKind::Renamed
-                            && event.old_path.as_deref() == Some(only.as_path())
-                        {
-                            only = event.path.clone();
-                            retargeted = true;
-                        } else if matches!(event.kind, FsEventKind::Created | FsEventKind::Modified)
-                            && event.path == only
-                        {
-                            content_seen = true;
-                        }
+                let mut synthetic_batch: Option<Vec<FsEvent>> = None;
+                let original_only = self.only.clone();
+                if let Some(only) = original_only.clone() {
+                    let mut resolved = only.clone();
+                    let mut seen: HashSet<PathBuf> = HashSet::new();
+                    seen.insert(resolved.clone());
+                    let mut hops = 0usize;
+                    while let Some(next) = raw.iter().find_map(|event| {
+                        (event.kind == FsEventKind::Renamed
+                            && event.old_path.as_deref() == Some(resolved.as_path())
+                            && !seen.contains(&event.path))
+                        .then(|| event.path.clone())
+                    }) {
+                        seen.insert(next.clone());
+                        resolved = next;
+                        hops += 1;
                     }
-                    if retargeted {
-                        if raw.iter().any(|event| {
+                    if hops > 0 {
+                        let content_seen = raw.iter().any(|event| {
                             matches!(event.kind, FsEventKind::Created | FsEventKind::Modified)
-                                && event.path == only
-                        }) {
-                            content_seen = true;
+                                && seen.contains(&event.path)
+                        });
+                        if hops > 1 {
+                            synthetic_batch =
+                                Some(vec![FsEvent::renamed(only.clone(), resolved.clone())]);
                         }
-                        self.only = Some(only.clone());
-                        retargeted_to = Some(only);
+                        self.only = Some(resolved.clone());
+                        retargeted_to = Some(resolved);
                         content_changed = content_seen;
+                    } else if std::fs::symlink_metadata(&only).is_err() {
+                        let only_named = raw.iter().any(|event| {
+                            event.path == only || event.old_path.as_deref() == Some(only.as_path())
+                        });
+                        if !only_named {
+                            let mut candidates: Vec<PathBuf> = Vec::new();
+                            for event in &raw {
+                                let path = &event.path;
+                                if path == &only || path.parent() != only.parent() {
+                                    continue;
+                                }
+                                if self.ignore.is_ignored(path) || candidates.contains(path) {
+                                    continue;
+                                }
+                                if path.is_file() {
+                                    candidates.push(path.clone());
+                                }
+                            }
+                            if candidates.len() == 1 {
+                                let new_only = candidates.remove(0);
+                                synthetic_batch =
+                                    Some(vec![FsEvent::renamed(only.clone(), new_only.clone())]);
+                                self.only = Some(new_only.clone());
+                                retargeted_to = Some(new_only);
+                                content_changed = true;
+                            }
+                        }
                     }
                 }
-                let mut filtered: Vec<FsEvent> = raw
-                    .into_iter()
-                    .filter(|event| {
-                        !self.ignore.is_ignored(&event.path)
-                            && !event
-                                .old_path
-                                .as_ref()
-                                .is_some_and(|old| self.ignore.is_ignored(old))
-                    })
-                    .collect();
+                let mut filtered: Vec<FsEvent> = match synthetic_batch {
+                    Some(batch) => batch,
+                    None => raw
+                        .into_iter()
+                        .filter(|event| {
+                            !self.ignore.is_ignored(&event.path)
+                                && !event
+                                    .old_path
+                                    .as_ref()
+                                    .is_some_and(|old| self.ignore.is_ignored(old))
+                        })
+                        .collect(),
+                };
                 if let Some(only) = &self.only {
                     filtered.retain(|event| {
                         event.path == *only || event.old_path.as_deref() == Some(only.as_path())
                     });
+                }
+                if let (Some(only), Some(original)) = (&retargeted_to, &original_only)
+                    && filtered.is_empty()
+                {
+                    filtered.push(FsEvent::renamed(original.clone(), only.clone()));
+                }
+                if filtered.is_empty()
+                    && retargeted_to.is_none()
+                    && self
+                        .only
+                        .as_deref()
+                        .is_some_and(|only| std::fs::symlink_metadata(only).is_err())
+                {
+                    return WatchEvent::RescanNeeded;
                 }
                 // W14 MEDIUM-1: files created inside a
                 // just-created directory before the backend
@@ -2563,6 +2611,56 @@ mod tests {
             Some(WatchEvent::RescanNeeded),
             "W52 regression: an inotify queue-overflow demand was dropped by translate (silent miss)"
         );
+    }
+
+    #[test]
+    fn single_file_watcher_same_batch_rename_then_atomic_replace_retargets_and_reports_write() {
+        for temp_name in [".watched2.tmp", "tmp.txt"] {
+            let dir = TestDir::new("watch-single-rename-atomic");
+            let root = dir.path().to_path_buf();
+            let file = root.join("watched.txt");
+            let renamed = root.join("watched2.txt");
+            let tmp = root.join(temp_name);
+            std::fs::write(&file, b"v1").unwrap();
+            let mut watcher = Watcher::new_single_file(&file, &[]).unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = watcher.poll();
+            std::fs::rename(&file, &renamed).unwrap();
+            std::fs::write(&tmp, b"v2").unwrap();
+            std::fs::rename(&tmp, &renamed).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let batch = match watcher.recv_timeout(Duration::from_millis(200)).unwrap() {
+                    Some(WatchEvent::Batch(batch)) => batch,
+                    _ => Vec::new(),
+                };
+                let hit = batch.iter().any(|e| {
+                    e.kind == FsEventKind::Renamed
+                        && e.path == renamed
+                        && e.old_path.as_deref() == Some(file.as_path())
+                });
+                if hit {
+                    assert_eq!(watcher.only(), Some(renamed.as_path()));
+                    assert!(
+                        batch
+                            .iter()
+                            .any(|e| e.kind != FsEventKind::Renamed && e.path == renamed),
+                        "atomic replace write dropped from same-batch rename: {batch:?}"
+                    );
+                    assert!(
+                        batch.iter().all(|e| e.path == renamed
+                            || e.old_path.as_deref() == Some(renamed.as_path())),
+                        "unexpected filtered event in atomic replace batch: {batch:?}"
+                    );
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for same-batch rename+atomic replace; only={:?} batch={batch:?}",
+                    watcher.only()
+                );
+            }
+        }
     }
 
     #[test]

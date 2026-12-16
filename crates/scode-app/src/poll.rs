@@ -94,24 +94,30 @@ fn backup_name_matches(source: &str, dest: &str) -> bool {
 }
 
 // why: Emacs backup-by-copying:nil and Vim backupcopy=auto save by renaming the original to a backup and writing a new file at the original name.
-/// A backup-shaped destination of `source` in the same directory is never a
-/// pairing or re-path target, in any watcher emission shape or batch timing,
-/// even when the source is absent and the destination hash/identity matches
-/// the document. Owner decision (W58-02): vim/emacs backup-rename saves must
-/// stay on the real file; the trade-off is that a user who deliberately
-/// renames a file to a backup-shaped name (`x.orig`, `x~`, `#x#`, ...) sees
+/// A destination whose first differing path component from `source` is a
+/// backup-shaped rename of that component is never a pairing or re-path
+/// target, in any watcher emission shape or batch timing, even when the
+/// source is absent and the destination hash/identity matches the document.
+/// Owner decision (W58-02): vim/emacs backup-rename saves must stay on the
+/// real file; the trade-off is that a user who deliberately renames a file
+/// or directory to a backup-shaped name (`x.orig`, `x~`, `#x#`, ...) sees
 /// `DeletedOnDisk` at the old path and must reopen/find the moved file.
 fn is_backup_destination(source: &Path, dest: &Path) -> bool {
-    if source.parent() != dest.parent() {
-        return false;
+    let mut src = source.components();
+    let mut dst = dest.components();
+    loop {
+        match (src.next(), dst.next()) {
+            (Some(a), Some(b)) if a == b => continue,
+            (Some(a), Some(b)) => {
+                let (Some(src), Some(dst)) = (a.as_os_str().to_str(), b.as_os_str().to_str())
+                else {
+                    return false;
+                };
+                return backup_name_matches(src, dst);
+            }
+            _ => return false,
+        }
     }
-    let (Some(src), Some(dst)) = (
-        source.file_name().and_then(|n| n.to_str()),
-        dest.file_name().and_then(|n| n.to_str()),
-    ) else {
-        return false;
-    };
-    backup_name_matches(src, dst)
 }
 
 #[derive(PartialEq, Eq)]
@@ -2486,5 +2492,268 @@ mod w59_tests {
                 source_rewrite_outcome(&app, project, doc, &path, &backup, dirty);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod w60_tests {
+    use super::*;
+    use crate::{App, AppConfig, TrustDecision};
+    use scode_proto::ErrorCode;
+    use std::path::PathBuf;
+
+    fn fixture(label: &str) -> (App, PathBuf, ProjectHandle) {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("cache/tmp"));
+        std::fs::create_dir_all(&base).unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = base.join(format!("w60-{label}-{}-{nanos}", std::process::id()));
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(dir.join("storage")).unwrap();
+        let app = App::new(AppConfig::with_storage_root(dir.join("storage"))).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open project");
+        (app, root, project)
+    }
+
+    fn inject_batch(
+        app: &App,
+        project: ProjectHandle,
+        kind: FsEventKind,
+        path: &Path,
+        old: Option<&Path>,
+        batch: u64,
+    ) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_event(&mut state, project, kind, path, old, Some(batch), &mut out);
+        out
+    }
+
+    fn assert_held_then_source_rewrite(
+        app: &App,
+        project: ProjectHandle,
+        doc: DocHandle,
+        source: &Path,
+        backup: &Path,
+        dirty: bool,
+    ) {
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, source);
+        assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+        assert_eq!(info.dirty, dirty);
+        assert_eq!(
+            app.document_text(doc).unwrap_or_default(),
+            if dirty { "USER EDITS\n" } else { "v1\n" }
+        );
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "v1\n");
+        assert_eq!(
+            app.save_document(doc).map_err(|e| e.code),
+            Err(ErrorCode::Conflict)
+        );
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "v1\n");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(source, "EXTERNAL v2\n").unwrap();
+        inject_batch(app, project, FsEventKind::Created, source, None, 2);
+        inject_batch(app, project, FsEventKind::Modified, source, None, 2);
+        let info = app.document(doc).expect("info after rewrite");
+        assert_eq!(info.path, source);
+        if dirty {
+            assert_eq!(info.conflict, ConflictView::ChangedOnDisk);
+            assert!(info.dirty);
+            assert_eq!(app.document_text(doc).unwrap_or_default(), "USER EDITS\n");
+            assert_eq!(
+                app.save_document(doc).map_err(|e| e.code),
+                Err(ErrorCode::Conflict)
+            );
+        } else {
+            assert_eq!(info.conflict, ConflictView::Clean);
+            assert!(!info.dirty);
+            assert_eq!(app.document_text(doc).unwrap_or_default(), "EXTERNAL v2\n");
+        }
+        assert_eq!(std::fs::read_to_string(source).unwrap(), "EXTERNAL v2\n");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "v1\n");
+    }
+
+    #[test]
+    fn w60_01_exact_dir_backup_rename_with_per_file_events_keeps_doc_at_source() {
+        for dirty in [false, true] {
+            for order in ["dir-first", "file-first"] {
+                let (app, root, project) = fixture(&format!("exact-dir-{dirty}-{order}"));
+                let dir = root.join("d");
+                let backup_dir = root.join("d~");
+                let source = dir.join("a.txt");
+                let backup_file = backup_dir.join("a.txt");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(&source, "v1\n").unwrap();
+                let doc = app.open_document(project, &source).expect("open");
+                if dirty {
+                    app.document_edited(doc, "USER EDITS\n").unwrap();
+                }
+                std::fs::rename(&dir, &backup_dir).unwrap();
+                if order == "dir-first" {
+                    inject_batch(
+                        &app,
+                        project,
+                        FsEventKind::Renamed,
+                        &backup_dir,
+                        Some(&dir),
+                        1,
+                    );
+                    inject_batch(
+                        &app,
+                        project,
+                        FsEventKind::Renamed,
+                        &backup_file,
+                        Some(&source),
+                        1,
+                    );
+                } else {
+                    inject_batch(
+                        &app,
+                        project,
+                        FsEventKind::Renamed,
+                        &backup_file,
+                        Some(&source),
+                        1,
+                    );
+                    inject_batch(
+                        &app,
+                        project,
+                        FsEventKind::Renamed,
+                        &backup_dir,
+                        Some(&dir),
+                        1,
+                    );
+                }
+                assert_held_then_source_rewrite(&app, project, doc, &source, &backup_file, dirty);
+            }
+        }
+    }
+
+    #[test]
+    fn w60_01_unpaired_dir_backup_rename_per_file_events_same_batch_keeps_doc_at_source() {
+        for dirty in [false, true] {
+            let (app, root, project) = fixture(&format!("unpaired-same-{dirty}"));
+            let dir = root.join("d");
+            let backup_dir = root.join("d~");
+            let source = dir.join("a.txt");
+            let backup_file = backup_dir.join("a.txt");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&source, "v1\n").unwrap();
+            let doc = app.open_document(project, &source).expect("open");
+            if dirty {
+                app.document_edited(doc, "USER EDITS\n").unwrap();
+            }
+            std::fs::rename(&dir, &backup_dir).unwrap();
+            inject_batch(&app, project, FsEventKind::Removed, &dir, None, 1);
+            inject_batch(&app, project, FsEventKind::Created, &backup_dir, None, 1);
+            inject_batch(&app, project, FsEventKind::Created, &backup_file, None, 1);
+            assert_held_then_source_rewrite(&app, project, doc, &source, &backup_file, dirty);
+        }
+    }
+
+    #[test]
+    fn w60_01_unpaired_dir_backup_rename_per_file_events_cross_batch_keeps_doc_at_source() {
+        for dirty in [false, true] {
+            let (app, root, project) = fixture(&format!("unpaired-cross-{dirty}"));
+            let dir = root.join("d");
+            let backup_dir = root.join("d~");
+            let source = dir.join("a.txt");
+            let backup_file = backup_dir.join("a.txt");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&source, "v1\n").unwrap();
+            let doc = app.open_document(project, &source).expect("open");
+            if dirty {
+                app.document_edited(doc, "USER EDITS\n").unwrap();
+            }
+            std::fs::rename(&dir, &backup_dir).unwrap();
+            inject_batch(&app, project, FsEventKind::Removed, &dir, None, 1);
+            inject_batch(&app, project, FsEventKind::Created, &backup_dir, None, 2);
+            inject_batch(&app, project, FsEventKind::Created, &backup_file, None, 3);
+            assert_held_then_source_rewrite(&app, project, doc, &source, &backup_file, dirty);
+        }
+    }
+
+    #[test]
+    fn w60_01_find_late_pair_dir_backup_rename_skips_backup_clean_and_dirty() {
+        for dirty in [false, true] {
+            let (app, root, project) = fixture(&format!("late-dir-{dirty}"));
+            let dir = root.join("d");
+            let backup_dir = root.join("d~");
+            let source = dir.join("a.txt");
+            let backup_file = backup_dir.join("a.txt");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&source, "v1\n").unwrap();
+            let doc = app.open_document(project, &source).expect("open");
+            if dirty {
+                app.document_edited(doc, "USER EDITS\n").unwrap();
+            }
+            std::fs::rename(&dir, &backup_dir).unwrap();
+            inject_batch(&app, project, FsEventKind::Modified, &source, None, 1);
+            assert_held_then_source_rewrite(&app, project, doc, &source, &backup_file, dirty);
+        }
+    }
+
+    #[test]
+    fn w60_01_genuine_dir_rename_to_backup_shape_stays_deleted_at_source() {
+        for dirty in [false, true] {
+            let (app, root, project) = fixture(&format!("genuine-dir-{dirty}"));
+            let dir = root.join("d");
+            let backup_dir = root.join("d~");
+            let source = dir.join("a.txt");
+            let backup_file = backup_dir.join("a.txt");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&source, "v1\n").unwrap();
+            let doc = app.open_document(project, &source).expect("open");
+            if dirty {
+                app.document_edited(doc, "USER EDITS\n").unwrap();
+            }
+            std::fs::rename(&dir, &backup_dir).unwrap();
+            inject_batch(
+                &app,
+                project,
+                FsEventKind::Renamed,
+                &backup_dir,
+                Some(&dir),
+                1,
+            );
+            let info = app.document(doc).expect("info");
+            assert_eq!(info.path, source);
+            assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+            assert_eq!(info.dirty, dirty);
+            assert_eq!(
+                app.document_text(doc).unwrap_or_default(),
+                if dirty { "USER EDITS\n" } else { "v1\n" }
+            );
+            assert_eq!(std::fs::read_to_string(&backup_file).unwrap(), "v1\n");
+            assert_held_then_source_rewrite(&app, project, doc, &source, &backup_file, dirty);
+        }
+    }
+
+    #[test]
+    fn w60_01_cross_directory_backup_shaped_basename_still_follows() {
+        let (app, root, project) = fixture("cross-dir-follow");
+        let cd = root.join("cd");
+        let other = root.join("other");
+        std::fs::create_dir_all(&cd).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let source = cd.join("a.txt");
+        let dest = other.join("a.txt~");
+        std::fs::write(&source, "v1\n").unwrap();
+        let doc = app.open_document(project, &source).expect("open");
+        std::fs::rename(&source, &dest).unwrap();
+        inject_batch(&app, project, FsEventKind::Renamed, &dest, Some(&source), 1);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, dest);
+        assert_eq!(info.conflict, ConflictView::Clean);
+        assert_eq!(app.document_text(doc).unwrap_or_default(), "v1\n");
     }
 }
