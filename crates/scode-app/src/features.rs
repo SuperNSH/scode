@@ -11,7 +11,7 @@ use crate::types::{
 };
 use scode_lsp::client::Client;
 use scode_lsp::features::{
-    CodeActionOut, CompletionItemOut, DiagnosticOut, HoverOut, IncomingTextEdit, LocationOut,
+    CodeActionOut, CompletionOut, DiagnosticOut, HoverOut, IncomingTextEdit, LocationOut,
     PlannedOp, uri_to_path,
 };
 use scode_proto::{
@@ -254,7 +254,7 @@ fn ensure_syntax(entry: &mut DocEntry, registry: &scode_syntax::Registry) -> Sco
     Ok(())
 }
 
-fn not_found(what: &str) -> ScodeError {
+pub(crate) fn not_found(what: &str) -> ScodeError {
     ScodeError::new(ErrorCode::NotFound, format!("{what} not found"))
 }
 
@@ -704,7 +704,7 @@ pub(crate) fn rollback_plan_locked(
     }
 }
 
-async fn wait_ready(
+pub(crate) async fn wait_ready(
     client: &Client,
     recipes: &scode_lsp::router::Recipes,
     lang: &str,
@@ -744,7 +744,7 @@ async fn wait_ready(
     }
 }
 
-async fn cancel_wait(flag: Arc<CancelSignal>) {
+pub(crate) async fn cancel_wait(flag: Arc<CancelSignal>) {
     flag.wait().await;
 }
 
@@ -902,7 +902,7 @@ impl App {
         entry.last_diagnostics.clone()
     }
 
-    fn lsp_for(
+    pub(crate) fn lsp_for(
         &self,
         doc: DocHandle,
     ) -> ScodeResult<(
@@ -956,17 +956,17 @@ impl App {
         &self,
         doc: DocHandle,
         pos: LineCol,
-    ) -> ScodeResult<PendingRequest<Vec<CompletionItemOut>>> {
+    ) -> ScodeResult<PendingRequest<CompletionOut>> {
         let (client, doc_id, lang, rev, recipes) = self.lsp_for(doc)?;
         let timeout = self.state.lock().request_timeout;
-        let reg: Registration<Vec<CompletionItemOut>> = self.register(doc, rev);
+        let reg: Registration<CompletionOut> = self.register(doc, rev);
         let pending = reg.pending;
         let (tx, flag) = (reg.tx.clone(), reg.flag.clone());
         let req_id = pending.id();
         let hub = self.hub.clone();
         let state_arc = self.state.clone();
         self.runtime().spawn(async move {
-            let mut result: ScodeResult<Vec<CompletionItemOut>> = async {
+            let mut result: ScodeResult<CompletionOut> = async {
                 wait_ready(&client, &recipes, &lang, timeout, &flag).await?;
                 let fut = client.completion(doc_id, pos);
                 tokio::select! {
@@ -995,7 +995,10 @@ impl App {
                 hub.is_cancelled(req_id)
             };
             let completed = match &result {
-                Ok(v) => CompletedResult::Completion(v.clone()),
+                Ok(v) => CompletedResult::Completion {
+                    items: v.items.clone(),
+                    is_incomplete: v.is_incomplete,
+                },
                 Err(e) => CompletedResult::Error(e.clone()),
             };
             let _ = tx.send(result);

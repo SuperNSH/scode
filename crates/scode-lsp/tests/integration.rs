@@ -310,8 +310,8 @@ fn features_smoke_hover_definition_references_format_codeaction() {
     let items = rt
         .block_on(h.client.completion(doc, LineCol::new(0, 3)))
         .unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].label.as_ref(), "mock_item");
+    assert_eq!(items.items.len(), 1);
+    assert_eq!(items.items[0].label.as_ref(), "mock_item");
     h.client.save_document(doc).unwrap();
     assert!(
         wait_for_record(&h.record, "frame method=didSave", Duration::from_secs(5)),
@@ -571,7 +571,7 @@ fn leak_10k_requests_bounded_queue_and_memory() {
     std::thread::sleep(Duration::from_millis(50));
     let before = live_bytes();
     let mut successes = 0usize;
-    let mut pendings: Vec<scode_lsp::Pending<Vec<scode_lsp::CompletionItemOut>>> = Vec::new();
+    let mut pendings: Vec<scode_lsp::Pending<scode_lsp::CompletionOut>> = Vec::new();
     for i in 0..10_000u32 {
         if let Ok(p) = h.client.completion_pending(doc, LineCol::new(i, 0)) {
             successes += 1;
@@ -846,7 +846,7 @@ fn m2_capability_routing_skips_server_without_completion() {
     let items =
         h.rt.block_on(h.client.completion(doc, LineCol::new(0, 3)))
             .unwrap();
-    assert_eq!(items.len(), 1);
+    assert_eq!(items.items.len(), 1);
     let rec_a = read_record(&h.dir.path().join("record-a.txt"));
     let rec_b = read_record(&h.dir.path().join("record-b.txt"));
     assert!(
@@ -1114,7 +1114,7 @@ fn f5_shutdown_then_restart_reopens_documents() {
     let items =
         h.rt.block_on(h.client.completion(doc, LineCol::new(0, 3)))
             .unwrap();
-    assert_eq!(items.len(), 1);
+    assert_eq!(items.items.len(), 1);
     h.finish();
 }
 
@@ -1349,7 +1349,7 @@ fn capture_rev_before_params_stale_after_midflight_edit() {
                 .unwrap();
             match h.rt.block_on(pending.finish()) {
                 Ok(items) => {
-                    assert_eq!(items.len(), 1);
+                    assert_eq!(items.items.len(), 1);
                     ok_count += 1;
                 }
                 Err(e) => {

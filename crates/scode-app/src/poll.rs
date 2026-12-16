@@ -3,8 +3,8 @@
 //! (silent reload / conflict), diagnostics and LSP status.
 //! One coalesced batch per call; never blocks past `timeout`.
 
-use crate::state::{AppState, DocEntry, EncodingInfo};
-use crate::types::{AppEvent, DocHandle, ProjectHandle};
+use crate::state::{AppState, DocEntry, EncodingInfo, SearchStreamMsg};
+use crate::types::{AppEvent, DocHandle, ProjectHandle, SearchHandle};
 use crate::{App, canon, lsp_forward_delta};
 use scode_index::IndexEventKind;
 use scode_proto::ChangeOrigin;
@@ -682,6 +682,35 @@ impl App {
                             rev: item.rev,
                             result: item.result,
                         }));
+                    }
+                }
+                {
+                    let handles: Vec<SearchHandle> = state.searches.keys().copied().collect();
+                    for handle in handles {
+                        let mut rows: Vec<scode_search::FileMatch> = Vec::new();
+                        let mut done = false;
+                        if let Some(stream) = state.searches.get(&handle) {
+                            loop {
+                                match stream.rx.try_recv() {
+                                    Ok(SearchStreamMsg::Rows(chunk)) => rows.extend(chunk),
+                                    Ok(SearchStreamMsg::Done) => {
+                                        done = true;
+                                        break;
+                                    }
+                                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                        done = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if done {
+                            state.searches.remove(&handle);
+                        }
+                        if !rows.is_empty() || done {
+                            out.push(AppEvent::SearchRows { handle, rows, done });
+                        }
                     }
                 }
                 // Per-project sources.

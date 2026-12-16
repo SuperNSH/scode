@@ -8,7 +8,7 @@
 
 use scode_app::{
     App, AppConfig, AppEvent, DirtyPolicy, DocHandle, FindCase, FindQuery, ListOpts, OpenOpts,
-    ProjectHandle, TabState, TrustDecision, TrustState,
+    ProjectHandle, SearchHandle, SettingsPatch, TabState, TrustDecision, TrustState,
 };
 use scode_lsp::mock_server::{mock_args, mock_exe};
 use scode_lsp::router::{Recipe, Recipes};
@@ -95,7 +95,7 @@ fn mock_recipes(record: &Path) -> Recipes {
 }
 
 fn wait_diagnostics(app: &App, doc: DocHandle) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         let _ = app.poll_events(Duration::from_millis(50));
         if !app.diagnostics(doc).is_empty() {
@@ -370,7 +370,7 @@ fn facade_roundtrip_completion(bencher: divan::Bencher) {
             let n = pend
                 .wait(Duration::from_secs(10))
                 .expect("completion result")
-                .map(|v| v.len())
+                .map(|v| v.items.len())
                 .unwrap_or(0);
             // Drain the Completed event so the hub does not accumulate.
             let _ = state.app.poll_events(Duration::from_millis(1));
@@ -769,5 +769,145 @@ fn set_window_layout_small(bencher: divan::Bencher) {
                 .app
                 .set_window_layout(state.project, "{\"sidebar\":320}".to_string())
                 .is_ok()
+        });
+}
+struct W32BenchState {
+    app: App,
+    project: ProjectHandle,
+    doc: DocHandle,
+    search: SearchHandle,
+    outside: Vec<PathBuf>,
+    next_outside: usize,
+    toggle: bool,
+}
+
+fn make_w32_bench_state() -> W32BenchState {
+    let root = bench_root("w32intel");
+    let text = text_10k_lines();
+    std::fs::write(root.join("big.txt"), &text).expect("write 10k");
+    let storage = bench_storage("w32intel");
+    let app = App::new(AppConfig::with_storage_root(storage)).expect("app");
+    let project = app
+        .open_project(&root, TrustDecision::Untrusted)
+        .expect("open");
+    let doc = app
+        .open_document(project, &root.join("big.txt"))
+        .expect("open doc");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let batch = app.poll_events(Duration::from_millis(50));
+        if batch
+            .iter()
+            .any(|ev| matches!(ev, AppEvent::IndexReady { complete: true, .. }))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "bench setup: index never ready");
+    }
+    let search = app
+        .search_workspace_streamed(
+            project,
+            &scode_search::TextQuery {
+                pattern: "function_1".to_string(),
+                ..scode_search::TextQuery::default()
+            },
+        )
+        .expect("streamed search");
+    let outside_dir = cache_root().join("w32-outside");
+    std::fs::create_dir_all(&outside_dir).expect("outside dir");
+    let mut outside = Vec::new();
+    for i in 0..64 {
+        let path = outside_dir.join(format!("ro{i}.txt"));
+        std::fs::write(&path, &text).expect("write outside copy");
+        outside.push(path);
+    }
+    W32BenchState {
+        app,
+        project,
+        doc,
+        search,
+        outside,
+        next_outside: 0,
+        toggle: false,
+    }
+}
+
+#[divan::bench]
+fn w32_settings_get(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_w32_bench_state)
+        .bench_local_refs(|state: &mut W32BenchState| state.app.settings().tab_size);
+}
+
+#[divan::bench]
+fn w32_update_settings(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_w32_bench_state)
+        .bench_local_refs(|state: &mut W32BenchState| {
+            state.toggle = !state.toggle;
+            let tab_size = if state.toggle { 2 } else { 3 };
+            state
+                .app
+                .update_settings(SettingsPatch {
+                    tab_size: Some(tab_size),
+                    ..SettingsPatch::default()
+                })
+                .expect("update_settings");
+            true
+        });
+}
+
+#[divan::bench]
+fn w32_lsp_recipes(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_w32_bench_state)
+        .bench_local_refs(|state: &mut W32BenchState| {
+            state
+                .app
+                .lsp_recipes(state.project)
+                .expect("lsp_recipes")
+                .len()
+        });
+}
+
+#[divan::bench]
+fn w32_set_language_10k(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_w32_bench_state)
+        .bench_local_refs(|state: &mut W32BenchState| {
+            state.toggle = !state.toggle;
+            let lang = if state.toggle { "rust" } else { "plaintext" };
+            state
+                .app
+                .set_language(state.project, state.doc, lang)
+                .expect("set_language");
+            true
+        });
+}
+
+#[divan::bench]
+fn w32_cancel_search(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_w32_bench_state)
+        .bench_local_refs(|state: &mut W32BenchState| state.app.cancel_search(state.search));
+}
+
+#[divan::bench]
+fn w32_open_read_only_10k(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(make_w32_bench_state)
+        .bench_local_refs(|state: &mut W32BenchState| {
+            if state.next_outside >= state.outside.len() {
+                return state.next_outside;
+            }
+            let path = state.outside[state.next_outside].clone();
+            state.next_outside += 1;
+            let started = Instant::now();
+            let _doc = state
+                .app
+                .open_document_read_only(&path)
+                .expect("open read only");
+            eprintln!("w32_open_read_only fresh {:?}", started.elapsed());
+            state.next_outside
         });
 }

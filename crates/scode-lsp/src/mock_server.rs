@@ -144,6 +144,7 @@ pub fn maybe_run_mock_server() {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut versions: HashMap<String, i32> = HashMap::new();
+    let mut texts: HashMap<String, String> = HashMap::new();
 
     'outer: loop {
         // Read headers.
@@ -221,10 +222,14 @@ pub fn maybe_run_mock_server() {
                     obj.insert("hoverProvider".to_string(), serde_json::json!({}));
                     obj.insert("definitionProvider".to_string(), serde_json::json!({}));
                     obj.insert("referencesProvider".to_string(), serde_json::json!({}));
-                    obj.insert(
-                        "renameProvider".to_string(),
-                        serde_json::json!({"prepareProvider": true}),
-                    );
+                    if script == "no_prepare" {
+                        obj.insert("renameProvider".to_string(), serde_json::json!(true));
+                    } else {
+                        obj.insert(
+                            "renameProvider".to_string(),
+                            serde_json::json!({"prepareProvider": true}),
+                        );
+                    }
                     obj.insert(
                         "documentFormattingProvider".to_string(),
                         serde_json::json!(true),
@@ -289,6 +294,9 @@ pub fn maybe_run_mock_server() {
                     .and_then(|t| t.as_str())
                     .map_or(0, |t| t.len());
                 versions.insert(uri.clone(), version);
+                if let Some(text) = td.get("text").and_then(|t| t.as_str()) {
+                    texts.insert(uri.clone(), text.to_string());
+                }
                 record_line(
                     &record,
                     &format!("frame method=didOpen version={version} textlen={text_len} uri={uri}"),
@@ -346,6 +354,12 @@ pub fn maybe_run_mock_server() {
                 let version = td.get("version").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
                 versions.insert(uri.clone(), version);
                 let changes = params.get("contentChanges").and_then(|c| c.as_array());
+                if let Some(first) = changes.and_then(|c| c.first())
+                    && first.get("range").is_none()
+                    && let Some(text) = first.get("text").and_then(|t| t.as_str())
+                {
+                    texts.insert(uri.clone(), text.to_string());
+                }
                 let (count, full_flag, range_flag) = match changes {
                     Some(arr) => {
                         let first_range = arr.first().and_then(|c| c.get("range"));
@@ -468,6 +482,32 @@ pub fn maybe_run_mock_server() {
                     &record,
                     &format!("frame method=completion position={pline}:{pchar}"),
                 );
+                if script == "completion_fidelity" {
+                    reply(serde_json::json!({
+                        "isIncomplete": true,
+                        "items": [{
+                            "label": "mock_item", "kind": 6, "detail": "mock detail",
+                            "additionalTextEdits": [{
+                                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                                "newText": "imported"
+                            }]
+                        }]
+                    }));
+                    continue;
+                }
+                if script == "completion_bad_edit" {
+                    reply(serde_json::json!({
+                        "isIncomplete": false,
+                        "items": [{
+                            "label": "mock_item", "kind": 6, "detail": "mock detail",
+                            "additionalTextEdits": [{
+                                "range": {"start": {"line": 999, "character": 0}, "end": {"line": 999, "character": 1}},
+                                "newText": "imported"
+                            }]
+                        }]
+                    }));
+                    continue;
+                }
                 if script == "delay_completion" {
                     std::thread::sleep(Duration::from_millis(500));
                 }
@@ -594,13 +634,59 @@ pub fn maybe_run_mock_server() {
             }
             "textDocument/prepareRename" => {
                 record_line(&record, "frame method=prepareRename");
-                reply(serde_json::json!({
-                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
-                    "placeholder": "x"
-                }));
+                if script == "delay_prepare" {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let pline = params
+                    .pointer("/position/line")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let pchar = params
+                    .pointer("/position/character")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let word_at = |text: &str| -> Option<(usize, usize, String)> {
+                    let line = text.lines().nth(pline)?;
+                    let bytes = line.as_bytes();
+                    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+                    let mut start = pchar.min(bytes.len());
+                    let mut end = start;
+                    while start > 0 && is_word(bytes[start - 1]) {
+                        start -= 1;
+                    }
+                    while end < bytes.len() && is_word(bytes[end]) {
+                        end += 1;
+                    }
+                    if start == end {
+                        return None;
+                    }
+                    Some((start, end, line[start..end].to_string()))
+                };
+                match texts.get(&uri).and_then(|t| word_at(t)) {
+                    Some((start, end, word)) => {
+                        reply(serde_json::json!({
+                            "range": {"start": {"line": pline, "character": start}, "end": {"line": pline, "character": end}},
+                            "placeholder": word
+                        }));
+                    }
+                    None => {
+                        reply(serde_json::json!({
+                            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                            "placeholder": "x"
+                        }));
+                    }
+                }
             }
             "textDocument/rename" => {
                 record_line(&record, "frame method=rename");
+                if script == "delay_rename" {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
                 let uri = params
                     .pointer("/textDocument/uri")
                     .and_then(|u| u.as_str())

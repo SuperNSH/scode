@@ -488,15 +488,15 @@ fn o3_completion_1000_allocs() {
     let warm =
         h.rt.block_on(h.client.completion(h.doc, LineCol::new(0, 3)))
             .unwrap();
-    assert_eq!(warm.len(), 1000);
+    assert_eq!(warm.items.len(), 1000);
     let before = alloc_snapshot();
     let items =
         h.rt.block_on(h.client.completion(h.doc, LineCol::new(0, 3)))
             .unwrap();
     let allocs = alloc_snapshot().saturating_sub(before);
     eprintln!("o3 completion1000 allocs={allocs}");
-    assert_eq!(items.len(), 1000);
-    assert_eq!(items[0].label.as_ref(), "item_name_0");
+    assert_eq!(items.items.len(), 1000);
+    assert_eq!(items.items[0].label.as_ref(), "item_name_0");
     assert!(
         allocs <= 5000,
         "O3 regression: completion reply of 1000 items allocated {allocs} times on the calling thread (bound 5000 thread-local, pre-fix 7086 thread-local / ~21010 global-era)"

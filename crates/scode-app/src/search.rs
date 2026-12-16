@@ -264,7 +264,7 @@ impl App {
         // the (potentially multi-second) synchronous scan.
         // Pre-fix the app mutex was held for the whole search,
         // stalling poll/events/every other operation.
-        let (index, root, dirty) = {
+        let (index, root, dirty, effective) = {
             let state = self.state.lock();
             let proj = state
                 .projects
@@ -277,8 +277,10 @@ impl App {
                 .map(|d| (d.path.clone(), d.shadow.text()))
                 .collect();
             dirty.sort_by(|a, b| a.0.cmp(&b.0));
-            (proj.index.clone(), proj.root.clone(), dirty)
+            let effective = crate::intel::effective_query(q, &state.settings);
+            (proj.index.clone(), proj.root.clone(), dirty, effective)
         };
+        let q = &effective;
         let dirty_paths: Vec<PathBuf> = dirty.iter().map(|(path, _)| path.clone()).collect();
         let mut sink = CollectSink::new();
         let mut report = match index.as_deref() {
