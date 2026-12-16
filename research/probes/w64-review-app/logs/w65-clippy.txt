@@ -1,0 +1,6 @@
+[22:24:20] start
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w65-fix-app/crates/scode-workspace)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w65-fix-app/crates/scode-app)
+    Checking scode-bench v0.1.0 (/home/thragg/nsh/scode-wt-w65-fix-app/crates/scode-bench)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.98s
+[22:24:25] exit 0

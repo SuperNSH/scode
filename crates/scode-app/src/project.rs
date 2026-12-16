@@ -177,6 +177,8 @@ fn open_document_locked_inner(
         tab_state: TabState::default(),
         backup: None,
         held_backups: std::collections::HashSet::new(),
+        held_backup_contents: std::collections::HashSet::new(),
+        held_backup_source_removal: false,
         read_only: state.readonly_paths.contains(&resolved),
         deleted_batch: None,
     };
@@ -370,6 +372,8 @@ fn open_document_shared_locked(
         tab_state: TabState::default(),
         backup: None,
         held_backups: std::collections::HashSet::new(),
+        held_backup_contents: std::collections::HashSet::new(),
+        held_backup_source_removal: false,
         read_only: state.readonly_paths.contains(&resolved),
         deleted_batch: None,
     };
@@ -481,7 +485,7 @@ pub(crate) fn save_locked(
             .get_mut(&doc)
             .ok_or_else(|| not_found("document"))?;
         let report = entry.file_state.save(state.fs.as_ref(), &bytes)?;
-        entry.held_backups.clear();
+        entry.clear_held_backups();
         let marked = entry.doc.mark_saved_current(rev);
         if allow_lossy {
             // The consented U+FFFD bytes are now validly encoded
@@ -1993,7 +1997,7 @@ impl App {
                 let mut state = self.state.lock();
                 let entry = doc_locked(&mut state, doc)?;
                 entry.file_state.keep_mine();
-                entry.held_backups.clear();
+                entry.clear_held_backups();
                 Ok(doc)
             }
             ConflictResolution::Reload => self.reload_document(doc),

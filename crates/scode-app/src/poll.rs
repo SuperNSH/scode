@@ -4,7 +4,8 @@
 //! One coalesced batch per call; never blocks past `timeout`.
 
 use crate::state::{
-    AppState, DocEntry, EncodingInfo, SearchStreamMsg, external_write_without_reload,
+    AppState, ContentIdentity, DocEntry, EncodingInfo, SearchStreamMsg,
+    external_write_without_reload,
 };
 use crate::types::{AppEvent, DocHandle, ProjectHandle, SearchHandle};
 use crate::{App, canon, lsp_forward_delta};
@@ -119,17 +120,27 @@ fn is_backup_destination(source: &Path, dest: &Path) -> bool {
         };
         return backup_name_matches(src, dst);
     }
-    let mut src = source_parent.components().peekable();
-    let mut dst = dest_parent.components().peekable();
-    while matches!((src.peek(), dst.peek()), (Some(a), Some(b)) if a == b) {
-        src.next();
-        dst.next();
+    let src: Vec<_> = source_parent.components().collect();
+    let dst: Vec<_> = dest_parent.components().collect();
+    let mut common = 0usize;
+    while common < src.len() && common < dst.len() && src[common] == dst[common] {
+        common += 1;
     }
-    for (a, b) in src.zip(dst) {
-        let (Some(src), Some(dst)) = (a.as_os_str().to_str(), b.as_os_str().to_str()) else {
+    let source_names: Vec<&str> = src[common..]
+        .iter()
+        .filter_map(|component| component.as_os_str().to_str())
+        .collect();
+    for component in &dst[common..] {
+        let Some(dest_name) = component.as_os_str().to_str() else {
             continue;
         };
-        if backup_name_matches(src, dst) {
+        if source_names.contains(&dest_name) {
+            continue;
+        }
+        if source_names
+            .iter()
+            .any(|source_name| backup_name_matches(source_name, dest_name))
+        {
             return true;
         }
     }
@@ -157,17 +168,86 @@ fn path_within(path: &Path, ancestor: &Path) -> bool {
     path == ancestor || path.starts_with(ancestor)
 }
 
-fn held_backup_blocks(entry: &DocEntry, source: Option<&Path>, dest: &Path) -> bool {
-    entry.held_backups.iter().any(|held| {
+fn held_backup_blocks(
+    state: &AppState,
+    entry: &DocEntry,
+    source: Option<&Path>,
+    dest: &Path,
+    allow_source_move: bool,
+) -> bool {
+    if entry.held_backups.iter().any(|held| {
         path_within(dest, held)
             || source.is_some_and(|src| path_within(src, held) || path_within(held, src))
-    })
+    }) {
+        return true;
+    }
+    if entry.held_backup_contents.is_empty() {
+        return false;
+    }
+    let Some(bytes) = read_doc_bytes(state, dest) else {
+        return false;
+    };
+    let content = ContentIdentity::from_bytes(&bytes);
+    if !entry.held_backup_contents.contains(&content) {
+        return false;
+    }
+    if allow_source_move
+        && entry.held_backup_source_removal
+        && content.hash == entry.file_state.disk_hash
+        && identity_positive(
+            entry.file_identity,
+            crate::state::identity_at(state.fs.as_ref(), dest),
+        )
+    {
+        return false;
+    }
+    true
 }
 
 fn remember_backup_hold(state: &mut AppState, doc: DocHandle, backup: &Path) {
+    let content = read_doc_bytes(state, backup).map(|bytes| ContentIdentity::from_bytes(&bytes));
     if let Some(entry) = state.docs.get_mut(&doc) {
         entry.held_backups.insert(backup.to_path_buf());
+        if let Some(content) = content {
+            entry.held_backup_contents.insert(content);
+        }
     }
+}
+
+fn unresolved_move_without_pair(
+    state: &mut AppState,
+    project: ProjectHandle,
+    batch: Option<u64>,
+    out: &mut Vec<AppEvent>,
+) {
+    let root = state
+        .projects
+        .get(&project)
+        .map(|project| project.root.clone())
+        .unwrap_or_default();
+    let handles: Vec<DocHandle> = state
+        .docs
+        .values()
+        .filter(|doc| {
+            doc.project == project
+                && (doc.file_state.deleted || state.fs.metadata(&doc.path).is_err())
+        })
+        .map(|doc| doc.handle)
+        .collect();
+    for handle in handles {
+        let mut conflict = None;
+        if let Some(entry) = state.docs.get_mut(&handle) {
+            let was_deleted = entry.file_state.deleted;
+            mark_deleted_on_disk(entry, batch);
+            if !was_deleted {
+                conflict = Some(doc_info_conflict(entry));
+            }
+        }
+        if let Some(view) = conflict {
+            out.push(AppEvent::Conflict { doc: handle, view });
+        }
+    }
+    out.push(AppEvent::RescanNeeded { project, root });
 }
 
 fn late_pair_allowed(entry: &DocEntry, batch: Option<u64>) -> bool {
@@ -189,32 +269,34 @@ fn late_pair_matches(
     ) && read_doc_bytes(state, candidate).is_some_and(|b| hash_bytes(&b) == disk_hash)
 }
 
-fn find_late_pair(state: &AppState, root: &Path, missing: &Path) -> Option<PathBuf> {
-    let (disk_hash, stored_identity, held_backups) = {
-        let entry = state.docs.values().find(|d| d.path == missing)?;
-        (
-            entry.file_state.disk_hash,
-            entry.file_identity,
-            entry.held_backups.clone(),
-        )
+fn find_late_pair(state: &AppState, root: &Path, missing: &Path) -> (Option<PathBuf>, bool) {
+    let Some(doc_entry) = state.docs.values().find(|d| d.path == missing) else {
+        return (None, false);
     };
+    let disk_hash = doc_entry.file_state.disk_hash;
+    let stored_identity = doc_entry.file_identity;
     let mut found: Vec<PathBuf> = Vec::new();
+    let mut saw_candidate = false;
     let mut ancestor = Some(missing);
     while let Some(gone) = ancestor {
         if gone == root || !gone.starts_with(root) {
             break;
         }
         if state.fs.metadata(gone).is_err() {
-            let parent = gone.parent()?;
+            let Some(parent) = gone.parent() else {
+                return (None, saw_candidate);
+            };
             if state.fs.metadata(parent).is_ok() {
-                let listing = state
-                    .fs
-                    .read_dir_bounded(parent, LATE_PAIR_MAX_DIR_ENTRIES)
-                    .ok()?;
+                let Ok(listing) = state.fs.read_dir_bounded(parent, LATE_PAIR_MAX_DIR_ENTRIES)
+                else {
+                    return (None, true);
+                };
                 if listing.truncated {
-                    return None;
+                    return (None, true);
                 }
-                let suffix = missing.strip_prefix(gone).ok()?;
+                let Ok(suffix) = missing.strip_prefix(gone) else {
+                    return (None, saw_candidate);
+                };
                 for entry in &listing.entries {
                     if entry.is_symlink || entry.path == missing {
                         continue;
@@ -226,10 +308,14 @@ fn find_late_pair(state: &AppState, root: &Path, missing: &Path) -> Option<PathB
                     } else {
                         continue;
                     };
-                    if held_backups
-                        .iter()
-                        .any(|held| path_within(&candidate, held) || path_within(&entry.path, held))
-                    {
+                    saw_candidate = true;
+                    if held_backup_blocks(
+                        state,
+                        doc_entry,
+                        Some(&doc_entry.path),
+                        &candidate,
+                        false,
+                    ) {
                         continue;
                     }
                     let evidence = late_pair_matches(state, &candidate, disk_hash, stored_identity);
@@ -245,7 +331,11 @@ fn find_late_pair(state: &AppState, root: &Path, missing: &Path) -> Option<PathB
         }
         ancestor = gone.parent();
     }
-    (found.len() == 1).then(|| found.remove(0))
+    if found.len() == 1 {
+        (Some(found.remove(0)), false)
+    } else {
+        (None, saw_candidate || !found.is_empty())
+    }
 }
 
 /// After a watcher rename re-paths a doc, a `deleted` flag
@@ -407,7 +497,7 @@ fn repath_doc(
         // sentinel recreated at the old location.
         e.clear_code_actions();
         e.backup = None;
-        e.held_backups.clear();
+        e.clear_held_backups();
     }
     let retargeted = state
         .projects
@@ -471,14 +561,12 @@ fn doc_content_observed(
     let Some(bytes) = read_doc_bytes(state, path_c) else {
         // Vanished between event and read: treat as removed.
         let root = state.projects.get(&project).map(|p| p.root.clone());
-        let late_pair = state
-            .docs
-            .get(&doc)
-            .filter(|e| !e.doc.is_dirty())
-            .and_then(|_| {
-                root.as_deref()
-                    .and_then(|root| find_late_pair(state, root, path_c))
-            });
+        let (late_pair, late_rescan) = match state.docs.get(&doc) {
+            Some(e) if !e.doc.is_dirty() => root
+                .as_deref()
+                .map_or((None, false), |root| find_late_pair(state, root, path_c)),
+            _ => (None, false),
+        };
         let root_gone = root
             .as_deref()
             .is_some_and(|root| state.fs.metadata(root).is_err());
@@ -491,7 +579,7 @@ fn doc_content_observed(
             crate::persist_session_locked(state, project);
             return;
         }
-        if root_gone {
+        if root_gone || late_rescan {
             out.push(AppEvent::RescanNeeded {
                 project,
                 root: root.unwrap_or_default(),
@@ -504,7 +592,7 @@ fn doc_content_observed(
         return;
     };
     if let Some(e) = state.docs.get_mut(&doc) {
-        e.held_backups.clear();
+        e.clear_held_backups();
     }
     let hash = hash_bytes(&bytes);
     let entry = state.docs.get(&doc).expect("doc present");
@@ -674,13 +762,17 @@ pub(crate) fn process_fs_event(
                     let source_present = read_doc_bytes(state, &old_doc_path).is_some();
                     if source_present {
                         doc_content_observed(state, project, doc, &old_doc_path, batch, out);
-                    } else if let Some(e) = state.docs.get_mut(&doc) {
-                        e.held_backups.insert(new_doc_path.clone());
-                        mark_deleted_on_disk(e, batch);
-                        out.push(AppEvent::Conflict {
-                            doc,
-                            view: doc_info_conflict(e),
-                        });
+                    } else {
+                        if let Some(e) = state.docs.get_mut(&doc) {
+                            mark_deleted_on_disk(e, batch);
+                        }
+                        remember_backup_hold(state, doc, &new_doc_path);
+                        if let Some(e) = state.docs.get(&doc) {
+                            out.push(AppEvent::Conflict {
+                                doc,
+                                view: doc_info_conflict(e),
+                            });
+                        }
                     }
                     if let Some(proj) = state.projects.get_mut(&project)
                         && let Some(watcher) = proj.watcher.as_mut()
@@ -827,6 +919,7 @@ pub(crate) fn process_fs_event(
                         .collect();
                 let mut matches: Vec<(DocHandle, PathBuf)> = Vec::new();
                 let mut backup_holds: Vec<(DocHandle, PathBuf)> = Vec::new();
+                let mut saw_candidates = false;
                 for (handle, doc_path, disk_hash, stored_identity) in candidates {
                     // W20-L2 follow-up: try every missing ancestor
                     // as the renamed root, not only the deepest.
@@ -844,11 +937,10 @@ pub(crate) fn process_fs_event(
                             && !suffix.as_os_str().is_empty()
                         {
                             let proposed = path_c.join(suffix);
-                            if state
-                                .docs
-                                .get(&handle)
-                                .is_some_and(|e| held_backup_blocks(e, old_path, &proposed))
-                            {
+                            saw_candidates = true;
+                            if state.docs.get(&handle).is_some_and(|e| {
+                                held_backup_blocks(state, e, old_path, &proposed, true)
+                            }) {
                                 anc = p.parent();
                                 continue;
                             }
@@ -898,6 +990,9 @@ pub(crate) fn process_fs_event(
                     crate::persist_session_locked(state, project);
                     return;
                 }
+                if saw_candidates {
+                    unresolved_move_without_pair(state, project, batch, out);
+                }
             }
             if let Some(hash) = read_doc_bytes(state, &path_c).map(|b| hash_bytes(&b)) {
                 // Candidates: deleted-flagged (Removed processed
@@ -910,21 +1005,20 @@ pub(crate) fn process_fs_event(
                 let dest_identity = crate::state::identity_at(state.fs.as_ref(), &path_c);
                 let mut candidates: Vec<DocHandle> = Vec::new();
                 let mut backup_holds: Vec<(DocHandle, PathBuf)> = Vec::new();
+                let mut saw_candidate = false;
                 for d in state.docs.values() {
                     if d.project != project
                         || !(d.file_state.deleted || state.fs.metadata(&d.path).is_err())
                         || !late_pair_allowed(d, batch)
-                        || !(d.path.parent() == path_c.parent()
-                            || d.path.file_name() == path_c.file_name()
-                            || identity_positive(d.file_identity, dest_identity))
                     {
-                        continue;
-                    }
-                    if held_backup_blocks(d, old_path, &path_c) {
                         continue;
                     }
                     let evidence = d.file_state.disk_hash == hash
                         && identity_allows(d.file_identity, dest_identity);
+                    saw_candidate = true;
+                    if held_backup_blocks(state, d, old_path, &path_c, true) {
+                        continue;
+                    }
                     match pair_destination(&d.path, &path_c, evidence) {
                         PairDestination::Follow => candidates.push(d.handle),
                         PairDestination::BackupHold => {
@@ -947,6 +1041,9 @@ pub(crate) fn process_fs_event(
                     repath_doc(state, project, doc, &old_doc_path, &path_c, out);
                     crate::persist_session_locked(state, project);
                     return;
+                }
+                if saw_candidate {
+                    unresolved_move_without_pair(state, project, batch, out);
                 }
             }
         }
@@ -975,6 +1072,9 @@ pub(crate) fn process_fs_event(
                 return;
             }
             let e = state.docs.get_mut(&doc).expect("doc present");
+            if !e.held_backups.is_empty() {
+                e.held_backup_source_removal = true;
+            }
             mark_deleted_on_disk(e, batch);
             out.push(AppEvent::Conflict {
                 doc,
@@ -3047,5 +3147,490 @@ mod w62_tests {
         app.resolve_conflict(doc, ConflictResolution::KeepMine)
             .expect("keep mine");
         assert_eq!(held_len(&app, doc), 0);
+    }
+}
+
+#[cfg(test)]
+mod w64_tests {
+    use super::*;
+    use crate::{App, AppConfig, TrustDecision};
+    use std::path::PathBuf;
+
+    fn fixture(label: &str) -> (App, PathBuf, ProjectHandle) {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("cache/tmp"));
+        std::fs::create_dir_all(&base).unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = base.join(format!("w64-{label}-{}-{nanos}", std::process::id()));
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(dir.join("storage")).unwrap();
+        let app = App::new(AppConfig::with_storage_root(dir.join("storage"))).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open project");
+        (app, root, project)
+    }
+
+    fn inject_batch(
+        app: &App,
+        project: ProjectHandle,
+        kind: FsEventKind,
+        path: &Path,
+        old: Option<&Path>,
+        batch: u64,
+    ) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_event(&mut state, project, kind, path, old, Some(batch), &mut out);
+        out
+    }
+
+    fn held_is_empty(app: &App, doc: DocHandle) -> bool {
+        app.state.lock().docs.get(&doc).is_some_and(|entry| {
+            entry.held_backups.is_empty() && entry.held_backup_contents.is_empty()
+        })
+    }
+
+    #[test]
+    fn w64_01_inserted_parent_backup_component_holds_clean_and_dirty() {
+        for dirty in [false, true] {
+            let (app, root, project) = fixture(&format!("inserted-{dirty}"));
+            let d = root.join("d");
+            std::fs::create_dir_all(d.join("sub")).unwrap();
+            let source = d.join("sub/f.txt");
+            std::fs::write(
+                &source, "v1
+",
+            )
+            .unwrap();
+            let doc = app.open_document(project, &source).expect("open");
+            if dirty {
+                app.document_edited(
+                    doc,
+                    "USER EDITS
+",
+                )
+                .unwrap();
+            }
+            let dest_dir = root.join("e/inner/sub~");
+            std::fs::create_dir_all(&dest_dir).unwrap();
+            let dest = dest_dir.join("f.txt");
+            std::fs::rename(&source, &dest).unwrap();
+            inject_batch(&app, project, FsEventKind::Renamed, &dest, Some(&source), 1);
+            let info = app.document(doc).expect("info");
+            assert_eq!(info.path, source, "dirty={dirty}");
+            assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+            assert_eq!(info.dirty, dirty);
+            assert_eq!(
+                app.document_text(doc).unwrap_or_default(),
+                if dirty {
+                    "USER EDITS
+"
+                } else {
+                    "v1
+"
+                }
+            );
+            assert_eq!(
+                std::fs::read_to_string(&dest).unwrap(),
+                "v1
+"
+            );
+        }
+    }
+
+    #[test]
+    fn w64_02_content_identity_hold_blocks_moved_backups_clean_and_dirty() {
+        for dirty in [false, true] {
+            for (removed_batch, created_batch) in [(2u64, 2u64), (2, 3)] {
+                let (app, root, project) = fixture(&format!("hold-dir-{dirty}-{created_batch}"));
+                let d = root.join("d");
+                std::fs::create_dir_all(&d).unwrap();
+                let source = d.join("f.txt");
+                std::fs::write(
+                    &source, "v1
+",
+                )
+                .unwrap();
+                let doc = app.open_document(project, &source).expect("open");
+                if dirty {
+                    app.document_edited(
+                        doc,
+                        "USER EDITS
+",
+                    )
+                    .unwrap();
+                }
+                let backup_dir = root.join("d~");
+                std::fs::rename(&d, &backup_dir).unwrap();
+                inject_batch(
+                    &app,
+                    project,
+                    FsEventKind::Renamed,
+                    &backup_dir,
+                    Some(&d),
+                    1,
+                );
+                assert_eq!(
+                    app.document(doc).unwrap().conflict,
+                    ConflictView::DeletedOnDisk
+                );
+                let moved_dir = root.join("e");
+                std::fs::rename(&backup_dir, &moved_dir).unwrap();
+                inject_batch(
+                    &app,
+                    project,
+                    FsEventKind::Removed,
+                    &backup_dir,
+                    None,
+                    removed_batch,
+                );
+                inject_batch(
+                    &app,
+                    project,
+                    FsEventKind::Created,
+                    &moved_dir,
+                    None,
+                    created_batch,
+                );
+                inject_batch(
+                    &app,
+                    project,
+                    FsEventKind::Created,
+                    &moved_dir.join("f.txt"),
+                    None,
+                    created_batch,
+                );
+                let info = app.document(doc).expect("info");
+                assert_eq!(info.path, source, "dirty={dirty} batch={created_batch}");
+                assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+                assert_eq!(info.dirty, dirty);
+                assert_eq!(
+                    app.document_text(doc).unwrap_or_default(),
+                    if dirty {
+                        "USER EDITS
+"
+                    } else {
+                        "v1
+"
+                    }
+                );
+                assert_eq!(
+                    std::fs::read_to_string(moved_dir.join("f.txt")).unwrap(),
+                    "v1
+"
+                );
+
+                let (app, root, project) = fixture(&format!("hold-file-{dirty}-{created_batch}"));
+                let d = root.join("d");
+                std::fs::create_dir_all(&d).unwrap();
+                let source = d.join("f.txt");
+                std::fs::write(
+                    &source, "v1
+",
+                )
+                .unwrap();
+                let doc = app.open_document(project, &source).expect("open");
+                if dirty {
+                    app.document_edited(
+                        doc,
+                        "USER EDITS
+",
+                    )
+                    .unwrap();
+                }
+                let backup = d.join("f.txt~");
+                std::fs::rename(&source, &backup).unwrap();
+                inject_batch(
+                    &app,
+                    project,
+                    FsEventKind::Renamed,
+                    &backup,
+                    Some(&source),
+                    1,
+                );
+                assert_eq!(
+                    app.document(doc).unwrap().conflict,
+                    ConflictView::DeletedOnDisk
+                );
+                let other = root.join("other");
+                std::fs::create_dir_all(&other).unwrap();
+                let moved = other.join("f.txt");
+                std::fs::rename(&backup, &moved).unwrap();
+                inject_batch(
+                    &app,
+                    project,
+                    FsEventKind::Removed,
+                    &backup,
+                    None,
+                    removed_batch,
+                );
+                inject_batch(
+                    &app,
+                    project,
+                    FsEventKind::Created,
+                    &moved,
+                    None,
+                    created_batch,
+                );
+                let info = app.document(doc).expect("info");
+                assert_eq!(info.path, source, "dirty={dirty} batch={created_batch}");
+                assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+                assert_eq!(info.dirty, dirty);
+                assert_eq!(
+                    app.document_text(doc).unwrap_or_default(),
+                    if dirty {
+                        "USER EDITS
+"
+                    } else {
+                        "v1
+"
+                    }
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&moved).unwrap(),
+                    "v1
+"
+                );
+            }
+
+            let (app, root, project) = fixture(&format!("hold-late-{dirty}"));
+            let d = root.join("d");
+            std::fs::create_dir_all(&d).unwrap();
+            let source = d.join("f.txt");
+            std::fs::write(
+                &source, "v1
+",
+            )
+            .unwrap();
+            let doc = app.open_document(project, &source).expect("open");
+            if dirty {
+                app.document_edited(
+                    doc,
+                    "USER EDITS
+",
+                )
+                .unwrap();
+            }
+            let backup_dir = root.join("d~");
+            std::fs::rename(&d, &backup_dir).unwrap();
+            inject_batch(
+                &app,
+                project,
+                FsEventKind::Renamed,
+                &backup_dir,
+                Some(&d),
+                1,
+            );
+            let moved_dir = root.join("e");
+            std::fs::rename(&backup_dir, &moved_dir).unwrap();
+            let out = inject_batch(&app, project, FsEventKind::Modified, &source, None, 2);
+            let info = app.document(doc).expect("info");
+            assert_eq!(info.path, source, "dirty={dirty}");
+            assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+            assert_eq!(info.dirty, dirty);
+            assert_eq!(
+                app.document_text(doc).unwrap_or_default(),
+                if dirty {
+                    "USER EDITS
+"
+                } else {
+                    "v1
+"
+                }
+            );
+            assert_eq!(
+                std::fs::read_to_string(moved_dir.join("f.txt")).unwrap(),
+                "v1
+"
+            );
+            if !dirty {
+                assert!(
+                    out.iter()
+                        .any(|event| matches!(event, AppEvent::RescanNeeded { .. })),
+                    "expected RescanNeeded for held late-pair candidate: {out:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn w64_02_held_doc_genuine_unpaired_rename_still_follows() {
+        let (app, root, project) = fixture("hold-genuine-unpaired");
+        let d = root.join("d");
+        std::fs::create_dir_all(&d).unwrap();
+        let source = d.join("f.txt");
+        std::fs::write(
+            &source, "v1
+",
+        )
+        .unwrap();
+        let doc = app.open_document(project, &source).expect("open");
+        let backup = d.join("f.txt~");
+        std::fs::rename(&source, &backup).unwrap();
+        inject_batch(
+            &app,
+            project,
+            FsEventKind::Renamed,
+            &backup,
+            Some(&source),
+            1,
+        );
+        assert_eq!(
+            app.document(doc).unwrap().conflict,
+            ConflictView::DeletedOnDisk
+        );
+        assert!(!held_is_empty(&app, doc));
+        std::fs::rename(&backup, &source).unwrap();
+        let moved = root.join("g/f.txt");
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        std::fs::rename(&source, &moved).unwrap();
+        inject_batch(&app, project, FsEventKind::Removed, &source, None, 2);
+        inject_batch(&app, project, FsEventKind::Created, &moved, None, 2);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, moved);
+        assert_eq!(info.conflict, ConflictView::Clean);
+        assert_eq!(
+            app.document_text(doc).unwrap_or_default(),
+            "v1
+"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&moved).unwrap(),
+            "v1
+"
+        );
+        assert!(held_is_empty(&app, doc));
+    }
+
+    #[test]
+    fn w64_identity_requires_evidence_and_rescans_when_absent_or_ambiguous() {
+        let (app, root, project) = fixture("identity-late-content");
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(
+            &a, "v1
+",
+        )
+        .unwrap();
+        let doc = app.open_document(project, &a).expect("open");
+        std::fs::rename(&a, &b).unwrap();
+        std::fs::write(
+            &b, "v2
+",
+        )
+        .unwrap();
+        let out = inject_batch(&app, project, FsEventKind::Modified, &a, None, 1);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, a);
+        assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+        assert_eq!(
+            app.document_text(doc).unwrap_or_default(),
+            "v1
+"
+        );
+        assert!(
+            out.iter()
+                .any(|event| matches!(event, AppEvent::RescanNeeded { .. }))
+        );
+
+        let (app, root, project) = fixture("identity-late-sibling");
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(
+            &a, "v1
+",
+        )
+        .unwrap();
+        let doc = app.open_document(project, &a).expect("open");
+        std::fs::remove_file(&a).unwrap();
+        std::fs::write(
+            &b, "v1
+",
+        )
+        .unwrap();
+        let out = inject_batch(&app, project, FsEventKind::Modified, &a, None, 1);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, a);
+        assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+        assert_eq!(
+            app.document_text(doc).unwrap_or_default(),
+            "v1
+"
+        );
+        assert!(
+            out.iter()
+                .any(|event| matches!(event, AppEvent::RescanNeeded { .. }))
+        );
+
+        let (app, root, project) = fixture("identity-unpaired-content");
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(
+            &a, "v1
+",
+        )
+        .unwrap();
+        let doc = app.open_document(project, &a).expect("open");
+        std::fs::rename(&a, &b).unwrap();
+        std::fs::write(
+            &b, "v2
+",
+        )
+        .unwrap();
+        let out = inject_batch(&app, project, FsEventKind::Removed, &a, None, 1);
+        let out2 = inject_batch(&app, project, FsEventKind::Created, &b, None, 2);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, a);
+        assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+        assert_eq!(
+            app.document_text(doc).unwrap_or_default(),
+            "v1
+"
+        );
+        assert!(
+            out.iter()
+                .chain(out2.iter())
+                .any(|event| matches!(event, AppEvent::RescanNeeded { .. }))
+        );
+
+        let (app, root, project) = fixture("identity-unpaired-dir");
+        let d = root.join("d");
+        std::fs::create_dir_all(&d).unwrap();
+        let source = d.join("f.txt");
+        std::fs::write(
+            &source, "v1
+",
+        )
+        .unwrap();
+        let doc = app.open_document(project, &source).expect("open");
+        let e = root.join("e");
+        std::fs::rename(&d, &e).unwrap();
+        std::fs::write(
+            e.join("f.txt"),
+            "v2
+",
+        )
+        .unwrap();
+        let _ = inject_batch(&app, project, FsEventKind::Removed, &d, None, 1);
+        let out = inject_batch(&app, project, FsEventKind::Created, &e, None, 2);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, source);
+        assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+        assert_eq!(
+            app.document_text(doc).unwrap_or_default(),
+            "v1
+"
+        );
+        assert!(
+            out.iter()
+                .any(|event| matches!(event, AppEvent::RescanNeeded { .. }))
+        );
     }
 }
