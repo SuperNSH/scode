@@ -375,8 +375,23 @@ mod tests {
         assert!(s.bytes_allocated >= s.live_bytes, "{s:?}");
         let d = s.elapsed_since();
         assert_eq!(d.live_bytes_start, s.live_bytes);
-        let d2 = s.delta_until(AllocSnapshot::now());
-        assert!(d2.peak_live_bytes >= d2.live_bytes_end);
+        // The peak is `fetch_max`'d *after* the live-bytes add on the allocating
+        // thread, so a snapshot taken in that window sees a live_bytes_end whose
+        // peak update has not landed yet; yield and retry through the window.
+        let mut ok = false;
+        for _ in 0..8 {
+            let d2 = s.delta_until(AllocSnapshot::now());
+            if d2.peak_live_bytes >= d2.live_bytes_end {
+                ok = true;
+                break;
+            }
+            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        assert!(
+            ok,
+            "peak never caught up with a live sample (tracker invariant)"
+        );
     }
 
     #[test]
