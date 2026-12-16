@@ -23,17 +23,201 @@
 //! maintained incrementally over the changed bytes only.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use smallvec::SmallVec;
 
 use ropey::Rope;
 use scode_proto::{
-    ByteEdit, ByteRange, ChangeOrigin, DocDelta, DocId, DocumentConfig, EditList, EolKind, LineCol,
-    LineColByte, Revision, ScodeError, ScodeResult, TextEdit, Utf16Range,
+    ByteChange, ByteEdit, ByteRange, ChangeOrigin, DocDelta, DocId, DocumentConfig, DocumentSink,
+    DocumentSource, EditBatch, EditList, EolKind, LineCol, LineColByte, Revision, ScodeError,
+    ScodeResult, Subscription, TextEdit, TextSnapshot, TextSnapshotBackend, Utf16Range,
 };
 
 use crate::coords;
 use crate::diff::{self, DiffScratch};
 use crate::hash;
+
+type SubscriberCallback = Arc<dyn Fn(&EditBatch) + Send + Sync>;
+
+struct SubscriberRegistry {
+    next_id: AtomicU64,
+    callbacks: Mutex<Vec<(u64, SubscriberCallback)>>,
+}
+
+impl SubscriberRegistry {
+    fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            callbacks: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn lock_callbacks(&self) -> std::sync::MutexGuard<'_, Vec<(u64, SubscriberCallback)>> {
+        self.callbacks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SnapshotSegment {
+    Original { start: u32, end: u32 },
+    Inserted { change: usize, start: u32, end: u32 },
+}
+
+fn segment_len(segment: &SnapshotSegment) -> u32 {
+    match *segment {
+        SnapshotSegment::Original { start, end } | SnapshotSegment::Inserted { start, end, .. } => {
+            end.saturating_sub(start)
+        }
+    }
+}
+
+fn split_segment(segment: SnapshotSegment, at_offset: u32) -> (SnapshotSegment, SnapshotSegment) {
+    match segment {
+        SnapshotSegment::Original { start, end } => (
+            SnapshotSegment::Original {
+                start,
+                end: start + at_offset,
+            },
+            SnapshotSegment::Original {
+                start: start + at_offset,
+                end,
+            },
+        ),
+        SnapshotSegment::Inserted { change, start, end } => (
+            SnapshotSegment::Inserted {
+                change,
+                start,
+                end: start + at_offset,
+            },
+            SnapshotSegment::Inserted {
+                change,
+                start: start + at_offset,
+                end,
+            },
+        ),
+    }
+}
+
+fn split_segments_at(segments: &mut Vec<SnapshotSegment>, at: u32) -> usize {
+    let mut pos = 0u32;
+    for index in 0..segments.len() {
+        let len = segment_len(&segments[index]);
+        if at == pos {
+            return index;
+        }
+        if at > pos && at < pos.saturating_add(len) {
+            let (left, right) = split_segment(segments[index], at - pos);
+            segments[index] = left;
+            segments.insert(index + 1, right);
+            return index + 1;
+        }
+        pos = pos.saturating_add(len);
+    }
+    segments.len()
+}
+
+fn net_byte_edits(
+    segments: &[SnapshotSegment],
+    changes: &[ByteChange],
+    original_len: u32,
+) -> Vec<ByteEdit> {
+    let mut edits = Vec::new();
+    let mut cursor = 0u32;
+    let mut pending = String::new();
+    let mut has_pending = false;
+    for segment in segments {
+        match *segment {
+            SnapshotSegment::Inserted { change, start, end } => {
+                has_pending = true;
+                pending.push_str(&changes[change].inserted[start as usize..end as usize]);
+            }
+            SnapshotSegment::Original { start, end } => {
+                if start > cursor || has_pending {
+                    let gap_end = start.max(cursor);
+                    if gap_end > cursor || has_pending {
+                        edits.push(ByteEdit {
+                            start_byte: cursor,
+                            end_byte: gap_end,
+                            new_text: Arc::from(std::mem::take(&mut pending)),
+                        });
+                    }
+                    has_pending = false;
+                }
+                cursor = end;
+            }
+        }
+    }
+    if cursor < original_len || has_pending {
+        edits.push(ByteEdit {
+            start_byte: cursor,
+            end_byte: original_len,
+            new_text: Arc::from(std::mem::take(&mut pending)),
+        });
+    }
+    edits
+}
+
+fn sequential_changes(byte_edits: &[ByteEdit]) -> SmallVec<[ByteChange; 4]> {
+    let mut out: SmallVec<[ByteChange; 4]> = SmallVec::new();
+    let mut shift: i64 = 0;
+    for edit in byte_edits {
+        let start = i64::from(edit.start_byte) + shift;
+        let end = i64::from(edit.end_byte) + shift;
+        let clamp = |value: i64| u32::try_from(value).unwrap_or(u32::MAX);
+        out.push(ByteChange {
+            start_byte: clamp(start),
+            end_byte_exclusive: clamp(end),
+            inserted: Box::from(&*edit.new_text),
+        });
+        shift += i64::try_from(edit.new_text.len()).unwrap_or(i64::MAX)
+            - i64::from(edit.old_len_bytes());
+    }
+    out
+}
+
+struct RopeSnapshotData {
+    snapshot: DocSnapshot,
+    text_cache: OnceLock<Arc<str>>,
+}
+
+impl TextSnapshotBackend for RopeSnapshotData {
+    fn document_id(&self) -> u64 {
+        u64::from(self.snapshot.doc_id.as_u32())
+    }
+
+    fn revision(&self) -> Revision {
+        self.snapshot.rev
+    }
+
+    fn len_utf8(&self) -> usize {
+        self.snapshot.len_bytes
+    }
+
+    fn len_utf16(&self) -> u32 {
+        self.snapshot.len_utf16
+    }
+
+    fn byte_to_utf16(&self, offset: u32) -> ScodeResult<u32> {
+        self.snapshot.byte_to_utf16(offset)
+    }
+
+    fn utf16_to_byte(&self, offset: u32) -> ScodeResult<u32> {
+        self.snapshot.utf16_to_byte(offset)
+    }
+
+    fn line_col_byte(&self, offset: u32) -> ScodeResult<LineColByte> {
+        self.snapshot.byte_to_line_col_byte(offset)
+    }
+
+    fn text(&self) -> &str {
+        self.text_cache
+            .get_or_init(|| Arc::from(rope_text(&self.snapshot.rope)))
+    }
+}
 
 /// Per-document counters for the mirror's hot paths.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -706,6 +890,8 @@ pub struct ShadowDoc {
     content_hash_cache: OnceLock<u64>,
     last_send_was_synced: bool,
     pub(crate) line_starts: OnceLock<Arc<[u32]>>,
+    subscribers: Arc<SubscriberRegistry>,
+    text_snapshot_cache: OnceLock<Arc<dyn TextSnapshotBackend>>,
 }
 
 impl ShadowDoc {
@@ -734,6 +920,8 @@ impl ShadowDoc {
             doc_id,
             is_ascii: rope.len_bytes() == rope.len_chars(),
             content_hash_cache: OnceLock::new(),
+            subscribers: Arc::new(SubscriberRegistry::new()),
+            text_snapshot_cache: OnceLock::new(),
             last_send_was_synced: false,
             editor_len_utf16: hash::u32_saturating(rope.len_utf16_cu()),
             rope,
@@ -891,10 +1079,34 @@ impl ShadowDoc {
     /// computed by the caller: `is_ascii` from rope counts, caches
     /// reset, and any previous synced-send claim cleared.
     fn finish_edit_metadata(&mut self, new_exotic_breaks: usize) {
+        self.text_snapshot_cache = OnceLock::new();
         self.exotic_breaks = new_exotic_breaks;
         self.is_ascii = self.rope.len_bytes() == self.rope.len_chars();
         self.reset_caches();
         self.last_send_was_synced = false;
+    }
+
+    fn publish_batch(&self, batch: &EditBatch) {
+        let callbacks: Vec<SubscriberCallback> = {
+            let guard = self.subscribers.lock_callbacks();
+            guard
+                .iter()
+                .map(|(_, callback)| Arc::clone(callback))
+                .collect()
+        };
+        for callback in &callbacks {
+            callback(batch);
+        }
+    }
+
+    fn publish_byte_edits(&self, from: Revision, to: Revision, byte_edits: &[ByteEdit]) {
+        let batch = EditBatch {
+            document_id: u64::from(self.doc_id.as_u32()),
+            base_revision: from.as_u64(),
+            new_revision: to.as_u64(),
+            changes: sequential_changes(byte_edits),
+        };
+        self.publish_batch(&batch);
     }
 
     fn push_history(&mut self, delta: &DocDelta) {
@@ -1054,6 +1266,7 @@ impl ShadowDoc {
                             full_len_utf16: self.mirror_len_utf16(),
                         };
                         self.push_history(&delta);
+                        self.publish_byte_edits(from, self.rev, std::slice::from_ref(&byte_edit));
                         return Ok(Some(delta));
                     }
                 }
@@ -1135,6 +1348,7 @@ impl ShadowDoc {
             full_len_utf16: self.mirror_len_utf16(),
         };
         self.push_history(&delta);
+        self.publish_byte_edits(from, self.rev, &result.byte_edits);
         Ok(Some(delta))
     }
 
@@ -1248,6 +1462,7 @@ impl ShadowDoc {
             full_len_utf16: self.mirror_len_utf16(),
         };
         self.push_history(&delta);
+        self.publish_byte_edits(from, self.rev, &byte_edits);
         Ok(delta)
     }
 
@@ -1277,6 +1492,7 @@ impl ShadowDoc {
         }
         let from = self.rev;
         let old_len_utf16 = self.mirror_len_utf16();
+        let old_len_bytes = self.rope.len_bytes();
         let new_exotic = count_exotic_breaks_bytes(value.as_bytes());
         self.rope = Rope::from_str(value);
         self.pending_local.clear();
@@ -1303,6 +1519,18 @@ impl ShadowDoc {
             full_len_utf16: self.mirror_len_utf16(),
         };
         self.push_history(&delta);
+        self.publish_batch(&EditBatch {
+            document_id: u64::from(self.doc_id.as_u32()),
+            base_revision: from.as_u64(),
+            new_revision: self.rev.as_u64(),
+            changes: [ByteChange {
+                start_byte: 0,
+                end_byte_exclusive: hash::u32_saturating(old_len_bytes),
+                inserted: Box::from(value),
+            }]
+            .into_iter()
+            .collect(),
+        });
         delta
     }
 
@@ -1504,6 +1732,178 @@ impl ShadowDoc {
                 echo.rev, self.rev
             );
         }
+    }
+}
+
+impl DocumentSource for ShadowDoc {
+    fn id(&self) -> u64 {
+        u64::from(self.doc_id.as_u32())
+    }
+
+    fn revision(&self) -> Revision {
+        self.rev
+    }
+
+    fn snapshot(&self) -> TextSnapshot {
+        let current = (self.rev, self.rope.len_bytes(), self.mirror_len_utf16());
+        if let Some(cached) = self.text_snapshot_cache.get() {
+            if (cached.revision(), cached.len_utf8(), cached.len_utf16()) == current {
+                return TextSnapshot::from_arc(Arc::clone(cached));
+            }
+            return TextSnapshot::from_arc(Arc::new(RopeSnapshotData {
+                snapshot: ShadowDoc::snapshot(self),
+                text_cache: OnceLock::new(),
+            }));
+        }
+        let cached = self.text_snapshot_cache.get_or_init(|| {
+            Arc::new(RopeSnapshotData {
+                snapshot: ShadowDoc::snapshot(self),
+                text_cache: OnceLock::new(),
+            }) as Arc<dyn TextSnapshotBackend>
+        });
+        TextSnapshot::from_arc(Arc::clone(cached))
+    }
+
+    fn subscribe(&self, callback: Box<dyn Fn(&EditBatch) + Send + Sync>) -> Subscription {
+        let id = self.subscribers.next_id.fetch_add(1, Ordering::Relaxed);
+        let callback: SubscriberCallback = Arc::from(callback);
+        self.subscribers.lock_callbacks().push((id, callback));
+        let registry = Arc::clone(&self.subscribers);
+        Subscription::new(move || {
+            let mut guard = registry.lock_callbacks();
+            guard.retain(|(existing, _)| *existing != id);
+        })
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.rev != self.saved_rev
+    }
+
+    fn saved_revision(&self) -> Revision {
+        self.saved_rev
+    }
+}
+
+impl DocumentSink for ShadowDoc {
+    fn edit(&mut self, batch: EditBatch) -> ScodeResult<()> {
+        batch.validate()?;
+        if batch.document_id != u64::from(self.doc_id.as_u32()) {
+            return Err(ScodeError::conflict(format!(
+                "edit batch document {} does not match {}",
+                batch.document_id, self.doc_id
+            )));
+        }
+        if batch.base_revision != self.rev.as_u64() {
+            return Err(ScodeError::conflict(format!(
+                "edit batch base revision {} is stale for {} at {}",
+                batch.base_revision, self.doc_id, self.rev
+            )));
+        }
+        if Some(batch.new_revision) != self.rev.as_u64().checked_add(1) {
+            return Err(ScodeError::conflict(format!(
+                "edit batch new revision {} must advance {} by one",
+                batch.new_revision, self.rev
+            )));
+        }
+        if self.pending {
+            return Err(ScodeError::conflict(
+                "edit while Editor edits are pending; drain/observe first".to_string(),
+            ));
+        }
+
+        let from = self.rev;
+        let original_len = hash::u32_saturating(self.rope.len_bytes());
+        let mut work = self.rope.clone();
+        let mut segments: Vec<SnapshotSegment> = if original_len == 0 {
+            Vec::new()
+        } else {
+            vec![SnapshotSegment::Original {
+                start: 0,
+                end: original_len,
+            }]
+        };
+        let mut exotic_breaks = self.exotic_breaks;
+        let mut sample_byte = 0usize;
+
+        for (index, change) in batch.changes.iter().enumerate() {
+            if index == 0 {
+                sample_byte = change.start_byte as usize;
+            }
+            let start_char = coords::validate_byte(&work, change.start_byte as usize)?;
+            let end_char = coords::validate_byte(&work, change.end_byte_exclusive as usize)?;
+            if exotic_breaks > 0 {
+                let removed = count_exotic_breaks_in_range(
+                    &work,
+                    change.start_byte as usize,
+                    change.end_byte_exclusive as usize,
+                );
+                exotic_breaks = exotic_breaks.saturating_sub(removed);
+            }
+            exotic_breaks =
+                exotic_breaks.saturating_add(count_exotic_breaks_bytes(change.inserted.as_bytes()));
+            if end_char > start_char {
+                work.try_remove(start_char..end_char).map_err(|e| {
+                    ScodeError::invalid_range(format!("removing edited range failed: {e}"))
+                })?;
+            }
+            if !change.inserted.is_empty() {
+                work.try_insert(start_char, &change.inserted).map_err(|e| {
+                    ScodeError::invalid_range(format!("inserting edited text failed: {e}"))
+                })?;
+            }
+            let start_index = split_segments_at(&mut segments, change.start_byte);
+            let end_index = split_segments_at(&mut segments, change.end_byte_exclusive);
+            segments.drain(start_index..end_index);
+            if !change.inserted.is_empty() {
+                segments.insert(
+                    start_index,
+                    SnapshotSegment::Inserted {
+                        change: index,
+                        start: 0,
+                        end: hash::u32_saturating(change.inserted.len()),
+                    },
+                );
+            }
+        }
+
+        let net_edits = net_byte_edits(&segments, &batch.changes, original_len);
+        let mut text_edits = EditList::new();
+        for edit in &net_edits {
+            text_edits.push(TextEdit {
+                start_utf16: coords::byte_to_utf16_with(
+                    &self.rope,
+                    self.is_ascii,
+                    edit.start_byte,
+                )?,
+                end_utf16: coords::byte_to_utf16_with(&self.rope, self.is_ascii, edit.end_byte)?,
+                new_text: Arc::clone(&edit.new_text),
+            });
+        }
+
+        self.rope = work;
+        self.rev = Revision(batch.new_revision);
+        self.finish_edit_metadata(exotic_breaks);
+        self.pending = false;
+        self.editor_len_utf16 = self.mirror_len_utf16();
+        self.pending_local.clear();
+        self.pending_local.push_back(PendingLocalEcho {
+            expected_len_bytes: self.rope.len_bytes(),
+            expected_len_utf16: self.mirror_len_utf16(),
+            expected_fingerprint: fingerprint_rope(&self.rope, sample_byte),
+            sample_byte,
+            rev: self.rev,
+        });
+        let delta = DocDelta {
+            doc: self.doc_id,
+            from,
+            to: self.rev,
+            origin: ChangeOrigin::Programmatic,
+            edits: text_edits,
+            full_len_utf16: self.mirror_len_utf16(),
+        };
+        self.push_history(&delta);
+        self.publish_batch(&batch);
+        Ok(())
     }
 }
 
