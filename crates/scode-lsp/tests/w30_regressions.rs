@@ -1,4 +1,4 @@
-use scode_lsp::features::path_to_file_uri;
+use scode_lsp::features::{FileOps, path_to_file_uri};
 use scode_lsp::mock_server::{mock_args, mock_exe, wait_for_record};
 use scode_lsp::positions::{PositionEncoding, line_col_to_lsp, utf16_offset_to_lsp};
 use scode_lsp::router::{Recipe, Recipes};
@@ -1090,6 +1090,7 @@ fn w36_client_rename_to_invalid_uri_fails_before_notifying() {
 
 #[test]
 fn w38_r1_close_rename_watchdog_no_deadlock() {
+    let _serial = serial();
     let sync = Arc::new(DocumentSync::new(SyncConfig::default()));
     let ops = Arc::new(AtomicU64::new(0));
     let idgen = Arc::new(AtomicU64::new(72000));
@@ -1430,4 +1431,165 @@ fn w38_r2_rename_race_no_stale_didchange() {
         flush_err_count, 0,
         "W38 R2 regression: flush errors during rename race flush_errs={flush_err_count}"
     );
+}
+
+#[test]
+fn w39_r1_client_file_ops_canonicalizes_alias_uri() {
+    let _serial = serial();
+    let h = mock_client("normal", &|config| {
+        config.sync_config.debounce = Duration::from_secs(3600);
+    });
+    let root = h.dir.path().to_path_buf();
+    let canon_uri = format!("file://{}/my%20file.rs", root.display());
+    let space_uri = format!("file://{}/my file.rs", root.display());
+    let upper_uri = canon_uri.replacen("file://", "FILE://", 1);
+    let dotdot_uri = format!("file://{}/x/../my%20file.rs", root.display());
+    let localhost_uri = format!("file://localhost{}/my%20file.rs", root.display());
+    let distinct_uri = format!("file://{}/my%2efile.rs", root.display());
+    let doc = DocId::new(9811);
+    h.client
+        .open_document(doc, &space_uri, "rust", "fn main() {}\n")
+        .unwrap();
+    wait_ready(&h);
+    std::thread::sleep(Duration::from_millis(200));
+    let ops = h.client.file_ops();
+    let canon_version = ops.version_of(&canon_uri);
+    let space_version = ops.version_of(&space_uri);
+    let upper_version = ops.version_of(&upper_uri);
+    let dotdot_version = ops.version_of(&dotdot_uri);
+    let localhost_version = ops.version_of(&localhost_uri);
+    let distinct_version = ops.version_of(&distinct_uri);
+    let canon_read = ops.read_text(&canon_uri);
+    let space_read = ops.read_text(&space_uri);
+    let upper_read = ops.read_text(&upper_uri);
+    let canon_write = ops.write_text(&canon_uri, "written-through-canon\n");
+    let space_write = ops.write_text(&space_uri, "written-through-alias\n");
+    let upper_write = ops.write_text(&upper_uri, "written-through-alias\n");
+    let dotdot_write = ops.write_text(&dotdot_uri, "written-through-alias\n");
+    let localhost_write = ops.write_text(&localhost_uri, "written-through-alias\n");
+    let disk_path = root.join("my file.rs");
+    let disk_exists = disk_path.exists();
+    let disk_content = std::fs::read_to_string(&disk_path).ok();
+    let unparseable_version = ops.version_of("not a uri");
+    let unparseable_read_is_err = ops.read_text("not a uri").is_err();
+    let unparseable_write_is_err = ops.write_text("not a uri", "x").is_err();
+    drop(ops);
+    teardown(h);
+    assert_eq!(
+        canon_version,
+        Ok(Some(1)),
+        "W39 R1 setup: version_of(canonical) must hit the open document, got {canon_version:?}"
+    );
+    for (label, version) in [
+        ("space-form", &space_version),
+        ("FILE-scheme", &upper_version),
+        ("dotdot", &dotdot_version),
+        ("localhost", &localhost_version),
+    ] {
+        assert_eq!(
+            *version, canon_version,
+            "W39 R1 regression: version_of({label}) missed the open document, got {version:?}"
+        );
+    }
+    assert_eq!(
+        space_read,
+        Ok("fn main() {}\n".to_string()),
+        "W39 R1 regression: read_text(space-form) missed the open document, got {space_read:?} canon={canon_read:?}"
+    );
+    assert_eq!(
+        upper_read,
+        Ok("fn main() {}\n".to_string()),
+        "W39 R1 regression: read_text(FILE-scheme) missed the open document, got {upper_read:?} canon={canon_read:?}"
+    );
+    for (label, write) in [
+        ("space-form", &space_write),
+        ("FILE-scheme", &upper_write),
+        ("dotdot", &dotdot_write),
+        ("localhost", &localhost_write),
+    ] {
+        assert!(
+            write.is_err() && write.as_ref().unwrap_err().code == ErrorCode::Permission,
+            "W39 R1 regression: write_text({label}) must be refused exactly as the canonical spelling, got {write:?} canon={canon_write:?}"
+        );
+    }
+    assert!(
+        canon_write.is_err() && canon_write.as_ref().unwrap_err().code == ErrorCode::Permission,
+        "W39 R1 setup: write_text(canonical) must be refused for an open document, got {canon_write:?}"
+    );
+    assert!(
+        !disk_exists,
+        "W39 R1 regression: write_text(space-form) wrote the open document to disk behind the editor, disk_content={disk_content:?}"
+    );
+    assert_eq!(
+        distinct_version,
+        Ok(None),
+        "W39 R1 regression: the %2e spelling is a distinct canonical form and must not hit the open document, got {distinct_version:?}"
+    );
+    assert_eq!(
+        unparseable_version,
+        Ok(None),
+        "W39 R1 regression: unparseable uri version_of must stay Ok(None), got {unparseable_version:?}"
+    );
+    assert!(
+        unparseable_read_is_err && unparseable_write_is_err,
+        "W39 R1 regression: unparseable uri must keep the existing disk error behaviour"
+    );
+}
+
+#[test]
+fn w39_r2_diagnostics_generation_canonicalizes_uri() {
+    let _serial = serial();
+    let store = DiagnosticsStore::new();
+    let range = scode_proto::LineColRange::new(LineCol::new(0, 0), LineCol::new(0, 1)).unwrap();
+    let diag = scode_lsp::features::DiagnosticOut {
+        range,
+        severity: 1,
+        message: "boom".into(),
+        source: None,
+        code: None,
+    };
+    let canonical = "file:///my%20file.rs";
+    assert!(store.publish("mock", canonical, None, vec![diag.clone()]));
+    assert_eq!(
+        store.generation("mock", canonical),
+        1,
+        "W39 R2 setup: generation(canonical) must be 1"
+    );
+    for alias in [
+        "file:///my file.rs",
+        "FILE:///my%20file.rs",
+        "file:///x/../my%20file.rs",
+        "file://localhost/my%20file.rs",
+    ] {
+        assert_eq!(
+            store.generation("mock", alias),
+            1,
+            "W39 R2 regression: generation({alias}) missed canonical diagnostics, generation={} uri_generation={}",
+            store.generation("mock", alias),
+            store.uri_generation(alias)
+        );
+        assert_eq!(store.uri_generation(alias), 1);
+        assert_eq!(store.snapshot(alias).len(), 1);
+    }
+    assert_eq!(
+        store.generation("mock", "file:///my%2efile.rs"),
+        0,
+        "W39 R2 regression: the %2e spelling is a distinct canonical form and must stay generation 0"
+    );
+    assert!(store.publish("mock", "file:///my file.rs", None, vec![diag.clone()]));
+    assert_eq!(
+        store.generation("mock", canonical),
+        2,
+        "W39 R2 regression: publish(space-form) did not bump the canonical generation"
+    );
+    assert_eq!(store.generation("mock", "file:///my file.rs"), 2);
+    let unparseable = DiagnosticsStore::new();
+    assert!(unparseable.publish("mock", "not a uri", None, vec![diag]));
+    assert_eq!(
+        unparseable.generation("mock", "not a uri"),
+        1,
+        "W39 R2 regression: unparseable uri generation must fall back verbatim"
+    );
+    assert_eq!(unparseable.snapshot("not a uri").len(), 1);
+    assert_eq!(store.generation("mock", "not a uri"), 0);
 }

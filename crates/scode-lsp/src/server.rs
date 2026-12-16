@@ -432,10 +432,23 @@ impl DiagnosticsStore {
     /// accepted. Rejected (stale) publishes never bump it.
     #[must_use]
     pub fn generation(&self, server_id: &str, uri: &str) -> u64 {
-        self.entries
+        if let Some(generation) = self
+            .entries
             .lock()
             .get(server_id)
             .and_then(|by_uri| by_uri.get(uri))
+            .map(|e| e.generation)
+        {
+            return generation;
+        }
+        let canonical = crate::sync::canonical_or_verbatim_uri(uri);
+        if canonical == uri {
+            return 0;
+        }
+        self.entries
+            .lock()
+            .get(server_id)
+            .and_then(|by_uri| by_uri.get(canonical.as_str()))
             .map_or(0, |e| e.generation)
     }
 
