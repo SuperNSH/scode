@@ -1,0 +1,4 @@
+INFO w60-atomic-diag only=Some("/home/thragg/cache/tmp/w55-w60-atomic-diag-2192542-1797440368324360621/ad/a.txt") batches=["Batch([])"]
+INFO w60-atomic-diag2 only=Some("/home/thragg/cache/tmp/w55-w60-atomic-diag2-2192542-1797440370251869752/ad/a.txt") batches=["Batch([])"]
+INFO w60-atomic-diag3 only=Some("/home/thragg/cache/tmp/w55-w60-atomic-diag3-2192542-1797440372179538514/ad/b.txt") batches=["Batch([FsEvent { kind: Renamed, path: \"/home/thragg/cache/tmp/w55-w60-atomic-diag3-2192542-1797440372179538514/ad/b.txt\", old_path: Some(\"/home/thragg/cache/tmp/w55-w60-atomic-diag3-2192542-1797440372179538514/ad/a.txt\") }])", "Batch([FsEvent { kind: Created, path: \"/home/thragg/cache/tmp/w55-w60-atomic-diag3-2192542-1797440372179538514/ad/b.txt\", old_path: None }])"]
+FAILURES 0 [] (5 s)
