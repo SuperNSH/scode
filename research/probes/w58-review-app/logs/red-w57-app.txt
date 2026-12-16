@@ -1,0 +1,103 @@
+   Compiling crossbeam-epoch v0.9.21
+   Compiling crossbeam-deque v0.8.8
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-proto)
+   Compiling rayon-core v1.13.0
+   Compiling ignore v0.4.35
+   Compiling rayon v1.12.0
+   Compiling ast-grep-language v0.51.4
+   Compiling fff-search v0.12.0
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-workspace)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-search)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.73s
+     Running tests/w57_fix_app.rs (/home/thragg/cache/w58-review-app-red-target/debug/build/scode-app/4f4e90ebe2c31c1c/out/w57_fix_app-4f4e90ebe2c31c1c)
+
+running 9 tests
+test w55_02_close_document_saveall_refuses_and_keeps_doc_when_dirtied_during_write ... FAILED
+test w55_02_save_all_rechecks_dirty_and_saves_the_keystroke ... FAILED
+test w55_02_close_project_saveall_refuses_and_keeps_project_when_dirtied_during_write ... FAILED
+test w55_02_delete_file_saveall_refuses_and_keeps_file_when_dirtied_during_write ... FAILED
+test w55_05_shared_save_keystroke_at_pending_guard_is_not_refused ... FAILED
+test w55_01_real_watcher_backup_rename_then_rewrite_keeps_doc_on_source ... FAILED
+test w55_01_real_watcher_dirty_backup_rename_conflicts_and_keepmine_saves_source ... FAILED
+test w55_04_detached_ro_under_default_ignored_component_is_watched ... FAILED
+test w55_03_detached_ro_rename_within_directory_keeps_watch_on_new_path ... FAILED
+
+failures:
+
+---- w55_02_close_document_saveall_refuses_and_keeps_doc_when_dirtied_during_write stdout ----
+
+thread 'w55_02_close_document_saveall_refuses_and_keeps_doc_when_dirtied_during_write' (2095324) panicked at crates/scode-app/tests/w57_fix_app.rs:250:10:
+close must refuse a doc dirtied during the write: ()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- w55_02_save_all_rechecks_dirty_and_saves_the_keystroke stdout ----
+
+thread 'w55_02_save_all_rechecks_dirty_and_saves_the_keystroke' (2095327) panicked at crates/scode-app/tests/w57_fix_app.rs:324:5:
+save_all must not report a still-dirty doc as saved
+
+---- w55_02_close_project_saveall_refuses_and_keeps_project_when_dirtied_during_write stdout ----
+
+thread 'w55_02_close_project_saveall_refuses_and_keeps_project_when_dirtied_during_write' (2095325) panicked at crates/scode-app/tests/w57_fix_app.rs:271:10:
+close_project must refuse when a doc is dirtied during the write: CloseReport { root: "/home/thragg/cache/tmp/w57-close-proj-4yP5Y5/proj", closed: true, closed_docs: ["/home/thragg/cache/tmp/w57-close-proj-4yP5Y5/proj/a.txt"], saved: ["/home/thragg/cache/tmp/w57-close-proj-4yP5Y5/proj/a.txt"], discarded: [], dirty_blocked: [] }
+
+---- w55_02_delete_file_saveall_refuses_and_keeps_file_when_dirtied_during_write stdout ----
+
+thread 'w55_02_delete_file_saveall_refuses_and_keeps_file_when_dirtied_during_write' (2095326) panicked at crates/scode-app/tests/w57_fix_app.rs:298:10:
+delete_file must refuse when a doc is dirtied during the write: ()
+
+---- w55_05_shared_save_keystroke_at_pending_guard_is_not_refused stdout ----
+
+thread 'w55_05_shared_save_keystroke_at_pending_guard_is_not_refused' (2095545) panicked at crates/scode-app/tests/w57_fix_app.rs:389:5:
+assertion `left == right` failed
+  left: Err(Conflict)
+ right: Ok(Revision(1))
+
+---- w55_01_real_watcher_backup_rename_then_rewrite_keeps_doc_on_source stdout ----
+
+thread 'w55_01_real_watcher_backup_rename_then_rewrite_keeps_doc_on_source' (2095322) panicked at crates/scode-app/tests/w57_fix_app.rs:192:5:
+assertion `left == right` failed: W55-01 regression: the document followed the backup rename
+  left: "/home/thragg/cache/tmp/w57-backup-real-lBJLhd/proj/a.txt~"
+ right: "/home/thragg/cache/tmp/w57-backup-real-lBJLhd/proj/a.txt"
+
+---- w55_01_real_watcher_dirty_backup_rename_conflicts_and_keepmine_saves_source stdout ----
+
+thread 'w55_01_real_watcher_dirty_backup_rename_conflicts_and_keepmine_saves_source' (2095323) panicked at crates/scode-app/tests/w57_fix_app.rs:221:5:
+assertion `left == right` failed
+  left: "/home/thragg/cache/tmp/w57-backup-dirty-AWCsEb/proj/a.txt~"
+ right: "/home/thragg/cache/tmp/w57-backup-dirty-AWCsEb/proj/a.txt"
+
+---- w55_04_detached_ro_under_default_ignored_component_is_watched stdout ----
+
+thread 'w55_04_detached_ro_under_default_ignored_component_is_watched' (2095544) panicked at crates/scode-app/tests/w57_fix_app.rs:370:5:
+assertion `left == right` failed
+  left: "v1\n"
+ right: "v2\n"
+
+---- w55_03_detached_ro_rename_within_directory_keeps_watch_on_new_path stdout ----
+
+thread 'w55_03_detached_ro_rename_within_directory_keeps_watch_on_new_path' (2095543) panicked at crates/scode-app/tests/w57_fix_app.rs:353:5:
+assertion `left == right` failed
+  left: "v1\n"
+ right: "v4\n"
+
+
+failures:
+    w55_01_real_watcher_backup_rename_then_rewrite_keeps_doc_on_source
+    w55_01_real_watcher_dirty_backup_rename_conflicts_and_keepmine_saves_source
+    w55_02_close_document_saveall_refuses_and_keeps_doc_when_dirtied_during_write
+    w55_02_close_project_saveall_refuses_and_keeps_project_when_dirtied_during_write
+    w55_02_delete_file_saveall_refuses_and_keeps_file_when_dirtied_during_write
+    w55_02_save_all_rechecks_dirty_and_saves_the_keystroke
+    w55_03_detached_ro_rename_within_directory_keeps_watch_on_new_path
+    w55_04_detached_ro_under_default_ignored_component_is_watched
+    w55_05_shared_save_keystroke_at_pending_guard_is_not_refused
+
+test result: FAILED. 0 passed; 9 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.34s
+
+error: test failed, to rerun pass `-p scode-app --test w57_fix_app`

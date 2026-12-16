@@ -1,0 +1,10 @@
+Preparing worktree (detached HEAD e8a5109)
+worktree /home/thragg/cache/w58-review-app-base at e8a5109 (252d984^1 = e8a5109)
+transplanted poll.rs w57_tests
+transplanted watch.rs ignored-component and coalesce tests
+app integration: test result: FAILED. 0 passed; 9 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.34s
+poll unit: test result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.15s
+watch ignore: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.00s
+watch coalesce: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.00s
+parent set_only present? 0
+worktree removed: 1 worktree(s)
