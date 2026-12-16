@@ -35,9 +35,15 @@ Red-proof (prior session logs, not re-run in resume):
 
 Guards:
 - Prior session `logs/guards-crates-debug.txt` (debug, app+index+lsp `--all-targets`): 20 suites, 302 passed / 0 failed / 5 ignored.
-- Fuzz on disk incomplete: `fuzz-seed1.txt` trials 0–12 violations=0 then `SETTLE-TIMEOUT trial op_seq=9`; `fuzz-seed1b.txt` trials 0–3 violations=0. Not a ≥120s pass.
-- Not re-run: box memory — workspace suite, clippy, fmt, `--ignored` real-server, full differential fuzz, headline re-measure (2/crate), TLC. Resume box: 11Gi RAM, 552MiB available, load 5.77/13.29/9.43 (`uptime`/`free` at write time); no cargo run made.
+- Differential fuzz (this resume, harness $HOME/cache/w40-fuzz repointed to HEAD): seed 20261215 17 trials/578 ops 0 violations 166.3s (`logs/fuzz-seed1b.txt`); seed 777001 17/578 0 violations 168.5s (`logs/fuzz-seed2.txt`). The interrupted `fuzz-seed1.txt` (server restart at trial 13) is superseded.
+- `--ignored` app+index+lsp `--all-targets`: 5 passed / 0 failed (`logs/guards-ignored.txt`).
+- Workspace debug at HEAD 4040ce2: 790 passed / 0 failed / 6 ignored (`logs/guards-workspace.txt`); brief expected 777 at fdb0488 — delta is W42/W43 merges after fdb0488 (scode-app/index unchanged since fdb0488).
+- Clippy workspace `--all-targets -D warnings`: exit 0 (pre-existing unused-workspace-dep manifest warning only, `logs/guards-clippy.txt`); `cargo fmt --all -- --check`: clean. TLC not run: no LspSync/DocSync/SaveWatch-model behaviour changed (app poll/search/settings layer only).
 - Scratch worktrees: `git worktree list` shows only the main checkout (prior-session bases removed).
+
+Re-measured (W29 probe sync rebuilt in cache against HEAD, load ~5.2, `logs/remeasure-sync.txt`):
+- scode-app: document_edited_10k p50 64.8us/min 62.9us, 539369 B/op (W31 after: 80.6us/539569B at load ~9; pre-fix 454.4us/1076448B) reproduces; find_regex_10mb p50 2241.7us/min 1973.8us (W31 after 2719/2394us) reproduces; idle poll 1 voluntary switch + 11 allocs per 500ms (W31 after exact); session opens avg110-120 53us, max session JSON 757B (W31 after 37us/763B).
+- scode-index: quick_open_100k p50 6917.9us/min 6049.4us, 6848.5 allocs/op (W29 probe 16404us/7165 allocs; W31 harness 10.7-13.0ms) reproduces; search_workspace_200files p50 2984.1us. W31b X2b settled-idle test at HEAD: PASS (≤20 voluntary switches/5s bound; pre-fix 199-200, `logs/remeasure-w31b-x2b-head.txt`).
 
 For the owner:
 1. Fix W40-01 (silent trust grant) and W40-03 (RO write bypass) first — security/data-loss class.
@@ -45,4 +51,4 @@ For the owner:
 3. Decide W40-07 scope: watcher crate documents `.gitignore` not parsed (`crates/scode-workspace/src/watch.rs:15-18`); explorer-vs-index disagreement needs a stated decision.
 4. W40-11: A-O4 proof stands via `w31_o4`; rework or relabel the hub-push unit.
 5. Brief file `research/briefs/W40-review-app.md` body still says W33/`w33-review-lsp-doc` (incl. its hc line); the DONE line below uses this task's `w40-review-app` name.
-6. Re-run deferred guards/fuzz/re-measure when the box is free; probe FAILs above are behavioural, not perf numbers.
+6. Deferred guards/fuzz/re-measure from the first write-up are now run and recorded above (workspace 790/0/6 at 4040ce2 vs brief's 777 at fdb0488 — delta is post-fdb merges, no action).

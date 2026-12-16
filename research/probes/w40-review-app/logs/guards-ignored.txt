@@ -1,0 +1,187 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.81s
+     Running unittests src/lib.rs (/home/thragg/cache/merge-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+     Running tests/app.rs (/home/thragg/cache/merge-target/debug/build/scode-app/7dfdbf856b719f97/out/app-7dfdbf856b719f97)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 62 filtered out; finished in 0.00s
+
+     Running tests/real_server.rs (/home/thragg/cache/merge-target/debug/build/scode-app/4cf3b7a2b8822450/out/real_server-4cf3b7a2b8822450)
+
+running 1 test
+test real_rust_analyzer_diagnostics_and_definition ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.15s
+
+     Running tests/w31_perf.rs (/home/thragg/cache/merge-target/debug/build/scode-app/57460fec77c64bb5/out/w31_perf-57460fec77c64bb5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w31b_x3.rs (/home/thragg/cache/merge-target/debug/build/scode-app/06cd9d5d52c29af3/out/w31b_x3-06cd9d5d52c29af3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/w32_gaps.rs (/home/thragg/cache/merge-target/debug/build/scode-app/ece812aa11727d07/out/w32_gaps-ece812aa11727d07)
+
+running 1 test
+test w32_g1_list_dir_root_of_100k_tree_within_20ms ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 5.60s
+
+     Running tests/w32_intel.rs (/home/thragg/cache/merge-target/debug/build/scode-app/d788d8f86709c7c9/out/w32_intel-d788d8f86709c7c9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
+
+     Running benches/app_bench.rs (/home/thragg/cache/merge-target/debug/build/scode-app/c0bf9028bd90c500/out/app_bench-c0bf9028bd90c500)
+app_bench
+├─ byte_to_line_col_10k_end         (ignored)
+├─ byte_to_utf16_10k_mid            (ignored)
+├─ disk_text_10k                    (ignored)
+├─ document_info_10k                (ignored)
+├─ edit_echo_overhead_1mb           (ignored)
+├─ facade_roundtrip_completion      (ignored)
+├─ find_in_document_1mb_regex       (ignored)
+├─ highlight_after_typing_1k        (ignored)
+├─ line_col_to_utf16_10k            (ignored)
+├─ list_dir_flat_100k               (ignored)
+├─ open_binary_refused              (ignored)
+├─ open_document_10mb               (ignored)
+├─ open_project_100k_to_first_rows  (ignored)
+├─ quick_open_100k                  (ignored)
+├─ recent_projects_list             (ignored)
+├─ save_document_1mb                (ignored)
+├─ set_eol_noop_10k                 (ignored)
+├─ set_window_layout_small          (ignored)
+├─ tab_state_set_get                (ignored)
+├─ trust_state_nested               (ignored)
+├─ utf16_to_byte_10k_mid            (ignored)
+├─ w32_cancel_search                (ignored)
+├─ w32_lsp_recipes                  (ignored)
+├─ w32_open_read_only_10k           (ignored)
+├─ w32_set_language_10k             (ignored)
+├─ w32_settings_get                 (ignored)
+╰─ w32_update_settings              (ignored)
+
+     Running unittests src/lib.rs (/home/thragg/cache/merge-target/debug/build/scode-index/873e7b547501223f/out/scode_index-873e7b547501223f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.00s
+
+     Running tests/grep_rule.rs (/home/thragg/cache/merge-target/debug/build/scode-index/d375eb97ecc15fa2/out/grep_rule-d375eb97ecc15fa2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/hooks.rs (/home/thragg/cache/merge-target/debug/build/scode-index/be8a44d2db81ae30/out/hooks-be8a44d2db81ae30)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/index_integration.rs (/home/thragg/cache/merge-target/debug/build/scode-index/b5a9bf0a8f1f321a/out/index_integration-b5a9bf0a8f1f321a)
+
+running 1 test
+test fff_stats_bytes_refresh_after_ttl_w14l1 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.32s
+
+     Running tests/rss.rs (/home/thragg/cache/merge-target/debug/build/scode-index/bb80829c89e3ed2c/out/rss-bb80829c89e3ed2c)
+
+running 1 test
+test rss_200k_within_80mb ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.88s
+
+     Running tests/w31b_perf.rs (/home/thragg/cache/merge-target/debug/build/scode-index/be3314d4ab6c274a/out/w31b_perf-be3314d4ab6c274a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/watch_idle.rs (/home/thragg/cache/merge-target/debug/build/scode-index/0d26da99e2f3274f/out/watch_idle-0d26da99e2f3274f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running benches/index_bench.rs (/home/thragg/cache/merge-target/debug/build/scode-index/e5cd243fc869f2d0/out/index_bench-e5cd243fc869f2d0)
+index_bench
+├─ index_100k_warm              (ignored)
+├─ quick_open_100k_warm         (ignored)
+├─ quick_open_ignore_100k       (ignored)
+├─ rss_200k                     (ignored)
+╰─ watch_subscribe_ignore_100k  (ignored)
+
+     Running unittests src/lib.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/e527d15e77f75b8f/out/scode_lsp-e527d15e77f75b8f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 63 filtered out; finished in 0.00s
+
+     Running tests/frame_caps.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/36e9758e372c4b84/out/frame_caps-36e9758e372c4b84)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/integration.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/f9d4c6a098a29056/out/integration-f9d4c6a098a29056)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.00s
+
+     Running tests/real_server.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/251b24ade17e8055/out/real_server-251b24ade17e8055)
+
+running 1 test
+test real_server_rust_analyzer_first_diagnostics ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.39s
+
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/b40c282cdc58aee6/out/w30_regressions-b40c282cdc58aee6)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.00s
+
+     Running tests/w31b_x11.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/d30eea141fc4c254/out/w31b_x11-d30eea141fc4c254)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running benches/lsp_bench.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/3db3c9a7221c2ff7/out/lsp_bench-3db3c9a7221c2ff7)
+lsp_bench
+├─ client_overhead_encode_decode_mock_reply  (ignored)
+├─ diagnostics_batch_5k                      (ignored)
+├─ diagnostics_snapshot_deep_clone_5k        (ignored)
+├─ diagnostics_snapshot_shared_5k            (ignored)
+├─ diagnostics_typed_route_5k                (ignored)
+├─ diagnostics_value_route_5k                (ignored)
+├─ did_change_1mb_insert                     (ignored)
+├─ flush_peek_clone_100docs_x200             (ignored)
+╰─ position_batch_5k                         (ignored)
+
