@@ -349,9 +349,7 @@ fn close_document_locked(
     }
     let project = entry.project;
     let path = entry.path.clone();
-    if !state.docs.values().any(|d| d.path == path) {
-        state.readonly_paths.remove(&path);
-    }
+    crate::state::refresh_readonly_path(state, &path);
     if persist_after {
         persist_session_locked(state, project);
     }
@@ -1526,6 +1524,8 @@ impl App {
                 entry.clear_code_actions();
                 entry.backup = None;
             }
+            crate::state::refresh_readonly_path(&mut state, &old_path);
+            crate::state::refresh_readonly_path(&mut state, &new_path);
             crate::state::refresh_file_identity(&mut state, doc);
             if !doc_notified && let Some(client) = &client {
                 let _ = client.close_document(doc_id);
@@ -1805,9 +1805,9 @@ impl App {
         // close, so a second-read failure (delete/change between
         // the reads) still lost the buffer.
         let mut state = self.state.lock();
-        let (project, path, allow_binary) = {
+        let (project, path, allow_binary, was_read_only) = {
             let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-            (e.project, e.path.clone(), e.binary)
+            (e.project, e.path.clone(), e.binary, e.read_only)
         };
         let bytes = state.fs.read(&path, MAX_DOC_BYTES)?.as_slice().to_vec();
         if crate::gaps::is_binary_bytes(&bytes) && !allow_binary {
@@ -1817,7 +1817,15 @@ impl App {
             ));
         }
         close_document_locked(&mut state, doc, false)?;
-        open_document_locked_inner(&mut state, project, &path, true, Some(bytes), allow_binary)
+        if was_read_only {
+            state.readonly_paths.insert(path.clone());
+        }
+        let reloaded =
+            open_document_locked_inner(&mut state, project, &path, true, Some(bytes), allow_binary);
+        if reloaded.is_err() && was_read_only {
+            crate::state::refresh_readonly_path(&mut state, &path);
+        }
+        reloaded
     }
 
     /// Reverts to the on-disk text (same recreation as reload).

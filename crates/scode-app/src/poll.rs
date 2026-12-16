@@ -16,6 +16,14 @@ fn doc_info_conflict(entry: &DocEntry) -> ConflictView {
     entry.file_state.conflict()
 }
 
+fn mark_deleted_on_disk(entry: &mut DocEntry) {
+    let was_deleted = entry.file_state.deleted;
+    entry.file_state.deleted_on_disk();
+    if !was_deleted {
+        entry.file_state.consented = false;
+    }
+}
+
 fn read_doc_bytes(state: &AppState, path: &std::path::Path) -> Option<Vec<u8>> {
     match state.fs.read(path, crate::project::MAX_DOC_BYTES) {
         Ok(b) => Some(b.as_slice().to_vec()),
@@ -175,6 +183,8 @@ fn repath_doc(
         e.clear_code_actions();
         e.backup = None;
     }
+    crate::state::refresh_readonly_path(state, old_doc_path);
+    crate::state::refresh_readonly_path(state, new_doc_path);
     settle_deleted_after_repath(state, doc, new_doc_path, out);
     crate::state::refresh_file_identity(state, doc);
     let (client, lang, text, rev, doc_id) = {
@@ -306,7 +316,7 @@ pub(crate) fn process_fs_event(
             if !descendants.is_empty() {
                 for (_, descendant) in descendants {
                     if let Some(e) = state.docs.get_mut(&descendant) {
-                        e.file_state.deleted_on_disk();
+                        mark_deleted_on_disk(e);
                         out.push(AppEvent::Conflict {
                             doc: descendant,
                             view: doc_info_conflict(e),
@@ -476,7 +486,7 @@ pub(crate) fn process_fs_event(
             let Some(bytes) = read_doc_bytes(state, &path_c) else {
                 // Vanished between event and read: treat as removed.
                 if let Some(e) = state.docs.get_mut(&doc) {
-                    e.file_state.deleted_on_disk();
+                    mark_deleted_on_disk(e);
                 }
                 out.push(AppEvent::Conflict {
                     doc,
@@ -583,7 +593,7 @@ pub(crate) fn process_fs_event(
                 return;
             }
             let e = state.docs.get_mut(&doc).expect("doc present");
-            e.file_state.deleted_on_disk();
+            mark_deleted_on_disk(e);
             out.push(AppEvent::Conflict {
                 doc,
                 view: doc_info_conflict(e),
@@ -621,6 +631,7 @@ impl App {
             .checked_add(timeout)
             .unwrap_or_else(|| started + Duration::from_secs(3600));
         loop {
+            self.hub.note_poll_iteration();
             let generation = self.hub.poll_generation();
             let mut out: Vec<AppEvent> = Vec::new();
             {
@@ -1159,6 +1170,40 @@ mod w26_tests {
             "W26-M1 regression (lone Removed file): doc stranded at the old path after overwrite rename emitted only Removed(dest)"
         );
     }
+
+    #[test]
+    fn w46_ro_watcher_repath_moves_readonly_flag() {
+        let (app, root, project) = w26_fixture();
+        let a = root.join("a.txt");
+        std::fs::write(&a, "a\n").unwrap();
+        let ro = app.open_document_read_only(&a).expect("ro open");
+        let b = root.join("b.txt");
+        std::fs::rename(&a, &b).unwrap();
+        {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            process_fs_event(
+                &mut state,
+                project,
+                FsEventKind::Renamed,
+                &b,
+                Some(a.as_path()),
+                &mut out,
+            );
+        }
+        let info = app.document(ro).expect("info after repath");
+        assert!(info.read_only, "watcher-renamed doc must stay read-only");
+        assert_eq!(info.path, b);
+        app.close_document(project, ro, crate::types::DirtyPolicy::Discard)
+            .expect("close watcher-renamed ro");
+        std::fs::write(&a, "fresh a\n").unwrap();
+        let reopened = app.open_document(project, &a).expect("open recreated a");
+        let after = app.document(reopened).expect("info recreated").read_only;
+        assert!(
+            !after,
+            "watcher repath must not leak read-only to the old path: recreated_a_read_only={after} expected false"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1199,9 +1244,10 @@ mod w31_poll_tests {
         }
         while !app.poll_events(Duration::ZERO).is_empty() {}
         let hub = app.hub.clone();
+        let pusher = hub.clone();
         let handle = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(800));
-            hub.push(RawCompleted {
+            pusher.push(RawCompleted {
                 request: RequestId::new(1),
                 doc: crate::types::DocHandle::new(999_999),
                 rev: Revision::ZERO,
@@ -1213,6 +1259,7 @@ mod w31_poll_tests {
         });
         #[cfg(target_os = "linux")]
         let switches_before = voluntary_switches_current_thread();
+        let iterations_before = hub.poll_iterations();
         let started = Instant::now();
         let batch = app.poll_events(Duration::from_secs(5));
         let elapsed = started.elapsed();
@@ -1228,6 +1275,11 @@ mod w31_poll_tests {
         assert!(
             elapsed < Duration::from_secs(2),
             "w31 poll wake: poll_events took {elapsed:?} after hub push at 800ms (condvar notify lost)"
+        );
+        let iterations_delta = hub.poll_iterations().saturating_sub(iterations_before);
+        assert!(
+            iterations_delta <= 10,
+            "w31 poll wake: poll iterations {iterations_delta} during poll to hub push at 800ms (bound 10; 3ms sleep loop >= 100, condvar wait <= 2)"
         );
         #[cfg(target_os = "linux")]
         if let (Some(before), Some(after)) = (switches_before, switches_after) {

@@ -14,7 +14,7 @@ use scode_proto::{
 use scode_workspace::{ConflictView, Encoding, Eol};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::Duration;
@@ -864,6 +864,7 @@ pub(crate) struct CompletedHub {
     /// in-flight requests (W15 H1).
     pub cancels: StdMutex<HashMap<RequestId, (Arc<CancelSignal>, DocHandle)>>,
     pub poll_notify: PollNotify,
+    poll_iterations: AtomicU64,
 }
 
 pub(crate) struct PollNotify {
@@ -946,6 +947,7 @@ impl CompletedHub {
             dropped_overflow: StdMutex::new(0),
             cancels: StdMutex::new(HashMap::new()),
             poll_notify: PollNotify::new(),
+            poll_iterations: AtomicU64::new(0),
         }
     }
     pub(crate) fn push(&self, item: RawCompleted) {
@@ -977,6 +979,13 @@ impl CompletedHub {
     }
     pub(crate) fn wait_poll_change(&self, generation: u64, timeout: Duration) {
         self.poll_notify.wait_for_change(generation, timeout);
+    }
+    pub(crate) fn note_poll_iteration(&self) {
+        self.poll_iterations.fetch_add(1, Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    pub(crate) fn poll_iterations(&self) -> u64 {
+        self.poll_iterations.load(Ordering::Relaxed)
     }
     /// Drains evicted items plus the count lost past the
     /// dropped queue's own bound (W16-L5), resetting both.

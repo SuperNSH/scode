@@ -795,7 +795,13 @@ impl App {
         };
         let doc = {
             let mut state = self.state.lock();
-            crate::project::open_document_locked(&mut state, handle, &resolved, true)?
+            match crate::project::open_document_locked(&mut state, handle, &resolved, true) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    crate::state::refresh_readonly_path(&mut state, &resolved);
+                    return Err(e);
+                }
+            }
         };
         if let Some(file) = fresh_detached {
             let state_arc = self.state.clone();

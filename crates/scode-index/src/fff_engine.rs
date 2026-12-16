@@ -789,6 +789,67 @@ impl FffIndex {
             .collect()
     }
 
+    /// Whether each candidate is ignored by the root-to-parent gitignore stack.
+    #[must_use]
+    pub fn ignore_matches(root: &Path, candidates: &[(PathBuf, bool)]) -> Vec<bool> {
+        let root_buf = root.to_path_buf();
+        let mut cache: std::collections::HashMap<PathBuf, Gitignore> =
+            std::collections::HashMap::new();
+        candidates
+            .iter()
+            .map(|(path, is_dir)| {
+                let rel = match path.strip_prefix(root) {
+                    Ok(rel) => rel.to_path_buf(),
+                    Err(_) => match root.canonicalize() {
+                        Ok(canon_root) => match path.strip_prefix(&canon_root) {
+                            Ok(rel) => rel.to_path_buf(),
+                            Err(_) => {
+                                return cache
+                                    .entry(root_buf.clone())
+                                    .or_insert_with(|| build_root_ignore_matcher(root))
+                                    .matched(path, *is_dir)
+                                    .is_ignore();
+                            }
+                        },
+                        Err(_) => {
+                            return cache
+                                .entry(root_buf.clone())
+                                .or_insert_with(|| build_root_ignore_matcher(root))
+                                .matched(path, *is_dir)
+                                .is_ignore();
+                        }
+                    },
+                };
+                let parent_rel = rel.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                let mut ancestor_rels: Vec<PathBuf> = Vec::new();
+                let mut cursor = parent_rel.as_path();
+                loop {
+                    ancestor_rels.push(cursor.to_path_buf());
+                    if cursor.as_os_str().is_empty() {
+                        break;
+                    }
+                    cursor = cursor.parent().unwrap_or(Path::new(""));
+                }
+                for ancestor_rel in &ancestor_rels {
+                    let dir = root.join(ancestor_rel);
+                    let matcher = cache.entry(dir.clone()).or_insert_with(|| {
+                        build_dir_ignore_matcher(&dir, ancestor_rel.as_os_str().is_empty())
+                    });
+                    let stripped = rel.strip_prefix(ancestor_rel).unwrap_or(&rel);
+                    let matched_path = dir.join(stripped);
+                    let outcome = matcher.matched(&matched_path, *is_dir);
+                    if outcome.is_ignore() {
+                        return true;
+                    }
+                    if outcome.is_whitelist() {
+                        return false;
+                    }
+                }
+                false
+            })
+            .collect()
+    }
+
     /// Persistent-state locations owned by this index.
     #[must_use]
     pub fn storage(&self) -> &StoragePaths {
@@ -971,6 +1032,16 @@ fn fff_ignore_file_changed(path: &Path) -> bool {
         path.file_name().and_then(|n| n.to_str()),
         Some(".gitignore" | ".ignore")
     )
+}
+
+fn build_dir_ignore_matcher(dir: &Path, is_root: bool) -> Gitignore {
+    let mut builder = GitignoreBuilder::new(dir);
+    let _ = builder.add(dir.join(".gitignore"));
+    let _ = builder.add(dir.join(".ignore"));
+    if is_root {
+        let _ = builder.add(dir.join(".git").join("info").join("exclude"));
+    }
+    builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
 fn build_root_ignore_matcher(root: &Path) -> Gitignore {
@@ -1568,6 +1639,52 @@ mod tests {
         assert!(!picker_stats_cache_fresh(&entry, (8, false, 3, 2, 3), now));
         assert!(!picker_stats_cache_fresh(&entry, (7, true, 3, 2, 3), now));
         assert!(!picker_stats_cache_fresh(&entry, (7, false, 4, 2, 3), now));
+    }
+
+    #[test]
+    fn ignore_matches_applies_nested_gitignore_stack() {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join("cache/tmp"))
+                    .filter(|p| !p.as_os_str().is_empty())
+            })
+            .unwrap_or_else(|| PathBuf::from("target/w46-index-tests"));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = base.join(format!("w46-ignore-{}-{nanos}", std::process::id()));
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(sub.join(".gitignore"), "ignored.txt\n!keep.log\n").unwrap();
+        for rel in ["other.log", "keep.txt"] {
+            std::fs::write(root.join(rel), "x\n").unwrap();
+        }
+        for rel in ["ignored.txt", "keep.log", "other.log", "keep.txt"] {
+            std::fs::write(sub.join(rel), "x\n").unwrap();
+        }
+        let candidates: Vec<(PathBuf, bool)> = [
+            root.join("other.log"),
+            root.join("keep.txt"),
+            sub.join("ignored.txt"),
+            sub.join("keep.log"),
+            sub.join("other.log"),
+            sub.join("keep.txt"),
+        ]
+        .into_iter()
+        .map(|p| (p, false))
+        .collect();
+        let got = FffIndex::ignore_matches(&root, &candidates);
+        assert_eq!(
+            got,
+            vec![true, false, true, false, true, false],
+            "nested stack: root *.log, sub ignored.txt, sub !keep.log negation wins over root"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
