@@ -1,0 +1,582 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w40-base-w32b/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w40-base-w32b/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w40-base-w32b/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w40-base-w32b/crates/scode-index)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w40-base-w32b/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w40-base-w32b/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w40-base-w32b/crates/scode-search)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w40-base-w32b/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w40-base-w32b/crates/scode-app)
+error[E0432]: unresolved imports `scode_app::RenameOpts`, `scode_app::RenameOutcome`, `scode_app::SearchHandle`, `scode_app::SettingsPatch`
+ --> crates/scode-app/tests/w32_intel.rs:2:87
+  |
+2 |     App, AppConfig, AppEvent, CompletedResult, DirtyPolicy, DocHandle, ProjectHandle, RenameOpts,
+  |                                                                                       ^^^^^^^^^^ no `RenameOpts` in the root
+3 |     RenameOutcome, SearchHandle, SettingsPatch, TrustDecision,
+  |     ^^^^^^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^^^^ no `SettingsPatch` in the root
+  |     |              |
+  |     |              no `SearchHandle` in the root
+  |     no `RenameOutcome` in the root
+
+error[E0599]: no method named `settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:174:28
+    |
+174 |         let settings = app.settings();
+    |                            ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `update_settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:192:13
+    |
+192 |         app.update_settings(base_patch())
+    |             ^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:194:28
+    |
+194 |         let settings = app.settings();
+    |                            ^^^^^^^^ method not found in `App`
+
+error[E0599]: no variant named `SettingsChanged` found for enum `AppEvent`
+   --> crates/scode-app/tests/w32_intel.rs:204:36
+    |
+204 |             matches!(ev, AppEvent::SettingsChanged { .. })
+    |                                    ^^^^^^^^^^^^^^^ variant not found in `AppEvent`
+
+error[E0599]: no variant named `SettingsChanged` found for enum `AppEvent`
+   --> crates/scode-app/tests/w32_intel.rs:209:27
+    |
+209 |                 AppEvent::SettingsChanged { settings } if settings.tab_size == 2 && settings.default_eol == "crlf"
+    |                           ^^^^^^^^^^^^^^^ variant not found in `AppEvent`
+
+error[E0599]: no method named `update_settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:219:14
+    |
+218 |         let err = app
+219 |             .update_settings(bad_tab)
+    |              ^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:226:24
+    |
+226 |         assert_eq!(app.settings().tab_size, 2, "refused patch applies nothing");
+    |                        ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `update_settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:234:14
+    |
+233 |         let err = app
+234 |             .update_settings(bad_enc)
+    |              ^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:238:17
+    |
+238 |             app.settings().tab_size,
+    |                 ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:242:24
+    |
+242 |         assert_eq!(app.settings().files_encoding, "utf16le");
+    |                        ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `update_settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:249:14
+    |
+248 |         let err = app
+249 |             .update_settings(bad_glob)
+    |              ^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:253:17
+    |
+253 |             app.settings().files_exclude,
+    |                 ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:259:25
+    |
+259 |     let settings = app2.settings();
+    |                         ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `update_settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:307:9
+    |
+307 |     app.update_settings(SettingsPatch {
+    |         ^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `update_settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:335:9
+    |
+335 |     app.update_settings(SettingsPatch {
+    |         ^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `update_settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:353:9
+    |
+353 |     app.update_settings(SettingsPatch {
+    |         ^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0769]: tuple variant `CompletedResult::Completion` written as struct variant
+   --> crates/scode-app/tests/w32_intel.rs:363:9
+    |
+363 | /         CompletedResult::Completion {
+364 | |             items,
+365 | |             is_incomplete,
+366 | |         } => {
+    | |_________^
+    |
+help: use the tuple variant pattern syntax instead
+    |
+363 -         CompletedResult::Completion {
+364 -             items,
+365 -             is_incomplete,
+366 -         } => {
+363 +         CompletedResult::Completion(_) => {
+    |
+
+error[E0599]: no method named `update_settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:384:9
+    |
+384 |     app.update_settings(SettingsPatch {
+    |         ^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `settings` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:406:20
+    |
+406 |     assert_eq!(app.settings().tab_size, 8, "tab default for new tabs");
+    |                    ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `restart_lsp` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:437:9
+    |
+437 |     app.restart_lsp(project).expect("restart trusted project");
+    |         ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `restart_lsp` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:476:9
+    |
+476 |     app.restart_lsp(project)
+    |         ^^^^^^^^^^^ method not found in `App`
+
+error[E0026]: variant `Completion` does not have a field named `items`
+   --> crates/scode-app/tests/w32_intel.rs:488:39
+    |
+488 |         CompletedResult::Completion { items, .. } => {
+    |                                       ^^^^^
+    |                                       |
+    |                                       variant `Completion` does not have this field
+    |                                       help: `Completion` has a field named `0`
+
+error[E0599]: no method named `restart_lsp` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:506:10
+    |
+505 |     let err = app
+506 |         .restart_lsp(project)
+    |          ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `restart_lsp` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:510:10
+    |
+509 |     let err = app
+510 |         .restart_lsp(ProjectHandle::new(9999))
+    |          ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `lsp_recipes` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:523:10
+    |
+522 |     let rows = app
+523 |         .lsp_recipes(project)
+    |          ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `lsp_recipes` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:542:10
+    |
+541 |     let err = app
+542 |         .lsp_recipes(ProjectHandle::new(9999))
+    |          ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `lsp_recipes` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:551:22
+    |
+551 |     let rows2 = app2.lsp_recipes(project2).expect("mock recipes");
+    |                      ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_language` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:589:14
+    |
+588 |         let wrong = app
+589 |             .set_language(other, doc, "rust")
+    |              ^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_language` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:594:14
+    |
+593 |         let bad = app
+594 |             .set_language(project, doc, "boguslang")
+    |              ^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_language` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:603:13
+    |
+603 |         app.set_language(project, doc, "rust")
+    |             ^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_language` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:686:9
+    |
+686 |     app.set_language(project, doc, "rust")
+    |         ^^^^^^^^^^^^ method not found in `App`
+
+error[E0026]: variant `Completion` does not have a field named `items`
+   --> crates/scode-app/tests/w32_intel.rs:692:39
+    |
+692 |         CompletedResult::Completion { items, .. } => {
+    |                                       ^^^^^
+    |                                       |
+    |                                       variant `Completion` does not have this field
+    |                                       help: `Completion` has a field named `0`
+
+error[E0599]: no method named `prepare_rename` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:713:10
+    |
+712 |     let pend = app
+713 |         .prepare_rename(project, doc, 1)
+    |          ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `prepare_rename` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:724:10
+    |
+723 |     let pend2 = app
+724 |         .prepare_rename(project, doc, 1)
+    |          ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no variant, associated function, or constant named `PrepareRename` found for enum `CompletedResult` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:727:26
+    |
+727 |         CompletedResult::PrepareRename(prepared) => {
+    |                          ^^^^^^^^^^^^^ variant, associated function, or constant not found in `CompletedResult`
+
+error[E0599]: no method named `prepare_rename` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:750:10
+    |
+749 |     let pend = app
+750 |         .prepare_rename(project, doc, 1)
+    |          ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `prepare_rename` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:770:10
+    |
+769 |     let pend = app
+770 |         .prepare_rename(project, doc, 5)
+    |          ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `prepare_rename` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:790:10
+    |
+789 |     let pend = app
+790 |         .prepare_rename(project, doc, 1)
+    |          ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `prepare_rename` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_intel.rs:811:10
+    |
+810 |     let err = app
+811 |         .prepare_rename(project, doc, 1)
+    |          ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `rename_symbol_with_opts` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:830:10
+     |
+ 829 |     let pend = app
+ 830 |         .rename_symbol_with_opts(
+     |          ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `rename_symbol` with a similar name, but with different arguments
+    --> crates/scode-app/src/features.rs:1200:5
+     |
+1200 | /     pub fn rename_symbol(
+1201 | |         &self,
+1202 | |         doc: DocHandle,
+1203 | |         pos: LineCol,
+1204 | |         new_name: &str,
+1205 | |     ) -> ScodeResult<PendingRequest<RenameReport>> {
+     | |__________________________________________________^
+
+error[E0599]: no method named `rename_symbol_with_opts` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:859:10
+     |
+ 858 |     let pend2 = app
+ 859 |         .rename_symbol_with_opts(
+     |          ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `rename_symbol` with a similar name, but with different arguments
+    --> crates/scode-app/src/features.rs:1200:5
+     |
+1200 | /     pub fn rename_symbol(
+1201 | |         &self,
+1202 | |         doc: DocHandle,
+1203 | |         pos: LineCol,
+1204 | |         new_name: &str,
+1205 | |     ) -> ScodeResult<PendingRequest<RenameReport>> {
+     | |__________________________________________________^
+
+error[E0599]: no variant named `RenamePreview` found for enum `CompletedResult`
+   --> crates/scode-app/tests/w32_intel.rs:867:26
+    |
+867 |         CompletedResult::RenamePreview { count } => assert_eq!(count, 2),
+    |                          ^^^^^^^^^^^^^ variant not found in `CompletedResult`
+
+error[E0599]: no method named `rename_symbol_with_opts` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:900:10
+     |
+ 899 |     let pend = app
+ 900 |         .rename_symbol_with_opts(
+     |          ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `rename_symbol` with a similar name, but with different arguments
+    --> crates/scode-app/src/features.rs:1200:5
+     |
+1200 | /     pub fn rename_symbol(
+1201 | |         &self,
+1202 | |         doc: DocHandle,
+1203 | |         pos: LineCol,
+1204 | |         new_name: &str,
+1205 | |     ) -> ScodeResult<PendingRequest<RenameReport>> {
+     | |__________________________________________________^
+
+error[E0609]: no field `is_incomplete` on type `Vec<CompletionItemOut>`
+   --> crates/scode-app/tests/w32_intel.rs:948:17
+    |
+948 |     assert!(out.is_incomplete, "list isIncomplete carried: {out:?}");
+    |                 ^^^^^^^^^^^^^ unknown field
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+   --> crates/scode-app/tests/w32_intel.rs:949:20
+    |
+949 |     assert_eq!(out.items.len(), 1, "{out:?}");
+    |                    ^^^^^ unknown field
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+   --> crates/scode-app/tests/w32_intel.rs:950:21
+    |
+950 |     let item = &out.items[0];
+    |                     ^^^^^ unknown field
+
+error[E0769]: tuple variant `CompletedResult::Completion` written as struct variant
+   --> crates/scode-app/tests/w32_intel.rs:964:9
+    |
+964 | /         CompletedResult::Completion {
+965 | |             items,
+966 | |             is_incomplete,
+967 | |         } => {
+    | |_________^
+    |
+help: use the tuple variant pattern syntax instead
+    |
+964 -         CompletedResult::Completion {
+965 -             items,
+966 -             is_incomplete,
+967 -         } => {
+964 +         CompletedResult::Completion(_) => {
+    |
+
+error[E0609]: no field `is_incomplete` on type `Vec<CompletionItemOut>`
+   --> crates/scode-app/tests/w32_intel.rs:993:18
+    |
+993 |     assert!(!out.is_incomplete, "{out:?}");
+    |                  ^^^^^^^^^^^^^ unknown field
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+   --> crates/scode-app/tests/w32_intel.rs:995:13
+    |
+995 |         out.items.len(),
+    |             ^^^^^ unknown field
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+    --> crates/scode-app/tests/w32_intel.rs:1000:13
+     |
+1000 |         out.items[0].additional_text_edits.is_empty(),
+     |             ^^^^^ unknown field
+
+error[E0609]: no field `items` on type `Vec<CompletionItemOut>`
+    --> crates/scode-app/tests/w32_intel.rs:1002:13
+     |
+1002 |         out.items[0]
+     |             ^^^^^ unknown field
+
+error[E0599]: no variant named `SearchRows` found for enum `AppEvent`
+    --> crates/scode-app/tests/w32_intel.rs:1016:30
+     |
+1016 |             if let AppEvent::SearchRows {
+     |                              ^^^^^^^^^^ variant not found in `AppEvent`
+
+error[E0599]: no method named `search_workspace_streamed` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1064:10
+     |
+1063 |     let handle = app
+1064 |         .search_workspace_streamed(project, &query)
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `search_workspace` with a similar name, but with different arguments
+    --> crates/scode-app/src/search.rs:257:5
+     |
+ 257 | /     pub fn search_workspace(
+ 258 | |         &self,
+ 259 | |         p: ProjectHandle,
+ 260 | |         q: &TextQuery,
+ 261 | |         cancel: CancelToken,
+ 262 | |     ) -> ScodeResult<WorkspaceSearchOutcome> {
+     | |____________________________________________^
+
+error[E0599]: no method named `cancel_search` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1071:18
+     |
+1071 |     assert!(!app.cancel_search(handle), "handle forgotten after done");
+     |                  ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `search_workspace_streamed` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1078:10
+     |
+1077 |     let err = app
+1078 |         .search_workspace_streamed(project, &bad)
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `search_workspace` with a similar name, but with different arguments
+    --> crates/scode-app/src/search.rs:257:5
+     |
+ 257 | /     pub fn search_workspace(
+ 258 | |         &self,
+ 259 | |         p: ProjectHandle,
+ 260 | |         q: &TextQuery,
+ 261 | |         cancel: CancelToken,
+ 262 | |     ) -> ScodeResult<WorkspaceSearchOutcome> {
+     | |____________________________________________^
+
+error[E0599]: no method named `search_workspace_streamed` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1082:10
+     |
+1081 |     let err = app
+1082 |         .search_workspace_streamed(ProjectHandle::new(9999), &query)
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `search_workspace` with a similar name, but with different arguments
+    --> crates/scode-app/src/search.rs:257:5
+     |
+ 257 | /     pub fn search_workspace(
+ 258 | |         &self,
+ 259 | |         p: ProjectHandle,
+ 260 | |         q: &TextQuery,
+ 261 | |         cancel: CancelToken,
+ 262 | |     ) -> ScodeResult<WorkspaceSearchOutcome> {
+     | |____________________________________________^
+
+error[E0599]: no method named `cancel_search` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1086:14
+     |
+1086 |         !app.cancel_search(SearchHandle::new(9999)),
+     |              ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `search_workspace_streamed` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1105:10
+     |
+1104 |     let handle = app
+1105 |         .search_workspace_streamed(project, &query)
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `search_workspace` with a similar name, but with different arguments
+    --> crates/scode-app/src/search.rs:257:5
+     |
+ 257 | /     pub fn search_workspace(
+ 258 | |         &self,
+ 259 | |         p: ProjectHandle,
+ 260 | |         q: &TextQuery,
+ 261 | |         cancel: CancelToken,
+ 262 | |     ) -> ScodeResult<WorkspaceSearchOutcome> {
+     | |____________________________________________^
+
+error[E0599]: no method named `cancel_search` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1107:17
+     |
+1107 |     assert!(app.cancel_search(handle), "live handle cancels");
+     |                 ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `cancel_search` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1109:13
+     |
+1109 |         app.cancel_search(handle),
+     |             ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `cancel_search` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1118:18
+     |
+1118 |     assert!(!app.cancel_search(handle), "handle forgotten after done");
+     |                  ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `open_document_read_only` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1139:10
+     |
+1138 |     let doc = app
+1139 |         .open_document_read_only(&outside)
+     |          ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `open_document` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1405:5
+     |
+1405 |     pub fn open_document(&self, p: ProjectHandle, path: &Path) -> ScodeResult<DocHandle> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0609]: no field `read_only` on type `DocumentInfo`
+    --> crates/scode-app/tests/w32_intel.rs:1142:18
+     |
+1142 |     assert!(info.read_only, "info marks read-only: {info:?}");
+     |                  ^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 12 others
+
+error[E0599]: no method named `open_document_read_only` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1162:10
+     |
+1161 |     let clean_doc = app
+1162 |         .open_document_read_only(&clean)
+     |          ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `open_document` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1405:5
+     |
+1405 |     pub fn open_document(&self, p: ProjectHandle, path: &Path) -> ScodeResult<DocHandle> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0609]: no field `read_only` on type `DocumentInfo`
+    --> crates/scode-app/tests/w32_intel.rs:1185:48
+     |
+1185 |         app.document(clean_doc).expect("info").read_only,
+     |                                                ^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 12 others
+
+error[E0599]: no method named `open_document_read_only` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_intel.rs:1195:10
+     |
+1194 |     let err = app
+1195 |         .open_document_read_only(&missing)
+     |          ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `open_document` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1405:5
+     |
+1405 |     pub fn open_document(&self, p: ProjectHandle, path: &Path) -> ScodeResult<DocHandle> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Some errors have detailed explanations: E0026, E0432, E0599, E0609, E0769.
+For more information about an error, try `rustc --explain E0026`.
+error: could not compile `scode-app` (test "w32_intel") due to 67 previous errors

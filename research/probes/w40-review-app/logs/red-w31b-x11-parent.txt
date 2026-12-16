@@ -1,0 +1,31 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-doc)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-lsp)
+    Finished `release` profile [optimized] target(s) in 4.82s
+     Running tests/w31b_x11.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/81b1ea2d6ec990a0/out/w31b_x11-81b1ea2d6ec990a0)
+
+running 1 test
+test w31b_x11_convert_diagnostics_allocations ... w31b_x11_allocs=15001
+
+thread 'w31b_x11_convert_diagnostics_allocations' (294271) panicked at crates/scode-lsp/tests/w31b_x11.rs:83:5:
+w31b X11 regression: allocs per 5k diagnostics convert: 15001 (bound 12000; pre-fix String clones into Box<str> ~20004)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    w31b_x11_convert_diagnostics_allocations
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p scode-lsp --test w31b_x11`

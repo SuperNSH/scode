@@ -1,0 +1,496 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode/crates/scode-index)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.27s
+     Running unittests src/lib.rs (/home/thragg/cache/merge-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 16 tests
+test features::w14_tests::w14_document_edited_records_syntax_pending_edit ... ok
+test features::w18_tests::w18_l5_apply_plan_outside_project_refused ... ok
+test features::w31_o1_tests::w31_input_edits_matches_evolving_oracle ... ok
+test features::w16_tests::w24_m1_apply_refuses_stale_plan_uri_after_unrecorded_repath_regression ... ok
+test features::w30_tests::w30_error_edit_highlight_does_not_reopen_syntax ... ok
+test gaps::tests::w32_g2_pending_conversions_conflict ... ok
+test mock_server_entry ... ok
+test features::w34_tests::w34_highlight_after_one_char_edit_requests_viewport_only ... ok
+test poll::w26_tests::w26_m1_split_batch_removed_dest_exists_does_not_strand ... ok
+test types::w15_hub_tests::w15_l5_hub_overflow_surfaces_dropped ... ok
+test types::w15_hub_tests::w16_l5_hub_second_level_overflow_counted ... ok
+test poll::w31_poll_tests::w31_poll_events_wakes_on_hub_push ... ok
+test features::w16_tests::w16_m1_cancel_during_format_apply_delivers_ok ... ok
+test features::w16_tests::w22_l3_cancelled_offer_does_not_resurrect_after_retrust_regression ... ok
+test features::w20_tests::w20_l1_revoke_at_completion_channels_agree_regression ... ok
+test features::w31b_tests::w31b_x12_cancel_wait_idle_wakeups ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.39s
+
+     Running tests/app.rs (/home/thragg/cache/merge-target/debug/build/scode-app/7dfdbf856b719f97/out/app-7dfdbf856b719f97)
+
+running 62 tests
+test apply_edits_programmatic_echo_and_undo_boundary ... ok
+test faulty_save_preserves_original_and_takes_backup ... ok
+test encoding_and_eol_preserved_on_save ... ok
+test mock_server_entry ... ok
+test cursor_capabilities_round_trip_mock ... ok
+test find_replace_regex_literal_case_whole_word_and_groups ... ok
+test d1_headless_script ... ok
+test session_restore_after_new_app_and_corrupt_recovery ... ok
+test files_new_create_rename_delete_policies ... ok
+test w14_code_action_edit_applies_regression ... ok
+test project_lifecycle_trust_delete_and_dirty_policies ... ok
+test w14_fallback_rename_realign_without_did_rename_support ... ok
+test w14_dirty_buffer_workspace_search_regression ... ok
+test w14_will_rename_bad_plan_fails_without_moving_regression ... ok
+test w14_will_rename_edit_applies_before_move ... ok
+test w15_h1_revoke_trust_stops_open_lsp_regression ... ok
+test w14_diagnostics_identical_republish_still_arrives_regression ... ok
+test stale_completion_dropped_and_cancel_works ... ok
+test w15_h2_reload_deleted_keeps_buffer_regression ... ok
+test w15_h3_folder_delete_closes_descendants_regression ... ok
+test w15_l3_save_all_dirty_only_regression ... ok
+test w15_h3_folder_rename_repaths_descendants_regression ... ok
+test w15_l4_diagnostics_without_poll_regression ... ok
+test w15_l2_delete_closed_and_create_notify_regression ... ok
+test w15_l8_rename_scoped_to_project_regression ... ok
+test conflicts_real_watcher_and_faulty_save ... ok
+test w15_m1_pending_request_repeatable_regression ... ok
+test w15_m2_rename_partial_failure_rolls_back_regression ... ok
+test w15_m5_lossy_info_and_consent_save_regression ... ok
+test w15_m3_fallback_rename_closes_old_uri_regression ... ok
+test w14_incremental_syntax_matches_fresh_open_200_sequences ... ok
+test w16_h1_nested_revoke_stops_child_lsp_regression ... ok
+test w15_l6_keepmine_deleted_view_clears_regression ... ok
+test w15_m6_partial_index_ready_before_complete_regression ... ok
+test w16_l2_watcher_rename_persists_session_regression ... ok
+test w16_m1_cancel_during_rename_apply_delivers_ok_regression ... ok
+test w15_m7_search_does_not_block_poll_regression ... ok
+test w16_m2_reload_second_read_fault_keeps_buffer_regression ... ok
+test w18_l2_cancel_wait_first_then_poll_stale_dropped_regression ... ok
+test w16_l1_stale_server_error_dropped_regression ... ok
+test w18_l3_format_poll_completed_after_post_apply_edit_regression ... ok
+test w16_l3_external_write_at_index_ready_reconciled_regression ... ok
+test w18_l4_will_rename_move_failure_rolls_back_regression ... ok
+test w18_m1_code_action_after_revoke_refused_regression ... ok
+test w18_m1_code_action_after_user_edit_refused_regression ... ok
+test w16_l4_search_after_close_fails_regression ... ok
+test w20_l3_code_action_replay_refused_regression ... ok
+test w18_l1_wait_ready_cancel_during_slow_init_regression ... ok
+test w18_l1_wait_ready_revoke_during_slow_init_regression ... ok
+test w18_m2_external_rename_at_index_ready_repaths_regression ... ok
+test w20_l2_api_plus_external_rename_same_window_repaths_regression ... ok
+test w19_unpaired_rename_after_save_repaths_regression ... ok
+test w24_m1_offer_cleared_on_api_rename_regression ... ok
+test w20_m1_external_folder_delete_marks_open_descendants_deleted_regression ... ok
+test w24_m1_offer_cleared_on_external_rename_regression ... ok
+test w26_l2_delete_file_prompt_refusal_closes_nothing_regression ... ok
+test w22_l1_external_move_plus_rename_repaths_regression ... ok
+test w22_l2_identical_recreate_clears_deleted_regression ... ok
+test w24_l2_identical_recreate_emits_conflict_event_regression ... ok
+test w26_l1_inflight_code_actions_external_rename_stale_dropped_regression ... ok
+test w26_m1_folder_rename_onto_existing_empty_dir_repaths_regression ... ok
+test w20_l4_delete_create_identical_content_does_not_repath_regression ... ok
+
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.97s
+
+     Running tests/real_server.rs (/home/thragg/cache/merge-target/debug/build/scode-app/4cf3b7a2b8822450/out/real_server-4cf3b7a2b8822450)
+
+running 1 test
+test real_rust_analyzer_diagnostics_and_definition ... ignored, real rust-analyzer server; run with --ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/w31_perf.rs (/home/thragg/cache/merge-target/debug/build/scode-app/57460fec77c64bb5/out/w31_perf-57460fec77c64bb5)
+
+running 9 tests
+test mock_server_entry ... ok
+test w31_b2_second_folds_call_fast ... ok
+test w31_l6_first_index_ready_is_ignore_engine ... ok
+test w31_o2_find_ranges_and_timing ... ok
+test w31_o1_document_edited_alloc_and_batch99_timing ... ok
+test w31_o3_clean_save_allocations ... ok
+test w31_o4_poll_idle_voluntary_switches ... ok
+test w31_o6_session_writes_during_rapid_opens ... ok
+test w31_u6_revoke_trust_first_publish_emitted ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.08s
+
+     Running tests/w31b_x3.rs (/home/thragg/cache/merge-target/debug/build/scode-app/06cd9d5d52c29af3/out/w31b_x3-06cd9d5d52c29af3)
+
+running 1 test
+test w31b_x3_project_installer_thread_names_visible_in_comm ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+
+     Running tests/w32_gaps.rs (/home/thragg/cache/merge-target/debug/build/scode-app/ece812aa11727d07/out/w32_gaps-ece812aa11727d07)
+
+running 15 tests
+test mock_server_entry ... ok
+test w32_g1_list_dir_root_of_100k_tree_within_20ms ... ignored, w32 100k-tree root listing perf probe; run with --ignored
+test w32_g11_trust_state_three_states ... ok
+test w32_g1_list_dir_dirs_first_hidden_ignore_symlink_nonutf8_errors ... ok
+test w32_g2_conversions_roundtrip_boundaries_and_errors ... ok
+test w32_g3_save_as_repairs_conflict_overwrite_and_session ... ok
+test w32_g4_reopen_with_encoding_clean_dirty_and_undecodable ... ok
+test w32_g5_set_eol_both_directions_mixed_and_noop ... ok
+test w32_g6_disk_text_encoding_and_deleted ... ok
+test w32_g12_shutdown_no_servers_and_bounded_kill ... ok
+test w32_g8_binary_guard_boundaries_utf16_and_allow ... ok
+test w32_g7_restore_and_discard_backup ... ok
+test w32_g8_binary_session_restore_reopens_with_allow ... ok
+test w32_g10_recent_projects_cap_order_persistence ... ok
+test w32_g9_tab_state_and_window_layout_roundtrip ... ok
+
+test result: ok. 14 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+     Running tests/w32_intel.rs (/home/thragg/cache/merge-target/debug/build/scode-app/d788d8f86709c7c9/out/w32_intel-d788d8f86709c7c9)
+
+running 23 tests
+test mock_server_entry ... ok
+test w32_g13_new_file_uses_eol_encoding_and_tab_defaults ... ok
+test w32_g14_restart_lsp_diagnostics_flow_again ... ok
+test w32_g13_lsp_enabled_false_blocks_spawn_and_reenable_restores ... ok
+test w32_g13_settings_defaults_patch_event_and_persistence ... ok
+test w32_g14_restart_lsp_permission_and_not_found ... ok
+test w32_g13_settings_exclude_changes_search_results ... ok
+test w32_g16_restore_without_override_keeps_lsp_diagnostics ... ok
+test w32_g15_lsp_recipes_shape_availability_and_untrusted ... ok
+test w32_g16_set_language_routes_lsp ... ok
+test w32_g16_set_language_highlight_persistence_and_invalid ... ok
+test w32_g17_prepare_rename_untrusted_permission ... ok
+test w32_g17_prepare_rename_uses_server_provider ... ok
+test w32_g17_rename_dry_run_preview_then_apply ... ok
+test w32_g14_restart_lsp_pending_request_stale_dropped ... ok
+test w32_g17_prepare_rename_fallback_without_provider ... ok
+test w32_g18_completion_additional_edits_and_incomplete ... ok
+test w32_g18_completion_bad_edit_dropped_and_array_complete ... ok
+test w32_g19_streamed_matches_batch_exactly ... ok
+test w32_g19_streamed_cancel_stops_rows ... ok
+test w32_g17_rename_dry_run_stale_after_edit ... ok
+test w32_g17_prepare_rename_stale_after_edit ... ok
+test w32_g20_open_document_read_only_outside_root ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.04s
+
+     Running benches/app_bench.rs (/home/thragg/cache/merge-target/debug/build/scode-app/c0bf9028bd90c500/out/app_bench-c0bf9028bd90c500)
+app_bench
+├─ byte_to_line_col_10k_end
+├─ byte_to_utf16_10k_mid
+├─ disk_text_10k
+├─ document_info_10k
+├─ edit_echo_overhead_1mb
+├─ facade_roundtrip_completion
+├─ find_in_document_1mb_regex
+├─ highlight_after_typing_1k
+├─ line_col_to_utf16_10k
+├─ list_dir_flat_100k
+├─ open_binary_refused
+├─ open_document_10mb
+├─ open_project_100k_to_first_rows
+├─ quick_open_100k
+├─ recent_projects_list
+├─ save_document_1mb
+├─ set_eol_noop_10k
+├─ set_window_layout_small
+├─ tab_state_set_get
+├─ trust_state_nested
+├─ utf16_to_byte_10k_mid
+├─ w32_cancel_search
+├─ w32_lsp_recipes
+├─ w32_open_read_only_10kw32_open_read_only fresh 23.765598ms
+
+├─ w32_set_language_10k
+├─ w32_settings_get
+╰─ w32_update_settings
+
+     Running unittests src/lib.rs (/home/thragg/cache/merge-target/debug/build/scode-index/873e7b547501223f/out/scode_index-873e7b547501223f)
+
+running 31 tests
+test fff_engine::tests::picker_stats_cache_fresh_follows_key_and_ttl ... ok
+test fff_engine::tests::w34_watch_shutdown_during_wait_prevents_registration ... ok
+test fff_engine::tests::w34_watch_succeeds_through_public_api_without_wait_ready ... ok
+test ignore_engine::tests::diff_created_modified_removed_and_renamed ... ok
+test ignore_engine::tests::drop_cancels_background_build ... ok
+test ignore_engine::tests::skipped_dirs_are_pruned ... ok
+test ignore_engine::tests::stats_bytes_saturate_instead_of_overflow ... ok
+test scorer::tests::empty_query_scores_one ... ok
+test scorer::tests::exact_and_subsequence_match ... ok
+test scorer::tests::filename_beats_deep_path_extension_bonus_and_smart_case ... ok
+test fff_engine::tests::drop_closes_index_like_close ... ok
+test fff_engine::tests::watch_handle_drop_unregisters_sender ... ok
+test tests::storage_paths_are_versioned_and_distinct ... ok
+test tests::open_best_over_cap_reports_ignore_engine_w9l4 ... ok
+test scorer::tests::scorer_agrees_with_reference_subsequence ... ok
+test watch::tests::create_then_delete_drops ... ok
+test watch::tests::created_at_rename_source_is_kept ... ok
+test watch::tests::delete_then_create_is_modified ... ok
+test watch::tests::modified_after_removed_stays_removed ... ok
+test watch::tests::modified_at_rename_source_is_created ... ok
+test watch::tests::preexisting_intermediate_destroyed_by_chain_and_delete_w12m4 ... ok
+test watch::tests::rename_back_is_modified_not_self_rename_w9h2 ... ok
+test watch::tests::rename_chain_collapses ... ok
+test watch::tests::rename_of_created_stays_created_and_plain_rename_kept ... ok
+test watch::tests::rename_overwrite_pending_destination_keeps_source_removed_w9h2 ... ok
+test watch::tests::renamed_then_destination_removed_leaves_source_removed ... ok
+test fff_engine::tests::record_open_does_not_block_on_picker_read_lock ... ok
+test watch::tests::create_delete_burst_is_linear_w9h2 ... ok
+test tests::watch_handle_drop_disconnects ... ok
+test fff_engine::tests::watch_registration_retries_transient_failure_with_backoff ... ok
+test fff_engine::tests::w34_watch_registration_retries_transient_failure_through_seam ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/grep_rule.rs (/home/thragg/cache/merge-target/debug/build/scode-index/d375eb97ecc15fa2/out/grep_rule-d375eb97ecc15fa2)
+
+running 1 test
+test fff_hook_installers_never_appear_in_src_code ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/hooks.rs (/home/thragg/cache/merge-target/debug/build/scode-index/be8a44d2db81ae30/out/hooks-be8a44d2db81ae30)
+
+running 1 test
+test hooks_unchanged_after_fff_init ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/index_integration.rs (/home/thragg/cache/merge-target/debug/build/scode-index/b5a9bf0a8f1f321a/out/index_integration-b5a9bf0a8f1f321a)
+
+running 19 tests
+test fff_pre_count_counts_skipped_name_files_w12l4 ... ok
+test fff_stats_bytes_refresh_after_ttl_w14l1 ... ignored, end-to-end variant of picker_stats_cache_fresh_follows_key_and_ttl: relies on fff-search's own watcher delivering an in-place modify event, which it does not reliably under parallel test load (W16 L3: never within 60 s in 1/8 runs at 32 threads). The TTL contract itself is unit-tested deterministically.
+test fff_search_excludes_skipped_dir_hits_w12l8 ... ok
+test fff_search_finds_dotfiles_and_skips_dotgit ... ok
+test fff_search_record_open_and_empty_query ... ok
+test ignore_index_respects_gitignore ... ok
+test ignore_search_finds_dotfiles_and_skips_dotgit ... ok
+test ignore_search_determinism_and_frecency ... ok
+test garbage_lmdb_is_destroyed_and_reset_deletes_envs ... ok
+test lowered_cap_sets_capped_and_still_answers ... ok
+test open_best_picks_an_engine_and_matches_stats ... ok
+test ignore_watch_new_dir_immediate_file_w14m1 ... ok
+test ranking_is_deterministic_across_opens ... ok
+test fff_paging_over_many_skipped_hits_is_fast_w14m2 ... ok
+test watch_ignore_create_rename_delete ... ok
+test watch_fff_create_rename_delete ... ok
+test fff_cap_monitor_bounds_scan ... ok
+test ignore_watch_subscribe_does_not_snapshot_tree ... ok
+test parity_ignore_results_are_subset_of_fff_over_200_queries ... ok
+
+test result: ok. 18 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 24.80s
+
+     Running tests/rss.rs (/home/thragg/cache/merge-target/debug/build/scode-index/bb80829c89e3ed2c/out/rss-bb80829c89e3ed2c)
+
+running 1 test
+test rss_200k_within_80mb ... ignored, 200k fixture; run explicitly --ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/w31b_perf.rs (/home/thragg/cache/merge-target/debug/build/scode-index/be3314d4ab6c274a/out/w31b_perf-be3314d4ab6c274a)
+
+running 2 tests
+test w31b_x2b_settled_idle_switches_and_watch_index_freshness ... ok
+test w31b_x3_spawned_thread_names_visible_in_comm ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.35s
+
+     Running tests/watch_idle.rs (/home/thragg/cache/merge-target/debug/build/scode-index/0d26da99e2f3274f/out/watch_idle-0d26da99e2f3274f)
+
+running 1 test
+test ignore_watch_threads_block_when_idle_and_exit_on_drop ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.29s
+
+     Running benches/index_bench.rs (/home/thragg/cache/merge-target/debug/build/scode-index/e5cd243fc869f2d0/out/index_bench-e5cd243fc869f2d0)
+index_bench
+├─ index_100k_warm
+├─ quick_open_100k_warmBENCH_SETUP quick_open_100k_warm engine=fff files=100001 complete=true (mmap/content caches disabled)
+BENCH_PCT quick_open_100k_warm n=1 p50=283.356ms p95=283.356ms max=283.356ms
+
+├─ quick_open_ignore_100kBENCH_SETUP quick_open_ignore_100k engine=ignore files=100001 complete=true
+BENCH_PCT quick_open_ignore_100k n=1 p50=103.274ms p95=103.274ms max=103.274ms
+
+├─ rss_200kBENCH_RSS rss_200k files=200001 vmrss_before=57606144 vmrss_after=107372544 delta_bytes=49766400 delta_mebibytes=47.5 (mmap/content caches disabled)
+
+╰─ watch_subscribe_ignore_100k
+
+     Running unittests src/lib.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/e527d15e77f75b8f/out/scode_lsp-e527d15e77f75b8f)
+
+running 63 tests
+test client::tests::w14_m1_flush_timer_rearm_requires_progress_or_new_work ... ok
+test client::tests::w14_m1_flush_timer_sleep_floors_overdue_and_backs_off ... ok
+test features::tests::f2_memory_rename_refuses_existing_target ... ok
+test features::tests::apply_response_guards ... ok
+test features::tests::f2_rollback_never_deletes_unapplied_create_target ... ok
+test features::tests::f7_unmirrored_diagnostics_and_hover_ranges_dropped ... ok
+test features::tests::f9_duplicate_text_uri_and_overlap_rejected_at_plan_time ... ok
+test features::tests::outside_root_rejected ... ok
+test features::tests::m1_convert_diagnostics_drops_oob_and_inverted_for_mirrored_doc ... ok
+test client::tests::m3_on_ready_only_touches_primary_docs ... ok
+test features::tests::l1_cross_op_uri_reuse_rejected_at_plan_time ... ok
+test features::tests::plan_version_mismatch_conflicts_and_descending_order ... ok
+test features::tests::h2_execute_plan_revalidates_version_and_is_atomic ... ok
+test positions::tests::inverted_lsp_range_rejected ... ok
+test positions::tests::out_of_bounds_is_error_not_panic ... ok
+test features::tests::w32_g18_convert_completion_decodes_both_optional_fields ... ok
+test positions::tests::batch_matches_per_item ... ok
+test features::tests::w14_l1_variant_uri_spellings_rejected_at_plan_time ... ok
+test router::tests::breaker_degrades_after_three_in_window ... ok
+test positions::tests::utf16_passthrough_and_utf8_differs_on_unicode ... ok
+test router::tests::builtin_routing_order ... ok
+test router::tests::cancel_hook_runs_once ... ok
+test router::tests::coalesce_supersedes_previous ... ok
+test router::tests::h3_pending_drop_runs_cleanup ... ok
+test server::tests::l1_cancel_wire_releases_exactly_once ... ok
+test router::tests::recipes_from_json_and_status ... ok
+test server::tests::l2_unversioned_publish_does_not_reset_version_filter ... ok
+test server::tests::l6_filtered_env_includes_toolchain_vars ... ok
+test server::tests::m2_parse_capabilities_false_means_absent ... ok
+test server::tests::opt4_publish_diagnostics_gate_scans_frame_head_only ... ok
+test server::tests::w14_generation_bumps_on_every_accepted_publish ... ok
+test sync::tests::c1_minimal_multi_edit_matches_sequential_server ... ok
+test positions::tests::utf16_offset_fast_path_matches_checked_chain_and_bounds ... ok
+test sync::tests::change_for_closed_doc_errors_and_close_drops_pending ... ok
+test sync::tests::f1_full_kind_late_commit_keeps_newer_pending ... ok
+test sync::tests::f1_late_commit_drops_only_peeked_prefix ... ok
+test sync::tests::full_kind_sends_full_text_rate_limited ... ok
+test sync::tests::h1_flush_due_is_peek_until_commit ... ok
+test server::tests::m4_watchdog_wakes_even_if_signal_precedes_polling ... ok
+test positions::tests::roundtrip_random_line_col_utf16 ... ok
+test sync::tests::large_file_gate ... ok
+test sync::tests::m1_any_pending_false_when_no_pending_changes ... ok
+test sync::tests::m2_adjacent_edits_at_cr_boundary_match_sequential_server ... ok
+test sync::tests::open_change_flush_versions_increase ... ok
+test positions::tests::utf8_roundtrip_ascii ... ok
+test sync::tests::revision_gap_is_conflict ... ok
+test sync::tests::over_200_changes_collapses_to_full ... ok
+test sync::tests::w14_m1_overdue_pending_reports_debounce_not_zero ... ok
+test sync::tests::w15_m4_rename_uri_conflict_leaves_state_unchanged ... ok
+test transport::tests::h4_non_utf8_header_is_malformed_not_io ... ok
+test transport::tests::h4_preamble_junk_is_bounded ... ok
+test transport::tests::missing_length_is_malformed_and_bad_length_rejected ... ok
+test transport::tests::oversized_rejected_before_body_read ... ok
+test transport::tests::parse_message_shapes ... ok
+test transport::tests::req_queue_register_complete_cancel ... ok
+test transport::tests::response_fast_path_shapes ... ok
+test transport::tests::roundtrip_frame ... ok
+test transport::tests::typed_didchange_encode_matches_legacy_value_wire ... ok
+test sync::tests::c1_multi_edit_text_oracle ... ok
+test sync::tests::sync_versions ... ok
+test sync::tests::l8_debounce_counts_from_last_edit ... ok
+test features::tests::stale_apply ... ok
+test sync::tests::l5_gated_branch_validates_full_len_utf16 ... ok
+
+test result: ok. 63 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+     Running tests/frame_caps.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/36e9758e372c4b84/out/frame_caps-36e9758e372c4b84)
+
+running 3 tests
+test frame_at_cap_boundary_reads ... ok
+test huge_header_line_allocates_nothing_proportional ... ok
+test oversized_claim_allocates_nothing_proportional ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/integration.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/f9d4c6a098a29056/out/integration-f9d4c6a098a29056)
+
+running 33 tests
+test definition_outside_workspace_location_skipped ... ok
+test f2_execute_plan_preserves_existing_binary_target ... ok
+test eleventh_malformed_frame_stops_server ... ok
+test crash_restart_clears_diagnostics_preserves_versions ... ok
+test diagnostics_roundtrip_version_filtered ... ok
+test f5_shutdown_then_restart_reopens_documents ... ok
+test f7_f8_definition_skips_outside_and_garbage_keeps_valid ... ok
+test features_smoke_hover_definition_references_format_codeaction ... ok
+test completion_cancel_midflight_never_applied ... ok
+test full_sync_kind_sends_full_text ... ok
+test l2_definition_references_use_negotiated_utf8_encoding ... ok
+test l3_client_fileops_rejects_outside_root ... ok
+test l8_debounce_timer_flushes_without_manual_poll ... ok
+test f3_concurrent_starts_spawn_once ... ok
+test m2_capability_routing_skips_server_without_completion ... ok
+test f4_slow_primary_no_didchange_to_unopened_secondary ... ok
+test m5_supervisor_start_without_attach_self_reaches_ready ... ok
+test five_crashes_gave_up ... ok
+test m7_dropping_client_shuts_down_servers ... ok
+test malformed_frame_ignored_server_survives ... ok
+test mock_server_entry ... ok
+test no_shell_and_secrets_stripped_from_child_env ... ok
+test over_200_changes_sends_full_text ... ok
+test oversized_frame_rejected_and_recovers ... ok
+test position_encoding_utf8_request_reaches_mock_in_bytes ... ok
+test rename_prepare_and_plan_version_checked ... ok
+test m6_servers_spawn_lazily_on_first_open ... ok
+test m4_manual_restart_after_give_up_resets_failures ... ok
+test leak_10k_requests_bounded_queue_and_memory ... ok
+test untrusted_workspace_zero_spawns ... ok
+test superseded_completion_dropped_as_stale ... ok
+test capture_rev_before_params_stale_after_midflight_edit ... ok
+test f6_didopen_survives_queue_full_and_precedes_didchange ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.64s
+
+     Running tests/real_server.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/251b24ade17e8055/out/real_server-251b24ade17e8055)
+
+running 1 test
+test real_server_rust_analyzer_first_diagnostics ... ignored, real rust-analyzer server; run with --ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/b40c282cdc58aee6/out/w30_regressions-b40c282cdc58aee6)
+
+running 23 tests
+test mock_server_entry ... ok
+test o11_generation_lookup_allocs_zero ... ok
+test o2_did_change_allocs_on_1mb_doc ... ok
+test o1_idle_client_switches ... ok
+test o11_diagnostics_debounced_switches ... ok
+test o3_completion_1000_allocs ... ok
+test o4_didchange_flush_200_allocs ... ok
+test o5_flush_peek_shares_change_text ... ok
+test o6_utf16_offset_to_lsp_unicode_fast ... ok
+test o7_large_frame_read_time_min ... ok
+test o9_frame_header_line_allocs ... ok
+test w34_client_invalid_uri_fails_at_open_and_untitled_flushes ... ok
+test w34_invalid_document_uri_fails_at_open ... ok
+test w34_watchdog_recovers_from_spawn_failure_degraded ... ok
+test w38_r1_close_rename_watchdog_no_deadlock ... ok
+test w36_client_rename_to_held_uri_fails_and_both_docs_keep_syncing ... ok
+test w36_client_rename_to_invalid_uri_fails_before_notifying ... ok
+test w36_did_open_normalizes_parseable_uri ... ok
+test w36_rename_uri_rejects_invalid_and_normalizes ... ok
+test w36_client_open_change_close_use_canonical_uri ... ok
+test w38_r2_rename_race_no_stale_didchange ... ok
+test w38_r3_did_open_duplicate_canonical_uri_conflicts ... ok
+test w38_r5_diagnostics_lookup_canonicalizes_uri ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.04s
+
+     Running tests/w31b_x11.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/d30eea141fc4c254/out/w31b_x11-d30eea141fc4c254)
+
+running 1 test
+test w31b_x11_convert_diagnostics_allocations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running benches/lsp_bench.rs (/home/thragg/cache/merge-target/debug/build/scode-lsp/3db3c9a7221c2ff7/out/lsp_bench-3db3c9a7221c2ff7)
+lsp_bench
+├─ client_overhead_encode_decode_mock_reply
+├─ diagnostics_batch_5k
+├─ diagnostics_snapshot_deep_clone_5k
+├─ diagnostics_snapshot_shared_5k
+├─ diagnostics_typed_route_5k
+├─ diagnostics_value_route_5k
+├─ did_change_1mb_insert
+├─ flush_peek_clone_100docs_x200
+╰─ position_batch_5k
+

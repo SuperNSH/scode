@@ -1,0 +1,28 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-app)
+    Finished `release` profile [optimized] target(s) in 1m 19s
+     Running unittests src/lib.rs (/home/thragg/cache/merge-target/release/build/scode-app/438456ce77971ba2/out/scode_app-438456ce77971ba2)
+
+running 1 test
+
+thread 'features::w31b_tests::w31b_x12_cancel_wait_idle_wakeups' (321036) panicked at crates/scode-app/src/features.rs:2780:9:
+w31b X12 regression: voluntary context switches on cancel_wait thread over 2s idle window: 655 (bound 20; pre-fix 2ms poll ~1000)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test features::w31b_tests::w31b_x12_cancel_wait_idle_wakeups ... FAILED
+
+failures:
+
+failures:
+    features::w31b_tests::w31b_x12_cancel_wait_idle_wakeups
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 14 filtered out; finished in 2.21s
+
+error: test failed, to rerun pass `-p scode-app --lib`

@@ -1,0 +1,42 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-proto)
+   Compiling tempfile v3.27.0
+   Compiling ast-grep-core v0.51.4
+   Compiling fff-search v0.12.0
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-syntax)
+   Compiling ast-grep-language v0.51.4
+   Compiling rusty-fork v0.3.1
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-workspace)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-lsp)
+   Compiling proptest v1.12.0
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-search)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-app)
+    Finished `release` profile [optimized] target(s) in 1m 26s
+     Running tests/w31b_x3.rs (/home/thragg/cache/merge-target/release/build/scode-app/8f785d76ba864895/out/w31b_x3-8f785d76ba864895)
+
+running 1 test
+test w31b_x3_project_installer_thread_names_visible_in_comm ... 
+thread 'w31b_x3_project_installer_thread_names_visible_in_comm' (293107) panicked at crates/scode-app/tests/w31b_x3.rs:72:5:
+w31b X3 regression: project installer thread never appeared as comm scode-app-inst; comms=["w31b_x3-8f785d7", "w31b_x3_project", "tokio-rt-worker", "tokio-rt-worker", "notify-rs inoti", "notify-rs debou", "fff-bg-0", "fff-bg-1", "fff-bg-2", "w31b_x3_project", "w31b_x3_project", "notify-rs debou", "notify-rs inoti", "fff-watcher-own", "fff-watch-callb"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    w31b_x3_project_installer_thread_names_visible_in_comm
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.01s
+
+error: test failed, to rerun pass `-p scode-app --test w31b_x3`
