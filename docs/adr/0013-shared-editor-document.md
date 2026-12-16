@@ -70,6 +70,21 @@ the owner's rule it wins regardless of its engineering cost.
   mounted controller at the five fixture sizes, p50/p95/p99 input-to-presented-revision, CPU per 1 000
   edits, flatten count and bytes per revision, with and without full-value consumers.
 
+## Pin (owner decision 2026-12-16: adopt NSH v0.10.0)
+
+- Upstream: `longbridge/nsh` `v0.10.0` = `138a434c0` (2026-12-16). Our prior review checkout `d972f1e` stays in
+  `references/nsh` only so W29–W41 citations keep their line numbers; new work cites the tag.
+- Fork branch: `scode/shared-document-0.10` @ `654a176` — the three patches rebased onto `v0.10.0`
+  (`7a49ab8` EditBatch publication, `e660452` EditorDocument, `654a176` shared content version); nsh-base editor
+  tests green; patch series at `research/probes/w56-nsh010-migrate/patches-0.10/`.
+- 0.10 itself ships no `EditBatch`/`EditorDocument`/shared content version (`research/notes/w56-nsh010-editor.md`),
+  so the patches stay necessary; 0.10's own editor fixes (a11y selection/rects #6116, linear `row_content` #6113,
+  programmatic-replacement session reset #6239, grapheme label boundaries #6203) are adopted as-is.
+- Paired low-load measurement on 0.10 (`research/notes/w56-nsh010-migrate.md`): CPU s per 1 000 edits at 10 MiB/64 B,
+  mode 2: 0.10 baseline 32.30 → rebased 24.78 (×0.77); 0.10 lowered the baseline vs 0.9 (36.70).
+- Step 3 (immutable accessibility snapshot) remains open: every revision still materializes the accessibility
+  `Arc<str>` (`acc_bytes/edit` = 10 MiB at that size).
+
 ## Evidence
 
 - `research/supercode-optimizations-brief.md` (owner-provided, 2026-12-16).
