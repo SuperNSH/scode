@@ -7,9 +7,12 @@
 //! `\u{85}`, `\u{2028}`, `\u{2029}`) are ordinary characters here:
 //! they are counted (`exotic_breaks`) but never start a line, so line
 //! indices never drift if another crate's `ropey` feature
-//! unification turns on `unicode_lines`. That is why every
-//! rope-based conversion consults an explicit line-start table built
-//! from `\n` / `\r\n` / `\r` rather than `ropey`'s own line index.
+//! unification turns on `unicode_lines`. The free conversion
+//! functions therefore take an explicit line-start table built from
+//! `\n` / `\r\n` / `\r`. `DocCoords` is lazy instead: it asks
+//! ropey's own line index (O(log n)) after a one-time runtime probe
+//! of whether this build counts exotic breaks, and falls back to
+//! the explicit table when it would and the text contains them.
 //!
 //! A position inside a `\r\n` pair (between the two bytes) lies on
 //! the line the pair terminates, with a column that counts the
@@ -18,10 +21,12 @@
 //! (inclusive) as an alias for the next line's column 0.
 
 use std::cell::RefCell;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ropey::Rope;
-use scode_proto::{EolKind, LineCol, LineColByte, ScodeError, ScodeResult};
+use scode_proto::{EolKind, LineCol, LineColByte, ScodeError, ScodeResult, TextEdit};
 
 use crate::hash::u32_saturating;
 
@@ -1142,6 +1147,7 @@ pub(crate) fn utf16_to_byte_usize(
     utf16_to_byte_usize_with_index(rope, utf16_offset, None)
 }
 
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn byte_to_utf16_with_index(
     rope: &Rope,
@@ -1152,6 +1158,7 @@ pub(crate) fn byte_to_utf16_with_index(
     u32_from_usize(units, "utf16 offset")
 }
 
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn utf16_to_byte_with_index(
     rope: &Rope,
@@ -2163,17 +2170,62 @@ pub(crate) fn batch_line_col_to_byte_rope(
     let starts = line_starts_for_rope(rope);
     batch_line_col_to_byte_with(rope, ascii, &starts, positions, out)
 }
+fn ropey_counts_exotic_breaks() -> bool {
+    static COUNTS_EXOTIC: OnceLock<bool> = OnceLock::new();
+    *COUNTS_EXOTIC.get_or_init(|| Rope::from_str("\u{2028}").len_lines() > 1)
+}
+
+const LINE_CACHE_WIDE_INVALIDATION_LINES: usize = 4096;
+
+#[derive(Clone, Copy, Debug)]
+struct LineCacheEntry {
+    epoch: u64,
+    start_byte: usize,
+    bound_byte: usize,
+    start_utf16: u32,
+    len_utf16: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LineMemo {
+    epoch: u64,
+    line: u32,
+    start_byte: usize,
+    bound_byte: usize,
+    start_utf16: u32,
+}
+
+#[derive(Debug)]
+struct LineCacheState {
+    entries: Mutex<HashMap<u32, LineCacheEntry>>,
+    memo: Mutex<Option<LineMemo>>,
+    computations: AtomicU64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LineInfo {
+    start_byte: usize,
+    bound_byte: usize,
+    start_utf16: u32,
+    len_utf16: u32,
+}
+
 /// Coordinate helper over one rope snapshot: owns the rope plus its
-/// ASCII flag, exotic-break count and explicit line-start table,
-/// and answers every byte/char/UTF-16/line conversion. `ShadowDoc`
-/// and `DocSnapshot` expose the same conversions directly.
+/// ASCII flag and answers every byte/char/UTF-16/line conversion
+/// lazily through ropey's line index, with per-line UTF-16 lengths
+/// cached on demand and an explicit line-start table materialized
+/// only when a caller asks for it (or when ropey would count
+/// exotic breaks and the text has them). `ShadowDoc` and
+/// `DocSnapshot` expose the same conversions directly.
 #[derive(Clone, Debug)]
 pub struct DocCoords {
     rope: Rope,
     is_ascii: bool,
-    exotic_breaks: usize,
-    line_starts: Vec<u32>,
+    exotic_cache: OnceLock<usize>,
+    line_starts_cache: OnceLock<Vec<u32>>,
     utf16_index_cache: OnceLock<Utf16Index>,
+    line_cache: Arc<LineCacheState>,
+    line_cache_epoch: u64,
 }
 
 impl DocCoords {
@@ -2189,17 +2241,23 @@ impl DocCoords {
         Self::new(text)
     }
 
-    /// Builds coordinates for a rope, scanning it once for the
-    /// line-start table and exotic-break count.
+    /// Builds coordinates for a rope in O(1); line starts and
+    /// per-line UTF-16 lengths resolve on demand.
     #[must_use]
     pub fn from_rope(rope: Rope) -> Self {
-        let scan = scan_rope(&rope);
+        let is_ascii = rope_is_ascii(&rope);
         Self {
-            is_ascii: rope_is_ascii(&rope),
             rope,
-            exotic_breaks: scan.exotic_breaks,
-            line_starts: scan.line_starts,
+            is_ascii,
+            exotic_cache: OnceLock::new(),
+            line_starts_cache: OnceLock::new(),
             utf16_index_cache: OnceLock::new(),
+            line_cache: Arc::new(LineCacheState {
+                entries: Mutex::new(HashMap::new()),
+                memo: Mutex::new(None),
+                computations: AtomicU64::new(0),
+            }),
+            line_cache_epoch: 0,
         }
     }
 
@@ -2218,13 +2276,16 @@ impl DocCoords {
     /// Number of exotic Unicode line-break chars in the text.
     #[must_use]
     pub fn exotic_breaks(&self) -> usize {
-        self.exotic_breaks
+        *self
+            .exotic_cache
+            .get_or_init(|| count_exotic_breaks_rope(&self.rope))
     }
 
     /// The explicit `\n` / `\r\n` / `\r` line-start table.
     #[must_use]
     pub fn line_starts(&self) -> &[u32] {
-        &self.line_starts
+        self.line_starts_cache
+            .get_or_init(|| line_starts_for_rope(&self.rope))
     }
 
     /// Length in UTF-8 bytes.
@@ -2248,7 +2309,11 @@ impl DocCoords {
     /// Number of lines (`\n` / `\r\n` / `\r` semantics; at least 1).
     #[must_use]
     pub fn len_lines(&self) -> usize {
-        self.line_starts.len()
+        if self.use_ropey_lines() {
+            self.rope.len_lines()
+        } else {
+            self.line_starts().len()
+        }
     }
 
     /// Whether the text is empty.
@@ -2263,98 +2328,468 @@ impl DocCoords {
         detect_eol_rope(&self.rope)
     }
 
-    /// Lazily built cumulative UTF-16 index over this snapshot's
-    /// rope. Only built on the Unicode paths below; ASCII
-    /// conversions keep their O(1) form and never build it. The
-    /// rope is never mutated through this immutable snapshot, so
-    /// the index stays instance-matched for its lifetime.
+    fn use_ropey_lines(&self) -> bool {
+        !ropey_counts_exotic_breaks() || self.exotic_breaks() == 0
+    }
+
+    fn lock_line_cache(&self) -> std::sync::MutexGuard<'_, HashMap<u32, LineCacheEntry>> {
+        self.line_cache
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn utf16_to_byte_walk_rope(&self, utf16_offset: usize) -> ScodeResult<usize> {
+        let chars = validate_utf16(&self.rope, self.is_ascii, utf16_offset)?;
+        self.rope.try_char_to_byte(chars).map_err(|_| {
+            err_out_of_bounds(format!(
+                "utf16 offset {utf16_offset} exceeds document utf16 length {}",
+                self.rope.len_utf16_cu()
+            ))
+        })
+    }
+
     fn utf16_index(&self) -> &Utf16Index {
         self.utf16_index_cache
             .get_or_init(|| Utf16Index::build(&self.rope))
     }
 
+    fn byte_to_utf16_rope(&self, byte_offset: usize) -> ScodeResult<usize> {
+        if self.is_ascii {
+            if byte_offset > self.rope.len_bytes() {
+                return Err(err_out_of_bounds(format!(
+                    "byte offset {byte_offset} exceeds document length {}",
+                    self.rope.len_bytes()
+                )));
+            }
+            return Ok(byte_offset);
+        }
+        byte_to_utf16_usize_with_index(&self.rope, byte_offset, Some(self.utf16_index()))
+    }
+
+    fn utf16_to_byte_rope(&self, utf16_offset: usize) -> ScodeResult<usize> {
+        if self.is_ascii {
+            if utf16_offset > self.rope.len_bytes() {
+                return Err(err_out_of_bounds(format!(
+                    "utf16 offset {utf16_offset} exceeds document length {}",
+                    self.rope.len_bytes()
+                )));
+            }
+            return Ok(utf16_offset);
+        }
+        utf16_to_byte_usize_with_index(&self.rope, utf16_offset, Some(self.utf16_index()))
+    }
+
+    fn line_of_byte(&self, byte: usize) -> usize {
+        let (chunk, chunk_byte_start, _, chunk_line_start) = self.rope.chunk_at_byte(byte);
+        let local = byte.saturating_sub(chunk_byte_start).min(chunk.len());
+        let prefix = &chunk.as_bytes()[..local];
+        let nl_count = memchr::memchr_iter(b'\n', prefix).count();
+        let mut cr_count = 0usize;
+        let mut crlf_pairs = 0usize;
+        let mut rest = prefix;
+        while let Some(at) = memchr::memchr(b'\r', rest) {
+            cr_count += 1;
+            if rest.get(at + 1) == Some(&b'\n') {
+                crlf_pairs += 1;
+            }
+            rest = &rest[at + 1..];
+        }
+        let mut breaks = nl_count + cr_count - crlf_pairs;
+        if prefix.last() == Some(&b'\r') && local < chunk.len() && chunk.as_bytes()[local] == b'\n'
+        {
+            breaks -= 1;
+        }
+        chunk_line_start + breaks
+    }
+
+    fn lock_memo(&self) -> std::sync::MutexGuard<'_, Option<LineMemo>> {
+        self.line_cache
+            .memo
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn memo_line_info(&self, byte: usize) -> Option<(u32, usize, u32)> {
+        let memo = self.lock_memo();
+        let memo = memo.as_ref()?;
+        if memo.epoch == self.line_cache_epoch && byte >= memo.start_byte && byte < memo.bound_byte
+        {
+            Some((memo.line, memo.start_byte, memo.start_utf16))
+        } else {
+            None
+        }
+    }
+
+    fn store_memo(&self, line: u32, start_byte: usize, bound_byte: usize, start_utf16: u32) {
+        let mut memo = self.lock_memo();
+        *memo = Some(LineMemo {
+            epoch: self.line_cache_epoch,
+            line,
+            start_byte,
+            bound_byte,
+            start_utf16,
+        });
+    }
+
+    fn line_info_cached(&self, line: u32) -> ScodeResult<LineInfo> {
+        let total_lines = self.rope.len_lines();
+        if (line as usize) >= total_lines {
+            return Err(err_out_of_bounds(format!(
+                "line {line} exceeds document line count {total_lines}"
+            )));
+        }
+        {
+            let entries = self.lock_line_cache();
+            if let Some(entry) = entries.get(&line)
+                && entry.epoch == self.line_cache_epoch
+            {
+                return Ok(LineInfo {
+                    start_byte: entry.start_byte,
+                    bound_byte: entry.bound_byte,
+                    start_utf16: entry.start_utf16,
+                    len_utf16: entry.len_utf16,
+                });
+            }
+        }
+        let start_byte = self.rope.try_line_to_byte(line as usize).map_err(|_| {
+            err_out_of_bounds(format!(
+                "line {line} exceeds document line count {total_lines}"
+            ))
+        })?;
+        let bound_byte = if (line as usize) + 1 < total_lines {
+            self.rope
+                .try_line_to_byte(line as usize + 1)
+                .unwrap_or_else(|_| self.rope.len_bytes())
+        } else {
+            self.rope.len_bytes()
+        };
+        let start_utf16 = u32_saturating(self.byte_to_utf16_rope(start_byte)?);
+        let len_utf16 = u32_saturating(
+            self.byte_to_utf16_rope(bound_byte)?
+                .saturating_sub(start_utf16 as usize),
+        );
+        self.line_cache.computations.fetch_add(1, Ordering::Relaxed);
+        let mut entries = self.lock_line_cache();
+        entries.insert(
+            line,
+            LineCacheEntry {
+                epoch: self.line_cache_epoch,
+                start_byte,
+                bound_byte,
+                start_utf16,
+                len_utf16,
+            },
+        );
+        Ok(LineInfo {
+            start_byte,
+            bound_byte,
+            start_utf16,
+            len_utf16,
+        })
+    }
+
     /// Converts a byte offset to a UTF-16 offset (O(1) if ASCII).
     pub fn byte_to_utf16(&self, byte_offset: u32) -> ScodeResult<u32> {
-        if self.is_ascii {
-            byte_to_utf16_with(&self.rope, self.is_ascii, byte_offset)
-        } else {
-            byte_to_utf16_with_index(&self.rope, byte_offset, Some(self.utf16_index()))
+        if !self.use_ropey_lines() {
+            return byte_to_utf16_with(&self.rope, self.is_ascii, byte_offset);
         }
+        let units = self.byte_to_utf16_rope(byte_offset as usize)?;
+        u32_from_usize(units, "utf16 offset")
     }
 
     /// Converts a UTF-16 offset to a byte offset (O(1) if ASCII).
     pub fn utf16_to_byte(&self, utf16_offset: u32) -> ScodeResult<u32> {
-        if self.is_ascii {
-            utf16_to_byte_with(&self.rope, self.is_ascii, utf16_offset)
-        } else {
-            utf16_to_byte_with_index(&self.rope, utf16_offset, Some(self.utf16_index()))
+        if !self.use_ropey_lines() {
+            return utf16_to_byte_with(&self.rope, self.is_ascii, utf16_offset);
         }
+        let byte = self.utf16_to_byte_rope(utf16_offset as usize)?;
+        u32_from_usize(byte, "byte offset")
     }
 
     /// Converts a byte offset to (line, column_utf16).
     pub fn byte_to_line_col(&self, byte_offset: u32) -> ScodeResult<LineCol> {
-        if self.is_ascii {
-            byte_to_line_col_with(&self.rope, self.is_ascii, &self.line_starts, byte_offset)
-        } else {
-            byte_to_line_col_with_index(
+        if !self.use_ropey_lines() {
+            return byte_to_line_col_with(
                 &self.rope,
-                &self.line_starts,
+                self.is_ascii,
+                self.line_starts(),
                 byte_offset,
-                Some(self.utf16_index()),
-            )
+            );
         }
+        let byte = byte_offset as usize;
+        let units = self.byte_to_utf16_rope(byte)?;
+        if let Some((line, _, start_utf16)) = self.memo_line_info(byte) {
+            return Ok(LineCol {
+                line,
+                column_utf16: u32_from_usize(units.saturating_sub(start_utf16 as usize), "column")?,
+            });
+        }
+        let line = self.line_of_byte(byte);
+        let line = u32_from_usize(line, "line")?;
+        let info = self.line_info_cached(line)?;
+        self.store_memo(line, info.start_byte, info.bound_byte, info.start_utf16);
+        let column = units.saturating_sub(info.start_utf16 as usize);
+        Ok(LineCol {
+            line,
+            column_utf16: u32_from_usize(column, "column")?,
+        })
     }
 
     /// Converts (line, column_utf16) to a byte offset.
     pub fn line_col_to_byte(&self, pos: LineCol) -> ScodeResult<u32> {
-        if self.is_ascii {
-            line_col_to_byte_with(&self.rope, self.is_ascii, &self.line_starts, pos)
-        } else {
-            line_col_to_byte_with_index(
-                &self.rope,
-                &self.line_starts,
-                pos,
-                Some(self.utf16_index()),
-            )
+        if !self.use_ropey_lines() {
+            return line_col_to_byte_with(&self.rope, self.is_ascii, self.line_starts(), pos);
         }
+        let info = self.line_info_cached(pos.line)?;
+        if (pos.column_utf16 as usize) > (info.len_utf16 as usize) {
+            return Err(err_out_of_bounds(format!(
+                "column {} exceeds length of line {}",
+                pos.column_utf16, pos.line
+            )));
+        }
+        let target = (info.start_utf16 as usize)
+            .checked_add(pos.column_utf16 as usize)
+            .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
+        let byte = self.utf16_to_byte_rope(target)?;
+        if byte > info.bound_byte {
+            return Err(err_out_of_bounds(format!(
+                "column {} exceeds length of line {}",
+                pos.column_utf16, pos.line
+            )));
+        }
+        u32_from_usize(byte, "byte offset")
     }
 
     /// Converts a UTF-16 offset to `(line, column_utf16)`.
     pub fn utf16_to_line_col(&self, utf16_offset: u32) -> ScodeResult<LineCol> {
-        utf16_to_line_col_with(&self.rope, self.is_ascii, &self.line_starts, utf16_offset)
+        if !self.use_ropey_lines() {
+            return utf16_to_line_col_with(
+                &self.rope,
+                self.is_ascii,
+                self.line_starts(),
+                utf16_offset,
+            );
+        }
+        let byte = self.utf16_to_byte_rope(utf16_offset as usize)?;
+        let byte = u32_from_usize(byte, "byte offset")?;
+        self.byte_to_line_col(byte)
     }
 
     /// Converts `(line, column_utf16)` to a UTF-16 offset.
     pub fn line_col_to_utf16(&self, pos: LineCol) -> ScodeResult<u32> {
-        line_col_to_utf16_with(&self.rope, self.is_ascii, &self.line_starts, pos)
+        if !self.use_ropey_lines() {
+            return line_col_to_utf16_with(&self.rope, self.is_ascii, self.line_starts(), pos);
+        }
+        let byte = self.line_col_to_byte(pos)?;
+        let units = self.byte_to_utf16_rope(byte as usize)?;
+        u32_from_usize(units, "utf16 offset")
     }
 
     /// Converts a byte offset to `(line, column_byte)`.
     pub fn byte_to_line_col_byte(&self, byte_offset: u32) -> ScodeResult<LineColByte> {
-        byte_to_line_col_byte_with(&self.rope, &self.line_starts, byte_offset)
+        if !self.use_ropey_lines() {
+            return byte_to_line_col_byte_with(&self.rope, self.line_starts(), byte_offset);
+        }
+        let byte = byte_offset as usize;
+        self.byte_to_utf16_rope(byte)?;
+        if let Some((line, start_byte, _)) = self.memo_line_info(byte) {
+            return Ok(LineColByte {
+                line,
+                column_byte: u32_from_usize(byte - start_byte, "column")?,
+            });
+        }
+        let line = self.line_of_byte(byte);
+        let line = u32_from_usize(line, "line")?;
+        let info = self.line_info_cached(line)?;
+        self.store_memo(line, info.start_byte, info.bound_byte, info.start_utf16);
+        let column_byte = byte.saturating_sub(info.start_byte);
+        Ok(LineColByte {
+            line,
+            column_byte: u32_from_usize(column_byte, "column")?,
+        })
     }
 
     /// Converts `(line, column_byte)` to a byte offset.
     pub fn line_col_byte_to_byte(&self, pos: LineColByte) -> ScodeResult<u32> {
-        line_col_byte_to_byte_with(&self.rope, &self.line_starts, pos)
+        if !self.use_ropey_lines() {
+            return line_col_byte_to_byte_with(&self.rope, self.line_starts(), pos);
+        }
+        let info = self.line_info_cached(pos.line)?;
+        let byte = info
+            .start_byte
+            .checked_add(pos.column_byte as usize)
+            .ok_or_else(|| err_invalid("line column overflow".to_string()))?;
+        if byte > info.bound_byte {
+            return Err(err_out_of_bounds(format!(
+                "byte column {} exceeds length of line {}",
+                pos.column_byte, pos.line
+            )));
+        }
+        validate_byte(&self.rope, byte)?;
+        u32_from_usize(byte, "byte offset")
     }
 
-    /// Batch byte -> `(line, column_utf16)`. `out` is cleared and
-    /// refilled; sorted inputs take one forward pass, unsorted
-    /// inputs fall back to per-item lookup. On error `out` holds
-    /// the results before the failing item.
+    /// Coordinates for the given rope after applying edits in
+    /// this snapshot's UTF-16 coordinates to this snapshot: the
+    /// rope is adopted as-is, cache entries for edited lines are
+    /// dropped (or the cache epoch advances when the total line
+    /// count changes or several edits land at once), and a known
+    /// exotic-break count is carried forward from the edited
+    /// slices only. Callers pass the same
+    /// edits they applied to build the rope; malformed ranges
+    /// only widen invalidation and drop the exotic count to
+    /// unknown, never panic.
+    #[must_use]
+    pub fn apply_edit(&self, rope: Rope, edits: &[TextEdit]) -> Self {
+        let is_ascii = rope_is_ascii(&rope);
+        let mut next_exotic = self.exotic_cache.get().copied();
+        let mut wide_invalidation = rope.len_lines() != self.rope.len_lines() || edits.len() > 1;
+        let mut touched: Vec<(u32, u32)> = Vec::with_capacity(edits.len());
+        let mut previous_end_utf16 = 0u32;
+        let mut well_formed = true;
+        let mut single_delta: Option<(usize, i64, i64)> = None;
+        for edit in edits {
+            if edit.start_utf16 < previous_end_utf16 {
+                well_formed = false;
+            }
+            previous_end_utf16 = edit.end_utf16;
+            let start_byte = self.utf16_to_byte_walk_rope(edit.start_utf16 as usize);
+            let end_byte = self.utf16_to_byte_walk_rope(edit.end_utf16 as usize);
+            let (Ok(start_byte), Ok(end_byte)) = (start_byte, end_byte) else {
+                well_formed = false;
+                wide_invalidation = true;
+                continue;
+            };
+            if end_byte < start_byte {
+                well_formed = false;
+                wide_invalidation = true;
+                continue;
+            }
+            if single_delta.is_none() {
+                let byte_delta = edit.new_text.len() as i64 - (end_byte - start_byte) as i64;
+                let utf16_delta = edit.new_text.encode_utf16().count() as i64
+                    - (edit.end_utf16 - edit.start_utf16) as i64;
+                single_delta = Some((end_byte, byte_delta, utf16_delta));
+            }
+            if let Some(current) = next_exotic {
+                let removed: usize = self
+                    .rope
+                    .byte_slice(start_byte..end_byte)
+                    .chunks()
+                    .map(|chunk| count_exotic_in_bytes(chunk.as_bytes()))
+                    .sum();
+                let added = count_exotic_in_bytes(edit.new_text.as_bytes());
+                next_exotic = Some(current.saturating_sub(removed).saturating_add(added));
+            }
+            let start_line = self.rope.try_byte_to_line(start_byte).unwrap_or(usize::MAX);
+            let end_line = self.rope.try_byte_to_line(end_byte).unwrap_or(usize::MAX);
+            if end_line < start_line || end_line - start_line > LINE_CACHE_WIDE_INVALIDATION_LINES {
+                wide_invalidation = true;
+            } else {
+                touched.push((start_line.saturating_sub(1) as u32, end_line as u32));
+            }
+        }
+        if !well_formed {
+            next_exotic = None;
+        }
+        if ropey_counts_exotic_breaks()
+            && let (Some(&old_exotic), Some(&new_exotic)) =
+                (self.exotic_cache.get(), next_exotic.as_ref())
+            && (old_exotic > 0) != (new_exotic > 0)
+        {
+            wide_invalidation = true;
+        }
+        let mut epoch = self.line_cache_epoch;
+        if wide_invalidation {
+            epoch += 1;
+        } else {
+            let mut entries = self.lock_line_cache();
+            if let Some(&(first_line, last_line)) = touched.first() {
+                let epoch = self.line_cache_epoch;
+                entries.retain(|line, entry| {
+                    if entry.epoch != epoch {
+                        return false;
+                    }
+                    if *line >= first_line && *line <= last_line {
+                        return false;
+                    }
+                    if *line > last_line
+                        && let Some((_, byte_delta, utf16_delta)) = single_delta
+                    {
+                        entry.start_byte = (entry.start_byte as i64 + byte_delta) as usize;
+                        entry.bound_byte = (entry.bound_byte as i64 + byte_delta) as usize;
+                        entry.start_utf16 = u32_saturating(
+                            (entry.start_utf16 as i64 + utf16_delta).max(0) as usize,
+                        );
+                    }
+                    true
+                });
+            }
+            drop(entries);
+            let mut memo_guard = self.lock_memo();
+            let touched_memo = memo_guard.as_ref().is_some_and(|memo| {
+                touched
+                    .iter()
+                    .any(|&(first, last)| memo.line >= first && memo.line <= last)
+            });
+            if touched_memo {
+                *memo_guard = None;
+            } else if let (Some(memo), Some((end_byte, byte_delta, utf16_delta))) =
+                (memo_guard.as_mut(), single_delta)
+                && end_byte <= memo.start_byte
+            {
+                memo.start_byte = (memo.start_byte as i64 + byte_delta) as usize;
+                memo.bound_byte = (memo.bound_byte as i64 + byte_delta) as usize;
+                memo.start_utf16 =
+                    u32_saturating((memo.start_utf16 as i64 + utf16_delta).max(0) as usize);
+            }
+        }
+        Self {
+            rope,
+            is_ascii,
+            exotic_cache: match next_exotic {
+                Some(value) => OnceLock::from(value),
+                None => OnceLock::new(),
+            },
+            line_starts_cache: OnceLock::new(),
+            utf16_index_cache: OnceLock::new(),
+            line_cache: Arc::clone(&self.line_cache),
+            line_cache_epoch: epoch,
+        }
+    }
+
+    /// Number of per-line UTF-16 cache computations across this
+    /// snapshot lineage (cache misses). A single-line edit on a
+    /// large document moves this by at most the lines its
+    /// conversions touch.
+    #[must_use]
+    pub fn line_cache_computations(&self) -> u64 {
+        self.line_cache.computations.load(Ordering::Relaxed)
+    }
+
+    /// Batch byte -> (line, column_utf16). Out is cleared and
+    /// refilled per item; on error out holds the results before
+    /// the failing item.
     pub fn batch_byte_to_line_col(
         &self,
         sorted_byte_offsets: &[u32],
         out: &mut Vec<LineCol>,
     ) -> ScodeResult<()> {
-        batch_byte_to_line_col_with(
-            &self.rope,
-            self.is_ascii,
-            &self.line_starts,
-            sorted_byte_offsets,
-            out,
-        )
+        out.clear();
+        if !self.use_ropey_lines() {
+            return batch_byte_to_line_col_with(
+                &self.rope,
+                self.is_ascii,
+                self.line_starts(),
+                sorted_byte_offsets,
+                out,
+            );
+        }
+        for &byte in sorted_byte_offsets {
+            out.push(self.byte_to_line_col(byte)?);
+        }
+        Ok(())
     }
 
     /// Batch `(line, column_utf16)` -> byte. See
@@ -2365,13 +2800,20 @@ impl DocCoords {
         sorted_positions: &[LineCol],
         out: &mut Vec<u32>,
     ) -> ScodeResult<()> {
-        batch_line_col_to_byte_with(
-            &self.rope,
-            self.is_ascii,
-            &self.line_starts,
-            sorted_positions,
-            out,
-        )
+        out.clear();
+        if !self.use_ropey_lines() {
+            return batch_line_col_to_byte_with(
+                &self.rope,
+                self.is_ascii,
+                self.line_starts(),
+                sorted_positions,
+                out,
+            );
+        }
+        for &pos in sorted_positions {
+            out.push(self.line_col_to_byte(pos)?);
+        }
+        Ok(())
     }
 
     /// Batch byte -> UTF-16. See
@@ -2381,13 +2823,20 @@ impl DocCoords {
         sorted_byte_offsets: &[u32],
         out: &mut Vec<u32>,
     ) -> ScodeResult<()> {
-        batch_byte_to_utf16_with(
-            &self.rope,
-            self.is_ascii,
-            &self.line_starts,
-            sorted_byte_offsets,
-            out,
-        )
+        out.clear();
+        if !self.use_ropey_lines() {
+            return batch_byte_to_utf16_with(
+                &self.rope,
+                self.is_ascii,
+                self.line_starts(),
+                sorted_byte_offsets,
+                out,
+            );
+        }
+        for &byte in sorted_byte_offsets {
+            out.push(self.byte_to_utf16(byte)?);
+        }
+        Ok(())
     }
 
     /// Batch UTF-16 -> byte. See
@@ -2397,13 +2846,20 @@ impl DocCoords {
         sorted_utf16_offsets: &[u32],
         out: &mut Vec<u32>,
     ) -> ScodeResult<()> {
-        batch_utf16_to_byte_with(
-            &self.rope,
-            self.is_ascii,
-            &self.line_starts,
-            sorted_utf16_offsets,
-            out,
-        )
+        out.clear();
+        if !self.use_ropey_lines() {
+            return batch_utf16_to_byte_with(
+                &self.rope,
+                self.is_ascii,
+                self.line_starts(),
+                sorted_utf16_offsets,
+                out,
+            );
+        }
+        for &unit in sorted_utf16_offsets {
+            out.push(self.utf16_to_byte(unit)?);
+        }
+        Ok(())
     }
 }
 
@@ -2863,5 +3319,294 @@ mod tests {
         ascii.remove(0..1);
         ascii.insert(0, "\u{4e2d}");
         assert_eq!(byte_to_utf16_usize(&ascii, false, 3).unwrap(), 1);
+    }
+
+    fn assert_result_same<T: std::fmt::Debug + PartialEq>(
+        lazy: ScodeResult<T>,
+        eager: ScodeResult<T>,
+        ctx: &str,
+    ) {
+        match (lazy, eager) {
+            (Ok(x), Ok(y)) => assert_eq!(x, y, "{ctx}"),
+            (Err(a), Err(b)) => assert_eq!((a.code, &a.message), (b.code, &b.message), "{ctx}"),
+            (a, b) => panic!("result mismatch for {ctx}: {a:?} vs {b:?}"),
+        }
+    }
+
+    fn assert_batch_same<T: std::fmt::Debug + PartialEq>(
+        lazy_res: ScodeResult<()>,
+        lazy_out: &[T],
+        eager_res: ScodeResult<()>,
+        eager_out: &[T],
+        ctx: &str,
+    ) {
+        assert_eq!(lazy_out, eager_out, "{ctx} out");
+        match (lazy_res, eager_res) {
+            (Ok(()), Ok(())) => {}
+            (Err(a), Err(b)) => assert_eq!(a.code, b.code, "{ctx} err"),
+            (a, b) => panic!("batch result mismatch for {ctx}: {a:?} vs {b:?}"),
+        }
+    }
+
+    fn assert_coords_match_eager(lazy: &DocCoords, text: &str) {
+        let rope = Rope::from_str(text);
+        assert_eq!(lazy.rope().to_string(), text, "{text:?} rope");
+        let starts = line_starts_for_rope(&rope);
+        let ascii = rope_is_ascii(&rope);
+        let total_utf16 = text.encode_utf16().count() as u32;
+        assert_eq!(lazy.len_lines(), starts.len(), "{text:?} len_lines");
+        assert_eq!(lazy.len_utf16(), total_utf16, "{text:?} len_utf16");
+        assert_eq!(
+            lazy.exotic_breaks(),
+            count_exotic_breaks_rope(&rope),
+            "{text:?} exotic_breaks"
+        );
+        for byte in 0..=(text.len() as u32).saturating_add(1) {
+            assert_result_same(
+                lazy.byte_to_utf16(byte),
+                byte_to_utf16_with(&rope, ascii, byte),
+                &format!("{text:?} byte_to_utf16 @{byte}"),
+            );
+            assert_result_same(
+                lazy.byte_to_line_col(byte),
+                byte_to_line_col_with(&rope, ascii, &starts, byte),
+                &format!("{text:?} byte_to_line_col @{byte}"),
+            );
+            assert_result_same(
+                lazy.byte_to_line_col_byte(byte),
+                byte_to_line_col_byte_with(&rope, &starts, byte),
+                &format!("{text:?} byte_to_line_col_byte @{byte}"),
+            );
+        }
+        for unit in 0..=(total_utf16 + 1) {
+            assert_result_same(
+                lazy.utf16_to_byte(unit),
+                utf16_to_byte_with(&rope, ascii, unit),
+                &format!("{text:?} utf16_to_byte @{unit}"),
+            );
+            assert_result_same(
+                lazy.utf16_to_line_col(unit),
+                utf16_to_line_col_with(&rope, ascii, &starts, unit),
+                &format!("{text:?} utf16_to_line_col @{unit}"),
+            );
+            assert_result_same(
+                lazy.line_col_to_utf16(LineCol::new(0, unit)),
+                line_col_to_utf16_with(&rope, ascii, &starts, LineCol::new(0, unit)),
+                &format!("{text:?} line_col_to_utf16 (0,{unit})"),
+            );
+        }
+        assert_result_same(
+            lazy.byte_to_line_col(u32::MAX),
+            byte_to_line_col_with(&rope, ascii, &starts, u32::MAX),
+            &format!("{text:?} byte_to_line_col MAX"),
+        );
+        assert_result_same(
+            lazy.utf16_to_byte(u32::MAX),
+            utf16_to_byte_with(&rope, ascii, u32::MAX),
+            &format!("{text:?} utf16_to_byte MAX"),
+        );
+        let nlines = starts.len() as u32;
+        let mut line_cols: Vec<LineCol> = Vec::new();
+        for line in 0..=(nlines + 1) {
+            let (start, bound) = match starts.get(line as usize) {
+                Some(&start) => (
+                    start as usize,
+                    starts
+                        .get(line as usize + 1)
+                        .map_or(text.len(), |&b| b as usize),
+                ),
+                None => (text.len(), text.len()),
+            };
+            let line_utf16_len = text[start..bound].encode_utf16().count() as u32;
+            for col in 0..=(line_utf16_len + 2) {
+                let pos = LineCol::new(line, col);
+                line_cols.push(pos);
+                assert_result_same(
+                    lazy.line_col_to_byte(pos),
+                    line_col_to_byte_with(&rope, ascii, &starts, pos),
+                    &format!("{text:?} line_col_to_byte {pos:?}"),
+                );
+                assert_result_same(
+                    lazy.line_col_to_utf16(pos),
+                    line_col_to_utf16_with(&rope, ascii, &starts, pos),
+                    &format!("{text:?} line_col_to_utf16 {pos:?}"),
+                );
+            }
+            for col_byte in 0..=((bound - start) as u32 + 2) {
+                let pos = LineColByte::new(line, col_byte);
+                assert_result_same(
+                    lazy.line_col_byte_to_byte(pos),
+                    line_col_byte_to_byte_with(&rope, &starts, pos),
+                    &format!("{text:?} line_col_byte_to_byte {pos:?}"),
+                );
+            }
+        }
+        let all_bytes: Vec<u32> = (0..=(text.len() as u32)).collect();
+        let all_units: Vec<u32> = (0..=total_utf16).collect();
+        let mut lazy_out: Vec<LineCol> = Vec::new();
+        let mut eager_out: Vec<LineCol> = Vec::new();
+        assert_batch_same(
+            lazy.batch_byte_to_line_col(&all_bytes, &mut lazy_out),
+            &lazy_out,
+            batch_byte_to_line_col_with(&rope, ascii, &starts, &all_bytes, &mut eager_out),
+            &eager_out,
+            &format!("{text:?} batch_byte_to_line_col all"),
+        );
+        let mut lazy_u32: Vec<u32> = Vec::new();
+        let mut eager_u32: Vec<u32> = Vec::new();
+        assert_batch_same(
+            lazy.batch_line_col_to_byte(&line_cols, &mut lazy_u32),
+            &lazy_u32,
+            batch_line_col_to_byte_with(&rope, ascii, &starts, &line_cols, &mut eager_u32),
+            &eager_u32,
+            &format!("{text:?} batch_line_col_to_byte"),
+        );
+        let mut lazy_u32: Vec<u32> = Vec::new();
+        let mut eager_u32: Vec<u32> = Vec::new();
+        assert_batch_same(
+            lazy.batch_byte_to_utf16(&all_bytes, &mut lazy_u32),
+            &lazy_u32,
+            batch_byte_to_utf16_with(&rope, ascii, &starts, &all_bytes, &mut eager_u32),
+            &eager_u32,
+            &format!("{text:?} batch_byte_to_utf16 all"),
+        );
+        let mut lazy_u32: Vec<u32> = Vec::new();
+        let mut eager_u32: Vec<u32> = Vec::new();
+        assert_batch_same(
+            lazy.batch_utf16_to_byte(&all_units, &mut lazy_u32),
+            &lazy_u32,
+            batch_utf16_to_byte_with(&rope, ascii, &starts, &all_units, &mut eager_u32),
+            &eager_u32,
+            &format!("{text:?} batch_utf16_to_byte all"),
+        );
+        let boundary_bytes: Vec<u32> = text
+            .char_indices()
+            .map(|(b, _)| b as u32)
+            .chain(std::iter::once(text.len() as u32))
+            .collect();
+        let mut lazy_out: Vec<LineCol> = Vec::new();
+        let mut eager_out: Vec<LineCol> = Vec::new();
+        assert_batch_same(
+            lazy.batch_byte_to_line_col(&boundary_bytes, &mut lazy_out),
+            &lazy_out,
+            batch_byte_to_line_col_with(&rope, ascii, &starts, &boundary_bytes, &mut eager_out),
+            &eager_out,
+            &format!("{text:?} batch_byte_to_line_col boundaries"),
+        );
+    }
+
+    #[test]
+    fn lazy_coords_match_eager_on_fixed_corpus() {
+        for text in [
+            "",
+            "a",
+            "\n\n",
+            "a\r\nb\rc\n",
+            "trailing\r\n",
+            "trailing\r",
+            "a\u{4e2d}\u{1f980}\u{e9}x\r\ny\rz\n",
+            "\u{2028}\u{b}\u{c}\u{85}\u{2029}plain\n",
+            "\u{1f980}\u{1f980}\u{1f980}CJK\u{4e2d}\nnext\u{301}\r\n",
+            "no breaks \u{4e2d}\u{1f980}",
+            "\r\n\r\n",
+            "x\ny\r\nz\r",
+        ] {
+            let lazy = DocCoords::from_rope(Rope::from_str(text));
+            assert_coords_match_eager(&lazy, text);
+        }
+    }
+
+    #[test]
+    fn lazy_coords_apply_edit_single_line_reuses_lineages() {
+        let mut lazy = DocCoords::new("hello\nworld\n");
+        let edit = TextEdit::insert(2, "x");
+        let mut rope = lazy.rope().clone();
+        crate::diff::apply_edits_to_rope(&mut rope, std::slice::from_ref(&edit)).unwrap();
+        lazy = lazy.apply_edit(rope, &[edit]);
+        assert_coords_match_eager(&lazy, "hexllo\nworld\n");
+        let edit = TextEdit::replace(6, 13, "\u{1f980}\nnew\r\n").unwrap();
+        let mut rope = lazy.rope().clone();
+        crate::diff::apply_edits_to_rope(&mut rope, std::slice::from_ref(&edit)).unwrap();
+        lazy = lazy.apply_edit(rope, &[edit]);
+        assert_coords_match_eager(&lazy, "hexllo\u{1f980}\nnew\r\n");
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(20_000))]
+        #[test]
+        fn lazy_coords_match_eager_random_text(
+            chars in prop::collection::vec(
+                prop_oneof![
+                    Just('a'),
+                    Just('b'),
+                    Just('\n'),
+                    Just('\r'),
+                    Just('\u{4e2d}'),
+                    Just('\u{1f980}'),
+                    Just('\u{e9}'),
+                    Just('\u{2028}'),
+                    Just('\u{b}'),
+                    Just('\u{301}'),
+                    Just(' '),
+                ],
+                0..24usize,
+            ),
+        ) {
+            let text: String = chars.into_iter().collect();
+            let lazy = DocCoords::from_rope(Rope::from_str(&text));
+            assert_coords_match_eager(&lazy, &text);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2_000))]
+        #[test]
+        fn lazy_coords_apply_edit_sequences_match_eager(
+            seed in prop::collection::vec(
+                prop_oneof![
+                    Just('a'),
+                    Just('\n'),
+                    Just('\r'),
+                    Just('\u{4e2d}'),
+                    Just('\u{1f980}'),
+                    Just('\u{2028}'),
+                ],
+                0..16usize,
+            ),
+            edit_picks in prop::collection::vec((0u32..8, 0u32..8, 0u8..5), 1..6usize),
+        ) {
+            let mut text: String = seed.into_iter().collect();
+            let mut lazy = DocCoords::new(&text);
+            assert_coords_match_eager(&lazy, &text);
+            for (pick_a, pick_b, repl_kind) in edit_picks {
+                let mut boundaries: Vec<u32> = vec![0];
+                let mut acc = 0u32;
+                for ch in text.chars() {
+                    acc += ch.len_utf16() as u32;
+                    boundaries.push(acc);
+                }
+                let ia = (pick_a as usize) % boundaries.len();
+                let ib = (pick_b as usize) % boundaries.len();
+                let lo = boundaries[ia.min(ib)];
+                let hi = boundaries[ia.max(ib)];
+                let replacement = match repl_kind {
+                    0 => "x",
+                    1 => "\n",
+                    2 => "\r\n\u{1f980}",
+                    3 => "\u{2028}y",
+                    _ => "",
+                };
+                let edit = TextEdit::replace(lo, hi, replacement).unwrap();
+                let mut rope = lazy.rope().clone();
+                crate::diff::apply_edits_to_rope(&mut rope, std::slice::from_ref(&edit)).unwrap();
+                let next_text =
+                    crate::diff::apply_edits_to_string(&text, std::slice::from_ref(&edit)).unwrap();
+                lazy = lazy.apply_edit(rope, &[edit]);
+                text = next_text;
+                assert_coords_match_eager(&lazy, &text);
+            }
+        }
     }
 }

@@ -22,6 +22,7 @@ use std::cell::Cell;
 thread_local! {
     static ALLOC_MEASURING: Cell<bool> = const { Cell::new(false) };
     static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+    static ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
 }
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -36,11 +37,18 @@ fn record_counted_alloc() {
     }
 }
 
+fn record_counted_bytes(bytes: usize) {
+    if ALLOC_MEASURING.try_with(|c| c.get()).unwrap_or(false) {
+        let _ = ALLOC_BYTES.try_with(|c| c.set(c.get() + bytes));
+    }
+}
+
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             record_counted_alloc();
+            record_counted_bytes(layout.size());
         }
         ptr
     }
@@ -48,12 +56,20 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        unsafe { System.realloc(ptr, layout, new_size) }
+        let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
+        if !new_ptr.is_null() {
+            record_counted_bytes(new_size);
+        }
+        new_ptr
     }
 }
 
 fn alloc_snapshot() -> usize {
     ALLOC_COUNT.try_with(|c| c.get()).unwrap_or(0)
+}
+
+fn alloc_bytes_snapshot() -> usize {
+    ALLOC_BYTES.try_with(|c| c.get()).unwrap_or(0)
 }
 
 struct Serial {
@@ -229,6 +245,52 @@ fn o2_did_change_allocs_on_1mb_doc() {
     let snapshot = sync.text_snapshot(doc).unwrap();
     assert!(snapshot.starts_with('y'));
     assert_eq!(snapshot.len(), text.len() + 1);
+}
+
+#[test]
+fn w47_did_change_10mib_touches_few_lines_and_allocs_little() {
+    let _serial = serial();
+    let text = text_lines(10 * 1024 * 1024);
+    let sync = DocumentSync::new(SyncConfig::default());
+    let doc = DocId::new(9103);
+    sync.did_open(doc, "file:///w47-lazy.rs", "rust", &text)
+        .unwrap();
+    let len_utf16 = sync.coords(doc).unwrap().len_utf16();
+    sync.did_change(&make_delta(
+        doc,
+        0,
+        vec![TextEdit::insert(0, "y")],
+        len_utf16 + 1,
+    ))
+    .unwrap();
+    let mid = len_utf16 / 2;
+    let delta = make_delta(doc, 1, vec![TextEdit::insert(mid, "z")], len_utf16 + 2);
+    let before_count = alloc_snapshot();
+    let before_bytes = alloc_bytes_snapshot();
+    let before_computations = sync.coords(doc).unwrap().line_cache_computations();
+    sync.did_change(&delta).unwrap();
+    let allocs = alloc_snapshot().saturating_sub(before_count);
+    let bytes = alloc_bytes_snapshot().saturating_sub(before_bytes);
+    let computations = sync
+        .coords(doc)
+        .unwrap()
+        .line_cache_computations()
+        .saturating_sub(before_computations);
+    eprintln!(
+        "w47 did_change 10MiB allocs={allocs} bytes={bytes} line_computations={computations}"
+    );
+    assert!(
+        allocs <= 32,
+        "w47 regression: did_change on 10MiB doc allocated {allocs} times (bound 32)"
+    );
+    assert!(
+        bytes <= 64 * 1024,
+        "w47 regression: did_change on 10MiB doc allocated {bytes} bytes (bound 65536; a full line-start scan of this doc is ~1 MiB of allocator traffic)"
+    );
+    assert!(
+        computations <= 64,
+        "w47 regression: did_change on 10MiB doc computed {computations} lines (bound 64; a full scan touches every line)"
+    );
 }
 
 #[test]
