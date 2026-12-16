@@ -1,0 +1,9 @@
+run	side	metric	ms	load1_start	load1_end	uptime_before	uptime_after	log
+w41c-before-special-r1	before	paste_1mib_ms	106.010	2.87	2.87	 09:25:50 up 39 days, 22:32,  3 users,  load average: 2.87, 4.27, 4.94	 09:25:51 up 39 days, 22:32,  3 users,  load average: 2.87, 4.27, 4.94	w41c-before-special-r1.log
+w41c-before-special-r1	before	newline_ms	30.577	2.87	2.87	 09:25:50 up 39 days, 22:32,  3 users,  load average: 2.87, 4.27, 4.94	 09:25:51 up 39 days, 22:32,  3 users,  load average: 2.87, 4.27, 4.94	w41c-before-special-r1.log
+w41c-before-special-r1	before	same_len_replace_ms	39.916	2.87	2.87	 09:25:50 up 39 days, 22:32,  3 users,  load average: 2.87, 4.27, 4.94	 09:25:51 up 39 days, 22:32,  3 users,  load average: 2.87, 4.27, 4.94	w41c-before-special-r1.log
+w41c-before-special-r1	before	cursors1000_type_undo_ms	80.962	2.87	2.87	 09:25:50 up 39 days, 22:32,  3 users,  load average: 2.87, 4.27, 4.94	 09:25:51 up 39 days, 22:32,  3 users,  load average: 2.87, 4.27, 4.94	w41c-before-special-r1.log
+w41c-after-special-r1	after	paste_1mib_ms	111.593	2.58	2.58	 09:26:00 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89	 09:26:01 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89	w41c-after-special-r1.log
+w41c-after-special-r1	after	newline_ms	27.194	2.58	2.58	 09:26:00 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89	 09:26:01 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89	w41c-after-special-r1.log
+w41c-after-special-r1	after	same_len_replace_ms	11.395	2.58	2.58	 09:26:00 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89	 09:26:01 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89	w41c-after-special-r1.log
+w41c-after-special-r1	after	cursors1000_type_undo_ms	49.711	2.58	2.58	 09:26:00 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89	 09:26:01 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89	w41c-after-special-r1.log

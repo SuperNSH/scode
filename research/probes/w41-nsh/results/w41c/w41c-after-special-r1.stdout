@@ -1,0 +1,11 @@
+== w41c-after-special-r1 rc=0
+head=390e80a3225268a65e81ea0fa78a304f97e0948a dirty= M crates/nsh-base/tests/base/main.rs;?? crates/nsh-base/tests/base/w41_replay.rs;
+uptime_before:  09:26:00 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89
+load_avg_before=2.58 4.16 4.89 3/718 1203679
+W41SPECIAL paste_1mib_ms=111.593
+W41SPECIAL newline_ms=27.194
+W41SPECIAL same_len_replace_ms=11.395
+W41SPECIAL cursors1000_type_undo_ms=49.711
+load_avg_after=2.58 4.16 4.89 3/722 1203688
+exit_code=0
+uptime_after:  09:26:01 up 39 days, 22:32,  3 users,  load average: 2.58, 4.16, 4.89
