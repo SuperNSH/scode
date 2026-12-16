@@ -1,0 +1,278 @@
+diff --git a/docs/dev/api-naming.md b/docs/dev/api-naming.md
+index 4d59f76ed..c066dd833 100644
+--- a/docs/dev/api-naming.md
++++ b/docs/dev/api-naming.md
+@@ -153,6 +153,12 @@ go elsewhere under these rules rather than into them.
+   `img`, `video` and `iframe`), any other address is a `url` (`ImageAsset.url`, `WebViewNavigation.url`); never
+   `source` or `{ uri }` wrappers. `onFileDrop({ uris })` keeps its name (decided by the user, 2026-10-21). Inline content has its own prop (`html`,
+   with `baseUrl`, as `srcdoc`).
++- **Picked folders**: picking a folder is a function of its own, `Picker.pickFolder` (as the web's
++  `showDirectoryPicker` beside `showOpenFilePicker`, and `OpenDialog::folders()` beside `files()`), not an option of
++  `pickFiles`: a mode is never a boolean (`folder: true`), and `multiple` and `filters` mean nothing for one folder.
++  Rust keeps one call, `pick_files(FilePickRequest::folder(limit))`. A file's path in the folder is `relativePath`
++  (`PickedFile`, Rust `relative_path`): the DOM's `File.webkitRelativePath` without the vendor prefix, with the same
++  value (from the folder's own name, `/`-separated; `""` when no folder was picked).
+ - **Environment**: a value that can change while the app runs is an accessor (`colorScheme()`, `pixelRatio()`,
+   `locale()`), with `set<Value>(value | "system")` when the app may override it (`setColorScheme`, `setFontScale`); a value fixed for the life of the engine is a constant (`platform.os`). Never React Native's
+   static objects (`Platform.OS`, `PixelRatio.get()`, `I18nManager.isRTL`).
+@@ -321,6 +327,7 @@ them yet (`compatibility.md`). The frozen RN-shaped modules keep their names. A
+ | `pinchGestureEnabled` | `zoomable` (default `true`) | States | The user's pinch; `zoomTo` still zooms |
+ | `showsIndicator` | `scrollbar` (default `true`) | States | The part's name, as `caret` |
+ | `scrollIndicatorInsets` | `scrollbarInset` (`Partial<Edges>`) | Geometry | The part's name, as `scrollbar`; `Inset` as `contentInset` |
++| `fadingEdgeLength` | `fadingEdgeLength` (`number \| { start?, end? }`) | Same name | React Native's and Android's name, kept; `start` / `end` are the axis's top / left and bottom / right, as React Native's object form |
+ | `onScrollBeginDrag`, `onScrollEndDrag` | `onScrollDragStart`, `onScrollDragEnd` | Begin and end | `onDrag*` stays free for drag and drop |
+ | `onMomentumScrollBegin`, `onMomentumScrollEnd` | `onMomentumStart`, `onMomentumEnd` | Begin and end | |
+ | List `onEndReached`, `onEndReachedThreshold` | `onLoadMore`, `loadMoreThreshold` | Intent over geometry | `ListDelegate::load_more`, `load_more_threshold`; also in `ListItemsProps` |
+@@ -545,11 +552,19 @@ and `Input`'s React Native names follow the rules as well.
+ | (new) | `focusWithinStyle`; Rust `.focus_within(..)` | CSS `:focus-within`, Tailwind's `focus-within:` | As the class: the element or one inside it has the focus, an overlay's content inside the element the overlay is in. No `onFocusWithin` event: an app styles it, and a Rust component listens (next row) |
+ | (new, Rust only) GPUI `cx.on_focus_in(&handle, ..)`, `cx.on_focus_out(&handle, ..)` | `ElementRef::on_focus_in(listener)`, `on_focus_out(listener)` | GPUI `Context::on_focus_in` / `on_focus_out` (`FocusEvent::is_focus_in` / `is_focus_out`) | GPUI's names and meaning: the focus comes into the element (onto it or one inside it) from outside, or leaves it; moving inside it is neither. A method of the ref, as GPUI's take the focus handle; not the DOM's `focusin` / `focusout`, which bubble on every move. No TSX event: `focus-within:` covers apps' looks |
+ | `focusable` | unchanged; Rust `.focusable(..)` | GPUI `FocusHandle::tab_stop`; the web's `tabIndex` | React Native's meaning: `true` makes any view a Tab stop, whether or not it takes presses (a chart in a pressable card), `false` keeps a pressable out; unset, the pressables are stops (`ViewProps::focus_stop`). No `tabStop` or `focusStop` beside it: one name for one concept |
++| (new) GPUI's `on_drag(value, constructor)` on any element; SwiftUI's `.draggable(_:preview:)` | `dragValue: unknown`, `dragPreview: JSX.Element` on any view; Rust `.drag_value(DragValue::new(..))`, `.drag_preview(element)` | `onFileDrop` (a drop destination on any view); `tooltip` (an element prop the core shows in an overlay it makes inside the view) | View props next to the file-drop ones, not wrapper components (decided by the maintainer, 2026-12-11). `dragValue`, not `draggable`: the value is what makes a view a source, as `onDrop` makes one a destination; TSX's `draggable` is the DOM's boolean. The value is an in-process `DragValue` (JSON from JS, any `Send + Sync` value from Rust, `downcast_ref` as GPUI's `TypeId`-keyed value); a transferable payload for other windows or apps would be a prop of its own. The preview is an element as SwiftUI's `preview:` is, not a render function: without one nothing follows the pointer |
++| (new) GPUI's `can_drop(predicate)`; SwiftUI's `.dropDestination(for:)` type filter | `canDrop: (value: unknown) => boolean`; Rust `.can_drop(..)` (`CanDrop`, `From<Fn(&DragValue) -> bool>`) | `calendar.rs` `DateMatcher` (a JS function Rust asks in the next JS turn) | GPUI's name. Asked once per drag and destination (when it starts, or when the destination comes into the tree during it), not per move: no JS runs per frame for it, and until a JS function answers the destination takes nothing |
++| (new) GPUI's `drag_over::<T>(style)`; SwiftUI's `isTargeted` | `data-drag-over:` on the destination, `data-dragging:` on the source | `data-range-start:` of `Calendar` (`project_data`) | Tailwind's data variants instead of a style closure, set by the core and merged with what a component projects |
++| (new) GPUI's `on_drop::<T>(listener)`; SwiftUI's `.dropDestination(action:)` | `onDrop({ value, x, y, width, height })`, with `onDragEnter`, `onDragOver`, `onDragLeave`; Rust `.on_drop(..)`, `.on_drag_enter(..)`, `.on_drag_over(..)`, `.on_drag_leave(..)` (`DragEvent`) | the DOM's `dragenter` / `dragover` / `dragleave` / `drop`; `onFileDragEnter` / `onFileDragLeave` / `onFileDrop` | Listening to `onDrop` makes a view a destination, as `onFileDrop` does. GPUI has no enter, move or leave events; a list reordering needs the pointer's place in the destination for its insertion line, so the DOM's names and order (no `dragleave` before a `drop`, the drop before the source's end) with the destination's coordinates: its border box as laid out, scrolling counted, transforms not |
++| (none) the DOM's `dragstart` / `dragend` on the source | (none): the source's `data-dragging:` styles it; the destination's `onDrop` says where it went | GPUI has no source events either | Left out (maintainer's choice, 2026-12-14): `Carousel` already names its own slide drags `onDragStart` / `onDragEnd`, and a view event of the same name would make those names mean two things |
++| (none) scrolling under a held drag | internal: the core steps the innermost scroll view or list under the pointer near its edge about once a frame | `Editor` and `RichEditor` selection drags (their own ramp in `nsh-base`) | Not an API: no `auto_scroll` method or command, and the tuning (`edge_speed`, the inner zone, the 4-point slop) stays crate-private (maintainer, 2026-12-11) |
++| `nsh/test`'s `App.drag(selector, by: DragBy)` | `by: DragBy \| string`: a selector drags onto the middle of what it names | `module.rs` `DragTo` | A widening: a test names the destination instead of measuring it |
+ | **Button** (`nsh/base`) | | | |
+ | `disabled`, `selected`, `accessibilityLabel` | unchanged | `button.rs` `Button::disabled`, `selected`, `accessibility_label` | Add `role` (`Button::role`) |
+ | `onPress` | unchanged | `gpui-base`'s *press* (`DialogChangeReason::TriggerPress`, `close_on_backdrop_press`) over `Button::on_click` | Every view has them: one word for one concept across `nsh` and `nsh/base` (*guides*); touch, pen, mouse and keyboard activation are presses, *click* is a mouse's (*guides* "Use `on_click` only for a genuine click-level contract") |
+ | `onPressIn`, `onPressOut` (every view, Button) | `onPressDown`, `onPressUp` | UIKit `.touchDown` / `.touchUp*`; GPUI `on_mouse_down` / `on_mouse_up` | Decided by the user: *down* / *up* are both frameworks' words, *press* any input's; `onPressUp` is the press's end (released, moved away or cancelled). Rust `on_press_down` / `on_press_up` |
+ | (new; the DOM's `mouseup`) | `onMouseUp(e: MouseEvent)`; Rust `.on_mouse_up(..)` | the DOM's `mouseup` | The release of a named mouse button (`e.button`: `"left"`, `"right"`, ...), where `onPressUp` is the end of a press gesture from any input and names no button. A canvas whose secondary click opens its menu on release waits for it, so it needs the named button. The event is `MouseEvent`, whose `button` names the released one (`pressedButton` is null at a release); no separate type. |
++| (new; the DOM's `auxclick`) | `onAuxClick(e: AuxClickEvent)`; Rust `.on_aux_click(..)` (`AuxClickEvent`, `AuxClickButton`) | the DOM's `auxclick` | A completed non-primary mouse click within `PRESS_SLOP` (10 pt) when neither press nor release was consumed by an existing action (`onContextMenu`, a native field or link menu, a link's middle click, or back/forward navigation). Dispatched after `onMouseUp`, bubbling inside out from the nearest live view shared by the press and release hit paths to enabled listening ancestors. `MouseButton` stays closed at the five named buttons; `AuxClickEvent` omits `nativeButton` for `"right" \| "middle" \| "back" \| "forward"` and carries `{ button: "other"; nativeButton: number }` (`AuxClickButton::Other(u32)`) for platform extra buttons. |
+ | (new; the DOM's `keydown` / `keyup`) | `onKeyDown(e: KeyEvent)`, `onKeyUp(e: KeyEvent)`; Rust `.on_key_down(..)` / `.on_key_up(..)`; `captureKeys` / `.capture_keys(..)` | the DOM's `KeyboardEvent`, GPUI's key events | Desktop and Web notifications return nothing and bubble once through enabled logical ancestors within the native window. `KeyEvent` contains the source's logical `key`, a DOM `code` string (empty when unavailable), modifiers, `repeat`, `defaultPrevented`, `timestamp` (milliseconds on the platform's touch-event clock, as `TouchEvent.timestamp`; the DOM spells it `timeStamp`, NSH's touch events and React Native `timestamp`) and `cancelled` (whether the platform cancelled a key release, such as Android's `FLAG_CANCELED` / `onBackCancelled`, matching `PanEvent.cancelled`). `defaultPrevented` records the mounted capture policy's decision, not a callback veto: UI-thread defaults cannot wait for engine-thread callbacks. Capture shares the existing `nsh/keymap` vocabulary. Input-method text remains the input's own event path. |
+ | `selected` styles | `selectedStyle`, `selected:` classes | `ButtonStyles::selected` | |
+ | (new) | `hitSlop: number \| Partial<Edges>`; Rust `.hit_slop(..)` | the host prop `hitSlop` (every view's), passed to the button's view | Neither `gpui-base`'s nor `gpui-component`'s `Button` has one: GPUI hit-tests a pointer against the bounds, which a mouse needs. A finger needs more around a small target (an icon button), so it is the host prop's name, type and meaning, with no new concept |
+@@ -910,6 +925,7 @@ and `Input`'s React Native names follow the rules as well.
+ | `ComboboxEvent::Change(values)` on every toggle, `Confirm(values)` when the popover closes | `onChange({ value })` on each change, `onConfirm({ value })` on every close, once per opening | `combobox.rs:129-137` | `Confirm` fires whether or not the value changed, as `gpui-component`'s; the value as the user left it, ahead of a controlled `value` the app has not set back yet |
+ | `gpui-base`'s `Confirm { secondary: true }` (Cmd+Enter, Ctrl+Enter off macOS) | Mod+Return closes the list with `"select"` and confirms | `base/src/combobox.rs:18-31` | |
+ | `query`, `set_query` (the state's) | `query` (controlled) + `onQueryChange({ query })`, `defaultQuery` | `combobox.rs:397`, `:402` | Value state again; each opening starts from `defaultQuery` (else empty), as `Select`'s search starts empty |
++| (remote or custom search, as `Command`'s `filterable` / `loading`) | `filterable` (default `true`), `loading` (default `false`) | `Command`'s `filterable`, `loading` (below) | Off, `items` show as given and the app filters from `onQueryChange`; while `loading`, `empty` waits and the list is busy for screen readers |
+ | `searchable`, `search_placeholder`, `empty`, `disabled`, `cleanable` | the input is the search, always: `placeholder`, `inputClass` / `inputStyle`; `empty`, `disabled`, `cleanable` as `Select`'s (`cleanable` with the clear button's parts) | `combobox.rs:293`, `:811`, `:829`, `:823`, `:817` | shadcn/ui's combobox types into its trigger; a list without search is a `Select` |
+ | (none) | `inputTestID` (none by default) | `Select`'s `searchTestID` | UI tests find the input, made by the combobox inside its root, by the app's id (`testID` names the root) |
+ | `footer(fn)` (below a separator) | slot `footer`, part `footerClass` / `footerStyle` | `combobox.rs:857` | The separator is the app's look (a border on the footer part) |
+@@ -1009,6 +1025,7 @@ and `Input`'s React Native names follow the rules as well.
+ | `Sheet` `detents`, `detent`, `defaultDetent`, `onDetentChange({ detent })` (new) | `SheetDetent`: `"medium" \| "large" \| { height } \| { fraction }` | UIKit `UISheetPresentationController.detents` / `selectedDetentIdentifier` (`.medium()`, `.large()`, `.custom`), Material 3's bottom sheet states | gpui-kit's sheets have no resting heights. UIKit's words; a detent is named by its value (as UIKit's identifiers name its own), so the event reports the value the app passes back as `detent`; a custom one is an object that can grow, its height in points or a fraction, never a number of either |
+ | `Sheet` `grabber`, part `grabberClass` / `grabberStyle`, `grabberAccessibilityLabel` (new) | the grabber at the top of the panel, an adjustable control for screen readers | UIKit `prefersGrabberVisible` | UIKit's word. A part with the app's look, as every part, and the label the app's (no built-in strings), as `Slider`'s thumbs' `startAccessibilityLabel` |
+ | `Menu`, `ContextMenu` `presentation`, `grabber`, `grabberClass` / `grabberStyle`, `grabberContent`, `grabberAccessibilityLabel` (new) | `presentation?: MenuPresentation` (`"auto" \| "popover" \| "sheet"`, default `"auto"`); pinned sheet grabber above the scrolling items | `Dialog`'s `presentation`, `Sheet`'s `grabber*` | Reuses NSH's `presentation` and `Sheet`'s grabber vocabulary so narrow desktop/web layouts can opt into bottom-sheet presentation and apps can pin a sheet grabber above scrolling menu items |
++| `Select`, `Combobox`, `DatePicker` `presentation` (new) | `presentation?: MenuPresentation` (`"auto" \| "popover" \| "sheet"`, default `"auto"`: a popup on the desktops, a sheet on phones and tablets, as before) | `Menu`'s `presentation` | One word and one type for every popup that can be either, so a component library passes one setting on. A host decides by its conventions, not only by the device: a mobile web page may want a select's list anchored as web pages anchor it, a desktop app a sheet in a narrow layout. `MenuPresentation` keeps its name: the type is shared, the menu was first |
+ | `Menu`, `ContextMenu`, `MenuItem`, `MenuSeparator`, `Submenu` (`nsh/base`) | | `gpui-component` `PopupMenu`, `ContextMenu` (`gpui-base` has no menu) | `MenuItem::on_select` as `PopupMenu`'s items; `Submenu`'s `back` slot is the row a sheet shows above its items; `Submenu`'s `onOpenChange({ open, reason })` is an NSH addition (`PopupMenu`'s submenus report nothing), the payload `Menu`'s, so an app can load a submenu's items when it first opens; so is its controlled `open`, as `Menu`'s (Radix's `DropdownMenu.Sub` has one), so a submenu among items the app makes again stays open; `ContextMenu`'s `items`, `title` and `onSelect({ id })` (its events Rust's `ContextMenuEvents`, `MenuEvent`'s and `Select`: `ContextMenuEvent` is the core's `onContextMenu` payload) are an NSH addition too (`gpui-component`'s `ContextMenu` draws its menu on every platform): `MenuButton`'s item data, which iOS shows as the system's context menu (`UIContextMenuInteraction`), the children staying the menu elsewhere; with them, `preview` (a slot) and `onPreviewPress` (`ContextMenuEvents::PreviewPress`) are UIKit's preview provider and preview action: what the system lifts in place of the trigger, and its press |
+ | `MenuItem` `checked`, `checkedStyle` (new) | `checked?: boolean` (a checkable item while set), `checked:` classes | `gpui-component` `PopupMenuItem::checked`, `PopupMenu::menu_with_check`; `nsh/desktop`'s `MenuItem.checked` | One name with the native menus' item; the value the app's, `onSelect` the press (as `PopupMenu`'s items, whose action the app flips), so no `onCheckedChange` |
+ | `MenuItem` `role` (new) | `"menuitemcheckbox"` by default while `checked` is set, `"menuitemradio"` for one choice of a group | GPUI `Role::MenuItemCheckBox`, `Role::MenuItemRadio`; `Checkbox`'s `role` | gpui-component has no radio items (its checked items are all one kind); a role instead of a radio group component, as `Checkbox` takes one, and the app checks one item of the group |
+@@ -1018,6 +1035,7 @@ and `Input`'s React Native names follow the rules as well.
+ | `PopupMenu::scrollable(bool)`, `max_h` (half the window, at most 450 px) | (left out) | `popup_menu.rs` `max_height`, `scrollable` | NSH's popups are held to the room their overlay is told on their side: every menu's popup (each submenu's too) is never taller than that room, its items scroll inside it and the keys bring the one they reach into view, so a menu is never clipped and needs no switch or height of its own (the app's `popupStyle` may still set one) |
+ | `onOpenChange({ open, reason })` of the popups | | `Popover::on_open_change`, `DialogChangeReason` | `OpenChangeReason`: `"triggerPress"`, `"pressOutside"`, `"backdropPress"`, `"cancel"`, `"select"`, `"hover"`, `"focus"`, `"longPress"`, `"contextMenu"`; every request of the user, controlled or not |
+ | `popupStartingClass` / `popupStartingStyle`, `popupEndingClass` / `popupEndingStyle` (`Popover`, `HoverCard`, `Menu`, `ContextMenu`, `Select`, `Combobox`, `DatePicker`); `startingClass` / `startingStyle`, `endingClass` / `endingStyle` (`Tooltip`) | | none in gpui-kit (its popups vanish at once, `gpui-kit` `component/src/popover.rs`); Base UI's `data-starting-style` / `data-ending-style`; `Toast`'s `startingClass` / `endingClass` | A state's look of the part it styles: `<part>` + Toast's state names (`Tooltip` is its own bubble, so no part); classes and styles, as every part; the popup stays mounted through its ending look's transitions |
++| `popupMacos` / `popupWindows` (`Popover`, `HoverCard`, `Menu`, `ContextMenu`, `Select`, `Combobox`, `DatePicker`) | | none in gpui-kit (its popups take a `Styled` refinement only); WinUI's flyouts and AppKit's menus draw their system material themselves (#6124) | `<part>` + the view prop's platform name (`macos`, `windows`): a view's `MacOSProps` / `WindowsProps` for the part the base builds, which `popupStyle` cannot carry (backdrops are view props, not styles); no starting or ending versions, no `popupIos` |
+ | `onPosition({ placement, bounds, available })` of `Popover`, `HoverCard`, `Menu`, `ContextMenu` | | the core `Overlay`'s `onPosition` | The overlay's report, forwarded with its payload's names |
+ | `onOpen`, `onClose`, `onCancel` of the popups | | `DialogTrigger::on_open`, `Dialog::on_close`, `Dialog::on_cancel` | One set with `Dialog`'s (`Popover`, `Menu`, `ContextMenu`, `Sheet`; `Tooltip` and `HoverCard` without `onCancel`): `onOpen` / `onClose` once it is all there / gone, whoever changed `open`; `onCancel` for each attempt of the user to close it (Escape or back, a press outside or on the backdrop), whether or not its `closeOn<Trigger>` let it close |
+ | `gpui-base`'s `TooltipDefaults::grace_period` (300 ms, for the whole app) | none: `Tooltip` has a fixed 300 ms grace period (the core's `HINT_GRACE_PERIOD`): the pointer coming to a trigger this soon after it left a trigger whose tooltip it showed, or while that one is still up, shows it at once, without `delay`; a tooltip whose `delay` never ends still waits | `base/src/tooltip.rs:58-107`, `:264-283`; `gpui-component` `tooltip.rs:333-339` (a press `hide`s, with none); Radix `TooltipProvider`'s `skipDelayDuration`, Base UI `Tooltip.Provider`'s `timeout` | `gpui-base`'s default, as a behaviour rather than a prop: no app has needed another period, so no public surface is added for it. Not followed: the tooltip does not stay through the period after the pointer left (`gpui-base`'s one overlay per window lingers to switch to the next trigger): each trigger has a tooltip of its own, which hides as the pointer leaves, as Radix's do, while the next shows at once. A press on a trigger ends the period, as `gpui-component`'s press does |
+@@ -1092,3 +1110,11 @@ point reaches a part of the view nothing covers, as a dialog's backdrop around i
+ keeps its released signature; `Headless::press_with` is the crate's path for a point, and `TestStep::PressAt`
+ carries it to a real host, as `TestStep::Press` keeps the middle. A test-driver extension without a corresponding
+ GPUI control API.
++
++`PressOptions.button` is Playwright's `click(selector, { button })` with the DOM's names for the buttons NSH's
++`onMouseUp` already reports: `"primary"` (Playwright's `"left"`; the press a finger makes too), `"middle"`, `"back"`
++and `"forward"`. The secondary button stays `rightClick`'s, which opens a context menu (and emits `onMouseUp` plus,
++when unconsumed by `onContextMenu`, `onAuxClick`). A non-primary button is a mouse button's release (`onMouseUp` with
++that `button`, followed by `onAuxClick` unless back navigation consumed `"back"`) and no `onPress`, as the hosts report
++it; there is no separate `mouseDown`/`mouseUp` step because NSH has no `onMouseDown`. Headless only for now
++(`Driver::press_button` rejects on a `--target` host).
+diff --git a/docs/dev/rust-classes.md b/docs/dev/rust-classes.md
+index ee993f99e..d11c9dd59 100644
+--- a/docs/dev/rust-classes.md
++++ b/docs/dev/rust-classes.md
+@@ -212,8 +212,11 @@ For that, two choices of the first version change:
+ ## What crosses
+ 
+ - **Arguments and results** are the module functions' types (`JsValue`: numbers, `bool`, strings, `Option`, `Vec`,
+-  `JsonValue`, `#[derive(JsObject)]` structs, `#[derive(PropEnum)]` enums), so classes and modules share one set of
+-  conversions and TypeScript types (`Arg` and `Ret` over them); a trailing `Option` parameter is optional.
++  `BTreeMap<String, V>`, `HashMap<String, V>`, `JsonValue`, `#[derive(JsObject)]` structs, `#[derive(PropEnum)]`
++  enums), so classes and modules share one set of conversions and TypeScript types (`Arg` and `Ret` over them); a
++  trailing `Option` parameter is optional. `BTreeMap<String, V>` and `HashMap<String, V>` (`HashMap<String, V, S>`)
++  cross as `Record<string, V>`, a plain object: a returned `HashMap`'s key order is unspecified, while `BTreeMap`
++  gives sorted keys, except that JS always lists integer-like keys (`"2"`, `"10"`) first in numeric order.
+   `Vec<u8>` is bytes: a `Uint8Array` (a `Buffer` too), copied in the call (`u8` is no `JsValue`, so it never
+   overlaps the arrays); `SystemTime` is a `Date`. `#[prop(exact)]` on a `JsObject` struct refuses other own keys
+   (options, where a typo must not pass), and `#[prop(skip_none)]` on an `Option` field leaves it out when `None`
+diff --git a/docs/dev/sandbox.md b/docs/dev/sandbox.md
+index 29e33c357..5bab1b265 100644
+--- a/docs/dev/sandbox.md
++++ b/docs/dev/sandbox.md
+@@ -117,7 +117,7 @@ trusted: every limit and check is enforced in Rust, never in JS.
+ - What a refusal does: every call JS makes fails with `JsError::access_denied` (`ERR_ACCESS_DENIED`, `permission` the
+   capability's key, `resource` what was asked for, `""` when the capability has none), which its promise rejects with.
+   The modules check in the call, on the `System` the call gets, so the error is typed and nothing is queued:
+-  `Clipboard`'s functions (`runtime/clipboard.rs`), `Picker.pickImages`, `Picker.pickFiles`, `Sound.load` / `new AudioPlayer` (`runtime/audio.rs`), `openUrl` (`runtime/device.rs`,
++  `Clipboard`'s functions (`runtime/clipboard.rs`), `Picker.pickImages`, `Picker.pickFiles`, `Picker.pickFolder`, `Sound.load` / `new AudioPlayer` (`runtime/audio.rs`), `openUrl` (`runtime/device.rs`,
+   `open_url::not_granted`) and `Image.getSize` / `prefetch` (`runtime/image.rs`, `resource` the URL). `host.call` is
+   refused by the core (the commit's `Command::HostCall`) and by the SDK channel (`nsh-js` `host_channel.rs`) with
+   `nsh_core::host_channel::not_granted`. A refused `fetch` rejects as every failed fetch, with a `TypeError`, which
+diff --git a/docs/dev/signed-packages.md b/docs/dev/signed-packages.md
+index c9b74c950..d29cb735b 100644
+--- a/docs/dev/signed-packages.md
++++ b/docs/dev/signed-packages.md
+@@ -27,13 +27,58 @@ For code an app downloads (first-party updates, third-party mini apps): `nsh_pac
+   links against that CLI's native modules, so only it is known to run it. `nsh publish --min-runtime` / `nsh.json`
+   `minRuntime` lowers it (`MAJOR.MINOR.PATCH`, never above the signer's; suffixes are ignored when comparing).
+   `nsh publish` refuses to sign what a device would refuse (the certificate must cover the app and the time).
++- **What a package needs of its host** (`nsh_package::Requirements`, `src/host.rs`): beside `minRuntime`, the header
++  may carry `requires` (Rust nshm by crate name: the lowest version, a caret on the version numbers, optionally
++  `optional`) and `parts` (the runtime parts it does not load without), both omitted when empty and not in
++  `critical`, so older runtimes run the package as before. A host describes itself as a `HostProfile` (runtime version,
++  linked nshm with their versions, runtime parts), serialisable so it can travel to a distribution service. `HostProfile::check` is the single comparison (minimum runtime included) shared by every
++  consumer; it returns `Unsatisfied` with every unmet requirement. `build` checks crate names, part names and versions
++  before signing; `resign` keeps both fields as written.
++- **Filling them** (`nsh-cli` `requires.rs`, called by `nsh publish` for apps and extensions): `requires` maps the
++  specifiers the bundle imports (`NativeUse`, all chunks) to the Rust nshm of `nsh.lock` that registers them (the
++  locked `module` or a path under it), at the locked version, or at most the prebuilt runner's for an nshm that
++  runner serves (`runtime_nshm::runner_links`, `nsh-icon`); an extension uses its host's lock (`--app`), and without
++  it `nsh publish` warns when the extension imports modules other than NSH's. Optional when the bundle reaches the
++  nshm only through a literal `import()` (`NativeUse::static_imports` does not have it): that rejects where the nshm
++  is not linked, while a static import, in any chunk, fails the load. Only the nshm of `nsh.lock` are covered so far: one linked through the app crate's
++  `Cargo.toml` alone is not listed. NSH's own nshm (`rust_app::OWN_NSHM`) are never in `requires`: their version is
++  the runtime's, which `minRuntime` and its lowering cover. `parts` is
++  `native_features::imported_parts`: the `HOST_PARTS` whose gates the bundle links by named imports (`nsh/base`'s parts
++  one by one) and `extra-<module>` for the `nsh-extra` exports it imports (`runtime_nshm::EXTRA_EXPORTS`), never a
++  global (a missing global fails the call, not the load). Only what the imports tell is listed, as listing more would
++  refuse hosts that run the package: a computed `import()`, or `nsh/base` or `nsh-extra` taken whole, adds nothing and
++  `nsh publish` warns (`Needs::uncovered`).
++- **A host's profile** (`nsh_engine::host_profile`, `crates/nsh-engine/src/host_profile.rs`): built from the UI sets a
++  host serves, so every platform that runs signed packages (not web) and every embedder gets it the same way. Linked
++  nshm come from the crate each `#[native_module]` set records (`Registry::defining_crate`: package name and version
++  from Cargo where the attribute expands), submodules under their own crate; the runtime's own sets record none. Parts are only those whose absence makes
++  a package fail to load (`nsh_engine::HOST_PARTS`, named after the gates a bundle links them by, which `nsh-cli`'s
++  tests keep in step): `nsh/base`'s parts one by one (`editor` and `diff` apart) and `nsh-extra`'s modules
++  (`extra-<module>`) as the sets register them (`Registry::provides`, so a trimmed runner reports what it serves, not
++  what it was compiled with), and `nsh-js`'s standard modules. NSH's own nshm are listed as linked but never
++  required: their version is the runtime's, which `minRuntime` covers.
++- **Where a host checks a package's needs**: wherever the UI sets are known. The engine checks a package's bundle
++  (`Bundle::requirements`, set by `Bundle::from_package`) against its own UI sets before any of its code runs, so
++  every embedder gets the check however it verified the package; an unmet bundle is a load error naming every unmet
++  requirement, and a package on trial fails it (`Trial::failed`, the package is deleted). The launcher checked the
++  same requirements against the profile of the same sets, so an engine finds one unmet only when an embedder runs
++  other sets than it launched with. Paths that decide before an engine exists take the profile as an input, so
++  nothing is accepted or chosen that will not run: `verify_package` / `load_package` (the iOS and Android trust APIs
++  and the GPUI re-exports call them with the platform's `host_profile()`), the OTA launcher (`updates::launch`, `package_to_run`,
++  `extensions_to_run`) and download verification (`updates::verify_download`, `verify_extension_download`, the
++  engine's updater passing its sets' profile). Choosing from a feed uses the same profile and comparison: an update
++  manifest's package entry repeats the header's needs, and `checkForPackage` offers only an entry the host meets
++  (`docs/dev/updater.md`). The minimum runtime keeps its own check and messages in
++  `TrustStore::verify`. A package needing more than a launcher's build offers is kept on disk (a later app build may
++  run it) and the next choice down runs. Importing a specifier no set registers already fails at load, naming it, so a
++  package never runs with an empty view for a missing nshm, whether it declares its needs or not.
+ - **Signing again** (`nsh_package::resign`, `nsh publish <package>`): CI builds and signs with keys of its own (test apps trust
+   their root), a platform signs the package again with the key production apps trust. Only the header's
+   `certificate` and `createdAt` and the signature change: the header is rewritten as JSON, not through `Header`,
+   which drops the fields this runtime does not know (dropping one `critical` names would lift its restriction on
+   runtimes that know it), the files' bytes are copied, and the minimum runtime stays the building CLI's (it may be
+-  newer than the re-signing one). The input must be intact (its own certificate's key signed it, the file table tiles
+-  the data, every hash matches); its certificate is not checked against a root. The new certificate must cover the
++  newer than the re-signing one), as do `requires` and `parts`. The input must be intact (its own certificate's key
++  signed it, the file table tiles the data, every hash matches); its certificate is not checked against a root. The new certificate must cover the
+   app and the time, as for `build`. Signing again vouches for the package's bytecode, which is trusted input: a
+   platform signs only what its own builds made.
+ - **Forward compatibility** ("Format evolution" in `nsh-package/src/lib.rs`): older runtimes ignore header and `app`
+@@ -50,7 +95,8 @@ For code an app downloads (first-party updates, third-party mini apps): `nsh_pac
+   that app (`accept` records it; rollback protection). Revocation lists (`nsh revoke`, signed by a root) only replace
+   an older list (sequence numbers), so an old list cannot be replayed. The state (newest list, accepted builds)
+   persists in the store's directory (`nsh-trust.json`, written atomically).
+-- `nsh_engine::load_package` verifies, extracts the assets once per package to `<root>/<app id>/<sha256>/assets`,
++- `nsh_engine::load_package` verifies (the package's requirements against the host profile it is given included),
++  extracts the assets once per package to `<root>/<app id>/<sha256>/assets`,
+   accepts the build and returns the bundle (with the package's declared capabilities) and the asset directory: it is
+   `verify_package` (all of that but accepting) then `accept_package`. Accepting after verifying is for hosts that run a
+   new package and record it only once it proved healthy: `LoadedPackage::receipt` (`VerifiedPackage::receipt`, a
+@@ -63,9 +109,9 @@ For code an app downloads (first-party updates, third-party mini apps): `nsh_pac
+   `NshTrust(stateDirectory:)` / `addRoot` / `updateRevocations` / `openPackage(at:) async throws -> NshPackage` (its
+   `info`: id, name, version, build) and `NshAppView.run(_:)`, or `loadPackage(at:trust:) async throws`; Android
+   `NshTrust(stateDir)` / `addRoot` / `updateRevocations` / `openPackage(file) throws NshPackage.RefusedException`
+-  (any thread) and `NshView.runPackage(pkg)`; GPUI (Rust) `nsh_platform_gpui::verify_package` / `load_package` (off the
+-  main thread), `AppView::run_package(&package)` (the package's assets become the view's asset base) and
+-  `accept_package`. A refused package throws; the running app stays. To try a package on a simulator / emulator: `nsh-ios-host --package <file> --root <root.pub>`, or
++  (any thread) and `NshView.runPackage(pkg)`; GPUI (Rust) `nsh_platform_gpui::verify_package` /
++  `load_package` with `host_profile()` (off the main thread),
++  `AppView::run_package(&package)` (the package's assets become the view's asset base) and `accept_package`. A refused package throws; the running app stays. To try a package on a simulator / emulator: `nsh-ios-host --package <file> --root <root.pub>`, or
+   `DevActivity` with the `package` (path on the device) and `root` (base64) extras; their trust state persists in
+   the temporary / cache directory, so older builds are refused there too.
+ - **OTA updates of packaged apps' own code** (`nsh_engine::updates`, `docs/dev/updater.md` "OTA updates"): a packaged
+diff --git a/docs/dev/tooling.md b/docs/dev/tooling.md
+index ec21c6d20..4ee7080fc 100644
+--- a/docs/dev/tooling.md
++++ b/docs/dev/tooling.md
+@@ -138,6 +138,12 @@ to that file. `C-h e` opens its log/error panel; closing it gives every row back
+ 
+ ## Dev server (nsh dev / nsh run)
+ 
++- On macOS, Windows and Linux, `nsh run -- <args>` puts the app's arguments after the development host's
++  `--`. Each host stops parsing there and scopes the remaining arguments and working directory to its run
++  (`nsh_engine::dev_launch`). `desktop_context` gives only the standalone engine this launch, or the
++  process launch in a packaged app. Rust roots run directly; the macOS development runner skips the
++  AppKit options the CLI adds. `Application.launch()` reads the snapshot, never the embedding host's argv.
++
+ - The CLI watches sources with notify and pushes every rebuild over WebSocket (`/ws`, default port 8790, or `--port`) to all
+   connected hosts; new clients subscribe before receiving the current state, so no event is missed. Protocol: `crates/nsh-dev/src/protocol.rs`
+   (JSON text frames + binary frames).
+@@ -374,6 +380,7 @@ the events go to the span's node; they are not texts of their own (`texts()` lis
+ `Screen::span_style` reads the resolved style of characters a selector names (`id:<testID>` a nested text's test id,
+ `text:<text>` where the text reads it), the first character's, including a nested text's background, its resolved line height and letter spacing (points) and the `fontFamily` it was given. `app.spanStyle`
+ returns that style; on a real host the agent's model answers it (`TestStep::SpanStyle`, a `protocol::SpanStyle`). `Screen::view_style` reads a view's last `ViewStyle` mount item: `backgroundColor` (absent when transparent), its own `opacity`, `effectiveOpacity` (multiplied through its ancestors), `cornerRadii`, and `borderWidths` with `borderColors` (each absent when the view has none). The protocol response to `app.viewStyle` also reads the resolved `boxShadow` layers from the same mount item, or returns null when nothing matches (`TestStep::ViewStyle`).
++`app.layoutTree()` builds a tree from `Screen::layout_nodes` (which lists each view after its parent) in `module.rs`: type, testID, frame, `hidden`, and `clipped` against the running intersection of ancestors that clip or scroll; headless only (`Driver::layout_nodes`).
+ `Screen::native_component` reads the name (`MountItem::Component`) and last props (`MountItem::ComponentProps`) of the registered native component a view hosts, which `app.nativeProps` returns; `app.nativeEvent` sends it an `EventKind::NativeEvent` (headless only, `Driver::native_event`). `Screen::layout` and `Screen::accessibility` read `layout_nodes()` (bounds, hidden, clipped by an ancestor that clips) and the role, label and state the screen keeps for each view; `app.layout` and `app.accessibility` return them (`TestStep::Layout`, `TestStep::Accessibility`). It is the value the app set, so an animation reads as its end value, and backgrounds a platform paints itself are not in it. A span's test id is listed on its block's text (`AttributedText::test_ids`). Setting the id
+ later updates the block's metadata and remounts its existing final layout, including fitted font sizes, without
+ preparing or laying out the text again or reporting `onTextLayout`. Empty spans have no first character:
+@@ -438,7 +445,7 @@ views that report it:
+   nearest view around it listening, hears `ContextMenu`, picked as the platform picks it. macOS, Windows and Linux
+   walk up to the root of the match's window only (`Screen::right_click_target`, with
+   `nsh_core::input::context_menu_target`): outside the overlays watching presses shown in that window (those a press
+-  outside closes: not a `Popover` or `Menu` with `closeOnPressOutside={false}`, whose overlay sets the internal
++  outside closes: not a `Popover`, `Menu` or `ContextMenu` with `closeOnPressOutside={false}`, whose overlay sets the internal
+   `OverlayProp::PassSecondaryPress` and lets the click go on), the root hears it whether it listens or not, and the
+   click only closes them (`ContextMenuTarget::Dismiss`). The web and a terminal
+   send it to the nearest view listening (`Screen::context_menu_listener`, as `nsh.js`'s `contextMenu`), whose
+@@ -1124,7 +1131,7 @@ program that describes them, builds the hosts and runners with them, and does ev
+     `nsh check`, `nsh test` and the other targets never resolve the terminal's crates, which nsh's crates.io releases
+     before the terminal backend lack.
+     The hosts and runners of Windows, macOS, Linux, iOS and Android (`<platform>-host`, `<platform>-app`, `rust-<platform>`,
+-    `android`, `rust-android`) also register each crate's native components: `#[native_components(<platform>)]`
++    `android`, `rust-android`) and `tui-host` also register each crate's native components: `#[native_components(<platform>)]`
+     (`nsh-macros` `native_components.rs`) on a `fn(&nsh_platform_<platform>::Components)` (or `&nsh::Components` on Android) at the crate's root makes,
+     under the platform's `cfg`, a hidden entry `__nsh_native_components_<platform>`, which the generated
+     `app_components()` calls for each listed crate (a glob of the crate in a block over NSH's stand-in
+@@ -1132,7 +1139,9 @@ program that describes them, builds the hosts and runners with them, and does ev
+     the glob would shadow a `components` with a value of that name the crate exports) and passes to the platform's
+     `set_components` before the host starts (on Android: `nsh::components!`, which `NshView` queries per view); each `AppView` / `NshView` calls it on its own registry
+     when made, before an embedding app can register. The entry's parameter is hygienic (`Span::mixed_site`), so the app's
+-    function may share its name. Root checks and a second entry fail as `#[native_module]`'s do. The web has no native
++    function may share its name. Root checks and a second entry fail as `#[native_module]`'s do. `tui`'s `cfg` is the
++    desktops' (`any(target_os = "linux", target_os = "macos", windows)`, as `gpui-host`'s): the terminal host is built for
++    the desktop nsh runs on, and an app's crate built for a phone or the web lacks `nsh-platform-tui`. The web has no native
+     components; `gpui-host` registers none either, since a crate depending on `nsh-platform-gpui` under the desktops'
+     `cfg` would build GPUI for every desktop target.
+ 
+@@ -1257,7 +1266,9 @@ for the release runner in both. The test runner links QuickJS, so the first `nsh
+   requirement on this CLI's version) and `"platform"` (Rust only). The crate's `nsh-core` requirement, inline or as
+   `[dependencies.nsh-core]` (the form crates.io publishes), refuses the nshm only when it needs a later NSH: one
+   written for an earlier NSH is retargeted to this one when it builds, so nshm keep working across NSH releases
+-  without releases of their own. Likewise an app's requirement on an nshm that comes with nsh (`nsh-extra` `"^0.7"`
++  without releases of their own. A retargeted crate's generated folder holds `nsh-source-dir`, the crate's own
++  folder, which its build script and `assets!` read instead of `CARGO_MANIFEST_DIR` (a documented contract:
++  `website/docs/nshm.md`, "Build scripts"). Likewise an app's requirement on an nshm that comes with nsh (`nsh-extra` `"^0.7"`
+   with nsh 0.8) takes the one of the nsh it builds with; only one for a later nsh stops with "update nsh". An
+   `nsh.json` counts as a manifest only with `"exports"` or `"platform"`, or without a `Cargo.toml`. A version or an
+   `nsh-core` requirement inherited from the workspace (`version.workspace = true`, `nsh-core.workspace = true`) is read
+@@ -1504,9 +1515,9 @@ How users get it (`website/docs/installation.md`):
+   x86_64 Linux, keeps the whole distribution in `libexec` (components are added there when needed), and tests a
+   release build and `nsh component list` through the installed symlink.
+   Pull requests and pushes to `main` that change the package files run these checks without writing to the tap.
+-- Scoop: the release job fills in `.github/packages/nsh.json` and attaches it as `nsh.json`; Scoop installs from
+-  `releases/latest/download/nsh.json` and updates from the same URL, so nothing is committed anywhere.
+-- mise: its `github:` backend picks the archive by OS and architecture, strips `nsh/` and finds `bin/`.
++- Scoop: `scoop install nsh` from Scoop's Main bucket, whose bot follows the GitHub releases. The release job also
++  attaches `nsh.json` for `scoop install <url>`.
++- mise: `mise use nsh` from mise's registry (`github:longbridge/nsh`).
+ 
+ ### Runners
+ 

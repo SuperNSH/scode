@@ -1,0 +1,774 @@
+diff --git a/crates/nsh-testing/src/driver.rs b/crates/nsh-testing/src/driver.rs
+index e9de810b3..a7b321034 100644
+--- a/crates/nsh-testing/src/driver.rs
++++ b/crates/nsh-testing/src/driver.rs
+@@ -27,6 +27,17 @@ pub(crate) trait Driver: Send {
+     /// Presses `selector` at `at` in the view it names (its top left
+     /// corner), else where a tap lands.
+     fn press(&mut self, selector: &str, at: Option<Point<Points>>) -> Result<(), String>;
++    /// Presses `selector` as `press` places it, with the mouse's `button`
++    /// (middle, back or forward) instead of the primary one.
++    fn press_button(
++        &mut self,
++        selector: &str,
++        at: Option<Point<Points>>,
++        button: nsh_core::MouseButton,
++    ) -> Result<(), String> {
++        let _ = (selector, at, button);
++        Err(headless_only("press with a `button`"))
++    }
+     fn long_press(&mut self, selector: &str) -> Result<(), String>;
+     fn type_text(&mut self, selector: &str, text: &str) -> Result<(), String>;
+     fn submit(&mut self, selector: &str) -> Result<(), String>;
+@@ -248,6 +259,11 @@ pub(crate) trait Driver: Send {
+         Err(headless_only(&format!("`nativeEvent({selector:?})`")))
+     }
+     fn layout(&mut self, selector: &str) -> Result<Option<nsh_dev::protocol::ViewLayout>, String>;
++    /// The views on screen with their frames, in tree order
++    /// (`app.layoutTree`).
++    fn layout_nodes(&mut self) -> Result<Vec<crate::screen::LayoutNode>, String> {
++        Err(headless_only("`layoutTree()`"))
++    }
+     fn accessibility(
+         &mut self,
+         selector: Option<&str>,
+@@ -353,6 +369,14 @@ impl Driver for Headless {
+     fn wheel(&mut self, selector: &str, delta: Point<Points>) -> Result<(), String> {
+         Headless::wheel(self, selector, delta)
+     }
++    fn press_button(
++        &mut self,
++        selector: &str,
++        at: Option<Point<Points>>,
++        button: nsh_core::MouseButton,
++    ) -> Result<(), String> {
++        Headless::press_button(self, selector, at, button)
++    }
+     fn right_click(&mut self, selector: &str) -> Result<(), String> {
+         Headless::right_click(self, selector)
+     }
+@@ -548,6 +572,10 @@ impl Driver for Headless {
+             .layout(selector)?
+             .map(crate::screen::protocol_layout))
+     }
++    fn layout_nodes(&mut self) -> Result<Vec<crate::screen::LayoutNode>, String> {
++        self.catch_up();
++        Ok(self.screen().layout_nodes())
++    }
+     fn accessibility(
+         &mut self,
+         selector: Option<&str>,
+diff --git a/crates/nsh-testing/src/module.rs b/crates/nsh-testing/src/module.rs
+index af0d7b641..1a8dd9d05 100644
+--- a/crates/nsh-testing/src/module.rs
++++ b/crates/nsh-testing/src/module.rs
+@@ -275,6 +275,13 @@ impl Testing {
+                 "open({entry:?}): fontScale must be a positive number, got {scale}"
+             )));
+         }
++        if let Some(scale) = options.ui_scale
++            && !(0.5..=3.0).contains(&scale)
++        {
++            return Err(JsError::Error(format!(
++                "open({entry:?}): uiScale must be a number from 0.5 to 3, got {scale}"
++            )));
++        }
+         let (network, mut server) = network_setup(options.network);
+         let host_handlers = options
+             .host
+@@ -298,6 +305,7 @@ impl Testing {
+             locale_settings: options.locale_settings.unwrap_or_default(),
+             reduced_motion: options.reduced_motion,
+             font_scale: options.font_scale,
++            ui_scale: options.ui_scale,
+             platform: options.platform,
+             clock: options
+                 .clock
+@@ -460,6 +468,10 @@ pub struct OpenOptions {
+     /// on a desktop the system's text size setting no longer changes the
+     /// test's layout or screenshots.
+     pub font_scale: Option<f64>,
++    /// The embedding app's interface zoom (1, from 0.5 to 3): the app is
++    /// drawn that many times as large and lays out in a window that many
++    /// times smaller, as under an embedding app's `set_ui_scale`.
++    pub ui_scale: Option<f64>,
+     /// The platform the app believes it runs on headless (`"ios"`; a
+     /// desktop's: `"macos"`, `"windows"`, `"linux"`, `"web"`). With
+     /// `--target`, the app runs on the target's platform: a desktop's runs
+@@ -1007,13 +1019,14 @@ pub struct Dialog {
+     pub sheet: bool,
+ }
+ 
+-/// A pick the app asked for (`Picker.pickImages`, `Picker.pickFiles`), as a
+-/// test reads it.
++/// A pick the app asked for (`Picker.pickImages`, `Picker.pickFiles`,
++/// `Picker.pickFolder`), as a test reads it.
+ #[derive(Debug, Clone, PartialEq, JsObject)]
+ pub struct PickRequest {
+-    /// What was asked for: `"images"` or `"files"`.
++    /// What was asked for: `"images"`, `"files"` or `"folder"` (one folder,
++    /// whose files the handler gives with their `relativePath`).
+     pub kind: String,
+-    /// The user may pick several.
++    /// The user may pick several (a folder: one).
+     pub multiple: bool,
+     /// At most this many.
+     pub limit: u32,
+@@ -1027,7 +1040,7 @@ pub struct PickRequest {
+     pub format: String,
+     /// The file types offered (`pickFiles`); empty: any.
+     pub filters: Vec<PickFilter>,
+-    /// The largest file read, in bytes (`pickFiles`' `maxSize`, at most
++    /// The largest file read, in bytes (`pickFiles`' and `pickFolder`'s `maxSize`, at most
+     /// 512 MiB); `null` for images. A larger file the handler gives answers
+     /// with its name and size only.
+     pub max_size: Option<f64>,
+@@ -1061,7 +1074,7 @@ impl From<&nsh_core::picker::Pick> for PickRequest {
+                 max_size: None,
+             },
+             Pick::Files(request) => PickRequest {
+-                kind: "files".into(),
++                kind: if request.folder { "folder" } else { "files" }.into(),
+                 multiple: request.multiple(),
+                 limit: request.limit,
+                 max_dimension: None,
+@@ -1156,15 +1169,20 @@ pub struct PickFile {
+     pub mime: Option<String>,
+     /// Its bytes.
+     pub data: Vec<u8>,
++    /// Its path in the folder picked, from the folder's own name
++    /// (`"skills/review/SKILL.md"`: `Picker.pickFolder`); none: `""`.
++    pub relative_path: Option<String>,
+ }
+ 
+ impl PickFile {
+     fn into_picked(self) -> nsh_core::picker::PickedFile {
+-        nsh_core::picker::PickedFile::new(
++        let mut file = nsh_core::picker::PickedFile::new(
+             self.name,
+             self.mime.unwrap_or_default(),
+             nsh_core::ImageData::new(self.data),
+-        )
++        );
++        file.relative_path = self.relative_path.unwrap_or_default();
++        file
+     }
+ }
+ 
+@@ -1238,6 +1256,35 @@ fn mime_of(name: &str) -> &'static str {
+ pub struct PressOptions {
+     /// The point in the view the press lands on; its middle when omitted.
+     pub position: Option<Point<Points>>,
++    /// The mouse button that presses: `"primary"` when omitted.
++    pub button: Option<PressButton>,
++}
++
++/// The mouse button of a press ([`PressOptions::button`]). The secondary
++/// button is `rightClick`'s.
++#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PropEnum)]
++pub enum PressButton {
++    /// The primary button, or a finger's tap.
++    #[default]
++    Primary,
++    /// The middle button (the wheel).
++    Middle,
++    /// The mouse's back side button (the DOM's button 3).
++    Back,
++    /// The mouse's forward side button (the DOM's button 4).
++    Forward,
++}
++
++impl PressButton {
++    /// The core's button, none for the primary one (a plain press).
++    fn mouse_button(self) -> Option<nsh_core::MouseButton> {
++        match self {
++            PressButton::Primary => None,
++            PressButton::Middle => Some(nsh_core::MouseButton::Middle),
++            PressButton::Back => Some(nsh_core::MouseButton::Back),
++            PressButton::Forward => Some(nsh_core::MouseButton::Forward),
++        }
++    }
+ }
+ 
+ /// How far a drag moves the finger ([`App::drag`]), in points.
+@@ -1263,6 +1310,55 @@ pub struct WheelBy {
+     pub y: Points,
+ }
+ 
++/// Where a drag goes ([`App::drag`]): by points, or onto the middle of
++/// what a selector names (a drop destination).
++#[derive(Debug, Clone, PartialEq)]
++pub enum DragTo {
++    /// By these points.
++    By(DragBy),
++    /// From the dragged view's middle to the middle of what this selector
++    /// names.
++    Onto(String),
++}
++
++impl JsValue for DragTo {
++    fn ts_type(types: &mut TsTypes) -> String {
++        format!("{} | string", <DragBy as JsValue>::ts_type(types))
++    }
++
++    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
++        match value.kind() {
++            JsKind::String => <String as JsValue>::from_js(value).map(Self::Onto),
++            _ => <DragBy as JsValue>::from_js(value).map(Self::By),
++        }
++    }
++
++    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
++        match self {
++            Self::By(by) => JsValue::to_js(by, host),
++            Self::Onto(selector) => JsValue::to_js(selector, host),
++        }
++    }
++}
++
++impl DragTo {
++    /// How far the pointer moves from the middle of what `from` names.
++    fn resolve(self, app: &mut dyn Driver, from: &str) -> Result<Point<Points>, String> {
++        let target = match self {
++            Self::By(by) => return Ok(nsh_core::geometry::point(by.x, by.y)),
++            Self::Onto(target) => target,
++        };
++        let mut middle = |selector: &str| -> Result<(f32, f32), String> {
++            let l = app
++                .layout(selector)?
++                .ok_or_else(|| format!("no view matches `{selector}`"))?;
++            Ok((l.x + l.width / 2.0, l.y + l.height / 2.0))
++        };
++        let (a, b) = (middle(from)?, middle(&target)?);
++        Ok(nsh_core::geometry::point(px(b.0 - a.0), px(b.1 - a.1)))
++    }
++}
++
+ /// Timing for a finger or mouse drag: [`crate::DragOptions`] as a test
+ /// writes it, in milliseconds.
+ #[derive(Debug, Default, Clone, Copy, PartialEq, JsObject)]
+@@ -1609,6 +1705,109 @@ impl From<nsh_dev::protocol::ViewLayout> for ViewLayout {
+     }
+ }
+ 
++/// A view's frame in the window's points (`app.layoutTree`).
++#[derive(Debug, Clone, PartialEq, JsObject)]
++#[non_exhaustive]
++pub struct LayoutFrame {
++    /// Its left edge.
++    pub x: f64,
++    /// Its top edge.
++    pub y: f64,
++    /// Its width.
++    pub width: f64,
++    /// Its height.
++    pub height: f64,
++}
++
++/// A node of the layout tree (`app.layoutTree`).
++#[derive(Debug, Clone, PartialEq, JsObject)]
++#[non_exhaustive]
++pub struct LayoutTreeNode {
++    /// Its view type: `view`, `text`, `image`, `scroll`, `input`, `stack`,
++    /// `screen`, `modal`, `headerItem`, `inputAccessory`, `canvas`,
++    /// `webView`, `native` or `video`.
++    #[prop(rename = "type")]
++    pub kind: String,
++    /// Its `testID`, absent without one.
++    #[prop(rename = "testID", skip_none)]
++    pub test_id: Option<String>,
++    /// Its bounds, moved by the views and scroll offsets around it.
++    pub frame: LayoutFrame,
++    /// It or a view around it is hidden (`visibility: hidden`).
++    pub hidden: bool,
++    /// A view around it that clips (`overflow: hidden` or a scroll view)
++    /// cuts part or all of it off.
++    pub clipped: bool,
++    /// The views inside it, in tree order.
++    pub children: Vec<LayoutTreeNode>,
++}
++
++fn view_type(kind: nsh_core::ViewKind) -> String {
++    let name = format!("{kind:?}");
++    let mut chars = name.chars();
++    chars
++        .next()
++        .map(|c| c.to_ascii_lowercase().to_string() + chars.as_str())
++        .unwrap_or_default()
++}
++
++/// Builds the tree of [`crate::Screen::layout_nodes`], which lists every
++/// view after the view it is in.
++fn layout_tree(nodes: &[crate::screen::LayoutNode]) -> Vec<LayoutTreeNode> {
++    use std::collections::HashMap;
++    let index: HashMap<_, _> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
++    let mut children: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
++    let mut roots = Vec::new();
++    for (i, node) in nodes.iter().enumerate() {
++        match index.get(&node.parent) {
++            Some(&p) if p < i => children[p].push(i),
++            _ => roots.push(i),
++        }
++    }
++    // The area every clipping view around a node leaves it: (left, top,
++    // right, bottom), `None` when none clips.
++    type Clip = Option<(f32, f32, f32, f32)>;
++    fn build(
++        i: usize,
++        clip: Clip,
++        nodes: &[crate::screen::LayoutNode],
++        children: &[Vec<usize>],
++    ) -> LayoutTreeNode {
++        let node = &nodes[i];
++        let (x, y) = (node.bounds.origin.x.0, node.bounds.origin.y.0);
++        let (w, h) = (node.bounds.size.width.0, node.bounds.size.height.0);
++        let clipped = clip.is_some_and(|(l, t, r, b)| x < l || y < t || x + w > r || y + h > b);
++        let inner = if node.clips || node.scroll.is_some() {
++            let own = (x, y, x + w, y + h);
++            Some(clip.map_or(own, |(l, t, r, b)| {
++                (l.max(own.0), t.max(own.1), r.min(own.2), b.min(own.3))
++            }))
++        } else {
++            clip
++        };
++        LayoutTreeNode {
++            kind: view_type(node.kind),
++            test_id: node.test_id.as_deref().map(str::to_owned),
++            frame: LayoutFrame {
++                x: f64::from(x),
++                y: f64::from(y),
++                width: f64::from(w),
++                height: f64::from(h),
++            },
++            hidden: node.hidden,
++            clipped,
++            children: children[i]
++                .iter()
++                .map(|&c| build(c, inner, nodes, children))
++                .collect(),
++        }
++    }
++    roots
++        .into_iter()
++        .map(|i| build(i, None, nodes, &children))
++        .collect()
++}
++
+ /// A node of the accessibility tree (`app.accessibility`).
+ #[derive(Debug, Clone, PartialEq, JsObject)]
+ #[non_exhaustive]
+@@ -1932,6 +2131,7 @@ pub(crate) struct Launch {
+     pub(crate) locale_settings: LocaleSettingsOptions,
+     pub(crate) reduced_motion: Option<bool>,
+     pub(crate) font_scale: Option<f64>,
++    pub(crate) ui_scale: Option<f64>,
+     /// The platform `open` named (headless: iOS when it named none).
+     pub(crate) platform: Option<Platform>,
+     /// A manual clock's start.
+@@ -2490,13 +2690,25 @@ impl App {
+     /// (a sheet's backdrop around its panel). On iOS, a header button of
+     /// `ios.headerLeftItems` / `ios.headerRightItems` is pressed too, by
+     /// `id:<key>` or its label: it presses it, or opens its menu.
++    /// `options.button` presses with the mouse's middle, back or forward
++    /// button instead: the view and those around it listening hear
++    /// `onMouseUp` with that `button`, followed by `onAuxClick` unless back
++    /// navigation consumed `"back"`, and no `onPress` (the back button goes
++    /// back too, as in browsers). Desktops and the web, headless only for
++    /// now; elsewhere it rejects (`ERR_NSH_TEST_UNSUPPORTED`).
+     pub async fn press(
+         this: Instance<Self>,
+         selector: String,
+         options: Option<PressOptions>,
+     ) -> Result<(), JsError> {
+         let at = options.and_then(|options| options.position);
+-        step(&this, move |app| app.press(&selector, at)).await
++        let button = options
++            .and_then(|options| options.button)
++            .and_then(PressButton::mouse_button);
++        match button {
++            None => step(&this, move |app| app.press(&selector, at)).await,
++            Some(button) => step(&this, move |app| app.press_button(&selector, at, button)).await,
++        }
+     }
+ 
+     /// Types `text` at the end of the input `selector` names (or the first
+@@ -2548,13 +2760,15 @@ impl App {
+     /// the views listening to touches hear them (`pointerType` `"touch"`,
+     /// or `"mouse"`), a scroll view scrolls with a finger (pulled past its
+     /// top, it refreshes) but not with the mouse, and the press is cancelled.
++    /// `by` may be a selector instead: the drag ends on the middle of what
++    /// it names (a drop on a destination).
+     pub async fn drag(
+         this: Instance<Self>,
+         selector: String,
+-        by: DragBy,
++        by: DragTo,
+         options: Option<DragOptions>,
+     ) -> Result<(), JsError> {
+-        let by = nsh_core::geometry::point(by.x, by.y);
++        let by = this.with(|a| a.with(|app| by.resolve(app, &selector)))?;
+         let options = DragOptions::resolve(options)?;
+         step(&this, move |app| app.drag(&selector, by, options)).await
+     }
+@@ -2565,10 +2779,10 @@ impl App {
+     pub async fn drag_and_hold(
+         this: Instance<Self>,
+         selector: String,
+-        by: DragBy,
++        by: DragTo,
+         options: Option<DragOptions>,
+     ) -> Result<(), JsError> {
+-        let by = nsh_core::geometry::point(by.x, by.y);
++        let by = this.with(|a| a.with(|app| by.resolve(app, &selector)))?;
+         let options = DragOptions::resolve(options)?;
+         step(&this, move |app| app.drag_and_hold(&selector, by, options)).await
+     }
+@@ -2617,7 +2831,9 @@ impl App {
+     /// The mouse's secondary button over the middle of what `selector`
+     /// names: it, or the nearest view around it listening, hears
+     /// `onContextMenu`, whose handler shows a menu (`Menu.popup`: read it
+-    /// with `menu()`). Desktops and the web only: a phone has no mouse.
++    /// with `menu()`), followed by `onMouseUp` (`"right"`) and, when
++    /// unconsumed by `onContextMenu`, `onAuxClick`. Desktops and the web
++    /// only: a phone has no mouse.
+     pub async fn right_click(this: Instance<Self>, selector: String) -> Result<(), JsError> {
+         step(&this, move |app| app.right_click(&selector)).await
+     }
+@@ -2854,6 +3070,15 @@ impl App {
+         self.with(|app| app.layout(&selector).map(|l| l.map(ViewLayout::from)))
+     }
+ 
++    /// The views on screen as a tree, for layout checks: each node has its
++    /// `type`, `testID` (absent without one), `frame` in the window's
++    /// points, `hidden`, `clipped` and the nodes inside it (`children`).
++    /// Styles are not here: read them with `viewStyle` and `spanStyle`.
++    /// Headless runs only.
++    pub fn layout_tree(&self) -> Result<Vec<LayoutTreeNode>, JsError> {
++        self.with(|app| app.layout_nodes().map(|nodes| layout_tree(&nodes)))
++    }
++
+     /// The accessibility tree as assistive technologies read it: the
+     /// views on screen with a role or a label, each with `role`, `label`,
+     /// `disabled`, `selected`, `checked`, `expanded`, `pressed`, `current`, `level`,
+@@ -2908,7 +3133,8 @@ impl App {
+     }
+ 
+     /// Answers the picks the app asks for from now on (`Picker.pickImages`,
+-    /// `Picker.pickFiles`; the request's `kind` says which):
++    /// `Picker.pickFiles`, `Picker.pickFolder`; the request's `kind` says
++    /// which):
+     /// `handler` gets what the pick asks and returns the files the user
+     /// picks, given as they are (no scaling or conversion), or `null` to
+     /// cancel. Without a handler, every pick is cancelled. Headless runs
+@@ -4149,6 +4375,29 @@ mod tests {
+         assert_eq!(registry().undocumented(), Vec::<String>::new());
+     }
+ 
++    /// `app.onPick`'s handler reads a pick of a folder as its kind, and the
++    /// files it gives keep their paths in the folder.
++    #[test]
++    fn folder_picks_read_as_their_kind_and_files_keep_their_paths() {
++        use nsh_core::picker::{FilePickRequest, MAX_PICKED, Pick};
++        let request = PickRequest::from(&Pick::Files(FilePickRequest::folder(0)));
++        assert_eq!(
++            (request.kind.as_str(), request.multiple, request.limit),
++            ("folder", false, MAX_PICKED)
++        );
++        let files = PickRequest::from(&Pick::Files(FilePickRequest::default()));
++        assert_eq!(files.kind, "files");
++        let file = PickFile {
++            name: "SKILL.md".into(),
++            mime: None,
++            data: b"skill".to_vec(),
++            relative_path: Some("skills/review/SKILL.md".into()),
++        }
++        .into_picked();
++        assert_eq!(file.relative_path, "skills/review/SKILL.md");
++        assert_eq!(file.name, "SKILL.md");
++    }
++
+     /// Runs `checks`, a module importing `expect` from `nsh/test`, on a VM
+     /// of its own, and panics with what it threw. In it, `fails(f,
+     /// message)` checks that `f` throws `message`.
+diff --git a/crates/nsh-testing/src/run.rs b/crates/nsh-testing/src/run.rs
+index f8162e4fa..96f0f1ab0 100644
+--- a/crates/nsh-testing/src/run.rs
++++ b/crates/nsh-testing/src/run.rs
+@@ -828,6 +828,7 @@ impl Session {
+                 locale_settings: LocaleSettings::of(locale.unwrap_or(Locale::EN_US)),
+                 reduce_motion: launch.reduced_motion.unwrap_or(false),
+                 font_scale: launch.font_scale.unwrap_or(1.0) as f32,
++                ui_scale: launch.ui_scale.unwrap_or(1.0) as f32,
+                 os: match platform {
+                     Platform::Ios => Os::Ios,
+                     Platform::Android => Os::Android,
+@@ -940,6 +941,7 @@ impl Session {
+         // text size setting would change the layout from machine to machine.
+         let attached = self.run.target.as_ref().is_some_and(|t| t.attached);
+         environment.font_scale = (!attached).then(|| launch.font_scale.unwrap_or(1.0));
++        environment.ui_scale = launch.ui_scale;
+         environment.safe_area = launch.safe_area.map(|safe_area| {
+             [
+                 safe_area.top.0,
+@@ -1166,6 +1168,7 @@ fn check_launch(entry: &str, launch: &Launch, target: Option<&HostTarget>) -> Re
+             ),
+             ("reducedMotion", launch.reduced_motion.is_some()),
+             ("fontScale", launch.font_scale.is_some()),
++            ("uiScale", launch.ui_scale.is_some()),
+             ("platform", launch.platform.is_some()),
+             ("clock", launch.clock.is_some()),
+             ("host.params", !launch.host.params().is_empty()),
+@@ -1570,6 +1573,7 @@ mod tests {
+             locale_settings: Default::default(),
+             reduced_motion: None,
+             font_scale: None,
++            ui_scale: None,
+             platform: None,
+             clock: None,
+             host: nsh_engine::HostChannel::new(),
+diff --git a/crates/nsh-testing/src/screen.rs b/crates/nsh-testing/src/screen.rs
+index 2dac967e9..44c106fce 100644
+--- a/crates/nsh-testing/src/screen.rs
++++ b/crates/nsh-testing/src/screen.rs
+@@ -380,6 +380,10 @@ struct View {
+     /// A selectable view (a `View` with `selectable`): its texts share
+     /// one selection.
+     selectable_view: bool,
++    /// A text that continues the text before it (`continuesText`: a
++    /// soft-wrapped line's later parts): a copy joins them with nothing
++    /// between.
++    continues_text: bool,
+     /// The interaction states it tracks (`TrackStates`: pressed, hovered).
+     tracked: u16,
+     /// The interaction states it is in (of those it tracks).
+@@ -669,9 +673,56 @@ pub(crate) struct Input {
+     /// Whether it was configured: only its first configuration asks for
+     /// the focus.
+     configured: bool,
+-    /// Its whole text is selected (`selectTextOnFocus` focused it): the
+-    /// next edit replaces it. Otherwise the caret is at the end.
+-    pub(crate) selected_all: bool,
++    /// What is selected in its text, as a byte range (empty: a caret),
++    /// from Select All, `selectTextOnFocus` or the app's `setSelection`:
++    /// the next edit replaces it. `None`: the caret is at the end.
++    pub(crate) selection: Option<std::ops::Range<usize>>,
++}
++
++impl Input {
++    /// Selects its whole text.
++    pub(crate) fn select_all(&mut self) {
++        self.selection = Some(0..self.text.len());
++    }
++
++    /// Selects UTF-16 offsets `start..end` of its text, as the platforms'
++    /// fields take `setSelection` (reversed ends are put in order, past the
++    /// end clamps to it).
++    pub(crate) fn select_utf16(&mut self, start: u32, end: u32) {
++        let (start, end) = (start.min(end), start.max(end));
++        let byte = |at: u32| {
++            let mut units = 0u32;
++            for (i, c) in self.text.char_indices() {
++                if units >= at {
++                    return i;
++                }
++                units += c.len_utf16() as u32;
++            }
++            self.text.len()
++        };
++        self.selection = Some(byte(start)..byte(end));
++    }
++
++    /// The range the next edit replaces: the selection, or the caret at
++    /// the end.
++    pub(crate) fn edit_range(&self) -> std::ops::Range<usize> {
++        self.selection
++            .clone()
++            .filter(|r| r.end <= self.text.len())
++            .unwrap_or(self.text.len()..self.text.len())
++    }
++
++    /// Replaces `range` of its text with `with`, leaving the caret after it.
++    pub(crate) fn replace(&mut self, range: std::ops::Range<usize>, with: &str) {
++        self.text.replace_range(range.clone(), with);
++        let caret = range.start + with.len();
++        self.selection = (caret < self.text.len()).then_some(caret..caret);
++    }
++
++    /// The caret (or the selection's end) in UTF-16 units.
++    pub(crate) fn caret_utf16(&self) -> usize {
++        self.text[..self.edit_range().end].encode_utf16().count()
++    }
+ }
+ 
+ /// Where a scroll view is, as its platform view keeps it.
+@@ -887,6 +938,7 @@ impl Screen {
+                 view.described_by = props.accessibility.described_by;
+                 view.long_press_delay = props.long_press_delay;
+                 view.selectable_view = props.selectable_view;
++                view.continues_text = props.continues_text;
+                 view.pan_activation = props.pan_activation;
+                 view.pointer_events = props.pointer_events;
+                 view.screen_order = props.screen_order;
+@@ -952,7 +1004,7 @@ impl Screen {
+                 {
+                     // A new value puts the caret at its end.
+                     if input.text != *text {
+-                        input.selected_all = false;
++                        input.selection = None;
+                     }
+                     input.text = text.clone();
+                     input.valued_while_composing |= input.composition.is_some();
+@@ -1214,55 +1266,63 @@ impl Screen {
+         let selector = Selector::parse(selector)?;
+         let scope = selector.scope().map(|s| self.resolve(&s));
+         let last = selector.parts.last().expect("a selector has a part");
+-        let mut hits = Vec::new();
+-        for id in self.by_layer() {
+-            if scope
+-                .as_ref()
+-                .is_some_and(|scope| !scope.iter().any(|s| *s == id || self.is_inside(id, *s)))
+-            {
+-                continue;
+-            }
+-            let Some(text) = self.nodes.get(&id).and_then(|v| v.attributed.as_ref()) else {
+-                continue;
+-            };
+-            let ranges = match &last.matcher {
+-                Matcher::TestId(want) => text
+-                    .test_ids
+-                    .iter()
+-                    .filter(|t| &*t.test_id == want)
+-                    .map(|t| (t.start < t.end).then_some(t.start))
+-                    .collect(),
+-                // Hidden characters (`visibility: "hidden"`) are not seen.
+-                Matcher::Text(want) => char_starts(&text.text, want)
+-                    .into_iter()
+-                    .filter(|&at| !text.hidden_at(at))
+-                    .map(Some)
+-                    .collect(),
+-                Matcher::Any(want) => {
+-                    let ids: Vec<Option<u32>> = text
+-                        .test_ids
++        let texts: Vec<(NodeId, &nsh_core::AttributedText)> = self
++            .by_layer()
++            .into_iter()
++            .filter(|&id| {
++                scope
++                    .as_ref()
++                    .is_none_or(|scope| scope.iter().any(|s| *s == id || self.is_inside(id, *s)))
++            })
++            .filter_map(|id| {
++                self.nodes
++                    .get(&id)
++                    .and_then(|v| v.attributed.as_deref())
++                    .map(|text| (id, text))
++            })
++            .collect();
++        let test_id_hits = |want: &str| -> Vec<(NodeId, Option<u32>)> {
++            texts
++                .iter()
++                .flat_map(|&(id, text)| {
++                    text.test_ids
+                         .iter()
+-                        .filter(|t| &*t.test_id == want)
+-                        .map(|t| (t.start < t.end).then_some(t.start))
+-                        .collect();
+-                    if ids.is_empty() {
+-                        char_starts(&text.text, &TextMatch::Exact(want.trim().to_owned()))
+-                            .into_iter()
+-                            .filter(|&at| !text.hidden_at(at))
+-                            .map(Some)
+-                            .collect()
+-                    } else {
+-                        ids
+-                    }
+-                }
+-                Matcher::Label(_) | Matcher::Role { .. } | Matcher::View(_) => {
+-                    return Err(format!(
+-                        "`{selector}`: a span is named by `id:<testID>` or `text:<text>`"
+-                    ));
++                        .filter(move |t| &*t.test_id == want)
++                        .map(move |t| (id, (t.start < t.end).then_some(t.start)))
++                })
++                .collect()
++        };
++        // Hidden characters (`visibility: "hidden"`) are not seen.
++        let text_hits = |want: &TextMatch| -> Vec<(NodeId, Option<u32>)> {
++            texts
++                .iter()
++                .flat_map(|&(id, text)| {
++                    char_starts(&text.text, want)
++                        .into_iter()
++                        .filter(move |&at| !text.hidden_at(at))
++                        .map(move |start| (id, Some(start)))
++                })
++                .collect()
++        };
++        let mut hits = match &last.matcher {
++            Matcher::TestId(want) => test_id_hits(want),
++            Matcher::Text(want) => text_hits(want),
++            // Match `testID` across every scoped text view before falling back to text,
++            // mirroring `Screen::resolve`.
++            Matcher::Any(want) => {
++                let ids = test_id_hits(want);
++                if ids.is_empty() {
++                    text_hits(&TextMatch::Exact(want.trim().to_owned()))
++                } else {
++                    ids
+                 }
+-            };
+-            hits.extend(ranges.into_iter().map(|start| (id, start)));
+-        }
++            }
++            Matcher::Label(_) | Matcher::Role { .. } | Matcher::View(_) => {
++                return Err(format!(
++                    "`{selector}`: a span is named by `id:<testID>` or `text:<text>`"
++                ));
++            }
++        };
+         if let Some(n) = last.nth {
+             hits = hits.get(n).copied().into_iter().collect();
+         }
+@@ -2636,6 +2696,12 @@ impl Screen {
+         false
+     }
+ 
++    /// Whether the text view `id` continues the text before it
++    /// (`continuesText`).
++    pub(crate) fn continues_text(&self, id: NodeId) -> bool {
++        self.nodes.get(&id).is_some_and(|v| v.continues_text)
++    }
++
+     /// The texts of selectable view `area` that take part in its selection,
+     /// in document order, as the backends list them
+     /// (`selection::list_texts`): each text view, its text, its content box
+@@ -3745,6 +3811,29 @@ impl Screen {
+         targets
+     }
+ 
++    /// Whether a desktop or web host shows its own native context menu on `id`
++    /// (an input field or a selectable view) instead of emitting `onAuxClick`.
++    pub(crate) fn native_context_menu_consumes(&self, id: NodeId) -> bool {
++        self.up_to(id, |v| v.input.is_some() || v.selectable_view)
++            .is_some()
++    }
++
++    /// The views that hear a non-primary mouse click on `id`: it and every
++    /// enabled view around it listening to `onAuxClick`, inside out.
++    pub(crate) fn aux_click_targets(&self, mut id: NodeId) -> Vec<NodeId> {
++        let mut targets = Vec::new();
++        while let Some(view) = self.nodes.get(&id) {
++            if view.events.contains(EventKind::AuxClick) {
++                targets.push(id);
++            }
++            let Some(parent) = view.parent else {
++                break;
++            };
++            id = parent;
++        }
++        targets
++    }
++
+     /// The app's keyboard shortcuts (`nsh/keymap`).
+     #[cfg(not(target_arch = "wasm32"))]
+     pub(crate) fn keymap(&self) -> Option<&nsh_core::keymap::Keymap> {
