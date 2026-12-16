@@ -1,0 +1,180 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.83s
+     Running unittests src/lib.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s
+
+     Running tests/app.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/7dfdbf856b719f97/out/app-7dfdbf856b719f97)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 62 filtered out; finished in 0.00s
+
+     Running tests/real_server.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/4cf3b7a2b8822450/out/real_server-4cf3b7a2b8822450)
+
+running 1 test
+test real_rust_analyzer_diagnostics_and_definition ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.86s
+
+     Running tests/w31_perf.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/57460fec77c64bb5/out/w31_perf-57460fec77c64bb5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w31b_x3.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/06cd9d5d52c29af3/out/w31b_x3-06cd9d5d52c29af3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/w32_gaps.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/ece812aa11727d07/out/w32_gaps-ece812aa11727d07)
+
+running 1 test
+test w32_g1_list_dir_root_of_100k_tree_within_20ms ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 5.52s
+
+     Running tests/w32_intel.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/d788d8f86709c7c9/out/w32_intel-d788d8f86709c7c9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
+
+     Running tests/w43_shared_doc.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/bf24ef5496815bbb/out/w43_shared_doc-bf24ef5496815bbb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w44_fix_app.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/28720fbc2c8997ea/out/w44_fix_app-28720fbc2c8997ea)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests/w46_fix_app.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/6361484decda8d28/out/w46_fix_app-6361484decda8d28)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests/w51_fix_app.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/da1993e1dae6cd2b/out/w51_fix_app-da1993e1dae6cd2b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests/w54_fix_app.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/c54cb0d8a5381a4f/out/w54_fix_app-c54cb0d8a5381a4f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests/w57_fix_app.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/4f4e90ebe2c31c1c/out/w57_fix_app-4f4e90ebe2c31c1c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w59_fix_app.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/0d220c3e7a2f36ea/out/w59_fix_app-0d220c3e7a2f36ea)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-index/873e7b547501223f/out/scode_index-873e7b547501223f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.00s
+
+     Running tests/grep_rule.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-index/d375eb97ecc15fa2/out/grep_rule-d375eb97ecc15fa2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/hooks.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-index/be8a44d2db81ae30/out/hooks-be8a44d2db81ae30)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/index_integration.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-index/b5a9bf0a8f1f321a/out/index_integration-b5a9bf0a8f1f321a)
+
+running 1 test
+test fff_stats_bytes_refresh_after_ttl_w14l1 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.29s
+
+     Running tests/rss.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-index/bb80829c89e3ed2c/out/rss-bb80829c89e3ed2c)
+
+running 1 test
+test rss_200k_within_80mb ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.35s
+
+     Running tests/w31b_perf.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-index/be3314d4ab6c274a/out/w31b_perf-be3314d4ab6c274a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/watch_idle.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-index/0d26da99e2f3274f/out/watch_idle-0d26da99e2f3274f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-lsp/e527d15e77f75b8f/out/scode_lsp-e527d15e77f75b8f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 0.00s
+
+     Running tests/frame_caps.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-lsp/36e9758e372c4b84/out/frame_caps-36e9758e372c4b84)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/integration.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-lsp/f9d4c6a098a29056/out/integration-f9d4c6a098a29056)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.00s
+
+     Running tests/real_server.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-lsp/251b24ade17e8055/out/real_server-251b24ade17e8055)
+
+running 1 test
+test real_server_rust_analyzer_first_diagnostics ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.45s
+
+     Running tests/w30_regressions.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-lsp/b40c282cdc58aee6/out/w30_regressions-b40c282cdc58aee6)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s
+
+     Running tests/w31b_x11.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-lsp/d30eea141fc4c254/out/w31b_x11-d30eea141fc4c254)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-workspace/b810e0d354a39daf/out/scode_workspace-b810e0d354a39daf)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 123 filtered out; finished in 0.00s
+
+     Running tests/ignore_set_alloc.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-workspace/a9fe48d57d40d49e/out/ignore_set_alloc-a9fe48d57d40d49e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+

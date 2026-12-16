@@ -1160,6 +1160,35 @@ impl Watcher {
             Ok(debounced) => {
                 let overflow = debounced.iter().any(|d| d.event.need_rescan());
                 let raw = translate(&debounced);
+                let mut retargeted_to: Option<PathBuf> = None;
+                let mut content_changed = false;
+                if let Some(mut only) = self.only.clone() {
+                    let mut retargeted = false;
+                    let mut content_seen = false;
+                    for event in &raw {
+                        if event.kind == FsEventKind::Renamed
+                            && event.old_path.as_deref() == Some(only.as_path())
+                        {
+                            only = event.path.clone();
+                            retargeted = true;
+                        } else if matches!(event.kind, FsEventKind::Created | FsEventKind::Modified)
+                            && event.path == only
+                        {
+                            content_seen = true;
+                        }
+                    }
+                    if retargeted {
+                        if raw.iter().any(|event| {
+                            matches!(event.kind, FsEventKind::Created | FsEventKind::Modified)
+                                && event.path == only
+                        }) {
+                            content_seen = true;
+                        }
+                        self.only = Some(only.clone());
+                        retargeted_to = Some(only);
+                        content_changed = content_seen;
+                    }
+                }
                 let mut filtered: Vec<FsEvent> = raw
                     .into_iter()
                     .filter(|event| {
@@ -1236,10 +1265,19 @@ impl Watcher {
                     std::fs::symlink_metadata(path).is_ok()
                 });
                 let outcome = coalesce_with_limit(&filtered, MAX_WATCH_BATCH);
+                let mut events = outcome.events;
+                if content_changed
+                    && let Some(new_path) = &retargeted_to
+                    && !events
+                        .iter()
+                        .any(|event| event.path == *new_path && event.kind != FsEventKind::Renamed)
+                {
+                    events.push(FsEvent::modified(new_path.clone()));
+                }
                 if overflow || outcome.rescan_needed || scan_truncated {
                     self.pending_rescan = true;
                 }
-                WatchEvent::Batch(outcome.events)
+                WatchEvent::Batch(events)
             }
         }
     }
@@ -1989,6 +2027,87 @@ mod tests {
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for modify after set_only"
+            );
+        }
+    }
+
+    #[test]
+    fn single_file_watcher_same_batch_rename_then_write_retargets_and_reports_new_name() {
+        let dir = TestDir::new("watch-single-rename-write");
+        let root = dir.path().to_path_buf();
+        let file = root.join("watched.txt");
+        let renamed = root.join("watched2.txt");
+        std::fs::write(&file, b"v1").unwrap();
+        let mut watcher = Watcher::new_single_file(&file, &[]).unwrap();
+        std::fs::rename(&file, &renamed).unwrap();
+        std::fs::write(&renamed, b"v2").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let batch = match watcher.recv_timeout(Duration::from_millis(200)).unwrap() {
+                Some(WatchEvent::Batch(batch)) => batch,
+                _ => Vec::new(),
+            };
+            let hit = batch.iter().any(|e| {
+                e.kind == FsEventKind::Renamed
+                    && e.path == renamed
+                    && e.old_path.as_deref() == Some(file.as_path())
+            });
+            if hit {
+                assert_eq!(watcher.only(), Some(renamed.as_path()));
+                assert!(
+                    batch
+                        .iter()
+                        .any(|e| e.kind == FsEventKind::Modified && e.path == renamed),
+                    "same-batch rename+write lost the new-name write: {batch:?}"
+                );
+                assert!(
+                    batch
+                        .iter()
+                        .all(|e| e.path == renamed
+                            || e.old_path.as_deref() == Some(renamed.as_path())),
+                    "unexpected filtered event in same-batch rename+write: {batch:?}"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for same-batch rename+write"
+            );
+        }
+    }
+
+    #[test]
+    fn single_file_watcher_same_batch_rename_then_old_name_recreate_drops_old_noise() {
+        let dir = TestDir::new("watch-single-rename-recreate");
+        let root = dir.path().to_path_buf();
+        let file = root.join("watched.txt");
+        let renamed = root.join("watched2.txt");
+        std::fs::write(&file, b"v1").unwrap();
+        let mut watcher = Watcher::new_single_file(&file, &[]).unwrap();
+        std::fs::rename(&file, &renamed).unwrap();
+        std::fs::write(&file, b"new-old").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let batch = match watcher.recv_timeout(Duration::from_millis(200)).unwrap() {
+                Some(WatchEvent::Batch(batch)) => batch,
+                _ => Vec::new(),
+            };
+            let hit = batch.iter().any(|e| {
+                e.kind == FsEventKind::Renamed
+                    && e.path == renamed
+                    && e.old_path.as_deref() == Some(file.as_path())
+            });
+            if hit {
+                assert_eq!(watcher.only(), Some(renamed.as_path()));
+                assert!(
+                    batch.iter().all(|e| e.path != file),
+                    "old-name recreation noise survived retarget: {batch:?}"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for same-batch rename+recreate"
             );
         }
     }

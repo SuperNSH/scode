@@ -1,0 +1,28 @@
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.48s
+     Running tests/w59_fix_app.rs (/home/thragg/cache/w59-fix-app-target/debug/build/scode-app/0d220c3e7a2f36ea/out/w59_fix_app-0d220c3e7a2f36ea)
+
+running 4 tests
+test w58_04_shared_save_as_keystroke_at_pending_guard_saves_snapshot ... FAILED
+test w58_03_detached_ro_same_batch_rename_and_write_reloads_new_text ... ok
+test w58_02_real_watcher_genuine_rename_to_backup_shape_dirty_stays_deleted_at_source ... ok
+test w58_02_real_watcher_genuine_rename_to_backup_shape_clean_stays_deleted_at_source ... ok
+
+failures:
+
+---- w58_04_shared_save_as_keystroke_at_pending_guard_saves_snapshot stdout ----
+
+thread 'w58_04_shared_save_as_keystroke_at_pending_guard_saves_snapshot' (2104180) panicked at crates/scode-app/tests/w59_fix_app.rs:283:5:
+assertion `left == right` failed
+  left: Err(Conflict)
+ right: Ok("/home/thragg/cache/tmp/w59-saveas-guard-mAegH8/proj/b.txt")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    w58_04_shared_save_as_keystroke_at_pending_guard_saves_snapshot
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.33s
+
+error: test failed, to rerun pass `-p scode-app --test w59_fix_app`

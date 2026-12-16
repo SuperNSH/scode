@@ -94,6 +94,13 @@ fn backup_name_matches(source: &str, dest: &str) -> bool {
 }
 
 // why: Emacs backup-by-copying:nil and Vim backupcopy=auto save by renaming the original to a backup and writing a new file at the original name.
+/// A backup-shaped destination of `source` in the same directory is never a
+/// pairing or re-path target, in any watcher emission shape or batch timing,
+/// even when the source is absent and the destination hash/identity matches
+/// the document. Owner decision (W58-02): vim/emacs backup-rename saves must
+/// stay on the real file; the trade-off is that a user who deliberately
+/// renames a file to a backup-shaped name (`x.orig`, `x~`, `#x#`, ...) sees
+/// `DeletedOnDisk` at the old path and must reopen/find the moved file.
 fn is_backup_destination(source: &Path, dest: &Path) -> bool {
     if source.parent() != dest.parent() {
         return false;
@@ -107,15 +114,21 @@ fn is_backup_destination(source: &Path, dest: &Path) -> bool {
     backup_name_matches(src, dst)
 }
 
-fn same_batch_rewrites_source(state: &AppState, project: ProjectHandle, source: &Path) -> bool {
-    state.projects.get(&project).is_some_and(|proj| {
-        proj.pending_fs_events.iter().any(|ev| {
-            matches!(
-                ev.kind,
-                FsEventKind::Created | FsEventKind::Modified | FsEventKind::Renamed
-            ) && crate::canon(&ev.path) == source
-        })
-    })
+#[derive(PartialEq, Eq)]
+enum PairDestination {
+    Follow,
+    BackupHold,
+    NoMatch,
+}
+
+fn pair_destination(source: &Path, dest: &Path, content_identity_matches: bool) -> PairDestination {
+    if is_backup_destination(source, dest) {
+        PairDestination::BackupHold
+    } else if content_identity_matches {
+        PairDestination::Follow
+    } else {
+        PairDestination::NoMatch
+    }
 }
 
 fn late_pair_allowed(entry: &DocEntry, batch: Option<u64>) -> bool {
@@ -170,7 +183,11 @@ fn find_late_pair(state: &AppState, root: &Path, missing: &Path) -> Option<PathB
                     } else {
                         continue;
                     };
-                    if late_pair_matches(state, &candidate, disk_hash, stored_identity) {
+                    let evidence = late_pair_matches(state, &candidate, disk_hash, stored_identity);
+                    if pair_destination(gone, &entry.path, evidence) == PairDestination::Follow
+                        && pair_destination(missing, &candidate, evidence)
+                            == PairDestination::Follow
+                    {
                         found.push(candidate);
                     }
                 }
@@ -596,38 +613,30 @@ pub(crate) fn process_fs_event(
             let had_docs = !affected.is_empty();
             let mut repathed = 0usize;
             for (doc, old_doc_path, new_doc_path) in affected {
-                if old_doc_path == old_c && is_backup_destination(&old_c, &path_c) {
-                    let Some((disk_hash, stored_identity)) = state
-                        .docs
-                        .get(&doc)
-                        .map(|e| (e.file_state.disk_hash, e.file_identity))
-                    else {
-                        continue;
-                    };
-                    let dest_matches = read_doc_bytes(state, &path_c)
-                        .is_some_and(|b| hash_bytes(&b) == disk_hash)
-                        || identity_positive(
-                            stored_identity,
-                            crate::state::identity_at(state.fs.as_ref(), &path_c),
-                        );
-                    let source_bytes = read_doc_bytes(state, &old_c);
-                    let source_present = source_bytes.is_some();
-                    let source_already_observed = source_bytes
-                        .as_deref()
-                        .is_some_and(|b| hash_bytes(b) == disk_hash);
-                    let same_batch_source = same_batch_rewrites_source(state, project, &old_c);
-                    if dest_matches || source_already_observed || same_batch_source {
-                        if source_present {
-                            doc_content_observed(state, project, doc, &old_c, batch, out);
-                        } else if let Some(e) = state.docs.get_mut(&doc) {
-                            mark_deleted_on_disk(e, batch);
-                            out.push(AppEvent::Conflict {
-                                doc,
-                                view: doc_info_conflict(e),
-                            });
-                        }
-                        continue;
+                let backup_hold = pair_destination(&old_c, &path_c, true)
+                    == PairDestination::BackupHold
+                    || pair_destination(&old_doc_path, &new_doc_path, true)
+                        == PairDestination::BackupHold;
+                if backup_hold {
+                    let source_present = read_doc_bytes(state, &old_doc_path).is_some();
+                    if source_present {
+                        doc_content_observed(state, project, doc, &old_doc_path, batch, out);
+                    } else if let Some(e) = state.docs.get_mut(&doc) {
+                        mark_deleted_on_disk(e, batch);
+                        out.push(AppEvent::Conflict {
+                            doc,
+                            view: doc_info_conflict(e),
+                        });
                     }
+                    if let Some(proj) = state.projects.get_mut(&project)
+                        && let Some(watcher) = proj.watcher.as_mut()
+                        && watcher
+                            .only()
+                            .is_some_and(|only| only != old_doc_path.as_path())
+                    {
+                        watcher.set_only(&old_doc_path);
+                    }
+                    continue;
                 }
                 repath_doc(state, project, doc, &old_doc_path, &new_doc_path, out);
                 repathed += 1;
@@ -780,12 +789,16 @@ pub(crate) fn process_fs_event(
                             && !suffix.as_os_str().is_empty()
                         {
                             let proposed = path_c.join(suffix);
-                            if let Some(bytes) = read_doc_bytes(state, &proposed)
-                                && hash_bytes(&bytes) == disk_hash
+                            let bytes_match = read_doc_bytes(state, &proposed)
+                                .is_some_and(|b| hash_bytes(&b) == disk_hash);
+                            let evidence = bytes_match
                                 && identity_allows(
                                     stored_identity,
                                     crate::state::identity_at(state.fs.as_ref(), &proposed),
-                                )
+                                );
+                            if pair_destination(p, &path_c, evidence) == PairDestination::Follow
+                                && pair_destination(&old_path, &proposed, evidence)
+                                    == PairDestination::Follow
                             {
                                 matches.push((handle, proposed));
                             }
@@ -828,14 +841,16 @@ pub(crate) fn process_fs_event(
                     .docs
                     .values()
                     .filter(|d| {
+                        let evidence = d.file_state.disk_hash == hash
+                            && identity_allows(d.file_identity, dest_identity);
                         d.project == project
                             && (d.file_state.deleted || state.fs.metadata(&d.path).is_err())
-                            && d.file_state.disk_hash == hash
-                            && identity_allows(d.file_identity, dest_identity)
                             && late_pair_allowed(d, batch)
                             && (d.path.parent() == path_c.parent()
                                 || d.path.file_name() == path_c.file_name()
                                 || identity_positive(d.file_identity, dest_identity))
+                            && pair_destination(&d.path, &path_c, evidence)
+                                == PairDestination::Follow
                     })
                     .map(|d| d.handle)
                     .collect();
@@ -2241,5 +2256,235 @@ mod w57_tests {
         assert_eq!(info.path, renamed);
         assert_eq!(info.conflict, ConflictView::Clean);
         assert_eq!(app.document_text(doc).unwrap_or_default(), "v1\n");
+    }
+}
+
+#[cfg(test)]
+mod w59_tests {
+    use super::*;
+    use crate::{App, AppConfig, TrustDecision};
+    use scode_proto::ErrorCode;
+    use std::path::PathBuf;
+
+    fn fixture(label: &str) -> (App, PathBuf, ProjectHandle) {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("cache/tmp"));
+        std::fs::create_dir_all(&base).unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = base.join(format!("w59-{label}-{}-{nanos}", std::process::id()));
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(dir.join("storage")).unwrap();
+        let app = App::new(AppConfig::with_storage_root(dir.join("storage"))).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open project");
+        (app, root, project)
+    }
+
+    fn inject_batch(
+        app: &App,
+        project: ProjectHandle,
+        kind: FsEventKind,
+        path: &Path,
+        old: Option<&Path>,
+        batch: u64,
+    ) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_event(&mut state, project, kind, path, old, Some(batch), &mut out);
+        out
+    }
+
+    fn source_rewrite_outcome(
+        app: &App,
+        project: ProjectHandle,
+        doc: DocHandle,
+        path: &Path,
+        backup: &Path,
+        dirty: bool,
+    ) {
+        std::fs::write(path, "EXTERNAL v2\n").unwrap();
+        inject_batch(app, project, FsEventKind::Created, path, None, 2);
+        inject_batch(app, project, FsEventKind::Modified, path, None, 2);
+        let info = app.document(doc).expect("info");
+        assert_eq!(info.path, path);
+        if dirty {
+            assert_eq!(info.conflict, ConflictView::ChangedOnDisk);
+            assert!(info.dirty);
+            assert_eq!(app.document_text(doc).unwrap_or_default(), "USER EDITS\n");
+            assert_eq!(
+                app.save_document(doc).map_err(|e| e.code),
+                Err(ErrorCode::Conflict)
+            );
+        } else {
+            assert_eq!(info.conflict, ConflictView::Clean);
+            assert!(!info.dirty);
+            assert_eq!(app.document_text(doc).unwrap_or_default(), "EXTERNAL v2\n");
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "EXTERNAL v2\n");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "v1\n");
+    }
+
+    #[test]
+    fn w58_01_exact_backup_rename_keeps_source_clean_and_dirty() {
+        for dirty in [false, true] {
+            let label = if dirty { "exact-dirty" } else { "exact-clean" };
+            let (app, root, project) = fixture(label);
+            let path = root.join("a.txt");
+            let backup = root.join("a.txt~");
+            std::fs::write(&path, "v1\n").unwrap();
+            let doc = app.open_document(project, &path).expect("open");
+            if dirty {
+                app.document_edited(doc, "USER EDITS\n").unwrap();
+            }
+            std::fs::rename(&path, &backup).unwrap();
+            std::fs::write(&path, "EXTERNAL v2\n").unwrap();
+            inject_batch(&app, project, FsEventKind::Renamed, &backup, Some(&path), 1);
+            inject_batch(&app, project, FsEventKind::Created, &path, None, 1);
+            inject_batch(&app, project, FsEventKind::Modified, &path, None, 1);
+            let info = app.document(doc).expect("info");
+            assert_eq!(info.path, path, "dirty={dirty}");
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), "v1\n");
+            if dirty {
+                assert_eq!(info.conflict, ConflictView::ChangedOnDisk);
+                assert!(info.dirty);
+                assert_eq!(app.document_text(doc).unwrap_or_default(), "USER EDITS\n");
+                assert_eq!(
+                    app.save_document(doc).map_err(|e| e.code),
+                    Err(ErrorCode::Conflict)
+                );
+            } else {
+                assert_eq!(info.conflict, ConflictView::Clean);
+                assert_eq!(app.document_text(doc).unwrap_or_default(), "EXTERNAL v2\n");
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "EXTERNAL v2\n");
+        }
+    }
+
+    #[test]
+    fn w58_01_unpaired_same_batch_backup_keeps_source_clean_and_dirty() {
+        for dirty in [false, true] {
+            let label = if dirty {
+                "unpaired-same-dirty"
+            } else {
+                "unpaired-same-clean"
+            };
+            let (app, root, project) = fixture(label);
+            let path = root.join("a.txt");
+            let backup = root.join("a.txt~");
+            std::fs::write(&path, "v1\n").unwrap();
+            let doc = app.open_document(project, &path).expect("open");
+            if dirty {
+                app.document_edited(doc, "USER EDITS\n").unwrap();
+            }
+            std::fs::rename(&path, &backup).unwrap();
+            inject_batch(&app, project, FsEventKind::Removed, &path, None, 1);
+            inject_batch(&app, project, FsEventKind::Created, &backup, None, 1);
+            let mid = app.document(doc).expect("mid");
+            assert_eq!(mid.path, path, "dirty={dirty}");
+            assert_eq!(mid.conflict, ConflictView::DeletedOnDisk);
+            assert_eq!(mid.dirty, dirty);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), "v1\n");
+            source_rewrite_outcome(&app, project, doc, &path, &backup, dirty);
+        }
+    }
+
+    #[test]
+    fn w58_01_unpaired_cross_batch_backup_keeps_source_clean_and_dirty() {
+        for dirty in [false, true] {
+            let label = if dirty {
+                "unpaired-cross-dirty"
+            } else {
+                "unpaired-cross-clean"
+            };
+            let (app, root, project) = fixture(label);
+            let path = root.join("a.txt");
+            let backup = root.join("a.txt~");
+            std::fs::write(&path, "v1\n").unwrap();
+            let doc = app.open_document(project, &path).expect("open");
+            if dirty {
+                app.document_edited(doc, "USER EDITS\n").unwrap();
+            }
+            std::fs::rename(&path, &backup).unwrap();
+            inject_batch(&app, project, FsEventKind::Removed, &path, None, 1);
+            inject_batch(&app, project, FsEventKind::Created, &backup, None, 2);
+            let mid = app.document(doc).expect("mid");
+            assert_eq!(mid.path, path, "dirty={dirty}");
+            assert_eq!(mid.conflict, ConflictView::DeletedOnDisk);
+            assert_eq!(mid.dirty, dirty);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), "v1\n");
+            source_rewrite_outcome(&app, project, doc, &path, &backup, dirty);
+        }
+    }
+
+    #[test]
+    fn w58_01_find_late_pair_skips_backup_destination_clean_and_dirty() {
+        for dirty in [false, true] {
+            let label = if dirty {
+                "late-pair-dirty"
+            } else {
+                "late-pair-clean"
+            };
+            let (app, root, project) = fixture(label);
+            let path = root.join("a.txt");
+            let backup = root.join("a.txt~");
+            std::fs::write(&path, "v1\n").unwrap();
+            let doc = app.open_document(project, &path).expect("open");
+            if dirty {
+                app.document_edited(doc, "USER EDITS\n").unwrap();
+            }
+            std::fs::rename(&path, &backup).unwrap();
+            inject_batch(&app, project, FsEventKind::Modified, &path, None, 1);
+            let mid = app.document(doc).expect("mid");
+            assert_eq!(mid.path, path, "dirty={dirty}");
+            assert_eq!(mid.conflict, ConflictView::DeletedOnDisk);
+            assert_eq!(mid.dirty, dirty);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), "v1\n");
+            source_rewrite_outcome(&app, project, doc, &path, &backup, dirty);
+        }
+    }
+
+    #[test]
+    fn w58_02_genuine_rename_to_backup_shape_stays_deleted_at_source_clean_and_dirty() {
+        for dirty in [false, true] {
+            for name in ["a.txt~", "a.txt.orig"] {
+                let label = if dirty {
+                    "genuine-backup-dirty"
+                } else {
+                    "genuine-backup-clean"
+                };
+                let (app, root, project) = fixture(label);
+                let path = root.join("a.txt");
+                let backup = root.join(name);
+                std::fs::write(&path, "v1\n").unwrap();
+                let doc = app.open_document(project, &path).expect("open");
+                if dirty {
+                    app.document_edited(doc, "USER EDITS\n").unwrap();
+                }
+                std::fs::rename(&path, &backup).unwrap();
+                inject_batch(&app, project, FsEventKind::Renamed, &backup, Some(&path), 1);
+                let info = app.document(doc).expect("info");
+                assert_eq!(info.path, path, "dirty={dirty} name={name}");
+                assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
+                assert_eq!(info.dirty, dirty);
+                assert_eq!(
+                    app.document_text(doc).unwrap_or_default(),
+                    if dirty { "USER EDITS\n" } else { "v1\n" }
+                );
+                assert_eq!(std::fs::read_to_string(&backup).unwrap(), "v1\n");
+                assert_eq!(
+                    app.save_document(doc).map_err(|e| e.code),
+                    Err(ErrorCode::Conflict)
+                );
+                assert_eq!(std::fs::read_to_string(&backup).unwrap(), "v1\n");
+                source_rewrite_outcome(&app, project, doc, &path, &backup, dirty);
+            }
+        }
     }
 }
