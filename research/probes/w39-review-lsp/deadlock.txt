@@ -1,0 +1,7 @@
+deadlock tick=0 ops=7170230 delta=7170230
+deadlock tick=1 ops=14557920 delta=7387690
+deadlock tick=2 ops=21235940 delta=6678020
+deadlock tick=3 ops=27418989 delta=6183049
+deadlock tick=4 ops=34780905 delta=7361916
+deadlock tick=5 ops=41256297 delta=6475392
+deadlock no stall in 30s ops=41256297

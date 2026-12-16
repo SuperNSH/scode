@@ -1,0 +1,54 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w39-w39-review-lsp-base35/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w39-w39-review-lsp-base35/crates/scode-doc)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w39-w39-review-lsp-base35/crates/scode-lsp)
+    Finished `release` profile [optimized] target(s) in 11.76s
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/7c67e97c2950e945/out/w30_regressions-7c67e97c2950e945)
+
+running 5 tests
+test w36_client_open_change_close_use_canonical_uri ... 
+thread 'w36_client_open_change_close_use_canonical_uri' (206119) panicked at crates/scode-lsp/tests/w30_regressions.rs:835:5:
+assertion `left == right` failed: W36 R2 regression: open_document returned verbatim uri instead of canonical
+  left: "file:///my file.rs"
+ right: "file:///my%20file.rs"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test w36_client_rename_to_held_uri_fails_and_both_docs_keep_syncing ... 
+thread 'w36_client_rename_to_held_uri_fails_and_both_docs_keep_syncing' (206123) panicked at crates/scode-lsp/tests/w30_regressions.rs:991:23:
+W36 R1 regression: did_rename_files reported success renaming A onto held uri B: true
+FAILED
+test w36_client_rename_to_invalid_uri_fails_before_notifying ... 
+thread 'w36_client_rename_to_invalid_uri_fails_before_notifying' (206128) panicked at crates/scode-lsp/tests/w30_regressions.rs:1055:23:
+W36 R3 regression: did_rename_files accepted an invalid new uri: true
+FAILED
+test w36_did_open_normalizes_parseable_uri ... 
+thread 'w36_did_open_normalizes_parseable_uri' (206134) panicked at crates/scode-lsp/tests/w30_regressions.rs:796:9:
+assertion `left == right` failed: W36 R2 regression: did_open returned verbatim uri "file:///my file.rs" instead of canonical "file:///my%20file.rs"
+  left: "file:///my file.rs"
+ right: "file:///my%20file.rs"
+FAILED
+test w36_rename_uri_rejects_invalid_and_normalizes ... 
+thread 'w36_rename_uri_rejects_invalid_and_normalizes' (206135) panicked at crates/scode-lsp/tests/w30_regressions.rs:895:10:
+W36 R3 regression: rename_uri accepted an invalid new uri: ()
+FAILED
+
+failures:
+
+failures:
+    w36_client_open_change_close_use_canonical_uri
+    w36_client_rename_to_held_uri_fails_and_both_docs_keep_syncing
+    w36_client_rename_to_invalid_uri_fails_before_notifying
+    w36_did_open_normalizes_parseable_uri
+    w36_rename_uri_rejects_invalid_and_normalizes
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.44s
+
+error: test failed, to rerun pass `-p scode-lsp --test w30_regressions`

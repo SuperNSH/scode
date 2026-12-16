@@ -1,0 +1,18 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 4.23s
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/7c67e97c2950e945/out/w30_regressions-7c67e97c2950e945)
+
+running 1 test
+o7 frame650k median_fast=38.758µs median_checked=53.17µs median_ratio=1.372 median_paired_ratio=1.380 n_fast=1000 n_checked=1000 ceiling=250µs
+test o7_large_frame_read_time_min ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.34s
+

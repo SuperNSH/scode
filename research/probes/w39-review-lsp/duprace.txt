@@ -1,0 +1,10 @@
+duprace[0] seq openA("file:///my file.rs")=Ok openB("file:///my%20file.rs")=Err(E_CONFLICT:uri file:///my%20file.rs already open as doc:9920) uriA=Some("file:///my%20file.rs") uriB=None
+duprace[1] seq openA("FILE:///alias1.rs")=Ok openB("file:///alias1.rs")=Err(E_CONFLICT:uri file:///alias1.rs already open as doc:9922) uriA=Some("file:///alias1.rs") uriB=None
+duprace[2] seq openA("file:///x/../alias2.rs")=Ok openB("file:///alias2.rs")=Err(E_CONFLICT:uri file:///alias2.rs already open as doc:9924) uriA=Some("file:///alias2.rs") uriB=None
+duprace[3] seq openA("file:///alias3.rs")=Ok openB("file://localhost/alias3.rs")=Err(E_CONFLICT:uri file:///alias3.rs already open as doc:9926) uriA=Some("file:///alias3.rs") uriB=None
+duprace[4] seq openA("file:///my%2efile.rs")=Ok openB("file:///my.file.rs")=Ok uriA=Some("file:///my%2efile.rs") uriB=Some("file:///my.file.rs")
+duprace[5] seq openA("file:///a%2fb.rs")=Ok openB("file:///a/b.rs")=Ok uriA=Some("file:///a%2fb.rs") uriB=Some("file:///a/b.rs")
+duprace iter=0 oks=1 codes=["E_CONFLICT", "Ok"] uriA=None uriB=Some("file:///race%20dup.rs")
+duprace iter=1 oks=1 codes=["E_CONFLICT", "Ok"] uriA=None uriB=Some("file:///race%20dup.rs")
+duprace iter=2 oks=1 codes=["E_CONFLICT", "Ok"] uriA=None uriB=Some("file:///race%20dup.rs")
+duprace race200 exactly_one_ok=200 both_ok=0 both_err=0

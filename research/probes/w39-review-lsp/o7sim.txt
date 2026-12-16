@@ -1,0 +1,1 @@
+o7sim median(checked1/fast)=1.211 median(checked2/checked1)=0.894 median(checked2/fast)=1.051 n=1000

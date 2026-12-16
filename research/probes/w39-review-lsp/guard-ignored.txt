@@ -1,0 +1,59 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.13s
+     Running unittests src/lib.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/d5b0971dd4ea91e8/out/scode_lsp-d5b0971dd4ea91e8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 62 filtered out; finished in 0.00s
+
+     Running tests/frame_caps.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/6a72cc654caff802/out/frame_caps-6a72cc654caff802)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/integration.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/1f5a8bf317b94b11/out/integration-1f5a8bf317b94b11)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 0.00s
+
+     Running tests/real_server.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/5b4ca82856969f64/out/real_server-5b4ca82856969f64)
+
+running 1 test
+test real_server_rust_analyzer_first_diagnostics ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.49s
+
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/7c67e97c2950e945/out/w30_regressions-7c67e97c2950e945)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
+
+     Running tests/w31b_x11.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/81b1ea2d6ec990a0/out/w31b_x11-81b1ea2d6ec990a0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running benches/lsp_bench.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/8456270084a8dd82/out/lsp_bench-8456270084a8dd82)
+lsp_bench
+├─ client_overhead_encode_decode_mock_reply  (ignored)
+├─ diagnostics_batch_5k                      (ignored)
+├─ diagnostics_snapshot_deep_clone_5k        (ignored)
+├─ diagnostics_snapshot_shared_5k            (ignored)
+├─ diagnostics_typed_route_5k                (ignored)
+├─ diagnostics_value_route_5k                (ignored)
+├─ did_change_1mb_insert                     (ignored)
+├─ flush_peek_clone_100docs_x200             (ignored)
+╰─ position_batch_5k                         (ignored)
+

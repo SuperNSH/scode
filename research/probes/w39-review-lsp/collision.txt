@@ -1,0 +1,3 @@
+collision openA(space)=Ok(DidOpenOut { uri: "file:///my%20file.rs", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true }) openB(pct20)=Err(ScodeError { code: Conflict, message: "uri file:///my%20file.rs already open as doc:9901", detail: None, retryable: false, source_id: None })
+collision uri_of A=Some("file:///my%20file.rs") B=None
+collision openB refused; survivor A uri=Some("file:///my%20file.rs") pendingA=0

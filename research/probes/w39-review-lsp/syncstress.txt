@@ -1,0 +1,7 @@
+syncstress ops=1643146 delta=1643146
+syncstress ops=3098797 delta=1455651
+syncstress ops=4033162 delta=934365
+syncstress ops=5611691 delta=1578529
+syncstress ops=6545457 delta=933766
+syncstress ops=8746361 delta=2200904
+syncstress done ops=8746387 open_at_end=1 inverse_violations=0 reopen_fails=0
