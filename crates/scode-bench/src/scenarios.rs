@@ -20,9 +20,9 @@
 use crate::alloc_tracker::{AllocDelta, AllocGuard};
 use crate::fixtures::{
     REPLAY_CASES, REPLAY_MIB, REPLAY_TAB_COUNT, REPLAY_TAB_WIDTH, SplitMix64, TraceStep,
-    floor_char_boundary, generate_sorted_positions, generate_typing_trace, replay_fixture_bytes,
-    replay_fixture_name, replay_rows, replay_tab_fixture_bytes, replay_tab_name, rust_lines,
-    sha256_hex, single_line_json, sized_code, utf16le_bytes,
+    find_fixture_text, floor_char_boundary, generate_sorted_positions, generate_typing_trace,
+    replay_fixture_bytes, replay_fixture_name, replay_rows, replay_tab_fixture_bytes,
+    replay_tab_name, rust_lines, sha256_hex, single_line_json, sized_code, utf16le_bytes,
 };
 use crate::stats::{BenchRecord, BuildInfo};
 use scode_doc::{DiffScratch, Rope, ShadowDoc, apply_byte_edits_to_string, diff_ropes};
@@ -45,15 +45,19 @@ pub const ALL_SCENARIOS: &[&str] = &[
     "coords_batch_5k",
     "apply_local_echo_reconcile",
     "snapshot_10mb",
+    "syntax_register_pack",
+    "syntax_first_highlight_cold",
     "syntax_initial_highlight_1k",
     "syntax_reparse_1char_1k",
-    "syntax_register_pack",
     "index_100k_warm",
     "quick_open_100k",
     "workspace_save_1mb",
     "workspace_detect_encoding_1mb",
     "lsp_client_overhead",
     "lsp_diagnostics_5k",
+    "find_next_10mb_literal",
+    "find_next_10mb_regex",
+    "list_dir_flat_100k_root",
     "typing_replay",
     "typing_replay_shared",
 ];
@@ -111,6 +115,12 @@ pub struct ScenarioScale {
     pub detect_bytes: usize,
     /// Diagnostics in the `lsp_diagnostics_5k` fixture (5,000 prod).
     pub diagnostics_count: usize,
+    /// Bytes in the generated find fixture (10 MiB production).
+    pub find_bytes: usize,
+    /// Lines in the generated find fixture (100,000 production).
+    pub find_lines: usize,
+    /// Files in the generated flat explorer-listing directory (100,000 prod).
+    pub flat_entries: usize,
     pub replay_cases: [(usize, usize); 5],
     pub replay_pairs: usize,
     pub replay_paste_bytes: usize,
@@ -142,6 +152,9 @@ impl Default for ScenarioScale {
             workspace_save_bytes: 1024 * 1024,
             detect_bytes: 1024 * 1024,
             diagnostics_count: 5_000,
+            find_bytes: 10 * 1024 * 1024,
+            find_lines: 100_000,
+            flat_entries: 100_000,
             replay_cases: REPLAY_CASES,
             replay_pairs: 500,
             replay_paste_bytes: REPLAY_MIB,
@@ -176,6 +189,9 @@ impl ScenarioScale {
             workspace_save_bytes: 4096,
             detect_bytes: 4096,
             diagnostics_count: 24,
+            find_bytes: 4096,
+            find_lines: 64,
+            flat_entries: 64,
             replay_cases: [
                 (4096, 64),
                 (8192, 64),
@@ -212,6 +228,9 @@ impl ScenarioScale {
             || self.workspace_save_bytes == 0
             || self.detect_bytes == 0
             || self.diagnostics_count == 0
+            || self.find_bytes == 0
+            || self.find_lines == 0
+            || self.flat_entries == 0
             || self.replay_pairs == 0
             || self.replay_paste_bytes == 0
             || self.replay_tab_count == 0
@@ -224,6 +243,9 @@ impl ScenarioScale {
             if size == 0 || width == 0 || size % width != 0 {
                 return Err("replay cases must be non-zero width multiples".to_string());
             }
+        }
+        if self.find_bytes < self.find_lines.saturating_mul(16) {
+            return Err("find fixture needs at least 16 bytes per line".to_string());
         }
         Ok(())
     }
@@ -271,6 +293,7 @@ fn make_record(
     // Cargo's environment when present, lto stays "unknown" (a
     // binary cannot introspect it; see BuildInfo::current).
     record.build = BuildInfo::current();
+    record.load_avg_1m = crate::stats::load_average_1m();
     record.set_alloc_delta(alloc, ops);
     record
 }
@@ -798,14 +821,250 @@ fn syntax_register_record(scale: &ScenarioScale) -> Result<BenchRecord, String> 
         },
     )?;
     let ops = measured.samples_ns.len();
-    Ok(make_record(
+    let mut record = make_record(
         scenario,
         "register_ms",
         "builtin-rust-pack",
         &measured.samples_ns,
         &measured.alloc,
         ops,
-    ))
+    );
+    record.method = format!(
+        "fresh Pack::compile(builtin rust spec) + Registry::register per sample; highlights query lazy (not compiled); warmup untimed, {ops} timed samples; load recorded"
+    );
+    Ok(record)
+}
+
+fn syntax_first_highlight_cold_record(
+    text: &str,
+    scale: &ScenarioScale,
+) -> Result<BenchRecord, String> {
+    let scenario = "syntax_first_highlight_cold";
+    let prep = || -> Result<Document, String> {
+        let (registry, rust) = syntax_registry()?;
+        Document::open(&registry, rust, text).map_err(|e| format!("{scenario}: open failed: {e}"))
+    };
+    for _ in 0..warmup_reps(scale.samples) {
+        let doc = prep()?;
+        let batch = doc.highlight(
+            ByteRange {
+                start: 0,
+                end: doc.len_bytes(),
+            },
+            Duration::from_secs(60),
+        );
+        if !batch.complete || batch.tokens.is_empty() {
+            return Err(format!("{scenario}: cold highlight produced no tokens"));
+        }
+        drop(batch);
+        drop(doc);
+    }
+    let mut samples_ns = Vec::with_capacity(scale.samples);
+    let mut alloc = AllocDelta::default();
+    for _ in 0..scale.samples {
+        let doc = prep()?;
+        let (batch, ns, delta) = timed_segment(|| {
+            doc.highlight(
+                ByteRange {
+                    start: 0,
+                    end: doc.len_bytes(),
+                },
+                Duration::from_secs(60),
+            )
+        });
+        if !batch.complete || batch.tokens.is_empty() {
+            return Err(format!("{scenario}: cold highlight produced no tokens"));
+        }
+        std::hint::black_box(batch.tokens.len());
+        add_alloc_delta(&mut alloc, delta);
+        samples_ns.push(ns);
+        drop(batch);
+        drop(doc);
+    }
+    let lines = text.lines().count();
+    let fixture = format!("rust-lines-{lines}");
+    let ops = samples_ns.len();
+    let mut record = make_record(
+        scenario,
+        "first_highlight_ms",
+        &fixture,
+        &samples_ns,
+        &alloc,
+        ops,
+    );
+    record.method = format!(
+        "fresh Rust Registry+Document per sample (setup/teardown untimed), no prewarm; timed Document::highlight full rust-lines-{lines} includes one-time lazy highlights Query::new compile; warmup untimed, {ops} timed samples; load recorded"
+    );
+    Ok(record)
+}
+
+static TEMP_FIXTURE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_temp_dir(prefix: &str) -> PathBuf {
+    let n = TEMP_FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()))
+}
+
+fn find_in_document_record(
+    scenario: &str,
+    scale: &ScenarioScale,
+    is_regex: bool,
+) -> Result<BenchRecord, String> {
+    let text = find_fixture_text(scale.find_lines, scale.find_bytes);
+    let expected_matches = scale.find_lines / 10;
+    let base = unique_temp_dir("scode-bench-find");
+    let proj = base.join("proj");
+    let storage = base.join("storage");
+    std::fs::create_dir_all(&proj)
+        .map_err(|e| format!("{scenario}: create {}: {e}", proj.display()))?;
+    std::fs::create_dir_all(&storage)
+        .map_err(|e| format!("{scenario}: create {}: {e}", storage.display()))?;
+    let path = proj.join("find-10mb.txt");
+    std::fs::write(&path, &text)
+        .map_err(|e| format!("{scenario}: write {}: {e}", path.display()))?;
+    let result = (|| -> Result<BenchRecord, String> {
+        let app = scode_app::App::new(scode_app::AppConfig::with_storage_root(storage.clone()))
+            .map_err(|e| format!("{scenario}: app new failed: {e}"))?;
+        let project = app
+            .open_project(&proj, scode_app::TrustDecision::Untrusted)
+            .map_err(|e| format!("{scenario}: open_project failed: {e}"))?;
+        let doc = app
+            .open_document(project, &path)
+            .map_err(|e| format!("{scenario}: open_document failed: {e}"))?;
+        let (pattern, query) = if is_regex {
+            ("needle\\d+", scode_app::FindQuery::regex("needle\\d+"))
+        } else {
+            ("needle", scode_app::FindQuery::literal("needle"))
+        };
+        let check = |out: &[scode_app::FindMatch]| -> Result<(), String> {
+            if out.len() != expected_matches {
+                return Err(format!(
+                    "{scenario}: expected {expected_matches} matches, got {}",
+                    out.len()
+                ));
+            }
+            Ok(())
+        };
+        let warm = app
+            .find_in_document(doc, &query)
+            .map_err(|e| format!("{scenario}: find failed: {e}"))?;
+        check(&warm)?;
+        let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
+            let out = app
+                .find_in_document(doc, &query)
+                .map_err(|e| format!("{scenario}: find failed: {e}"))?;
+            check(&out)?;
+            std::hint::black_box(out.len());
+            Ok(())
+        })?;
+        let fixture = format!("find-{}-b-{}-lines", scale.find_bytes, scale.find_lines);
+        let ops = measured.samples_ns.len();
+        let mut record = make_record(
+            scenario,
+            "find_ms",
+            &fixture,
+            &measured.samples_ns,
+            &measured.alloc,
+            ops,
+        );
+        record.method = format!(
+            "scode-app App::find_in_document on open mirror; generated fixture {} B {} lines, needle12345 on every 10th line ({} matches, cap 10000), runtime under $TMPDIR not committed; query {} {:?}; warmup untimed, {ops} timed samples; load recorded",
+            scale.find_bytes,
+            scale.find_lines,
+            expected_matches,
+            if is_regex { "regex" } else { "literal" },
+            pattern
+        );
+        Ok(record)
+    })();
+    let _ = std::fs::remove_dir_all(&base);
+    result
+}
+
+fn list_dir_flat_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = "list_dir_flat_100k_root";
+    let entries = scale.flat_entries;
+    let production = entries >= 100_000;
+    let base = if production {
+        std::env::temp_dir().join(format!("scode-bench-flat-{entries}-root-fixture"))
+    } else {
+        unique_temp_dir(&format!("scode-bench-flat-{entries}"))
+    };
+    let root = base.join("root");
+    let marker = base.join(format!(".complete-{entries}"));
+    let complete = std::fs::read_to_string(&marker)
+        .ok()
+        .and_then(|text| text.trim().parse::<usize>().ok())
+        == Some(entries)
+        && root.is_dir();
+    if !complete {
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)
+            .map_err(|e| format!("{scenario}: create {}: {e}", root.display()))?;
+        for i in 0..entries {
+            let path = root.join(format!("f{i:06}.txt"));
+            std::fs::write(&path, b"x")
+                .map_err(|e| format!("{scenario}: write {}: {e}", path.display()))?;
+        }
+        std::fs::write(&marker, format!("{entries}\n"))
+            .map_err(|e| format!("{scenario}: write {}: {e}", marker.display()))?;
+    }
+    let storage = unique_temp_dir("scode-bench-flat-storage");
+    std::fs::create_dir_all(&storage)
+        .map_err(|e| format!("{scenario}: create {}: {e}", storage.display()))?;
+    let result = (|| -> Result<BenchRecord, String> {
+        let app = scode_app::App::new(scode_app::AppConfig::with_storage_root(storage.clone()))
+            .map_err(|e| format!("{scenario}: app new failed: {e}"))?;
+        let project = app
+            .open_project(&root, scode_app::TrustDecision::Untrusted)
+            .map_err(|e| format!("{scenario}: open_project failed: {e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let batch = app.poll_events(Duration::from_millis(5));
+            if batch
+                .iter()
+                .any(|ev| matches!(ev, scode_app::AppEvent::IndexReady { complete: true, .. }))
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("{scenario}: index never complete"));
+            }
+        }
+        let opts = scode_app::ListOpts::default();
+        let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
+            let listed = app
+                .list_dir(project, Path::new(""), &opts)
+                .map_err(|e| format!("{scenario}: list_dir failed: {e}"))?;
+            if listed.len() != entries {
+                return Err(format!(
+                    "{scenario}: expected {entries} entries, got {}",
+                    listed.len()
+                ));
+            }
+            std::hint::black_box(listed.len());
+            Ok(())
+        })?;
+        let fixture = format!("flat-{entries}-files-dir");
+        let ops = measured.samples_ns.len();
+        let mut record = make_record(
+            scenario,
+            "list_dir_ms",
+            &fixture,
+            &measured.samples_ns,
+            &measured.alloc,
+            ops,
+        );
+        record.method = format!(
+            "scode-app App::list_dir(project root, ListOpts::default show_hidden=true use_ignore_rules=true); generated flat root with {entries} files under $TMPDIR not committed, index complete before timing; warmup untimed, {ops} timed samples; baseline current measurement; PRD 090 §13 budget line: Open folder -> first explorer rows <= 100 ms (flat-100k shape, owner #43; bound not loosened)"
+        );
+        Ok(record)
+    })();
+    let _ = std::fs::remove_dir_all(&storage);
+    if !production {
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    result
 }
 
 const INDEX_VOCAB: [&str; 10] = [
@@ -1924,6 +2183,10 @@ pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord
             Ok(vec![syntax_reparse_record(&text, scale)?])
         }
         "syntax_register_pack" => Ok(vec![syntax_register_record(scale)?]),
+        "syntax_first_highlight_cold" => {
+            let text = rust_lines(13);
+            Ok(vec![syntax_first_highlight_cold_record(&text, scale)?])
+        }
         "index_100k_warm" => {
             let tree = ensure_index_tree(scale.index_files)?;
             Ok(vec![index_warm_record(&tree, scale)?])
@@ -1936,6 +2199,9 @@ pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord
         "workspace_detect_encoding_1mb" => Ok(vec![workspace_detect_record(scale)?]),
         "lsp_client_overhead" => Ok(vec![lsp_overhead_record(scale)?]),
         "lsp_diagnostics_5k" => Ok(vec![lsp_diagnostics_record(scale)?]),
+        "find_next_10mb_literal" => Ok(vec![find_in_document_record(name, scale, false)?]),
+        "find_next_10mb_regex" => Ok(vec![find_in_document_record(name, scale, true)?]),
+        "list_dir_flat_100k_root" => Ok(vec![list_dir_flat_record(scale)?]),
         "typing_replay" => typing_replay_records(scale),
         "typing_replay_shared" => typing_replay_shared_records(scale),
         other => Err(format!(
@@ -1980,6 +2246,9 @@ mod tests {
         assert_eq!(scale.workspace_save_bytes, 1024 * 1024);
         assert_eq!(scale.detect_bytes, 1024 * 1024);
         assert_eq!(scale.diagnostics_count, 5_000);
+        assert_eq!(scale.find_bytes, 10 * 1024 * 1024);
+        assert_eq!(scale.find_lines, 100_000);
+        assert_eq!(scale.flat_entries, 100_000);
         assert_eq!(scale.replay_pairs, 500);
         assert_eq!(scale.replay_paste_bytes, REPLAY_MIB);
         assert_eq!(scale.replay_tab_count, 100);
@@ -1990,10 +2259,9 @@ mod tests {
     fn tiny_scale_runs_every_scenario() {
         let scale = ScenarioScale::tiny();
         let records = run_scenarios(ALL_SCENARIOS, &scale).expect("tiny scenarios run");
-        // 18 pre-W42 records plus the typing_replay records.
         assert_eq!(
             records.len(),
-            18 + typing_replay_record_count(&scale) + typing_replay_shared_record_count(&scale)
+            22 + typing_replay_record_count(&scale) + typing_replay_shared_record_count(&scale)
         );
         for record in &records {
             assert_eq!(record.schema, 1, "{record:?}");
@@ -2055,6 +2323,50 @@ mod tests {
         // Index fixtures are marked cached in the fixture name.
         assert!(records[3].fixture.contains("cached"), "{records:?}");
         assert!(records[4].fixture.contains("cached"), "{records:?}");
+    }
+
+    #[test]
+    fn w68_new_rows_tiny_shapes() {
+        let scale = ScenarioScale::tiny();
+        let names = [
+            "syntax_first_highlight_cold",
+            "find_next_10mb_literal",
+            "find_next_10mb_regex",
+            "list_dir_flat_100k_root",
+        ];
+        let records = run_scenarios(&names, &scale).expect("tiny w68 scenarios run");
+        assert_eq!(records.len(), names.len());
+        let expected: [(&str, &str, usize); 4] = [
+            (
+                "syntax_first_highlight_cold",
+                "first_highlight_ms",
+                scale.samples,
+            ),
+            ("find_next_10mb_literal", "find_ms", scale.samples),
+            ("find_next_10mb_regex", "find_ms", scale.samples),
+            ("list_dir_flat_100k_root", "list_dir_ms", scale.samples),
+        ];
+        for (record, (scenario, metric, samples)) in records.iter().zip(expected) {
+            assert_eq!(record.scenario, scenario);
+            assert_eq!(record.metric, metric);
+            assert_eq!(record.samples.len(), samples, "{record:?}");
+            assert_eq!(record.unit, "ms");
+            assert!(record.samples.iter().all(|v| v.is_finite() && *v >= 0.0));
+            assert!(record.method.contains("warmup untimed"), "{record:?}");
+        }
+        assert!(records[1].fixture.contains("4096"));
+        assert!(records[1].fixture.contains("64-lines"));
+        assert!(records[3].fixture.contains("64-files-dir"));
+    }
+
+    #[test]
+    fn find_fixture_exact_shape_and_match_count() {
+        let text = find_fixture_text(100_000, 10 * 1024 * 1024);
+        assert_eq!(text.len(), 10 * 1024 * 1024);
+        assert_eq!(text.lines().count(), 100_000);
+        assert_eq!(text.matches("needle12345").count(), 10_000);
+        assert!(text.is_ascii());
+        assert!(text.rsplit('\n').next().unwrap().is_empty());
     }
 
     #[test]

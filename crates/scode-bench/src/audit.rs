@@ -61,12 +61,15 @@ pub struct AuditRow {
     pub scenario: String,
     pub fixture: String,
     pub metric: String,
+    pub load_avg_1m: Option<f64>,
     pub p50: f64,
+    pub min: f64,
     pub p95: f64,
     pub p99: f64,
     pub budget_p95: Option<f64>,
     pub verdict: Verdict,
     pub full_text_bytes_per_rev: Option<f64>,
+    pub method: String,
     pub note: String,
 }
 
@@ -83,6 +86,9 @@ pub fn budget_p95_for(record: &BenchRecord) -> Option<f64> {
         ("syntax_initial_highlight_1k", "highlight_ms") => Some(30.0),
         ("syntax_reparse_1char_1k", "reparse_ms") => Some(8.0),
         ("syntax_register_pack", "register_ms") => Some(5.0),
+        ("syntax_first_highlight_cold", "first_highlight_ms") => Some(25.0),
+        ("find_next_10mb_literal", "find_ms") => Some(30.0),
+        ("find_next_10mb_regex", "find_ms") => Some(30.0),
         ("index_100k_warm", "index_ms") => Some(2000.0),
         ("quick_open_100k", "quick_open_ms") => Some(50.0),
         ("workspace_save_1mb", "save_ms") => Some(20.0),
@@ -120,19 +126,29 @@ pub fn audit_record(record: &BenchRecord) -> AuditRow {
                 ADR0013_SHARED_DOC_FULL_TEXT_BYTES_PER_REV as u64
             ),
         )
+    } else if record.scenario == "list_dir_flat_100k_root" {
+        (
+            None,
+            "baseline; PRD 090 §13: Open folder -> first explorer rows <= 100 ms (flat-100k shape, owner #43; bound not loosened)".to_string(),
+        )
     } else {
         (None, String::new())
     };
+    let min = record.samples.iter().copied().fold(f64::INFINITY, f64::min);
+    let min = if min.is_finite() { min } else { record.p50 };
     AuditRow {
         scenario: record.scenario.clone(),
         fixture: record.fixture.clone(),
         metric: record.metric.clone(),
+        load_avg_1m: record.load_avg_1m,
         p50: record.p50,
+        min,
         p95: record.p95,
         p99: record.p99,
         budget_p95,
         verdict: verdict_for(record.p95, budget_p95),
         full_text_bytes_per_rev,
+        method: record.method.clone(),
         note,
     }
 }
@@ -147,25 +163,46 @@ pub fn has_failures(rows: &[AuditRow]) -> bool {
     rows.iter().any(|row| row.verdict == Verdict::Fail)
 }
 
-/// Render the audit table as plain text. Times are milliseconds,
-/// printed to four decimal places; a missing budget prints as "-".
+fn single_line(text: &str) -> String {
+    text.replace(['\n', '\r', '\t'], " ")
+}
+
+/// Render the audit table as plain text, one line per record with the
+/// method, fixture, load, p50/min/p95, budget and verdict. Times are
+/// milliseconds printed to four decimal places; missing values print as "-".
 pub fn format_audit_table(rows: &[AuditRow]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{:<32} {:<36} {:<22} {:>10} {:>10} {:>10} {:>10} {:>16}  Verdict   Note",
-        "Scenario", "Fixture", "Metric", "p50", "p95", "p99", "Budget p95", "full_text_B/rev"
+        "{:<30} {:<20} {:<34} {:>6} {:>10} {:>10} {:>10} {:>10} {:>8} {:>16}  {:<9}  {:<}  {:<}",
+        "Scenario",
+        "Metric",
+        "Fixture",
+        "Load",
+        "p50",
+        "min",
+        "p95",
+        "p99",
+        "Budget",
+        "full_text_B/rev",
+        "Verdict",
+        "Method",
+        "Note"
     );
     let _ = writeln!(
         out,
-        "{:-<32} {:-<36} {:-<22} {:->10} {:->10} {:->10} {:->10} {:->16}  {:-<9}  {:-<24}",
-        "", "", "", "", "", "", "", "", "", ""
+        "{:-<30} {:-<20} {:-<34} {:->6} {:->10} {:->10} {:->10} {:->10} {:->8} {:->16}  {:-<9}  {:-<}  {:-<}",
+        "", "", "", "", "", "", "", "", "", "", "", "", ""
     );
     if rows.is_empty() {
         let _ = writeln!(out, "(no records)");
         return out;
     }
     for row in rows {
+        let load = match row.load_avg_1m {
+            Some(value) => format!("{value:.2}"),
+            None => "-".to_string(),
+        };
         let budget = match row.budget_p95 {
             Some(budget) => format!("{budget:.2}"),
             None => "-".to_string(),
@@ -175,22 +212,26 @@ pub fn format_audit_table(rows: &[AuditRow]) -> String {
             None => "-".to_string(),
         };
         let note = if row.note.is_empty() {
-            "-"
+            "-".to_string()
         } else {
-            row.note.as_str()
+            single_line(&row.note)
         };
+        let method = single_line(&row.method);
         let _ = writeln!(
             out,
-            "{:<32} {:<36} {:<22} {:>10.4} {:>10.4} {:>10.4} {:>10} {:>16}  {}  {}",
+            "{:<30} {:<20} {:<34} {:>6} {:>10.4} {:>10.4} {:>10.4} {:>10.4} {:>8} {:>16}  {:<9}  {}  {}",
             row.scenario,
-            row.fixture,
             row.metric,
+            row.fixture,
+            load,
             row.p50,
+            row.min,
             row.p95,
             row.p99,
             budget,
             full_text,
             row.verdict.flag(),
+            method,
             note
         );
     }
@@ -283,6 +324,9 @@ mod tests {
             ("syntax_initial_highlight_1k", "highlight_ms", 30.0),
             ("syntax_reparse_1char_1k", "reparse_ms", 8.0),
             ("syntax_register_pack", "register_ms", 5.0),
+            ("syntax_first_highlight_cold", "first_highlight_ms", 25.0),
+            ("find_next_10mb_literal", "find_ms", 30.0),
+            ("find_next_10mb_regex", "find_ms", 30.0),
             ("index_100k_warm", "index_ms", 2000.0),
             ("quick_open_100k", "quick_open_ms", 50.0),
             ("workspace_save_1mb", "save_ms", 20.0),
@@ -308,6 +352,7 @@ mod tests {
             ("coords_batch_5k", "coords_batch_ms"),
             ("apply_local_echo_reconcile", "apply_local_echo_ms"),
             ("snapshot_10mb", "snapshot_ms"),
+            ("list_dir_flat_100k_root", "list_dir_ms"),
             ("unknown_scenario", "diff_ms"),
             ("diff_10mb", "some_other_metric"),
         ] {
@@ -337,6 +382,9 @@ mod tests {
         assert!(table.contains("full_text_B/rev"), "{table}");
         assert!(table.contains("10485760"), "{table}");
         assert!(table.contains("ADR-0013"), "{table}");
+        assert!(table.contains("Method"), "{table}");
+        let row_lines = table.lines().count();
+        assert_eq!(row_lines, 3, "header + divider + one row: {table}");
         let oracle = audit_record(&record("typing_replay", "memcpy_oracle_ms", 1.0));
         assert_eq!(oracle.full_text_bytes_per_rev, None);
         assert_eq!(oracle.verdict, Verdict::NoBudget);
@@ -364,8 +412,34 @@ mod tests {
         assert!(table.contains("FAIL"), "{table}");
         assert!(table.contains("NO-BUDGET"), "{table}");
         assert!(table.contains("5.00"), "{table}");
+        assert_eq!(table.lines().count(), 2 + rows.len(), "{table}");
 
         assert!(format_audit_table(&[]).contains("(no records)"));
         assert!(!has_failures(&[]));
+    }
+
+    #[test]
+    fn audit_row_prints_method_fixture_load_p50_min_p95_on_one_line() {
+        let mut rec = record("find_next_10mb_literal", "find_ms", 12.0);
+        rec.load_avg_1m = Some(0.5);
+        rec.method = "method with\nnewline".to_string();
+        rec.samples = vec![8.0, 12.0, 20.0];
+        rec.p50 = 12.0;
+        rec.p95 = 20.0;
+        let row = audit_record(&rec);
+        assert_eq!(row.min, 8.0);
+        assert_eq!(row.load_avg_1m, Some(0.5));
+        let table = format_audit_table(&[row]);
+        assert_eq!(table.lines().count(), 3, "{table}");
+        for needle in [
+            "test-fixture",
+            "0.50",
+            "12.0000",
+            "8.0000",
+            "20.0000",
+            "method with newline",
+        ] {
+            assert!(table.contains(needle), "missing {needle}: {table}");
+        }
     }
 }
