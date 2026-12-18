@@ -1,0 +1,15 @@
+[package]
+name = "w70-syntax-tail"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+scode-syntax = { path = "../../../crates/scode-syntax" }
+scode-languages = { path = "../../../crates/scode-languages" }
+scode-proto = { path = "../../../crates/scode-proto" }
+
+[profile.release]
+debug = false
+
+[workspace]
