@@ -4,12 +4,13 @@
 
 use proptest::prelude::*;
 use scode_syntax::{
-    ByteRange, Document, EditorToken, HighlightEngine, LanguageId, Pack, PackAspect, PackSpec,
-    Registry, TokenKind, input_edit,
+    ByteRange, DocId, Document, EditorToken, HighlightEngine, LanguageId, Pack, PackAspect,
+    PackSpec, Registry, TokenKind, input_edit,
 };
 use std::collections::HashSet;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const GOLDEN_SOURCE: &str = include_str!("fixtures/golden.rs");
 const BASE_SOURCE: &str = "// café 🦀\nfn main() {\n    let value = 42;\n    let text = \"héllo\";\n}\nfn helper() -> i32 { 7 }\n";
@@ -311,7 +312,8 @@ fn broken_query_disables_only_that_aspect() {
     assert_eq!(pair.0.start, open);
     assert_eq!(pair.1.start, open + 2);
 
-    // A broken highlights query refuses the pack with E_PARSE.
+    // A broken highlights query compiles lazily and disables
+    // highlights on first use with a PackWarning.
     let bad_spec = PackSpec {
         id: "bad-highlights".to_string(),
         extensions: Vec::new(),
@@ -324,8 +326,37 @@ fn broken_query_disables_only_that_aspect() {
         brackets_query: None,
         lsp_recipe: None,
     };
-    let err = Pack::compile(bad_spec).unwrap_err();
-    assert_eq!(err.code.as_str(), "E_PARSE");
+    let (bad_pack, bad_compile_warnings) = Pack::compile(bad_spec).unwrap();
+    assert!(
+        bad_compile_warnings.is_empty(),
+        "lazy highlights must not warn at compile: {bad_compile_warnings:?}"
+    );
+    assert!(!bad_pack.highlights_ready());
+    let mut bad_registry = Registry::new();
+    bad_registry.register(bad_pack).unwrap();
+    let bad_id = bad_registry.by_name("bad-highlights").unwrap();
+    let bad_source = "fn f() { let x = 1; }\n";
+    let bad_doc = Document::open(&bad_registry, bad_id, bad_source).unwrap();
+    let bad_batch = bad_doc.highlight(
+        ByteRange {
+            start: 0,
+            end: bad_doc.len_bytes(),
+        },
+        Duration::from_secs(60),
+    );
+    assert!(bad_batch.complete);
+    assert!(bad_batch.tokens.is_empty());
+    let bad_warnings = bad_registry.get(bad_id).unwrap().drain_warnings();
+    assert_eq!(bad_warnings.len(), 1, "{bad_warnings:?}");
+    assert_eq!(bad_warnings[0].aspect, PackAspect::Highlights);
+    assert!(bad_warnings[0].message.contains("highlights"));
+    assert!(
+        bad_registry
+            .get(bad_id)
+            .unwrap()
+            .drain_warnings()
+            .is_empty()
+    );
 }
 
 fn assert_folds_normalised(source: &str, folds: &[ByteRange]) {
@@ -668,6 +699,7 @@ fn h1_multi_call_edited_at_evolving_eof_all_recorded() {
 fn h2_highlight_budget_bounded_on_huge_first_line() {
     use std::time::Instant;
     let (registry, rust, _) = builtin_registry();
+    assert!(registry.prewarm_highlights(rust));
     let source = format!("{}fn f() {{}}", "(".repeat(20_000));
     let doc = Document::open(&registry, rust, &source).unwrap();
     let range = ByteRange {
@@ -918,6 +950,7 @@ fn reparse_error_tree_falls_back_to_fresh_parse() {
 fn w10_high1_highlight_bounded_deep_unclosed_json() {
     use std::time::Instant;
     let (registry, _, json) = builtin_registry();
+    assert!(registry.prewarm_highlights(json));
     let source = format!("{}1", "[".repeat(20_000));
     let doc = Document::open(&registry, json, &source).unwrap();
     let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
@@ -955,6 +988,7 @@ fn w10_high1_highlight_bounded_deep_unclosed_json() {
 fn w10_high1_highlight_bounded_pure_deep_json() {
     use std::time::Instant;
     let (registry, _, json) = builtin_registry();
+    assert!(registry.prewarm_highlights(json));
     let source = "[".repeat(20_000);
     let doc = Document::open(&registry, json, &source).unwrap();
     let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
@@ -980,6 +1014,7 @@ fn w10_high1_highlight_bounded_pure_deep_json() {
 fn w10_high1_highlight_bounded_deep_rust_parens() {
     use std::time::Instant;
     let (registry, rust, _) = builtin_registry();
+    assert!(registry.prewarm_highlights(rust));
     let source = format!("{}1;", "let x = (".repeat(100_000));
     let doc = Document::open(&registry, rust, &source).unwrap();
     let limit_ms = if cfg!(debug_assertions) { 500 } else { 25 };
@@ -1950,4 +1985,375 @@ fn w30_clip_merge(tokens: &[EditorToken], lo: u32, hi: u32) -> Vec<EditorToken> 
         }
     }
     out
+}
+
+fn w67_fresh_rust_registry() -> (Registry, LanguageId) {
+    let mut registry = Registry::new();
+    let (pack, warnings) = Pack::compile(w30_rust_spec()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    registry.register(pack).unwrap();
+    let rust = registry.by_name("rust").unwrap();
+    (registry, rust)
+}
+
+#[test]
+fn w67_sl1_register_pack_fast() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let spec = w30_rust_spec();
+    for _ in 0..2 {
+        let _ = Pack::compile(spec.clone()).unwrap();
+    }
+    let (min_ms, median_ms) = w30_compile_samples(&spec, 15);
+    eprintln!("w67_sl1 register_pack min={min_ms:.3}ms median={median_ms:.3}ms bound=5.0ms");
+    assert!(
+        median_ms <= 5.0,
+        "w67_sl1 register_pack median={median_ms:.3}ms min={min_ms:.3}ms bound=5.0ms"
+    );
+}
+
+#[test]
+fn w67_sl1_lazy_compile_differential_tokens() {
+    let (lazy, lazy_rust, lazy_json) = builtin_registry();
+    assert!(!lazy.get(lazy_rust).unwrap().highlights_ready());
+    assert!(!lazy.get(lazy_json).unwrap().highlights_ready());
+    let (warm, warm_rust, warm_json) = builtin_registry();
+    assert!(warm.prewarm_highlights(warm_rust));
+    assert!(warm.prewarm_highlights(warm_json));
+    assert!(warm.get(warm_rust).unwrap().highlights_ready());
+    assert!(warm.get(warm_json).unwrap().highlights_ready());
+    let json_source = "{\"key\": \"val\", \"n\": 42, \"ok\": true, \"x\": null}";
+    let cases: [(&str, LanguageId, LanguageId, &str); 3] = [
+        ("golden", lazy_rust, warm_rust, GOLDEN_SOURCE),
+        ("base", lazy_rust, warm_rust, BASE_SOURCE),
+        ("json", lazy_json, warm_json, json_source),
+    ];
+    for (label, lazy_id, warm_id, source) in cases {
+        let lazy_doc = Document::open(&lazy, lazy_id, source).unwrap();
+        let lazy_tokens = full_tokens(&lazy_doc);
+        assert!(!lazy_tokens.is_empty(), "{label}: lazy tokens empty");
+        let lazy_pack = lazy.get(lazy_id).unwrap();
+        assert!(
+            lazy_pack.highlights_ready(),
+            "{label}: lazy compile did not finish"
+        );
+        let first_query = lazy_pack.highlights().unwrap() as *const tree_sitter::Query;
+        let warm_doc = Document::open(&warm, warm_id, source).unwrap();
+        let warm_tokens = full_tokens(&warm_doc);
+        assert_eq!(
+            lazy_tokens, warm_tokens,
+            "{label}: lazy vs prewarmed tokens"
+        );
+        let again = full_tokens(&lazy_doc);
+        let second_query = lazy_pack.highlights().unwrap() as *const tree_sitter::Query;
+        assert_eq!(
+            first_query, second_query,
+            "{label}: query must compile once"
+        );
+        assert_eq!(lazy_tokens, again, "{label}: repeat highlight tokens");
+    }
+    let json_pack = lazy.get(lazy_json).unwrap();
+    assert!(
+        json_pack.highlights_ready(),
+        "json pack must be compiled after use"
+    );
+    assert!(json_pack.highlights().is_some());
+}
+
+#[test]
+fn w67_sl2_prewarm_and_prewarm_all_for() {
+    let mut registry = Registry::new();
+    let warnings = scode_languages::register_all(&mut registry).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let rust = registry.by_name("rust").unwrap();
+    let json = registry.by_name("json").unwrap();
+    assert!(!registry.get(rust).unwrap().highlights_ready());
+    assert!(!registry.get(json).unwrap().highlights_ready());
+    assert!(registry.prewarm_highlights(rust));
+    assert!(registry.get(rust).unwrap().highlights_ready());
+    assert!(!registry.get(json).unwrap().highlights_ready());
+    assert!(!registry.prewarm_highlights(LanguageId::new(999)));
+    assert!(registry.get(rust).unwrap().prewarm_highlights());
+    assert!(registry.get(rust).unwrap().highlights_ready());
+
+    let root = std::env::temp_dir().join(format!("scode-w67-prewarm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("nested")).unwrap();
+    std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(root.join("nested/data.json"), "{\"a\": 1}\n").unwrap();
+    std::fs::write(root.join("notes.txt"), "plain\n").unwrap();
+    let ids = registry.prewarm_all_for(&root);
+    assert_eq!(ids, vec![rust, json]);
+    assert!(registry.get(rust).unwrap().highlights_ready());
+    assert!(registry.get(json).unwrap().highlights_ready());
+
+    let file_ids = registry.prewarm_all_for(&root.join("nested/data.json"));
+    assert_eq!(file_ids, vec![json]);
+    let missing_ids = registry.prewarm_all_for(&root.join("missing.rs"));
+    assert!(missing_ids.is_empty());
+    let mut visible_registry = Registry::new();
+    scode_languages::register_all(&mut visible_registry).unwrap();
+    let visible_ids = visible_registry.prewarm_all_for_paths([
+        Path::new("a.rs"),
+        Path::new("b.json"),
+        Path::new("c.rs"),
+        Path::new("d.txt"),
+    ]);
+    assert_eq!(visible_ids, vec![rust, json]);
+    assert!(visible_registry.get(rust).unwrap().highlights_ready());
+    assert!(visible_registry.get(json).unwrap().highlights_ready());
+    let _ = std::fs::remove_dir_all(&root);
+
+    let (fresh, rust_id) = w67_fresh_rust_registry();
+    let fresh_pack = fresh.get(rust_id).unwrap();
+    assert!(!fresh_pack.highlights_ready());
+    let doc = Document::open(&fresh, rust_id, GOLDEN_SOURCE).unwrap();
+    let tokens = full_tokens(&doc);
+    assert!(!tokens.is_empty());
+    assert!(fresh_pack.highlights_ready());
+}
+
+#[test]
+fn w67_sl3_concurrent_first_highlight_and_typing() {
+    let mut observed_in_progress = false;
+    for _attempt in 0..10 {
+        let (registry, rust) = w67_fresh_rust_registry();
+        let mut doc = Document::open(&registry, rust, GOLDEN_SOURCE).unwrap();
+        let pack = registry.pack_arc(rust).unwrap();
+        let worker = Arc::clone(&pack);
+        let handle = std::thread::spawn(move || worker.prewarm_highlights());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !pack.highlights_compiling() && !pack.highlights_ready() && Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
+        if !pack.highlights_compiling() {
+            let joined = handle.join().unwrap();
+            assert!(joined, "prewarm must eventually succeed");
+            continue;
+        }
+        let started = Instant::now();
+        let batch = doc.highlight(
+            ByteRange {
+                start: 0,
+                end: doc.len_bytes(),
+            },
+            Duration::from_secs(60),
+        );
+        let highlight_elapsed = started.elapsed();
+        if batch.complete {
+            let joined = handle.join().unwrap();
+            assert!(joined);
+            assert!(!batch.tokens.is_empty());
+            continue;
+        }
+        assert!(
+            batch.tokens.is_empty(),
+            "compiling highlight returns no tokens"
+        );
+        assert_eq!(batch.next_from, 0);
+        let pos = GOLDEN_SOURCE.find("main").unwrap() as u32;
+        let mut new_text = GOLDEN_SOURCE.to_string();
+        new_text.insert(pos as usize, 'x');
+        let edit = input_edit(
+            GOLDEN_SOURCE,
+            ByteRange {
+                start: pos,
+                end: pos,
+            },
+            "x",
+        )
+        .unwrap();
+        let typing_started = Instant::now();
+        doc.edited(&[edit]);
+        doc.reparse(&new_text).unwrap();
+        let typing_elapsed = typing_started.elapsed();
+        if !cfg!(debug_assertions) {
+            assert!(
+                highlight_elapsed <= Duration::from_millis(8),
+                "concurrent highlight blocked for {highlight_elapsed:?} (must be <= 8ms)"
+            );
+            assert!(
+                typing_elapsed <= Duration::from_millis(8),
+                "concurrent reparse took {typing_elapsed:?} (must be <= 8ms)"
+            );
+        }
+        assert!(handle.join().unwrap(), "prewarm must succeed");
+        assert!(pack.highlights_ready());
+        let oracle = Document::open(&registry, rust, &new_text).unwrap();
+        let expected = full_tokens(&oracle);
+        let after = doc.highlight(
+            ByteRange {
+                start: 0,
+                end: doc.len_bytes(),
+            },
+            Duration::from_secs(60),
+        );
+        assert!(after.complete);
+        assert_eq!(
+            after.tokens, expected,
+            "typing during compile matches oracle"
+        );
+        observed_in_progress = true;
+        break;
+    }
+    assert!(
+        observed_in_progress,
+        "never observed a concurrent compile in progress"
+    );
+}
+
+#[test]
+fn w67_sl4_unregister_drops_pack_and_reregister_compiles_once() {
+    let (mut registry, rust) = w67_fresh_rust_registry();
+    let old_pack = registry.pack_arc(rust).unwrap();
+    let weak = Arc::downgrade(&old_pack);
+    drop(old_pack);
+    {
+        let doc = Document::open(&registry, rust, GOLDEN_SOURCE).unwrap();
+        let tokens = full_tokens(&doc);
+        assert!(!tokens.is_empty());
+        assert!(registry.get(rust).unwrap().highlights_ready());
+        assert!(weak.upgrade().is_some());
+    }
+    assert!(registry.unregister(rust));
+    assert!(
+        weak.upgrade().is_none(),
+        "old pack and OnceLock query must drop"
+    );
+    assert!(registry.get(rust).is_none());
+    assert!(registry.by_name("rust").is_none());
+    assert_eq!(registry.by_path(Path::new("x.rs")), None);
+    assert_eq!(registry.len(), 0);
+    assert!(!registry.unregister(rust));
+    assert!(!registry.unregister_by_name("rust"));
+
+    let (pack2, warnings2) = Pack::compile(w30_rust_spec()).unwrap();
+    assert!(warnings2.is_empty());
+    let register_warnings = registry.register(pack2).unwrap();
+    assert!(register_warnings.is_empty(), "{register_warnings:?}");
+    let new_id = registry.by_name("rust").unwrap();
+    let new_pack = registry.pack_arc(new_id).unwrap();
+    assert!(!new_pack.highlights_ready(), "re-registered pack is lazy");
+    let doc = Document::open(&registry, new_id, GOLDEN_SOURCE).unwrap();
+    let first = full_tokens(&doc);
+    assert!(!first.is_empty());
+    assert!(new_pack.highlights_ready());
+    let query1 = new_pack.highlights().unwrap() as *const tree_sitter::Query;
+    let second = full_tokens(&doc);
+    let query2 = new_pack.highlights().unwrap() as *const tree_sitter::Query;
+    assert_eq!(query1, query2, "query compiled once after re-register");
+    assert_eq!(first, second);
+    assert!(new_pack.drain_warnings().is_empty());
+}
+
+#[test]
+fn w67_sl4_language_switch_drops_old_pack() {
+    let (mut registry, rust) = w67_fresh_rust_registry();
+    let old_pack = registry.pack_arc(rust).unwrap();
+    let weak = Arc::downgrade(&old_pack);
+    drop(old_pack);
+    let mut engine = HighlightEngine::new();
+    let old_doc = Document::open(&registry, rust, "fn a() {}\n").unwrap();
+    engine.insert(DocId(1), old_doc);
+    let batch = engine
+        .highlight(
+            DocId(1),
+            ByteRange {
+                start: 0,
+                end: "fn a() {}\n".len() as u32,
+            },
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    assert!(batch.complete && !batch.tokens.is_empty());
+    assert!(weak.upgrade().is_some());
+    assert!(registry.unregister(rust));
+    assert!(
+        weak.upgrade().is_some(),
+        "old document still holds the old pack"
+    );
+
+    let (pack2, warnings2) = Pack::compile(w30_rust_spec()).unwrap();
+    assert!(warnings2.is_empty());
+    registry.register(pack2).unwrap();
+    let new_id = registry.by_name("rust").unwrap();
+    let new_doc = Document::open(&registry, new_id, "fn b() {}\n").unwrap();
+    let replaced = engine.insert(DocId(1), new_doc);
+    assert!(replaced.is_some());
+    drop(replaced);
+    assert!(
+        weak.upgrade().is_none(),
+        "language switch must drop the old pack and its OnceLock cell"
+    );
+    let batch = engine
+        .highlight(
+            DocId(1),
+            ByteRange {
+                start: 0,
+                end: "fn b() {}\n".len() as u32,
+            },
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    assert!(batch.complete && !batch.tokens.is_empty());
+    assert!(registry.get(new_id).unwrap().highlights_ready());
+}
+
+#[test]
+#[ignore = "timing probe: run explicitly with --release --ignored --nocapture"]
+fn w67_sl2_first_highlight_probe() {
+    if cfg!(debug_assertions) {
+        eprintln!("w67_sl2_first_highlight_probe: skipped in debug; run with --release --ignored");
+        return;
+    }
+    let source = GOLDEN_SOURCE;
+    let mut without_prewarm = Vec::new();
+    let mut with_prewarm = Vec::new();
+    let mut prewarm_cost = Vec::new();
+    for _ in 0..21 {
+        let (registry, rust) = w67_fresh_rust_registry();
+        let doc = Document::open(&registry, rust, source).unwrap();
+        let started = Instant::now();
+        let batch = doc.highlight(
+            ByteRange {
+                start: 0,
+                end: doc.len_bytes(),
+            },
+            Duration::from_secs(60),
+        );
+        without_prewarm.push(started.elapsed().as_secs_f64() * 1000.0);
+        assert!(batch.complete && !batch.tokens.is_empty());
+
+        let (registry, rust) = w67_fresh_rust_registry();
+        let doc = Document::open(&registry, rust, source).unwrap();
+        let started = Instant::now();
+        assert!(registry.prewarm_highlights(rust));
+        prewarm_cost.push(started.elapsed().as_secs_f64() * 1000.0);
+        let started = Instant::now();
+        let batch = doc.highlight(
+            ByteRange {
+                start: 0,
+                end: doc.len_bytes(),
+            },
+            Duration::from_secs(60),
+        );
+        with_prewarm.push(started.elapsed().as_secs_f64() * 1000.0);
+        assert!(batch.complete && !batch.tokens.is_empty());
+    }
+    fn summary(samples: &mut [f64]) -> (f64, f64) {
+        samples.sort_by(|a, b| a.total_cmp(b));
+        (samples[0], samples[samples.len() / 2])
+    }
+    let (wo_min, wo_p50) = summary(&mut without_prewarm);
+    let (w_min, w_p50) = summary(&mut with_prewarm);
+    let (p_min, p_p50) = summary(&mut prewarm_cost);
+    eprintln!(
+        "w67_sl2 first_highlight without_prewarm min={wo_min:.3}ms p50={wo_p50:.3}ms; prewarm_all_cost min={p_min:.3}ms p50={p_p50:.3}ms; with_prewarm min={w_min:.3}ms p50={w_p50:.3}ms"
+    );
+    assert!(
+        w_p50 < wo_p50,
+        "prewarmed first highlight p50 {w_p50:.3}ms must beat unprewarmed {wo_p50:.3}ms"
+    );
 }

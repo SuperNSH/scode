@@ -10,8 +10,9 @@
 //! Design notes (the reviewer should check these first):
 //!
 //! - Highlight queries are compiled with a direct
-//!   `tree_sitter::Query::new` at pack registration (folds and
-//!   brackets queries compile lazily on first use), and
+//!   `tree_sitter::Query::new` lazily on first highlight or
+//!   prewarm, cached per pack in a `OnceLock` (folds and brackets
+//!   queries compile lazily on first use too), and
 //!   highlighting runs a `QueryCursor` over the document's own
 //!   incremental tree, not the
 //!   `tree_sitter_highlight::Highlighter` event iterator: that
