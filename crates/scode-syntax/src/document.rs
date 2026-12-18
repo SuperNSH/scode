@@ -1,7 +1,7 @@
 //! One parsed document: a parser, its tree and a source snapshot,
 //! with record-only edit notification and budgeted highlighting.
 
-use crate::pack::{LanguageId, Pack, Registry};
+use crate::pack::{HighlightsData, HighlightsState, LanguageId, Pack, Registry};
 use crate::token::{EditorToken, TokenBatch};
 use scode_proto::{ByteRange, ErrorCode, Revision, ScodeError, ScodeResult};
 use std::cell::RefCell;
@@ -1088,6 +1088,7 @@ impl Document {
     /// dropped; token order is query-cursor order.
     fn compute_block_tokens(
         &self,
+        highlights: &HighlightsData,
         root: Node<'_>,
         block_start: usize,
         block_end: usize,
@@ -1095,11 +1096,11 @@ impl Document {
     ) -> Vec<EditorToken> {
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(block_start..block_end);
-        let mut captures = cursor.captures(&self.pack.highlights, root, source);
+        let mut captures = cursor.captures(highlights.query(), root, source);
         let mut tokens = Vec::new();
         while let Some((query_match, _)) = captures.next() {
             for capture in query_match.captures() {
-                if let Some(kind) = self.pack.capture_kind(capture.index) {
+                if let Some(kind) = highlights.capture_kind(capture.index) {
                     tokens.push(EditorToken {
                         range: byte_range_of(capture.node.start_byte(), capture.node.end_byte()),
                         kind,
@@ -1158,6 +1159,13 @@ impl Document {
     /// `range.start`: stale tokens are never emitted. Call
     /// [`Document::reparse`] first (the NSH job does exactly
     /// this between its `edited` and `highlight` calls).
+    ///
+    /// The first highlight for a language compiles its highlights
+    /// query once (pay it ahead of time with
+    /// [`Pack::prewarm_highlights`]); while another thread is
+    /// compiling that query this returns an incomplete empty batch
+    /// at `range.start` without waiting. A broken query disables
+    /// highlighting with a PackWarning recorded on the pack.
     pub fn highlight(&self, range: ByteRange, budget: Duration) -> TokenBatch {
         let start = range.start.min(self.len_bytes);
         let end = range.end.min(self.len_bytes).max(start);
@@ -1188,6 +1196,23 @@ impl Document {
         let end = ceil_char_boundary(&self.source, end as usize) as u32;
         let start_usize = start as usize;
         let end_usize = end as usize;
+        let highlights = match self.pack.highlights_state() {
+            HighlightsState::Ready(data) => data,
+            HighlightsState::Disabled => {
+                return TokenBatch {
+                    tokens: Vec::new(),
+                    complete: true,
+                    next_from: end,
+                };
+            }
+            HighlightsState::Compiling => {
+                return TokenBatch {
+                    tokens: Vec::new(),
+                    complete: false,
+                    next_from: start,
+                };
+            }
+        };
         let started = Instant::now();
         // Collecting stops at 90% of the budget (when the budget
         // is large enough for the reserve to matter), reserving
@@ -1264,7 +1289,8 @@ impl Document {
                 None => {
                     let (block_start, block_end) =
                         canonical_block_range(block, self.len_bytes as usize);
-                    let tokens = self.compute_block_tokens(root, block_start, block_end, source);
+                    let tokens =
+                        self.compute_block_tokens(highlights, root, block_start, block_end, source);
                     let stop = collect_block_tokens(
                         &tokens,
                         segment_start,

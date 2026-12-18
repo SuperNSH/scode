@@ -6,7 +6,8 @@ use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use tree_sitter::{Language, Query};
 
 /// Builds a tree-sitter [`Language`] from a grammar crate's
@@ -153,12 +154,12 @@ pub struct PackSpec {
 }
 
 /// A compiled language pack: grammar plus the highlights query,
-/// compiled at registration. Folds and brackets queries compile
-/// lazily on first use; a broken one disables only that aspect,
-/// is logged with tracing::warn!, and is reported as a
-/// PackWarning via Pack::drain_warnings.
-/// A broken highlights query refuses the pack with E_PARSE
-/// (plain text must be a visible fallback, never silent).
+/// compiled lazily on first highlight or prewarm. Folds and
+/// brackets query sources compile lazily on first use; a broken
+/// one disables only that aspect, is logged with tracing::warn!,
+/// and is reported as a PackWarning via Pack::drain_warnings.
+/// A broken highlights query is likewise deferred to first use:
+/// registration never runs tree-sitter query compilation.
 #[derive(Debug)]
 pub struct Pack {
     /// Pack id, matching `pack.toml` (`id = ...`).
@@ -173,26 +174,54 @@ pub struct Pack {
     pub block_comment: Option<(String, String)>,
     /// Statically linked grammar.
     pub grammar: Language,
-    /// Compiled highlights query.
-    pub highlights: Query,
+    highlights_source: String,
+    highlights_cell: OnceLock<Option<HighlightsData>>,
+    highlights_compiling: AtomicBool,
+    highlights_wait_lock: Mutex<()>,
+    highlights_wait_cv: Condvar,
     folds_source: Option<String>,
     brackets_source: Option<String>,
-    folds_cell: std::sync::OnceLock<Option<Query>>,
-    brackets_cell: std::sync::OnceLock<Option<Query>>,
-    lazy_warnings: std::sync::Mutex<Vec<PackWarning>>,
+    folds_cell: OnceLock<Option<Query>>,
+    brackets_cell: OnceLock<Option<Query>>,
+    lazy_warnings: Mutex<Vec<PackWarning>>,
     /// LSP recipe id, if the pack declares one.
     pub lsp_recipe: Option<String>,
-    /// Per-capture-index token-kind mapping, computed once from
-    /// the highlights query's capture names.
+}
+
+#[derive(Debug)]
+pub(crate) struct HighlightsData {
+    query: Query,
     capture_kinds: Vec<Option<TokenKind>>,
 }
 
+impl HighlightsData {
+    #[inline]
+    pub(crate) fn query(&self) -> &Query {
+        &self.query
+    }
+
+    #[inline]
+    pub(crate) fn capture_kind(&self, index: u32) -> Option<TokenKind> {
+        self.capture_kinds
+            .get(index as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+pub(crate) enum HighlightsState<'a> {
+    Ready(&'a HighlightsData),
+    Disabled,
+    Compiling,
+}
+
 impl Pack {
-    /// Compiles a PackSpec: the highlights query must compile
-    /// and be non-empty (else E_PARSE); folds/brackets query
-    /// sources are stored and compiled on first use. Capture
-    /// names are pre-mapped to TokenKinds here so highlighting
-    /// does no string work per token.
+    /// Compiles a PackSpec: the highlights query source must be
+    /// non-empty (else E_PARSE) and compiles lazily on first
+    /// highlight or prewarm; folds/brackets query sources are
+    /// stored and compiled on first use. Capture names are mapped
+    /// to TokenKinds when the highlights query compiles, so
+    /// highlighting does no string work per token.
     pub fn compile(spec: PackSpec) -> ScodeResult<(Self, Vec<PackWarning>)> {
         if spec.id.trim().is_empty() {
             return Err(invalid_pack_err("pack id must not be empty".to_string()));
@@ -203,20 +232,7 @@ impl Pack {
                 spec.id
             )));
         }
-        let highlights = Query::new(&spec.grammar, &spec.highlights_query)
-            .map_err(|e| query_err("highlights", &spec.id, &e))?;
-        if highlights.pattern_count() == 0 {
-            return Err(invalid_pack_err(format!(
-                "highlights query for pack {:?} defines no patterns",
-                spec.id
-            )));
-        }
         let warnings = Vec::new();
-        let capture_kinds = highlights
-            .capture_names()
-            .iter()
-            .map(|name| token_kind_for_capture(name))
-            .collect();
         Ok((
             Self {
                 id: spec.id,
@@ -225,29 +241,136 @@ impl Pack {
                 line_comment: spec.line_comment,
                 block_comment: spec.block_comment,
                 grammar: spec.grammar,
-                highlights,
+                highlights_source: spec.highlights_query,
+                highlights_cell: OnceLock::new(),
+                highlights_compiling: AtomicBool::new(false),
+                highlights_wait_lock: Mutex::new(()),
+                highlights_wait_cv: Condvar::new(),
                 folds_source: spec.folds_query,
                 brackets_source: spec.brackets_query,
-                folds_cell: std::sync::OnceLock::new(),
-                brackets_cell: std::sync::OnceLock::new(),
-                lazy_warnings: std::sync::Mutex::new(Vec::new()),
+                folds_cell: OnceLock::new(),
+                brackets_cell: OnceLock::new(),
+                lazy_warnings: Mutex::new(Vec::new()),
                 lsp_recipe: spec.lsp_recipe,
-                capture_kinds,
             },
             warnings,
         ))
     }
 
-    /// Token kind for a highlights capture index, or None when the
-    /// capture is not expressible in the 8-kind theme (or the index
-    /// is out of range, defensively).
+    /// The compiled highlights query, compiling it on first use.
+    /// Returns None when the query is broken (warning via
+    /// drain_warnings) or while another thread is compiling it.
+    #[must_use]
+    pub fn highlights(&self) -> Option<&Query> {
+        match self.highlights_state() {
+            HighlightsState::Ready(data) => Some(data.query()),
+            HighlightsState::Disabled | HighlightsState::Compiling => None,
+        }
+    }
+
+    /// Whether the highlights query has compiled successfully.
     #[must_use]
     #[inline]
-    pub(crate) fn capture_kind(&self, index: u32) -> Option<TokenKind> {
-        self.capture_kinds
-            .get(index as usize)
-            .copied()
-            .unwrap_or_default()
+    pub fn highlights_ready(&self) -> bool {
+        matches!(self.highlights_cell.get(), Some(Some(_)))
+    }
+
+    /// Whether a thread currently holds the one-time highlights compile.
+    #[must_use]
+    #[inline]
+    pub fn highlights_compiling(&self) -> bool {
+        self.highlights_compiling.load(Ordering::Acquire)
+    }
+
+    /// Compiles and caches the highlights query now, returning whether
+    /// the query is usable. Blocks this caller until a compile already
+    /// in progress on another thread finishes; after the first compile
+    /// this is a single atomic load.
+    pub fn prewarm_highlights(&self) -> bool {
+        loop {
+            if let Some(cell) = self.highlights_cell.get() {
+                return cell.is_some();
+            }
+            if self
+                .highlights_compiling
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return self.compile_highlights_claimed().is_some();
+            }
+            if let Some(cell) = self.highlights_cell.get() {
+                return cell.is_some();
+            }
+            let mut guard = self
+                .highlights_wait_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if self.highlights_cell.get().is_none()
+                && self.highlights_compiling.load(Ordering::Acquire)
+            {
+                guard = self
+                    .highlights_wait_cv
+                    .wait(guard)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+            drop(guard);
+        }
+    }
+
+    pub(crate) fn highlights_state(&self) -> HighlightsState<'_> {
+        if let Some(cell) = self.highlights_cell.get() {
+            return match cell {
+                Some(data) => HighlightsState::Ready(data),
+                None => HighlightsState::Disabled,
+            };
+        }
+        if self
+            .highlights_compiling
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            if let Some(cell) = self.highlights_cell.get() {
+                return match cell {
+                    Some(data) => HighlightsState::Ready(data),
+                    None => HighlightsState::Disabled,
+                };
+            }
+            return HighlightsState::Compiling;
+        }
+        match self.compile_highlights_claimed() {
+            Some(data) => HighlightsState::Ready(data),
+            None => HighlightsState::Disabled,
+        }
+    }
+
+    fn compile_highlights_claimed(&self) -> Option<&HighlightsData> {
+        let (data, warning) =
+            compile_highlights_query(&self.grammar, &self.highlights_source, &self.id);
+        self.record_lazy_warning(warning);
+        let _ = self.highlights_cell.set(data);
+        self.highlights_compiling.store(false, Ordering::Release);
+        {
+            let _guard = self
+                .highlights_wait_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.highlights_wait_cv.notify_all();
+        }
+        self.highlights_cell.get().and_then(Option::as_ref)
+    }
+
+    fn record_lazy_warning(&self, warning: Option<PackWarning>) {
+        if let Some(warning) = warning {
+            tracing::warn!(
+                pack_id = %warning.pack_id,
+                aspect = ?warning.aspect,
+                "{}",
+                warning.message
+            );
+            if let Ok(mut guard) = self.lazy_warnings.lock() {
+                guard.push(warning);
+            }
+        }
     }
 
     /// The compiled folds query, compiled on first use. None
@@ -285,30 +408,62 @@ impl Pack {
             aspect_name,
             &self.id,
         );
-        if let Some(warning) = warning {
-            tracing::warn!(
-                pack_id = %warning.pack_id,
-                aspect = ?warning.aspect,
-                "{}",
-                warning.message
-            );
-            if let Ok(mut guard) = self.lazy_warnings.lock() {
-                guard.push(warning);
-            }
-        }
+        self.record_lazy_warning(warning);
         query
     }
 
-    /// Warnings from lazy folds/brackets compiles, drained so
-    /// each is reported once. Broken aspects surface here at
-    /// first use instead of at registration; each is also
-    /// logged with tracing::warn! at first use.
+    /// Warnings from lazy highlights/folds/brackets compiles, drained
+    /// so each is reported once. Broken aspects surface here at first
+    /// use instead of at registration; each is also logged with
+    /// tracing::warn! at first use.
     #[must_use]
     pub fn drain_warnings(&self) -> Vec<PackWarning> {
         self.lazy_warnings
             .lock()
             .map(|mut guard| std::mem::take(&mut *guard))
             .unwrap_or_default()
+    }
+}
+
+fn compile_highlights_query(
+    grammar: &Language,
+    source: &str,
+    pack_id: &str,
+) -> (Option<HighlightsData>, Option<PackWarning>) {
+    match Query::new(grammar, source) {
+        Ok(query) if query.pattern_count() > 0 => {
+            let capture_kinds = query
+                .capture_names()
+                .iter()
+                .map(|name| token_kind_for_capture(name))
+                .collect();
+            (
+                Some(HighlightsData {
+                    query,
+                    capture_kinds,
+                }),
+                None,
+            )
+        }
+        Ok(_) => (
+            None,
+            Some(PackWarning::new(
+                pack_id,
+                PackAspect::Highlights,
+                format!("highlights query for pack {pack_id} defines no patterns; aspect disabled"),
+            )),
+        ),
+        Err(error) => {
+            let err = query_err("highlights", pack_id, &error);
+            (
+                None,
+                Some(PackWarning::new(
+                    pack_id,
+                    PackAspect::Highlights,
+                    err.message,
+                )),
+            )
+        }
     }
 }
 
@@ -347,7 +502,7 @@ fn compile_lazy_query(
 #[derive(Default)]
 pub struct Registry {
     /// Packs in registration order; index is the LanguageId.
-    packs: Vec<Arc<Pack>>,
+    packs: Vec<Option<Arc<Pack>>>,
     /// Pack id -> LanguageId.
     by_name: HashMap<String, LanguageId>,
     /// Lowercased extension (no dot) -> LanguageId, first wins.
@@ -390,6 +545,7 @@ impl Registry {
                     let owner = self
                         .packs
                         .get(slot.get().0 as usize)
+                        .and_then(Option::as_ref)
                         .map_or_else(|| "?".to_string(), |p| p.id.clone());
                     warnings.push(PackWarning::new(
                         &pack.id,
@@ -410,6 +566,7 @@ impl Registry {
                     let owner = self
                         .packs
                         .get(slot.get().0 as usize)
+                        .and_then(Option::as_ref)
                         .map_or_else(|| "?".to_string(), |p| p.id.clone());
                     warnings.push(PackWarning::new(
                         &pack.id,
@@ -422,15 +579,142 @@ impl Registry {
             }
         }
         self.by_name.insert(pack.id.clone(), id);
-        self.packs.push(Arc::new(pack));
+        self.packs.push(Some(Arc::new(pack)));
         Ok(warnings)
+    }
+
+    /// Removes the pack registered under `id` and returns whether a pack
+    /// was removed. Its id, extension and filename claims are released so
+    /// the same pack id can be registered again; documents holding the
+    /// pack keep their shared handle until dropped.
+    pub fn unregister(&mut self, id: LanguageId) -> bool {
+        let Some(slot) = self.packs.get_mut(id.0 as usize) else {
+            return false;
+        };
+        let Some(pack) = slot.take() else {
+            return false;
+        };
+        self.by_name.remove(&pack.id);
+        self.by_extension.retain(|_, owner| *owner != id);
+        self.by_filename.retain(|_, owner| *owner != id);
+        true
+    }
+
+    /// Removes the pack registered under `name`, returning whether a pack
+    /// was removed.
+    pub fn unregister_by_name(&mut self, name: &str) -> bool {
+        self.by_name
+            .get(name)
+            .copied()
+            .is_some_and(|id| self.unregister(id))
+    }
+
+    /// Compiles and caches the highlights query for `lang` now, paying
+    /// the one-time compile off the first highlight path. Returns
+    /// whether the language is registered and its highlights query is
+    /// usable.
+    pub fn prewarm_highlights(&self, lang: LanguageId) -> bool {
+        self.get(lang).is_some_and(Pack::prewarm_highlights)
+    }
+
+    /// Prewarms in parallel the highlights queries for the languages of
+    /// the files under `root` (a file is resolved by its own path; a
+    /// directory is scanned recursively, unreadable entries skipped),
+    /// returning the prewarmed language ids in registry order. For an
+    /// explicit visible-file list use [`Registry::prewarm_all_for_paths`].
+    pub fn prewarm_all_for(&self, root: &Path) -> Vec<LanguageId> {
+        let mut ids = Vec::new();
+        self.collect_languages_for(root, &mut ids);
+        self.prewarm_ids(ids)
+    }
+
+    /// Prewarms in parallel the highlights queries for the languages of
+    /// the given file paths, returning the prewarmed language ids in
+    /// registry order.
+    pub fn prewarm_all_for_paths<I, P>(&self, paths: I) -> Vec<LanguageId>
+    where
+        I: IntoIterator<Item = P>,
+        P: AsRef<Path>,
+    {
+        let ids = paths
+            .into_iter()
+            .filter_map(|path| self.by_path(path.as_ref()))
+            .collect();
+        self.prewarm_ids(ids)
+    }
+
+    fn prewarm_ids(&self, mut ids: Vec<LanguageId>) -> Vec<LanguageId> {
+        ids.sort_by_key(|id| id.as_u32());
+        ids.dedup();
+        let packs: Vec<Arc<Pack>> = ids.iter().filter_map(|id| self.pack_arc(*id)).collect();
+        if packs.len() <= 1 {
+            for pack in &packs {
+                let _ = pack.prewarm_highlights();
+            }
+        } else {
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(packs.len());
+                for pack in &packs {
+                    let moved = Arc::clone(pack);
+                    let spawned = std::thread::Builder::new()
+                        .name("scode-syntax-prewarm".to_string())
+                        .spawn_scoped(scope, move || moved.prewarm_highlights());
+                    match spawned {
+                        Ok(handle) => handles.push(handle),
+                        Err(_) => {
+                            let _ = pack.prewarm_highlights();
+                        }
+                    }
+                }
+                for handle in handles {
+                    let _ = handle.join();
+                }
+            });
+        }
+        ids
+    }
+
+    fn collect_languages_for(&self, root: &Path, out: &mut Vec<LanguageId>) {
+        let Ok(metadata) = std::fs::metadata(root) else {
+            return;
+        };
+        if metadata.is_file() {
+            if let Some(id) = self.by_path(root) {
+                out.push(id);
+            }
+            return;
+        }
+        if !metadata.is_dir() {
+            return;
+        }
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_dir() {
+                    stack.push(entry.path());
+                } else if file_type.is_file()
+                    && let Some(id) = self.by_path(&entry.path())
+                {
+                    out.push(id);
+                }
+            }
+        }
     }
 
     /// Looks a pack up by interned id.
     #[must_use]
     #[inline]
     pub fn get(&self, id: LanguageId) -> Option<&Pack> {
-        self.packs.get(id.0 as usize).map(Arc::as_ref)
+        self.packs
+            .get(id.0 as usize)
+            .and_then(Option::as_ref)
+            .map(Arc::as_ref)
     }
 
     /// Looks a pack up by interned id (alias of [`Registry::get`]).
@@ -444,8 +728,11 @@ impl Registry {
     /// registry borrow.
     #[must_use]
     #[inline]
-    pub(crate) fn pack_arc(&self, id: LanguageId) -> Option<Arc<Pack>> {
-        self.packs.get(id.0 as usize).cloned()
+    pub fn pack_arc(&self, id: LanguageId) -> Option<Arc<Pack>> {
+        self.packs
+            .get(id.0 as usize)
+            .and_then(Option::as_ref)
+            .cloned()
     }
 
     /// Resolves a pack id string ("rust") to its interned id.
@@ -459,7 +746,7 @@ impl Registry {
     #[must_use]
     #[inline]
     pub fn name(&self, id: LanguageId) -> Option<&str> {
-        self.packs.get(id.0 as usize).map(|p| p.id.as_str())
+        self.get(id).map(|p| p.id.as_str())
     }
 
     /// Resolves a path to a pack: exact file name first, then
@@ -577,20 +864,23 @@ impl Registry {
     #[must_use]
     #[inline]
     pub fn len(&self) -> usize {
-        self.packs.len()
+        self.packs.iter().filter(|slot| slot.is_some()).count()
     }
 
     /// Whether no pack is registered.
     #[must_use]
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.packs.is_empty()
+        self.packs.iter().all(Option::is_none)
     }
 
     /// All registered packs, in LanguageId order.
     #[inline]
     pub fn packs(&self) -> impl Iterator<Item = &Pack> {
-        self.packs.iter().map(Arc::as_ref)
+        self.packs
+            .iter()
+            .filter_map(Option::as_ref)
+            .map(Arc::as_ref)
     }
 }
 
