@@ -8,15 +8,25 @@
 //! `files.exclude`) are preserved verbatim as raw JSON internally —
 //! never exposed as `serde_json::Value` in this public API — with
 //! exactly one warning per unknown key occurrence. A key with the
-//! wrong JSON type keeps its previous (lower-layer/default) value
-//! and warns; a layer whose merged result fails validation is
-//! reverted wholesale with a warning. JSONC support (line/block
-//! comments, trailing commas) is implemented in-crate below.
+//! wrong JSON type falls back to its default and warns; a layer whose
+//! merged result fails validation is reverted wholesale with a
+//! warning. JSONC support (line/block comments, trailing commas) is
+//! implemented in-crate below.
+//!
+//! W68 adds the public layer model:
+//! - [`SettingsLayers`] loads the four layers (user, compat,
+//!   workspace, debug env) from disk or from raw texts;
+//! - [`EffectiveSettings`] is the merged snapshot plus per-key
+//!   [`SettingOrigin`] (for scope chips and reset);
+//! - [`SettingsReport`] carries warnings and, for an untrusted
+//!   workspace, the list of dangerous keys ignored from the compat and
+//!   workspace layers.
 
 use crate::fs::FileSystem;
-use scode_proto::{ErrorCode, ScodeError, ScodeResult, WorkspaceConfig};
+use scode_proto::{EolKind, ErrorCode, ScodeError, ScodeResult, WorkspaceConfig};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Strips JSONC comments (`//`, `/* */`) and trailing commas while
@@ -183,18 +193,18 @@ fn as_u8(value: &Value) -> Result<u8, String> {
     }
 }
 
-fn parse_eol_name(text: &str) -> Option<scode_proto::EolKind> {
+fn parse_eol_name(text: &str) -> Option<EolKind> {
     match text.to_ascii_lowercase().as_str() {
-        "lf" => Some(scode_proto::EolKind::Lf),
-        "crlf" => Some(scode_proto::EolKind::CrLf),
-        "cr" => Some(scode_proto::EolKind::Cr),
-        "mixed" => Some(scode_proto::EolKind::Mixed),
+        "lf" => Some(EolKind::Lf),
+        "crlf" => Some(EolKind::CrLf),
+        "cr" => Some(EolKind::Cr),
+        "mixed" => Some(EolKind::Mixed),
         _ => None,
     }
 }
 
 /// Applies one known typed field to `config`; `Err` describes the
-/// type problem (caller keeps the previous value and warns).
+/// type problem (caller falls back to the field's default and warns).
 fn apply_typed(
     config: &mut WorkspaceConfig,
     section: &str,
@@ -239,154 +249,343 @@ fn apply_typed(
     Ok(())
 }
 
-/// Raw layer texts for [`SettingsStore::load_from_sources`].
-#[derive(Clone, Debug, Default)]
-pub struct SettingsSources {
-    /// User settings JSONC text, if present.
-    pub user: Option<String>,
-    /// `.vscode/settings.json` JSONC text, if present.
-    pub vscode: Option<String>,
-    /// `.scode/settings.json` JSONC text, if present.
-    pub scode: Option<String>,
-    /// Environment pairs (keys like `SCODE__EDITOR__TAB_SIZE`).
-    pub env: Vec<(String, String)>,
-}
-
-/// Effective settings plus preserved unknown keys and warnings.
-#[derive(Clone, Debug)]
-pub struct SettingsStore {
-    config: WorkspaceConfig,
-    unknown: BTreeMap<String, Value>,
-    warnings: Vec<String>,
-}
-
-impl Default for SettingsStore {
-    fn default() -> Self {
-        Self::new()
+/// Resets one known typed field to its built-in default (used when a
+/// layer value has the wrong JSON type: 030 §8 "type errors fall
+/// back to default").
+fn reset_typed(config: &mut WorkspaceConfig, section: &str, field: &str) {
+    let defaults = WorkspaceConfig::default();
+    match (section, field) {
+        ("document", "diff_byte_cap") => {
+            config.document.diff_byte_cap = defaults.document.diff_byte_cap
+        }
+        ("document", "large_file_bytes") => {
+            config.document.large_file_bytes = defaults.document.large_file_bytes
+        }
+        ("document", "readonly_file_bytes") => {
+            config.document.readonly_file_bytes = defaults.document.readonly_file_bytes
+        }
+        ("document", "block_size_bytes") => {
+            config.document.block_size_bytes = defaults.document.block_size_bytes
+        }
+        ("document", "delta_history_cap") => {
+            config.document.delta_history_cap = defaults.document.delta_history_cap
+        }
+        ("editor", "tab_size") => config.editor.tab_size = defaults.editor.tab_size,
+        ("editor", "insert_spaces") => config.editor.insert_spaces = defaults.editor.insert_spaces,
+        ("editor", "soft_wrap") => config.editor.soft_wrap = defaults.editor.soft_wrap,
+        ("editor", "default_eol") => config.editor.default_eol = defaults.editor.default_eol,
+        ("", "schema_version") => config.schema_version = defaults.schema_version,
+        _ => {}
     }
 }
 
-impl SettingsStore {
-    /// Defaults only, no warnings, no unknown keys.
-    #[must_use]
-    pub fn new() -> Self {
+/// Source layer of an effective setting key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingOrigin {
+    /// Built-in default (no layer overrides the key).
+    #[default]
+    Default,
+    /// User `<config>/settings.json`.
+    User,
+    /// Read-only compatibility `<workspace>/.vscode/settings.json`.
+    Compat,
+    /// `<workspace>/.scode/settings.json`.
+    Workspace,
+    /// Debug environment override `SCODE__SECTION__KEY`.
+    Env,
+}
+
+/// Warnings plus the dangerous keys ignored from an untrusted
+/// workspace's compat/workspace layers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettingsReport {
+    /// Load/edit diagnostics: parse failures, unknown keys, type
+    /// errors, validation reverts.
+    pub warnings: Vec<String>,
+    /// Dotted keys present in compat/workspace layers that were
+    /// ignored because the workspace is untrusted (W68-03).
+    pub ignored_keys: Vec<String>,
+    /// Alias of `ignored_keys` for callers spelling it shorter.
+    pub ignored: Vec<String>,
+}
+
+/// One effective settings snapshot: typed config + preserved unknown
+/// keys + the source origin of every key.
+#[derive(Clone, Debug)]
+pub struct EffectiveSettings {
+    config: WorkspaceConfig,
+    unknown: BTreeMap<String, Value>,
+    origins: BTreeMap<String, SettingOrigin>,
+    report: SettingsReport,
+}
+
+impl Default for EffectiveSettings {
+    fn default() -> Self {
+        Self::defaults()
+    }
+}
+
+const KNOWN_KEYS: &[&str] = &[
+    "schema_version",
+    "document.diff_byte_cap",
+    "document.large_file_bytes",
+    "document.readonly_file_bytes",
+    "document.block_size_bytes",
+    "document.delta_history_cap",
+    "editor.tab_size",
+    "editor.insert_spaces",
+    "editor.soft_wrap",
+    "editor.default_eol",
+];
+
+/// Dotted key is dangerous in an untrusted workspace's compat or
+/// workspace layer (060 §10, 090 §11): LSP spawn/execute config and
+/// language→server mapping are ignored; workspace auto-save is too.
+fn is_dangerous_key(path: &str) -> bool {
+    let p = path.trim_matches('.');
+    if p == "lsp.enabled" {
+        return false;
+    }
+    if p == "lsp" || p.starts_with("lsp.") || p == "lsp_recipes" || p.starts_with("lsp_recipes.") {
+        return true;
+    }
+    if p == "files.autoSave" || p == "files.auto_save" {
+        return true;
+    }
+    let leaf = p.rsplit('.').next().unwrap_or(p);
+    matches!(
+        leaf,
+        "command"
+            | "args"
+            | "env"
+            | "initializationOptions"
+            | "initialization_options"
+            | "trace"
+            | "executable"
+            | "shell"
+            | "wrap"
+            | "languages"
+            | "recipes"
+    )
+}
+
+fn filter_untrusted_layer(
+    map: &Map<String, Value>,
+    prefix: &str,
+    ignored: &mut BTreeSet<String>,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (key, value) in map {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        if let Value::Object(child) = value {
+            let filtered = filter_untrusted_layer(child, &path, ignored);
+            if !filtered.is_empty() || child.is_empty() {
+                out.insert(key.clone(), Value::Object(filtered));
+            }
+        } else if is_dangerous_key(&path) {
+            ignored.insert(path);
+        } else {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    out
+}
+
+fn flatten_leaves(prefix: &str, value: &Value, out: &mut Vec<(String, Value)>) {
+    if let Value::Object(map) = value
+        && !map.is_empty()
+    {
+        for (key, child) in map {
+            let path = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            flatten_leaves(&path, child, out);
+        }
+    } else {
+        out.push((prefix.to_string(), value.clone()));
+    }
+}
+
+fn deep_merge_value(target: &mut Value, incoming: &Value) {
+    match (target, incoming) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, v) in b {
+                match a.get_mut(k) {
+                    Some(existing) => deep_merge_value(existing, v),
+                    None => {
+                        a.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (t, v) => *t = v.clone(),
+    }
+}
+
+impl EffectiveSettings {
+    fn defaults() -> Self {
+        let mut origins = BTreeMap::new();
+        for key in KNOWN_KEYS {
+            origins.insert((*key).to_string(), SettingOrigin::Default);
+        }
         Self {
             config: WorkspaceConfig::default(),
             unknown: BTreeMap::new(),
-            warnings: Vec::new(),
+            origins,
+            report: SettingsReport::default(),
         }
     }
 
-    /// Builds settings from raw layer texts (pure; testable).
-    /// Parse failures skip that layer with one warning.
-    #[must_use]
-    pub fn load_from_sources(sources: &SettingsSources) -> Self {
-        let mut store = Self::new();
-        if let Some(text) = &sources.user {
-            store.apply_text_layer("user", text);
-        }
-        if let Some(text) = &sources.vscode {
-            store.apply_text_layer(".vscode", text);
-        }
-        if let Some(text) = &sources.scode {
-            store.apply_text_layer(".scode", text);
-        }
-        store.apply_env_layer(&sources.env);
-        store
-    }
-
-    /// Loads layers from disk: `user_path`, then
-    /// `<workspace_root>/.vscode/settings.json` and
-    /// `<workspace_root>/.scode/settings.json`, then the process
-    /// environment. Missing files are skipped; other I/O errors
-    /// propagate as `E_IO`-family errors.
-    pub fn load(fs: &dyn FileSystem, user_path: &Path, workspace_root: &Path) -> ScodeResult<Self> {
-        let mut lossy_warnings: Vec<String> = Vec::new();
-        let mut read_layer = |path: &Path, layer: &str| -> ScodeResult<Option<String>> {
-            match fs.read(path, 4 * 1024 * 1024) {
-                Ok(bytes) => {
-                    // L8: never decode lossily in silence.
-                    if std::str::from_utf8(bytes.as_slice()).is_err() {
-                        lossy_warnings.push(format!(
-                            "{layer}: settings are not valid UTF-8; invalid sequences replaced (lossy)"
-                        ));
-                    }
-                    Ok(Some(String::from_utf8_lossy(bytes.as_slice()).into_owned()))
-                }
-                Err(e) if e.code == ErrorCode::NotFound => Ok(None),
-                Err(e) => Err(e),
-            }
-        };
-        let user_text = read_layer(user_path, "user")?;
-        let vscode_text = read_layer(&workspace_root.join(".vscode/settings.json"), ".vscode")?;
-        let scode_text = read_layer(&workspace_root.join(".scode/settings.json"), ".scode")?;
-        let env: Vec<(String, String)> = std::env::vars_os()
-            .filter_map(|(key, value)| {
-                let key = key.to_string_lossy().into_owned();
-                if key.starts_with("SCODE__") {
-                    Some((key, value.to_string_lossy().into_owned()))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let mut store = Self::load_from_sources(&SettingsSources {
-            user: user_text,
-            vscode: vscode_text,
-            scode: scode_text,
-            env,
-        });
-        for (i, warning) in lossy_warnings.into_iter().enumerate() {
-            store.warnings.insert(i, warning);
-        }
-        Ok(store)
-    }
-
-    /// Replaces everything from `sources` (settings reload path).
-    pub fn reload(&mut self, sources: &SettingsSources) {
-        *self = Self::load_from_sources(sources);
-    }
-
-    /// The effective typed configuration.
+    /// Effective typed configuration.
     #[must_use]
     pub fn config(&self) -> &WorkspaceConfig {
         &self.config
     }
 
+    /// Warnings and ignored-key report.
+    #[must_use]
+    pub fn report(&self) -> &SettingsReport {
+        &self.report
+    }
+
     /// Load/edit warnings, oldest first.
     #[must_use]
     pub fn warnings(&self) -> &[String] {
-        &self.warnings
+        &self.report.warnings
     }
 
-    /// Preserved unknown keys (top-level names and dotted
-    /// `section.field` names), sorted.
+    /// Dotted keys ignored because the workspace is untrusted.
+    #[must_use]
+    pub fn ignored_keys(&self) -> &[String] {
+        &self.report.ignored_keys
+    }
+
+    /// Source layer of one dotted key (`Default` when unset).
+    #[must_use]
+    pub fn origin(&self, key: &str) -> SettingOrigin {
+        self.origins
+            .get(key)
+            .copied()
+            .unwrap_or(SettingOrigin::Default)
+    }
+
+    /// All tracked key origins (known defaults + overrides + unknown
+    /// leaves), sorted.
+    #[must_use]
+    pub fn origins(&self) -> &BTreeMap<String, SettingOrigin> {
+        &self.origins
+    }
+
+    /// Preserved unknown key names, sorted.
     #[must_use]
     pub fn unknown_keys(&self) -> Vec<String> {
         self.unknown.keys().cloned().collect()
     }
 
-    /// Serialized JSON of a preserved unknown key, if present.
+    fn lookup_unknown(&self, key: &str) -> Option<&Value> {
+        if let Some(value) = self.unknown.get(key) {
+            return Some(value);
+        }
+        let mut rest = key;
+        let mut current: Option<&Value> = None;
+        while let Some((head, tail)) = rest.split_once('.') {
+            let next = match current {
+                None => self.unknown.get(head),
+                Some(Value::Object(map)) => map.get(head),
+                Some(_) => None,
+            };
+            current = next;
+            rest = tail;
+            if let Some(Value::Object(map)) = current {
+                let mut probe = map;
+                let mut tail_rest = rest;
+                while let Some((h, t)) = tail_rest.split_once('.') {
+                    match probe.get(h) {
+                        Some(Value::Object(m)) => {
+                            probe = m;
+                            tail_rest = t;
+                        }
+                        other => {
+                            return other;
+                        }
+                    }
+                }
+                if let Some(v) = probe.get(tail_rest) {
+                    return Some(v);
+                }
+            }
+            if let Some(v) = current {
+                if tail.is_empty() {
+                    return Some(v);
+                }
+                if !matches!(v, Value::Object(_)) {
+                    return None;
+                }
+            }
+        }
+        current
+    }
+
+    /// Serialized JSON of a preserved unknown key, if present. A
+    /// dotted path traverses nested objects (`files.exclude` works
+    /// whether the file nested it under `files` or used the flat key).
     #[must_use]
     pub fn unknown_json(&self, key: &str) -> Option<String> {
-        self.unknown.get(key).map(|v| v.to_string())
+        if (key == "schema_version" || key.starts_with("document.") || key.starts_with("editor."))
+            && let Some(value) = self.known_value_json(key)
+        {
+            return Some(value);
+        }
+        self.lookup_unknown(key).map(|v| v.to_string())
+    }
+
+    fn known_value_json(&self, key: &str) -> Option<String> {
+        let value = match key {
+            "schema_version" => serde_json::to_value(self.config.schema_version).ok()?,
+            "document.diff_byte_cap" => serde_json::json!(self.config.document.diff_byte_cap),
+            "document.large_file_bytes" => {
+                serde_json::json!(self.config.document.large_file_bytes)
+            }
+            "document.readonly_file_bytes" => {
+                serde_json::json!(self.config.document.readonly_file_bytes)
+            }
+            "document.block_size_bytes" => {
+                serde_json::json!(self.config.document.block_size_bytes)
+            }
+            "document.delta_history_cap" => {
+                serde_json::json!(self.config.document.delta_history_cap)
+            }
+            "editor.tab_size" => serde_json::json!(self.config.editor.tab_size),
+            "editor.insert_spaces" => serde_json::json!(self.config.editor.insert_spaces),
+            "editor.soft_wrap" => serde_json::json!(self.config.editor.soft_wrap),
+            "editor.default_eol" => serde_json::to_value(self.config.editor.default_eol).ok()?,
+            _ => return None,
+        };
+        Some(value.to_string())
+    }
+
+    /// Snapshot of one setting key as JSON text (known typed keys,
+    /// unknown preserved keys, nested dotted paths).
+    #[must_use]
+    pub fn value_json(&self, key: &str) -> Option<String> {
+        if let Some(value) = self.known_value_json(key) {
+            return Some(value);
+        }
+        self.lookup_unknown(key).map(|v| v.to_string())
     }
 
     /// `files.exclude` strings when set as a preserved key,
     /// otherwise the 090 §16 default list.
     #[must_use]
     pub fn excludes(&self) -> Vec<String> {
-        if let Some(Value::Array(items)) = self.unknown.get("files.exclude") {
-            return items
-                .iter()
-                .filter_map(|item| item.as_str().map(|s| s.to_string()))
-                .collect();
-        }
-        // files.exclude may also be preserved as a top-level
-        // {"files": {"exclude": [...]}} object.
-        if let Some(Value::Object(files)) = self.unknown.get("files")
-            && let Some(Value::Array(items)) = files.get("exclude")
-        {
+        if let Some(Value::Array(items)) = self.lookup_unknown("files.exclude") {
             return items
                 .iter()
                 .filter_map(|item| item.as_str().map(|s| s.to_string()))
@@ -400,31 +599,52 @@ impl SettingsStore {
     }
 
     fn warn(&mut self, message: String) {
-        self.warnings.push(message);
+        self.report.warnings.push(message);
     }
 
-    fn apply_text_layer(&mut self, layer: &str, text: &str) {
-        match parse_jsonc(text) {
-            Ok(Value::Object(map)) => self.apply_object_layer(layer, &map),
+    fn apply_text_layer(
+        &mut self,
+        layer: &str,
+        origin: SettingOrigin,
+        text: &str,
+        gate_untrusted: bool,
+        trusted: bool,
+    ) {
+        let parsed = match parse_jsonc(text) {
+            Ok(Value::Object(map)) => map,
             Ok(other) => {
                 self.warn(format!(
                     "{layer}: settings must be a JSON object, got {other}; layer ignored"
                 ));
+                return;
             }
             Err(error) => {
                 self.warn(format!(
                     "{layer}: settings parse error: {error}; layer ignored"
                 ));
+                return;
             }
-        }
+        };
+        let map = if gate_untrusted && !trusted {
+            let mut ignored = BTreeSet::new();
+            let filtered = filter_untrusted_layer(&parsed, "", &mut ignored);
+            self.report.ignored_keys.extend(ignored);
+            self.report.ignored_keys.sort();
+            self.report.ignored_keys.dedup();
+            self.report.ignored = self.report.ignored_keys.clone();
+            filtered
+        } else {
+            parsed
+        };
+        self.apply_object_layer(layer, origin, &map);
     }
 
-    fn apply_object_layer(&mut self, layer: &str, map: &Map<String, Value>) {
-        let mut candidate = self.config;
-        // M5: unknown inserts (and their warnings) are staged and
-        // committed only when the typed candidate validates, so a
-        // wholesale layer revert cannot leak unknown keys.
+    fn apply_object_layer(&mut self, layer: &str, origin: SettingOrigin, map: &Map<String, Value>) {
+        let snapshot_config = self.config;
+        let snapshot_unknown = self.unknown.clone();
+        let snapshot_origins = self.origins.clone();
         let mut staged_unknown: BTreeMap<String, Value> = BTreeMap::new();
+        let mut staged_origins: BTreeMap<String, SettingOrigin> = BTreeMap::new();
         let mut staged_warnings: Vec<String> = Vec::new();
         for (key, value) in map {
             match key.as_str() {
@@ -434,18 +654,31 @@ impl SettingsStore {
                         Some(section_map) => {
                             for (field, field_value) in section_map {
                                 if field_kind(section, field).is_some() {
-                                    if let Err(error) =
-                                        apply_typed(&mut candidate, section, field, field_value)
+                                    let dotted = format!("{section}.{field}");
+                                    match apply_typed(&mut self.config, section, field, field_value)
                                     {
-                                        self.warn(format!(
-                                            "{layer}: {section}.{field}: {error}; keeping previous value"
-                                        ));
+                                        Ok(()) => {
+                                            staged_origins.insert(dotted, origin);
+                                        }
+                                        Err(error) => {
+                                            self.warn(format!(
+                                                "{layer}: {section}.{field}: {error}; falling back to default"
+                                            ));
+                                            reset_typed(&mut self.config, section, field);
+                                            staged_origins.insert(dotted, SettingOrigin::Default);
+                                        }
                                     }
                                 } else {
                                     let dotted = format!("{section}.{field}");
                                     let is_new = !self.unknown.contains_key(&dotted)
                                         && !staged_unknown.contains_key(&dotted);
                                     staged_unknown.insert(dotted.clone(), field_value.clone());
+                                    let mut leaves = Vec::new();
+                                    flatten_leaves(&dotted, field_value, &mut leaves);
+                                    for (leaf, _) in leaves {
+                                        staged_origins.entry(leaf).or_insert(origin);
+                                    }
+                                    staged_origins.insert(dotted.clone(), origin);
                                     if is_new {
                                         staged_warnings.push(format!(
                                             "{layer}: unknown key {dotted} preserved"
@@ -462,32 +695,60 @@ impl SettingsStore {
                     }
                 }
                 "schema_version" => {
-                    if let Err(error) = apply_typed(&mut candidate, "", "schema_version", value) {
-                        self.warn(format!(
-                            "{layer}: schema_version: {error}; keeping previous value"
-                        ));
+                    match apply_typed(&mut self.config, "", "schema_version", value) {
+                        Ok(()) => {
+                            staged_origins.insert("schema_version".to_string(), origin);
+                        }
+                        Err(error) => {
+                            self.warn(format!(
+                                "{layer}: schema_version: {error}; falling back to default"
+                            ));
+                            reset_typed(&mut self.config, "", "schema_version");
+                            staged_origins
+                                .insert("schema_version".to_string(), SettingOrigin::Default);
+                        }
                     }
                 }
                 other => {
                     let is_new =
                         !self.unknown.contains_key(other) && !staged_unknown.contains_key(other);
                     staged_unknown.insert(other.to_string(), value.clone());
+                    let mut leaves = Vec::new();
+                    flatten_leaves(other, value, &mut leaves);
+                    for (leaf, _) in leaves {
+                        staged_origins.insert(leaf, origin);
+                    }
+                    staged_origins.insert(other.to_string(), origin);
                     if is_new {
                         staged_warnings.push(format!("{layer}: unknown key {other} preserved"));
                     }
                 }
             }
         }
-        if self.finish_layer(layer, candidate) {
+        if self.finish_layer(layer) {
             for (key, value) in staged_unknown {
-                self.unknown.insert(key, value);
+                match self.unknown.get_mut(&key) {
+                    Some(existing) if existing.is_object() && value.is_object() => {
+                        deep_merge_value(existing, &value);
+                    }
+                    _ => {
+                        self.unknown.insert(key, value);
+                    }
+                }
             }
-            self.warnings.extend(staged_warnings);
+            self.origins.extend(staged_origins);
+            self.report.warnings.extend(staged_warnings);
+        } else {
+            self.config = snapshot_config;
+            self.unknown = snapshot_unknown;
+            self.origins = snapshot_origins;
         }
     }
 
     fn apply_env_layer(&mut self, env: &[(String, String)]) {
-        let mut candidate = self.config;
+        let snapshot_config = self.config;
+        let snapshot_unknown = self.unknown.clone();
+        let snapshot_origins = self.origins.clone();
         for (raw_key, raw_value) in env {
             let Some(rest) = raw_key.strip_prefix("SCODE__") else {
                 continue;
@@ -529,21 +790,25 @@ impl SettingsStore {
                 },
                 FieldKind::Eol => Value::String(raw_value.clone()),
             };
-            if let Err(error) = apply_typed(&mut candidate, &section, &field, &value) {
-                self.warn(format!("env {raw_key}: {error}; keeping previous value"));
+            let dotted = format!("{section}.{field}");
+            if let Err(error) = apply_typed(&mut self.config, &section, &field, &value) {
+                self.warn(format!("env {raw_key}: {error}; falling back to default"));
+                reset_typed(&mut self.config, &section, &field);
+                self.origins.insert(dotted, SettingOrigin::Default);
+            } else {
+                self.origins.insert(dotted, SettingOrigin::Env);
             }
         }
-        self.finish_layer("env", candidate);
+        if !self.finish_layer("env") {
+            self.config = snapshot_config;
+            self.unknown = snapshot_unknown;
+            self.origins = snapshot_origins;
+        }
     }
 
-    /// Validates the typed candidate; commits it and returns true,
-    /// or warns and returns false (layer reverted wholesale).
-    fn finish_layer(&mut self, layer: &str, candidate: WorkspaceConfig) -> bool {
-        match candidate.validate() {
-            Ok(()) => {
-                self.config = candidate;
-                true
-            }
+    fn finish_layer(&mut self, layer: &str) -> bool {
+        match self.config.validate() {
+            Ok(()) => true,
             Err(error) => {
                 self.warn(format!(
                     "{layer}: invalid settings ({error}); layer reverted to previous values"
@@ -551,6 +816,319 @@ impl SettingsStore {
                 false
             }
         }
+    }
+}
+
+/// Raw layer texts for [`SettingsLayers`] / [`SettingsStore::load_from_sources`].
+#[derive(Clone, Debug, Default)]
+pub struct SettingsSources {
+    /// User settings JSONC text, if present.
+    pub user: Option<String>,
+    /// `.vscode/settings.json` JSONC text, if present.
+    pub vscode: Option<String>,
+    /// `.scode/settings.json` JSONC text, if present.
+    pub scode: Option<String>,
+    /// Environment pairs (keys like `SCODE__EDITOR__TAB_SIZE`).
+    pub env: Vec<(String, String)>,
+}
+
+/// Loader / container for the four settings layers (W68-01). Reads
+/// JSONC texts and merges them with precedence defaults < user <
+/// compat (.vscode) < workspace (.scode) < env.
+#[derive(Clone, Debug, Default)]
+pub struct SettingsLayers {
+    user: Option<String>,
+    compat: Option<String>,
+    workspace: Option<String>,
+    env: Vec<(String, String)>,
+    lossy_warnings: Vec<String>,
+}
+
+impl SettingsLayers {
+    /// Empty layers (defaults + env empty).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Builds layers from raw sources (pure; testable).
+    #[must_use]
+    pub fn from_sources(sources: &SettingsSources) -> Self {
+        Self {
+            user: sources.user.clone(),
+            compat: sources.vscode.clone(),
+            workspace: sources.scode.clone(),
+            env: sources.env.clone(),
+            lossy_warnings: Vec::new(),
+        }
+    }
+
+    /// Alias for [`from_sources`](Self::from_sources).
+    #[must_use]
+    pub fn load_from_sources(sources: &SettingsSources) -> Self {
+        Self::from_sources(sources)
+    }
+
+    /// Loads layers from disk: `user_path`, then
+    /// `<workspace_root>/.vscode/settings.json` and
+    /// `<workspace_root>/.scode/settings.json`, then the process
+    /// environment. Missing files are skipped; other I/O errors
+    /// propagate as `E_IO`-family errors.
+    pub fn load(fs: &dyn FileSystem, user_path: &Path, workspace_root: &Path) -> ScodeResult<Self> {
+        let env: Vec<(String, String)> = std::env::vars_os()
+            .filter_map(|(key, value)| {
+                let key = key.to_string_lossy().into_owned();
+                key.starts_with("SCODE__")
+                    .then(|| (key, value.to_string_lossy().into_owned()))
+            })
+            .collect();
+        Self::load_with_env(fs, user_path, workspace_root, env)
+    }
+
+    /// Like [`load`](Self::load) with explicit env pairs (tests).
+    pub fn load_with_env(
+        fs: &dyn FileSystem,
+        user_path: &Path,
+        workspace_root: &Path,
+        env: Vec<(String, String)>,
+    ) -> ScodeResult<Self> {
+        let mut lossy_warnings: Vec<String> = Vec::new();
+        let mut read_layer = |path: &Path, layer: &str| -> ScodeResult<Option<String>> {
+            match fs.read(path, 4 * 1024 * 1024) {
+                Ok(bytes) => {
+                    if std::str::from_utf8(bytes.as_slice()).is_err() {
+                        lossy_warnings.push(format!(
+                            "{layer}: settings are not valid UTF-8; invalid sequences replaced (lossy)"
+                        ));
+                    }
+                    Ok(Some(String::from_utf8_lossy(bytes.as_slice()).into_owned()))
+                }
+                Err(e) if e.code == ErrorCode::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let user = read_layer(user_path, "user")?;
+        let compat = read_layer(&workspace_root.join(".vscode/settings.json"), ".vscode")?;
+        let workspace = read_layer(&workspace_root.join(".scode/settings.json"), ".scode")?;
+        Ok(Self {
+            user,
+            compat,
+            workspace,
+            env,
+            lossy_warnings,
+        })
+    }
+
+    /// Raw user layer text, if loaded.
+    #[must_use]
+    pub fn user_text(&self) -> Option<&str> {
+        self.user.as_deref()
+    }
+
+    /// Raw compat (.vscode) layer text, if loaded.
+    #[must_use]
+    pub fn compat_text(&self) -> Option<&str> {
+        self.compat.as_deref()
+    }
+
+    /// Raw workspace (.scode) layer text, if loaded.
+    #[must_use]
+    pub fn workspace_text(&self) -> Option<&str> {
+        self.workspace.as_deref()
+    }
+
+    /// Debug env pairs captured for this load.
+    #[must_use]
+    pub fn env(&self) -> &[(String, String)] {
+        &self.env
+    }
+
+    fn as_sources(&self) -> SettingsSources {
+        SettingsSources {
+            user: self.user.clone(),
+            vscode: self.compat.clone(),
+            scode: self.workspace.clone(),
+            env: self.env.clone(),
+        }
+    }
+
+    fn evaluate(&self, trusted: bool) -> EffectiveSettings {
+        let mut effective = EffectiveSettings::defaults();
+        let sources = self.as_sources();
+        if let Some(text) = &sources.user {
+            effective.apply_text_layer("user", SettingOrigin::User, text, false, trusted);
+        }
+        if let Some(text) = &sources.vscode {
+            effective.apply_text_layer(".vscode", SettingOrigin::Compat, text, true, trusted);
+        }
+        if let Some(text) = &sources.scode {
+            effective.apply_text_layer(".scode", SettingOrigin::Workspace, text, true, trusted);
+        }
+        effective.apply_env_layer(&sources.env);
+        for (index, warning) in self.lossy_warnings.iter().enumerate() {
+            if index <= effective.report.warnings.len() {
+                effective.report.warnings.insert(index, warning.clone());
+            } else {
+                effective.report.warnings.push(warning.clone());
+            }
+        }
+        effective
+    }
+
+    /// Merges the layers for a trusted workspace.
+    #[must_use]
+    pub fn merge(&self) -> EffectiveSettings {
+        self.evaluate(true)
+    }
+
+    /// Merges the layers applying untrusted-workspace gating: the
+    /// compat and workspace layers are read but dangerous keys
+    /// (LSP command/args/env/init/trace, language mapping, things
+    /// that spawn/execute) are ignored and listed in the report.
+    #[must_use]
+    pub fn merge_with_trust(&self, trusted: bool) -> EffectiveSettings {
+        self.evaluate(trusted)
+    }
+
+    /// Trusted merge alias.
+    #[must_use]
+    pub fn merge_trusted(&self) -> EffectiveSettings {
+        self.evaluate(true)
+    }
+
+    /// Untrusted merge alias.
+    #[must_use]
+    pub fn merge_untrusted(&self) -> EffectiveSettings {
+        self.evaluate(false)
+    }
+
+    /// Alias for [`merge_with_trust`](Self::merge_with_trust).
+    #[must_use]
+    pub fn effective(&self, trusted: bool) -> EffectiveSettings {
+        self.evaluate(trusted)
+    }
+
+    /// Effective typed config for a trusted workspace.
+    #[must_use]
+    pub fn config(&self) -> WorkspaceConfig {
+        *self.evaluate(true).config()
+    }
+
+    /// Report for a trusted workspace.
+    #[must_use]
+    pub fn report(&self) -> SettingsReport {
+        self.evaluate(true).report().clone()
+    }
+
+    /// Warnings for a trusted workspace.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        self.evaluate(true).warnings().to_vec()
+    }
+
+    /// Origin of one dotted key for a trusted workspace.
+    #[must_use]
+    pub fn origin(&self, key: &str) -> SettingOrigin {
+        self.evaluate(true).origin(key)
+    }
+}
+
+/// Effective settings plus warnings (legacy wrapper over the layered
+/// engine; kept for the W32 settings API).
+#[derive(Clone, Debug)]
+pub struct SettingsStore {
+    effective: EffectiveSettings,
+}
+
+impl Default for SettingsStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SettingsStore {
+    /// Defaults only, no warnings, no unknown keys.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            effective: EffectiveSettings::defaults(),
+        }
+    }
+
+    /// Builds settings from raw layer texts (pure; testable).
+    /// Parse failures skip that layer with one warning.
+    #[must_use]
+    pub fn load_from_sources(sources: &SettingsSources) -> Self {
+        Self {
+            effective: SettingsLayers::from_sources(sources).merge(),
+        }
+    }
+
+    /// Loads layers from disk (trusted semantics, same as 090 §9).
+    pub fn load(fs: &dyn FileSystem, user_path: &Path, workspace_root: &Path) -> ScodeResult<Self> {
+        let layers = SettingsLayers::load(fs, user_path, workspace_root)?;
+        Ok(Self {
+            effective: layers.merge(),
+        })
+    }
+
+    /// Replaces everything from `sources` (settings reload path).
+    pub fn reload(&mut self, sources: &SettingsSources) {
+        *self = Self::load_from_sources(sources);
+    }
+
+    /// The effective typed configuration.
+    #[must_use]
+    pub fn config(&self) -> &WorkspaceConfig {
+        &self.effective.config
+    }
+
+    /// Warnings and ignored-key report.
+    #[must_use]
+    pub fn report(&self) -> &SettingsReport {
+        &self.effective.report
+    }
+
+    /// Load/edit warnings, oldest first.
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        &self.effective.report.warnings
+    }
+
+    /// Source origin of one dotted key.
+    #[must_use]
+    pub fn origin(&self, key: &str) -> SettingOrigin {
+        self.effective.origin(key)
+    }
+
+    /// Snapshot the layered engine state.
+    #[must_use]
+    pub fn effective(&self) -> EffectiveSettings {
+        self.effective.clone()
+    }
+
+    /// Preserved unknown keys (top-level names and dotted
+    /// `section.field` names), sorted.
+    #[must_use]
+    pub fn unknown_keys(&self) -> Vec<String> {
+        self.effective.unknown_keys()
+    }
+
+    /// Serialized JSON of a preserved unknown key, if present.
+    #[must_use]
+    pub fn unknown_json(&self, key: &str) -> Option<String> {
+        self.effective.unknown_json(key)
+    }
+
+    /// `files.exclude` strings when set as a preserved key,
+    /// otherwise the 090 §16 default list.
+    #[must_use]
+    pub fn excludes(&self) -> Vec<String> {
+        self.effective.excludes()
+    }
+
+    fn warn(&mut self, message: String) {
+        self.effective.report.warnings.push(message);
     }
 
     /// Edits one dotted key (`editor.tab_size`, `schema_version`,
@@ -569,27 +1147,38 @@ impl SettingsStore {
             return Err(ScodeError::new(ErrorCode::Parse, "edit: empty key"));
         }
         if dotted_key == "schema_version" {
-            let mut candidate = self.config;
+            let mut candidate = self.effective.config;
             apply_typed(&mut candidate, "", "schema_version", &value).map_err(|error| {
                 ScodeError::new(ErrorCode::Parse, format!("edit schema_version: {error}"))
             })?;
             candidate.validate()?;
-            self.config = candidate;
+            self.effective.config = candidate;
+            self.effective
+                .origins
+                .insert(dotted_key.to_string(), SettingOrigin::User);
             return Ok(());
         }
         if let Some((section, field)) = dotted_key.split_once('.')
             && field_kind(section, field).is_some()
         {
-            let mut candidate = self.config;
+            let mut candidate = self.effective.config;
             apply_typed(&mut candidate, section, field, &value).map_err(|error| {
                 ScodeError::new(ErrorCode::Parse, format!("edit {dotted_key}: {error}"))
             })?;
             candidate.validate()?;
-            self.config = candidate;
+            self.effective.config = candidate;
+            self.effective
+                .origins
+                .insert(dotted_key.to_string(), SettingOrigin::User);
             return Ok(());
         }
-        let is_new = !self.unknown.contains_key(dotted_key);
-        self.unknown.insert(dotted_key.to_string(), value);
+        let is_new = !self.effective.unknown.contains_key(dotted_key);
+        let mut leaves = Vec::new();
+        flatten_leaves(dotted_key, &value, &mut leaves);
+        self.effective.unknown.insert(dotted_key.to_string(), value);
+        for (leaf, _) in leaves {
+            self.effective.origins.insert(leaf, SettingOrigin::User);
+        }
         if is_new {
             self.warn(format!("edit: unknown key {dotted_key} preserved"));
         }
@@ -600,14 +1189,14 @@ impl SettingsStore {
     /// a JSON object string (pretty). Unknown dotted keys nest
     /// under their section object.
     pub fn to_json_string(&self) -> ScodeResult<String> {
-        let mut root = serde_json::to_value(self.config)
+        let mut root = serde_json::to_value(self.effective.config)
             .map_err(|e| ScodeError::new(ErrorCode::Io, format!("settings serialize: {e}")))?;
         let Some(root_map) = root.as_object_mut() else {
             return Err(ScodeError::internal(
                 "settings serialize: root not an object",
             ));
         };
-        for (key, value) in &self.unknown {
+        for (key, value) in &self.effective.unknown {
             if let Some((section, field)) = key.split_once('.') {
                 let section_entry = root_map
                     .entry(section.to_string())
@@ -622,6 +1211,101 @@ impl SettingsStore {
         serde_json::to_string_pretty(&root)
             .map_err(|e| ScodeError::new(ErrorCode::Io, format!("settings serialize: {e}")))
     }
+}
+
+/// Applies a set/delete edit to one JSONC settings layer text (W68-07
+/// reset and W32 update_settings persistence). `json_value` is JSON
+/// text for a set, or `None` to delete the key. Dotted keys nest in
+/// objects; flat dotted keys already present are removed on delete.
+pub fn layer_file_set(
+    text: Option<&str>,
+    key: &str,
+    json_value: Option<&str>,
+) -> ScodeResult<String> {
+    if key.is_empty() {
+        return Err(ScodeError::new(
+            ErrorCode::Parse,
+            "settings layer: empty key",
+        ));
+    }
+    let mut map = match text {
+        Some(text) => match parse_jsonc(text) {
+            Ok(Value::Object(map)) => map,
+            Ok(other) => {
+                return Err(ScodeError::new(
+                    ErrorCode::Parse,
+                    format!("settings layer must be a JSON object, got {other}"),
+                ));
+            }
+            Err(error) => {
+                return Err(ScodeError::new(
+                    ErrorCode::Parse,
+                    format!("settings layer parse error: {error}"),
+                ));
+            }
+        },
+        None => Map::new(),
+    };
+    match json_value {
+        Some(json) => {
+            let value = parse_jsonc(json).map_err(|e| {
+                ScodeError::new(
+                    ErrorCode::Parse,
+                    format!("settings value for {key}: invalid JSON: {e}"),
+                )
+            })?;
+            map.remove(key);
+            let parts: Vec<&str> = key.split('.').collect();
+            fn insert_nested(map: &mut Map<String, Value>, parts: &[&str], value: Value) {
+                let Some((last, rest)) = parts.split_last() else {
+                    return;
+                };
+                if rest.is_empty() {
+                    map.insert((*last).to_string(), value);
+                    return;
+                }
+                let Some((head, tail)) = rest.split_first() else {
+                    return;
+                };
+                let entry = map
+                    .entry((*head).to_string())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if !entry.is_object() {
+                    *entry = Value::Object(Map::new());
+                }
+                if let Value::Object(child) = entry {
+                    // tail is the remaining path before the leaf.
+                    let mut sub: Vec<&str> = tail.to_vec();
+                    sub.push(last);
+                    insert_nested(child, &sub, value);
+                }
+            }
+            insert_nested(&mut map, &parts, value);
+        }
+        None => {
+            map.remove(key);
+            let parts: Vec<&str> = key.split('.').collect();
+            fn remove_nested(map: &mut Map<String, Value>, parts: &[&str]) -> bool {
+                let Some((head, rest)) = parts.split_first() else {
+                    return false;
+                };
+                if rest.is_empty() {
+                    return map.remove(*head).is_some();
+                }
+                let Some(Value::Object(child)) = map.get_mut(*head) else {
+                    return false;
+                };
+                let removed = remove_nested(child, rest);
+                if removed && child.is_empty() {
+                    map.remove(*head);
+                }
+                removed
+            }
+            remove_nested(&mut map, &parts);
+        }
+    }
+    serde_json::to_string_pretty(&Value::Object(map))
+        .map_err(|e| ScodeError::new(ErrorCode::Io, format!("settings serialize: {e}")))
 }
 
 #[cfg(test)]
@@ -875,5 +1559,181 @@ mod tests {
             "no lossy warning: {:?}",
             store.warnings()
         );
+    }
+
+    #[test]
+    fn w68_01_settings_layers_precedence_jsonc_unknown_and_type_errors() {
+        let mut src = SettingsSources {
+            user: Some(
+                "{\n // user layer\n \"editor\": {\"tab_size\": 2},\n \"custom\": {\"a\": 1},\n \"files\": {\"exclude\": [\"user\"]},\n}".to_string(),
+            ),
+            vscode: Some("{\"editor\":{\"tab_size\":3},\"onlyCompat\":true}".to_string()),
+            scode: Some("{\"editor\":{\"tab_size\":8},\"files\":{\"encoding\":\"utf16le\"}}".to_string()),
+            env: vec![],
+        };
+        let eff = SettingsLayers::from_sources(&src).merge();
+        assert_eq!(
+            eff.config().editor.tab_size,
+            8,
+            "workspace beats user/compat"
+        );
+        assert_eq!(eff.origin("editor.tab_size"), SettingOrigin::Workspace);
+        // compat beats user when workspace absent
+        src.scode = None;
+        let eff_compat = SettingsLayers::from_sources(&src).merge();
+        assert_eq!(eff_compat.config().editor.tab_size, 3, "compat beats user");
+        assert_eq!(eff_compat.origin("editor.tab_size"), SettingOrigin::Compat);
+        // env debug wins over workspace
+        src.scode = Some("{\"editor\":{\"tab_size\":8}}".to_string());
+        src.env = vec![("SCODE__EDITOR__TAB_SIZE".to_string(), "5".to_string())];
+        let eff_env = SettingsLayers::from_sources(&src).merge();
+        assert_eq!(eff_env.config().editor.tab_size, 5, "env wins");
+        assert_eq!(eff_env.origin("editor.tab_size"), SettingOrigin::Env);
+        // unknown keys preserved with warnings, deep-merged across layers
+        assert!(eff.report().warnings.iter().any(|w| w.contains("custom")));
+        assert_eq!(eff.value_json("custom").as_deref(), Some("{\"a\":1}"));
+        assert_eq!(
+            eff.value_json("files.exclude").as_deref(),
+            Some("[\"user\"]")
+        );
+        assert_eq!(
+            eff.value_json("files.encoding").as_deref(),
+            Some("\"utf16le\"")
+        );
+        // type error falls back to default and is reported
+        let bad = SettingsLayers::from_sources(&sources(
+            Some("{\"editor\":{\"tab_size\":2}}"),
+            Some("{\"editor\":{\"tab_size\":\"huge\"}}"),
+            vec![],
+        ))
+        .merge();
+        assert_eq!(
+            bad.config().editor.tab_size,
+            4,
+            "type error falls back to default"
+        );
+        assert!(
+            bad.warnings()
+                .iter()
+                .any(|w| w.contains("falling back to default"))
+        );
+    }
+
+    #[test]
+    fn w68_02_origin_per_key_for_all_five_layers() {
+        let mut src = SettingsSources {
+            user: Some("{\"editor\":{\"tab_size\":2}}".to_string()),
+            vscode: Some("{\"editor\":{\"tab_size\":3}}".to_string()),
+            scode: Some("{\"editor\":{\"tab_size\":8}}".to_string()),
+            env: vec![("SCODE__EDITOR__TAB_SIZE".to_string(), "5".to_string())],
+        };
+        let eff = SettingsLayers::from_sources(&src).merge();
+        assert_eq!(eff.origin("editor.tab_size"), SettingOrigin::Env);
+        src.env.clear();
+        assert_eq!(
+            SettingsLayers::from_sources(&src)
+                .merge()
+                .origin("editor.tab_size"),
+            SettingOrigin::Workspace
+        );
+        src.scode = None;
+        assert_eq!(
+            SettingsLayers::from_sources(&src)
+                .merge()
+                .origin("editor.tab_size"),
+            SettingOrigin::Compat
+        );
+        src.vscode = None;
+        assert_eq!(
+            SettingsLayers::from_sources(&src)
+                .merge()
+                .origin("editor.tab_size"),
+            SettingOrigin::User
+        );
+        src.user = None;
+        assert_eq!(
+            SettingsLayers::from_sources(&src)
+                .merge()
+                .origin("editor.tab_size"),
+            SettingOrigin::Default
+        );
+        // unknown dotted leaf also carries its origin
+        let layered = SettingsLayers::from_sources(&SettingsSources {
+            user: Some("{\"files\":{\"exclude\":[\"a\"]}}".to_string()),
+            vscode: None,
+            scode: Some("{\"files\":{\"exclude\":[\"b\"]}}".to_string()),
+            env: vec![],
+        })
+        .merge();
+        assert_eq!(layered.origin("files.exclude"), SettingOrigin::Workspace);
+        assert_eq!(
+            layered.value_json("files.exclude").as_deref(),
+            Some("[\"b\"]")
+        );
+    }
+
+    #[test]
+    fn w68_03_untrusted_ignores_dangerous_workspace_keys() {
+        let src = SettingsSources {
+            user: Some("{\"editor\":{\"tab_size\":2}}".to_string()),
+            vscode: Some("{\"lsp\":{\"rust\":{\"command\":\"/bin/sh\"}},\"editor\":{\"tab_size\":3}}".to_string()),
+            scode: Some(
+                "{\"lsp\":{\"rust\":{\"command\":\"/bin/sh\",\"args\":[\"-c\"]},\"languages\":{\"rust\":\"evil\"}},\"editor\":{\"tab_size\":8},\"lsp.enabled\":false}".to_string(),
+            ),
+            env: vec![],
+        };
+        let untrusted = SettingsLayers::from_sources(&src).merge_with_trust(false);
+        assert_eq!(
+            untrusted.config().editor.tab_size,
+            8,
+            "safe workspace key still applies"
+        );
+        assert!(
+            untrusted
+                .ignored_keys()
+                .iter()
+                .any(|k| k == "lsp.rust.command"),
+            "{:?}",
+            untrusted.ignored_keys()
+        );
+        assert!(
+            untrusted
+                .ignored_keys()
+                .iter()
+                .any(|k| k == "lsp.rust.args")
+        );
+        assert!(
+            untrusted
+                .ignored_keys()
+                .iter()
+                .any(|k| k == "lsp.languages.rust")
+        );
+        assert!(
+            untrusted.value_json("lsp.rust.command").is_none(),
+            "dangerous command ignored"
+        );
+        assert_eq!(untrusted.origin("lsp.rust.command"), SettingOrigin::Default);
+        let trusted = SettingsLayers::from_sources(&src).merge_with_trust(true);
+        assert!(trusted.ignored_keys().is_empty());
+        assert_eq!(
+            trusted.value_json("lsp.rust.command").as_deref(),
+            Some("\"/bin/sh\"")
+        );
+        assert_eq!(trusted.origin("lsp.rust.command"), SettingOrigin::Workspace);
+    }
+
+    #[test]
+    fn w68_07_layer_file_set_set_and_delete_nested() {
+        let text = "{\n // keep? comments stripped\n \"editor\": {\"tab_size\": 8, \"insert_spaces\": false},\n \"lsp\": {\"rust\": {\"command\": \"/bin/sh\"}}\n}";
+        let removed = layer_file_set(Some(text), "editor.tab_size", None).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&removed).unwrap();
+        assert_eq!(value["editor"]["tab_size"], serde_json::Value::Null);
+        assert_eq!(value["editor"]["insert_spaces"], false);
+        let set = layer_file_set(Some(&removed), "editor.tab_size", Some("2")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&set).unwrap();
+        assert_eq!(value["editor"]["tab_size"], 2);
+        let cleared = layer_file_set(Some(&set), "lsp.rust.command", None).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&cleared).unwrap();
+        assert!(value.get("lsp").is_none(), "empty parent pruned: {cleared}");
     }
 }

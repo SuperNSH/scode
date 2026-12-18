@@ -96,6 +96,19 @@ impl StoragePaths {
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }
+
+    /// `<config>` root: the data root also stores user settings and
+    /// user LSP recipes in v1 (W68 OD-2 resolution).
+    #[must_use]
+    pub fn config_dir(&self) -> PathBuf {
+        self.root.clone()
+    }
+
+    /// `<config>/lsp/` directory for user recipe JSON files.
+    #[must_use]
+    pub fn lsp_dir(&self) -> PathBuf {
+        self.root.join("lsp")
+    }
 }
 
 impl Default for StoragePaths {

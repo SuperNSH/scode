@@ -4,8 +4,8 @@
 //! owns the buffer and undo (030 section 4, 040 section 9).
 
 use crate::types::{
-    AppEvent, DocHandle, LargeFileMode, ProjectHandle, RecentProject, SearchHandle, Settings,
-    TabState,
+    AppEvent, DocHandle, LargeFileMode, LspConsentInfo, ProjectHandle, RecentProject,
+    RecipeFileStatus, SearchHandle, Settings, TabState,
 };
 use scode_doc::ShadowDoc;
 use scode_index::{EngineId, FileIndex, WatchHandle};
@@ -18,8 +18,8 @@ use scode_proto::{
 };
 use scode_syntax::{Document, Registry};
 use scode_workspace::{
-    Decoded, DocFileState, Encoding, Eol, FileSystem, Metadata, SettingsStore, StoragePaths,
-    TrustStore, Watcher,
+    Decoded, DocFileState, EffectiveSettings, Encoding, Eol, FileSystem, Metadata, SettingsLayers,
+    StoragePaths, TrustStore, Watcher,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -709,6 +709,10 @@ pub(crate) struct ProjectState {
     pub index_watch: Option<WatchHandle>,
     pub client: Option<Arc<Client>>,
     pub recipes: Recipes,
+    pub settings_layers: SettingsLayers,
+    pub settings_effective: EffectiveSettings,
+    pub lsp_consents: Vec<LspConsentInfo>,
+    pub needs_restart: bool,
     pub index_partial_emitted: bool,
     pub index_complete_emitted: bool,
     pub last_status: Option<Vec<ServerStatus>>,
@@ -779,8 +783,13 @@ pub(crate) struct AppState {
     pub request_timeout: std::time::Duration,
     pub recents: Vec<RecentProject>,
     pub ext_projects: HashMap<PathBuf, ProjectExt>,
-    pub settings_store: SettingsStore,
+    pub settings_layers: SettingsLayers,
+    pub settings_effective: EffectiveSettings,
     pub settings: Arc<Settings>,
+    pub active_project: Option<ProjectHandle>,
+    pub base_recipes: Recipes,
+    pub discovered_recipes: Recipes,
+    pub recipe_status: Vec<RecipeFileStatus>,
     pub searches: HashMap<SearchHandle, SearchStream>,
     pub next_search: u64,
     pub readonly_paths: HashSet<PathBuf>,

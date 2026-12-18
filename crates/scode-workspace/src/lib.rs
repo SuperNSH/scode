@@ -55,7 +55,10 @@ pub use ops::{
 };
 pub use save::{ConflictView, DocFileState};
 pub use session::{LoadedSession, Session, SessionStore, TabState, WindowGeometry, WindowState};
-pub use settings::{SettingsSources, SettingsStore, strip_jsonc};
+pub use settings::{
+    EffectiveSettings, SettingOrigin, SettingsLayers, SettingsReport, SettingsSources,
+    SettingsStore, layer_file_set, strip_jsonc,
+};
 pub use storage::StoragePaths;
 pub use trust::{Capabilities, TrustStore};
 pub use watch::{

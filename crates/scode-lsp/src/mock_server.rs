@@ -128,14 +128,28 @@ pub fn maybe_run_mock_server() {
     let record_path = std::env::var("SCODE_MOCK_RECORD").unwrap_or_default();
     let record = PathBuf::from(&record_path);
     // Record argv[0] and env keys (values never recorded).
-    let argv0 = std::env::args().next().unwrap_or_default();
+    let argv: Vec<String> = std::env::args().collect();
+    let argv0 = argv.first().cloned().unwrap_or_default();
     record_line(&record, &format!("argv0={argv0}"));
+    for (index, arg) in argv.iter().enumerate().skip(1) {
+        record_line(&record, &format!("argv[{index}]={arg}"));
+    }
     let mut keys: Vec<String> = std::env::vars_os()
         .map(|(k, _)| k.to_string_lossy().into_owned())
         .collect();
     keys.sort();
-    for k in keys {
+    for k in &keys {
         record_line(&record, &format!("envkey={k}"));
+    }
+    if let Ok(echo_keys) = std::env::var("SCODE_MOCK_ECHO_ENV") {
+        for key in echo_keys.split(',') {
+            let key = key.trim();
+            if !key.is_empty()
+                && let Ok(value) = std::env::var(key)
+            {
+                record_line(&record, &format!("envval={key}={value}"));
+            }
+        }
     }
     record_line(&record, &format!("script={script}"));
     if script == "stderr" {
@@ -206,6 +220,11 @@ pub fn maybe_run_mock_server() {
         match method.as_str() {
             "initialize" => {
                 record_line(&record, "frame method=initialize");
+                if let Some(init) = params.get("initializationOptions")
+                    && !init.is_null()
+                {
+                    record_line(&record, &format!("initOptions={init}"));
+                }
                 let sync_value = if script == "full" {
                     serde_json::json!(1)
                 } else {
@@ -494,6 +513,10 @@ pub fn maybe_run_mock_server() {
             }
             "workspace/didChangeWatchedFiles" => {
                 record_line(&record, "frame method=didChangeWatchedFiles");
+            }
+            "$/setTrace" => {
+                let value = params.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                record_line(&record, &format!("frame method=setTrace value={value}"));
             }
             "$/cancelRequest" => {
                 let cid = params.get("id").cloned().unwrap_or(serde_json::Value::Null);

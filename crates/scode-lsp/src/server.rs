@@ -1107,6 +1107,10 @@ impl ServerSupervisor {
             self.disconnect_pending.store(false, Ordering::SeqCst);
         }
         let _ = conn.send_notification("initialized", serde_json::json!({}));
+        if let Some(trace) = &self.recipe.trace {
+            let _ = conn
+                .send_notification("$/setTrace", serde_json::json!({ "value": trace.as_ref() }));
+        }
         self.set_state(ServerState::Ready, "ready");
         self.hooks.fire_ready(&self.id);
         Ok(())
