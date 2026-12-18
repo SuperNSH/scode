@@ -208,6 +208,37 @@ pub fn single_line_json(target_bytes: usize) -> String {
     out
 }
 
+pub fn find_fixture_text(lines: usize, target_bytes: usize) -> String {
+    assert!(lines > 0, "find fixture needs at least one line");
+    assert!(
+        target_bytes >= lines.saturating_mul(16),
+        "find fixture needs at least 16 bytes per line"
+    );
+    let base = target_bytes / lines;
+    let extra = target_bytes % lines;
+    let mut out = String::with_capacity(target_bytes);
+    let needle = "needle12345 ";
+    for i in 0..lines {
+        let len = base + usize::from(i < extra);
+        let content_len = len - 1;
+        if i % 10 == 9 {
+            out.push_str(needle);
+            for _ in needle.len()..content_len {
+                out.push('x');
+            }
+        } else {
+            out.push_str("filler ");
+            for _ in "filler ".len()..content_len {
+                out.push('x');
+            }
+        }
+        out.push('\n');
+    }
+    debug_assert_eq!(out.len(), target_bytes);
+    debug_assert_eq!(out.lines().count(), lines);
+    out
+}
+
 /// One step of a synthetic typing trace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceStep {

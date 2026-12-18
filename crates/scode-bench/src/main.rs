@@ -62,20 +62,25 @@ Scenarios:
   syntax_initial_highlight_1k  open+highlight on rust_lines(1k)
   syntax_reparse_1char_1k    1-char edit+reparse per edit (320 edits)
   syntax_register_pack       compile+register the builtin rust pack
+  syntax_first_highlight_cold  one-time lazy highlights compile on first highlight
   index_100k_warm            second open of the cached 100k-file tree
   quick_open_100k            quick-open queries on the warm 100k index
   workspace_save_1mb         atomic 1 MiB save (fsync file+dir)
   workspace_detect_encoding_1mb  detect on 1 MiB UTF-8 + UTF-16LE
   lsp_client_overhead        encode+decode vs in-process mock reply
   lsp_diagnostics_5k         5k JSON diagnostics to typed records
+  find_next_10mb_literal     in-document literal find on a 10 MB / 100k-line fixture
+  find_next_10mb_regex       in-document regex find on the same fixture
+  list_dir_flat_100k_root    explorer list_dir on a flat 100k-file root
   typing_replay              brief fixtures: insert/backspace pairs at first/mid/last row
   typing_replay_shared       shared-document pairs through scode-app (syntax + mock LSP didChange)
                              on delta (apply_local) vs echo (observe whole value), plus
                              1 MiB paste, same-length replacement, memcpy oracle
 
 Options:
-  --audit            Print the PRD budget audit table; exit 1 if any
-                     row FAILs (JSON is still written first).
+  --audit            Print the PRD budget audit table (one line per row
+                     with fixture, load, p50/min/p95 and method); exit 1
+                     if any row FAILs (JSON is still written first).
   --json <out.json>  Write a schema-1 BenchRecord array to <out.json>.
   With --audit, --json, or single-file --compare but no scenario
   selection, --all is implied. Unknown arguments exit 2.
@@ -314,6 +319,15 @@ fn self_test_fixtures() -> Result<(), String> {
             == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
         "sha256 abc vector",
     )?;
+    let find_text = fixtures::find_fixture_text(100, 8_192);
+    check(
+        find_text.len() == 8_192 && find_text.lines().count() == 100,
+        "find fixture exact bytes/lines",
+    )?;
+    check(
+        find_text.matches("needle12345").count() == 10,
+        "find fixture match count",
+    )?;
     println!(
         "fixtures: PASS (rust_lines(10k) = {} B, {:.1} B/line; mixed_unicode(1k) = {} B; 1 MB JSON parses; trace kinds all present)",
         code10k.len(),
@@ -474,8 +488,6 @@ fn self_test_stats() -> Result<(), String> {
 }
 
 fn self_test_scenarios() -> Result<(), String> {
-    // Every scenario at tiny scale (18 pre-W42 records plus typing_replay:
-    // observe_typing_large yields the 1 MiB and 10 MiB records).
     let tiny = scenarios::ScenarioScale::tiny();
     let mut records: Vec<BenchRecord> = Vec::new();
     for name in scenarios::ALL_SCENARIOS {
@@ -485,7 +497,7 @@ fn self_test_scenarios() -> Result<(), String> {
     }
     check(
         records.len()
-            == 18
+            == 22
                 + scenarios::typing_replay_record_count(&tiny)
                 + scenarios::typing_replay_shared_record_count(&tiny),
         "tiny scenario record count",

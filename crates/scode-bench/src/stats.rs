@@ -235,6 +235,11 @@ impl MachineInfo {
     }
 }
 
+pub fn load_average_1m() -> Option<f64> {
+    let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+    text.split_whitespace().next()?.parse::<f64>().ok()
+}
+
 /// Build metadata for a [`BenchRecord`] (PRD §4 `build` object).
 /// `lto` is honestly `"unknown"`: a binary cannot reliably introspect the
 /// profile flags it was built with, so the harness caller should overwrite
@@ -297,6 +302,8 @@ pub struct BenchRecord {
     pub date: String,
     pub machine: MachineInfo,
     pub build: BuildInfo,
+    #[serde(default)]
+    pub load_avg_1m: Option<f64>,
     pub scenario: String,
     pub metric: String,
     pub fixture: String,
@@ -341,6 +348,7 @@ impl BenchRecord {
             date: today_utc(),
             machine: MachineInfo::host(),
             build: BuildInfo::current(),
+            load_avg_1m: None,
             scenario: scenario.into(),
             metric: metric.into(),
             fixture: fixture.into(),
