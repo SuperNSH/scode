@@ -1,8 +1,8 @@
 use crate::project::{MAX_DOC_BYTES, apply_edits_locked, open_document_locked_opts, save_locked};
 use crate::state::{AppState, EncodingInfo};
 use crate::types::{
-    AppEvent, DirEntry, DocHandle, EditOrigin, ListOpts, OpenOpts, ProjectHandle, RecentProject,
-    SaveReport, ShutdownReport, TabState, TrustState,
+    AppEvent, DirEntry, DirMeta, DocHandle, EditOrigin, ListOpts, OpenOpts, ProjectHandle,
+    RecentProject, SaveReport, ShutdownReport, TabState, TrustState,
 };
 use crate::{
     App, canon, flush_all_sessions_locked, lsp_forward_delta, persist_session_locked,
@@ -13,7 +13,7 @@ use scode_proto::{
     ChangeOrigin, DocDelta, ErrorCode, LineCol, Revision, ScodeError, ScodeResult, TextEdit,
 };
 use scode_workspace::{
-    BackupManager, DocFileState, Encoding, Eol, IgnoreSet, decode, encode_checked, hash_bytes,
+    BackupManager, DocFileState, Encoding, Eol, decode, encode_checked, hash_bytes,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -212,11 +212,17 @@ impl App {
             )
             .with_detail(resolved.display().to_string()));
         }
+        let filter = crate::listdir::ListFilter::new(&root_c, &resolved, opts, &files_exclude);
         let raw_entries = fs.read_dir(&resolved)?;
-        let mut work: Vec<(bool, Vec<u8>, DirEntry)> = Vec::new();
+        let mut entries: Vec<DirEntry> = Vec::new();
         for entry in raw_entries {
-            let name_bytes = entry.file_name.as_encoded_bytes().to_vec();
-            if !opts.show_hidden && name_bytes.first() == Some(&b'.') {
+            let rel = entry.path.strip_prefix(&root_c).unwrap_or(&entry.path);
+            if !filter.accepts_raw(
+                &entry.path,
+                rel,
+                entry.file_name.as_encoded_bytes(),
+                entry.is_dir,
+            ) {
                 continue;
             }
             let (len, modified_ms) =
@@ -229,37 +235,17 @@ impl App {
                     });
                     (len, modified_ms)
                 });
-            work.push((
-                entry.is_dir,
-                name_bytes,
-                DirEntry {
-                    path: entry.path.clone(),
-                    name: entry.file_name.to_string_lossy().into_owned(),
-                    is_dir: entry.is_dir,
-                    len,
-                    modified_ms,
-                },
-            ));
+            entries.push(DirEntry {
+                path: entry.path,
+                name: entry.file_name.to_string_lossy().into_owned(),
+                is_dir: entry.is_dir,
+                len,
+                modified_ms,
+                meta: Some(DirMeta { len, modified_ms }),
+            });
         }
-        if opts.use_ignore_rules {
-            let ignore = IgnoreSet::new(&files_exclude);
-            let candidates: Vec<(PathBuf, bool)> = work
-                .iter()
-                .map(|(is_dir, _, entry)| (entry.path.clone(), *is_dir))
-                .collect();
-            let git_matches = scode_index::FffIndex::ignore_matches(&root_c, &candidates);
-            work = work
-                .into_iter()
-                .zip(git_matches)
-                .filter(|((_, _, entry), git_ignored)| {
-                    let rel = entry.path.strip_prefix(&root_c).unwrap_or(&entry.path);
-                    !git_ignored && !ignore.is_ignored(rel)
-                })
-                .map(|(item, _)| item)
-                .collect();
-        }
-        work.sort_by(|a, b| (!a.0).cmp(&(!b.0)).then_with(|| a.1.cmp(&b.1)));
-        Ok(work.into_iter().map(|(_, _, entry)| entry).collect())
+        entries.sort_by(crate::listdir::cmp_entries);
+        Ok(entries)
     }
 
     /// Converts a UTF-16 offset to a UTF-8 byte offset against

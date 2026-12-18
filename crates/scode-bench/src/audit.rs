@@ -95,6 +95,8 @@ pub fn budget_p95_for(record: &BenchRecord) -> Option<f64> {
         ("workspace_detect_encoding_1mb", "detect_ms") => Some(2.0),
         ("lsp_client_overhead", "overhead_ms") => Some(5.0),
         ("lsp_diagnostics_5k", "diagnostics_ms") => Some(20.0),
+        ("list_dir_flat_100k_root", "list_dir_ms") => Some(100.0),
+        ("list_dir_flat_100k_root_warm", "list_dir_ms") => Some(20.0),
         _ => None,
     }
 }
@@ -129,7 +131,12 @@ pub fn audit_record(record: &BenchRecord) -> AuditRow {
     } else if record.scenario == "list_dir_flat_100k_root" {
         (
             None,
-            "baseline; PRD 090 §13: Open folder -> first explorer rows <= 100 ms (flat-100k shape, owner #43; bound not loosened)".to_string(),
+            "PRD 090 §13: Open folder -> first explorer rows <= 100 ms cold (flat-100k shape, owner #43)".to_string(),
+        )
+    } else if record.scenario == "list_dir_flat_100k_root_warm" {
+        (
+            None,
+            "W69-03: warm index first page <= 20 ms p50 (flat-100k shape)".to_string(),
         )
     } else {
         (None, String::new())
@@ -333,6 +340,8 @@ mod tests {
             ("workspace_detect_encoding_1mb", "detect_ms", 2.0),
             ("lsp_client_overhead", "overhead_ms", 5.0),
             ("lsp_diagnostics_5k", "diagnostics_ms", 20.0),
+            ("list_dir_flat_100k_root", "list_dir_ms", 100.0),
+            ("list_dir_flat_100k_root_warm", "list_dir_ms", 20.0),
         ] {
             let pass = audit_record(&record(scenario, metric, budget));
             assert_eq!(pass.budget_p95, Some(budget), "{scenario}");
@@ -352,7 +361,6 @@ mod tests {
             ("coords_batch_5k", "coords_batch_ms"),
             ("apply_local_echo_reconcile", "apply_local_echo_ms"),
             ("snapshot_10mb", "snapshot_ms"),
-            ("list_dir_flat_100k_root", "list_dir_ms"),
             ("unknown_scenario", "diff_ms"),
             ("diff_10mb", "some_other_metric"),
         ] {

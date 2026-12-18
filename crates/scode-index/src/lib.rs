@@ -23,12 +23,23 @@
 #[cfg(feature = "fff")]
 mod fff_engine;
 mod ignore_engine;
+mod ignore_rules;
 mod scorer;
 mod watch;
 
 #[cfg(feature = "fff")]
 pub use fff_engine::FffIndex;
 pub use ignore_engine::IgnoreIndex;
+pub use ignore_rules::DirIgnoreMatcher;
+
+/// One entry of a warm index directory snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexDirEntry {
+    /// Bare file name with exact OS bytes.
+    pub name: std::ffi::OsString,
+    /// Whether the entry is a directory (links not followed).
+    pub is_dir: bool,
+}
 
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use std::path::{Path, PathBuf};
@@ -320,6 +331,13 @@ pub trait FileIndex: Send + Sync {
 
     /// Searches indexed paths; at most `limit` results, best first.
     fn search_paths(&self, query: &str, limit: usize) -> ScodeResult<Vec<PathMatch>>;
+
+    /// Returns a warm one-level directory snapshot served from the
+    /// index without reading the directory; `None` means fall back to
+    /// the filesystem path.
+    fn dir_entries(&self, _dir: &Path) -> Option<std::sync::Arc<Vec<IndexDirEntry>>> {
+        None
+    }
 
     /// Subscribes to filesystem changes as 75 ms coalesced batches.
     fn watch(&self) -> ScodeResult<WatchHandle>;

@@ -71,7 +71,8 @@ Scenarios:
   lsp_diagnostics_5k         5k JSON diagnostics to typed records
   find_next_10mb_literal     in-document literal find on a 10 MB / 100k-line fixture
   find_next_10mb_regex       in-document regex find on the same fixture
-  list_dir_flat_100k_root    explorer list_dir on a flat 100k-file root
+  list_dir_flat_100k_root       explorer list_dir_stream cold first page on a flat 100k-file root
+  list_dir_flat_100k_root_warm  explorer list_dir_stream warm index first page on the same root
   typing_replay              brief fixtures: insert/backspace pairs at first/mid/last row
   typing_replay_shared       shared-document pairs through scode-app (syntax + mock LSP didChange)
                              on delta (apply_local) vs echo (observe whole value), plus
@@ -497,7 +498,7 @@ fn self_test_scenarios() -> Result<(), String> {
     }
     check(
         records.len()
-            == 22
+            == 23
                 + scenarios::typing_replay_record_count(&tiny)
                 + scenarios::typing_replay_shared_record_count(&tiny),
         "tiny scenario record count",

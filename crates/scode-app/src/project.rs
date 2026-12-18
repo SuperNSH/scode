@@ -761,6 +761,7 @@ impl App {
                 needs_restart: false,
                 index_partial_emitted: false,
                 index_complete_emitted: false,
+                index_is_placeholder: false,
                 last_status: None,
                 pending_fs_events: std::collections::VecDeque::new(),
                 pending_fs_batch: None,
@@ -807,6 +808,7 @@ impl App {
                     {
                         proj.index = Some(ph.clone());
                         proj.engine = scode_index::EngineId::Ignore;
+                        proj.index_is_placeholder = true;
                     }
                     hub.notify_poll();
                 }
@@ -851,6 +853,7 @@ impl App {
                                 if proj.index.is_none() || is_placeholder {
                                     proj.index = Some(index.clone());
                                     proj.engine = engine;
+                                    proj.index_is_placeholder = false;
                                 }
                             }
                         }
@@ -989,6 +992,9 @@ impl App {
                         drop(placeholder);
                         let _ = watcher_thread.join();
                         let mut st = state_arc.lock();
+                        if let Some(proj) = st.projects.get_mut(&handle) {
+                            proj.index_is_placeholder = false;
+                        }
                         st.events.push_back(crate::types::AppEvent::RescanNeeded {
                             project: handle,
                             root: root_c2.clone(),

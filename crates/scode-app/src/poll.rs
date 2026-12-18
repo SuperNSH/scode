@@ -1247,7 +1247,10 @@ impl App {
                                 proj.index_partial_emitted = true;
                                 emit_partial = true;
                             }
-                            if stats.complete && !proj.index_complete_emitted {
+                            if stats.complete
+                                && !proj.index_complete_emitted
+                                && !proj.index_is_placeholder
+                            {
                                 proj.index_complete_emitted = true;
                                 emit_complete = true;
                             }

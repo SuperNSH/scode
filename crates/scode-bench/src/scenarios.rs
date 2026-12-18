@@ -58,6 +58,7 @@ pub const ALL_SCENARIOS: &[&str] = &[
     "find_next_10mb_literal",
     "find_next_10mb_regex",
     "list_dir_flat_100k_root",
+    "list_dir_flat_100k_root_warm",
     "typing_replay",
     "typing_replay_shared",
 ];
@@ -981,8 +982,12 @@ fn find_in_document_record(
     result
 }
 
-fn list_dir_flat_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
-    let scenario = "list_dir_flat_100k_root";
+fn list_dir_flat_record(scale: &ScenarioScale, warm: bool) -> Result<BenchRecord, String> {
+    let scenario = if warm {
+        "list_dir_flat_100k_root_warm"
+    } else {
+        "list_dir_flat_100k_root"
+    };
     let entries = scale.flat_entries;
     let production = entries >= 100_000;
     let base = if production {
@@ -1012,9 +1017,12 @@ fn list_dir_flat_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
     let storage = unique_temp_dir("scode-bench-flat-storage");
     std::fs::create_dir_all(&storage)
         .map_err(|e| format!("{scenario}: create {}: {e}", storage.display()))?;
+    let first = 200usize;
     let result = (|| -> Result<BenchRecord, String> {
-        let app = scode_app::App::new(scode_app::AppConfig::with_storage_root(storage.clone()))
-            .map_err(|e| format!("{scenario}: app new failed: {e}"))?;
+        let config =
+            scode_app::AppConfig::with_storage_root(storage.clone()).with_index_fast_path(warm);
+        let app =
+            scode_app::App::new(config).map_err(|e| format!("{scenario}: app new failed: {e}"))?;
         let project = app
             .open_project(&root, scode_app::TrustDecision::Untrusted)
             .map_err(|e| format!("{scenario}: open_project failed: {e}"))?;
@@ -1032,17 +1040,24 @@ fn list_dir_flat_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
             }
         }
         let opts = scode_app::ListOpts::default();
+        let expected_page = first.min(entries);
         let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
-            let listed = app
-                .list_dir(project, Path::new(""), &opts)
-                .map_err(|e| format!("{scenario}: list_dir failed: {e}"))?;
-            if listed.len() != entries {
+            let (page, total, stream) =
+                app.list_dir_stream(project, Path::new(""), &opts, first)
+                    .map_err(|e| format!("{scenario}: list_dir_stream failed: {e}"))?;
+            if total != entries {
                 return Err(format!(
-                    "{scenario}: expected {entries} entries, got {}",
-                    listed.len()
+                    "{scenario}: expected total hint {entries}, got {total}"
                 ));
             }
-            std::hint::black_box(listed.len());
+            if page.len() != expected_page {
+                return Err(format!(
+                    "{scenario}: expected first page {expected_page}, got {}",
+                    page.len()
+                ));
+            }
+            drop(stream);
+            std::hint::black_box(page.len());
             Ok(())
         })?;
         let fixture = format!("flat-{entries}-files-dir");
@@ -1055,8 +1070,13 @@ fn list_dir_flat_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
             &measured.alloc,
             ops,
         );
+        let path_label = if warm {
+            "warm fff index directory snapshot (AppConfig::with_index_fast_path(true)), index complete before timing"
+        } else {
+            "cold FS path (AppConfig::with_index_fast_path(false)), index complete before timing"
+        };
         record.method = format!(
-            "scode-app App::list_dir(project root, ListOpts::default show_hidden=true use_ignore_rules=true); generated flat root with {entries} files under $TMPDIR not committed, index complete before timing; warmup untimed, {ops} timed samples; baseline current measurement; PRD 090 §13 budget line: Open folder -> first explorer rows <= 100 ms (flat-100k shape, owner #43; bound not loosened)"
+            "scode-app App::list_dir_stream(project root, ListOpts::default show_hidden=true use_ignore_rules=true, first={first}) first page; generated flat root with {entries} files under $TMPDIR not committed; {path_label}; warmup untimed, {ops} timed samples; PRD 090 §13 budget line: Open folder -> first explorer rows <= 100 ms cold / <= 20 ms warm p50 (owner #43)"
         );
         Ok(record)
     })();
@@ -2201,7 +2221,8 @@ pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord
         "lsp_diagnostics_5k" => Ok(vec![lsp_diagnostics_record(scale)?]),
         "find_next_10mb_literal" => Ok(vec![find_in_document_record(name, scale, false)?]),
         "find_next_10mb_regex" => Ok(vec![find_in_document_record(name, scale, true)?]),
-        "list_dir_flat_100k_root" => Ok(vec![list_dir_flat_record(scale)?]),
+        "list_dir_flat_100k_root" => Ok(vec![list_dir_flat_record(scale, false)?]),
+        "list_dir_flat_100k_root_warm" => Ok(vec![list_dir_flat_record(scale, true)?]),
         "typing_replay" => typing_replay_records(scale),
         "typing_replay_shared" => typing_replay_shared_records(scale),
         other => Err(format!(
@@ -2261,7 +2282,7 @@ mod tests {
         let records = run_scenarios(ALL_SCENARIOS, &scale).expect("tiny scenarios run");
         assert_eq!(
             records.len(),
-            22 + typing_replay_record_count(&scale) + typing_replay_shared_record_count(&scale)
+            23 + typing_replay_record_count(&scale) + typing_replay_shared_record_count(&scale)
         );
         for record in &records {
             assert_eq!(record.schema, 1, "{record:?}");
@@ -2333,10 +2354,11 @@ mod tests {
             "find_next_10mb_literal",
             "find_next_10mb_regex",
             "list_dir_flat_100k_root",
+            "list_dir_flat_100k_root_warm",
         ];
         let records = run_scenarios(&names, &scale).expect("tiny w68 scenarios run");
         assert_eq!(records.len(), names.len());
-        let expected: [(&str, &str, usize); 4] = [
+        let expected: [(&str, &str, usize); 5] = [
             (
                 "syntax_first_highlight_cold",
                 "first_highlight_ms",
@@ -2345,6 +2367,7 @@ mod tests {
             ("find_next_10mb_literal", "find_ms", scale.samples),
             ("find_next_10mb_regex", "find_ms", scale.samples),
             ("list_dir_flat_100k_root", "list_dir_ms", scale.samples),
+            ("list_dir_flat_100k_root_warm", "list_dir_ms", scale.samples),
         ];
         for (record, (scenario, metric, samples)) in records.iter().zip(expected) {
             assert_eq!(record.scenario, scenario);
@@ -2357,6 +2380,7 @@ mod tests {
         assert!(records[1].fixture.contains("4096"));
         assert!(records[1].fixture.contains("64-lines"));
         assert!(records[3].fixture.contains("64-files-dir"));
+        assert!(records[4].fixture.contains("64-files-dir"));
     }
 
     #[test]

@@ -238,6 +238,31 @@ pub trait FileSystem: Send + Sync {
     fn metadata(&self, path: &Path) -> ScodeResult<Metadata>;
     /// Directory listing sorted by path; does not follow links.
     fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>>;
+    /// Visits directory entries in filesystem order without sorting or
+    /// materialising the whole listing; does not follow links. The default
+    /// delegates to [`Self::read_dir`] for foreign implementations.
+    fn visit_dir(
+        &self,
+        path: &Path,
+        visitor: &mut dyn FnMut(DirEntry) -> ScodeResult<()>,
+    ) -> ScodeResult<()> {
+        for entry in self.read_dir(path)? {
+            visitor(entry)?;
+        }
+        Ok(())
+    }
+    /// Visits bare names and directory flags in filesystem order without
+    /// allocating full paths; the default delegates to [`Self::visit_dir`].
+    fn visit_dir_names(
+        &self,
+        path: &Path,
+        visitor: &mut dyn FnMut(std::ffi::OsString, bool) -> ScodeResult<()>,
+    ) -> ScodeResult<()> {
+        self.visit_dir(path, &mut |entry| {
+            let is_dir = entry.is_dir;
+            visitor(entry.file_name, is_dir)
+        })
+    }
     /// Directory listing of at most `max_entries` entries, unsorted,
     /// stopping at the bound instead of materialising the whole
     /// directory; `truncated` reports that more entries were present.
@@ -941,6 +966,44 @@ impl FileSystem for LocalFs {
         Ok(entries)
     }
 
+    fn visit_dir(
+        &self,
+        path: &Path,
+        visitor: &mut dyn FnMut(DirEntry) -> ScodeResult<()>,
+    ) -> ScodeResult<()> {
+        let reader = fs::read_dir(path).map_err(|e| io_error(path, "read_dir", &e))?;
+        for entry in reader {
+            let entry = entry.map_err(|e| io_error(path, "read_dir", &e))?;
+            let ft = entry
+                .file_type()
+                .map_err(|e| io_error(&entry.path(), "read_dir", &e))?;
+            visitor(DirEntry {
+                path: entry.path(),
+                file_name: entry.file_name(),
+                is_dir: ft.is_dir(),
+                is_file: ft.is_file(),
+                is_symlink: ft.is_symlink(),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn visit_dir_names(
+        &self,
+        path: &Path,
+        visitor: &mut dyn FnMut(std::ffi::OsString, bool) -> ScodeResult<()>,
+    ) -> ScodeResult<()> {
+        let reader = fs::read_dir(path).map_err(|e| io_error(path, "read_dir", &e))?;
+        for entry in reader {
+            let entry = entry.map_err(|e| io_error(path, "read_dir", &e))?;
+            let ft = entry
+                .file_type()
+                .map_err(|e| io_error(&entry.path(), "read_dir", &e))?;
+            visitor(entry.file_name(), ft.is_dir())?;
+        }
+        Ok(())
+    }
+
     fn read_dir_bounded(&self, path: &Path, max_entries: usize) -> ScodeResult<BoundedDirListing> {
         let reader = fs::read_dir(path).map_err(|e| io_error(path, "read_dir", &e))?;
         let mut entries = Vec::new();
@@ -1084,6 +1147,22 @@ impl FileSystem for FaultInjectingFs {
 
     fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>> {
         self.inner.read_dir(path)
+    }
+
+    fn visit_dir(
+        &self,
+        path: &Path,
+        visitor: &mut dyn FnMut(DirEntry) -> ScodeResult<()>,
+    ) -> ScodeResult<()> {
+        self.inner.visit_dir(path, visitor)
+    }
+
+    fn visit_dir_names(
+        &self,
+        path: &Path,
+        visitor: &mut dyn FnMut(std::ffi::OsString, bool) -> ScodeResult<()>,
+    ) -> ScodeResult<()> {
+        self.inner.visit_dir_names(path, visitor)
     }
 
     fn read_dir_bounded(&self, path: &Path, max_entries: usize) -> ScodeResult<BoundedDirListing> {
