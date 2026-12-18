@@ -542,6 +542,8 @@ fn o11_generation_lookup_allocs_zero() {
         message: "one".into(),
         source: None,
         code: None,
+        tags: Vec::new(),
+        related: Vec::new(),
     };
     assert!(store.publish("rust-analyzer", "file:///fixture.rs", Some(1), vec![diag]));
     let before = alloc_snapshot();
@@ -1281,6 +1283,8 @@ fn w38_r5_diagnostics_lookup_canonicalizes_uri() {
         message: "boom".into(),
         source: None,
         code: None,
+        tags: Vec::new(),
+        related: Vec::new(),
     };
     assert!(store.publish("mock", "file:///my%20file.rs", None, vec![diag.clone()]));
     assert_eq!(
@@ -1609,6 +1613,8 @@ fn w39_r2_diagnostics_generation_canonicalizes_uri() {
         message: "boom".into(),
         source: None,
         code: None,
+        tags: Vec::new(),
+        related: Vec::new(),
     };
     let canonical = "file:///my%20file.rs";
     assert!(store.publish("mock", canonical, None, vec![diag.clone()]));

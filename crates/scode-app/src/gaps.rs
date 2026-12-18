@@ -378,7 +378,7 @@ impl App {
         if entry.project != project {
             return Err(not_found("document in project"));
         }
-        if entry.read_only {
+        if entry.is_read_only() {
             return Err(ScodeError::new(
                 ErrorCode::Permission,
                 format!("{} is read-only", entry.path.display()),
@@ -829,7 +829,7 @@ impl App {
         opts: &OpenOpts,
     ) -> ScodeResult<DocHandle> {
         let mut state = self.state.lock();
-        open_document_locked_opts(&mut state, project, path, true, opts.allow_binary)
+        open_document_locked_opts(&mut state, project, path, true, opts)
     }
 
     /// Stores per-tab UI state for a document; persisted
@@ -923,6 +923,13 @@ impl App {
     #[must_use]
     pub fn recent_projects(&self) -> Vec<RecentProject> {
         self.state.lock().recents.clone()
+    }
+
+    /// Clears the recent-workspaces list and persists the change.
+    pub fn clear_recent_projects(&self) {
+        let mut state = self.state.lock();
+        state.recents.clear();
+        crate::write_ext_store_locked(&state);
     }
 
     /// Returns the trust state of `root` from the trust store:

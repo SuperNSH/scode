@@ -1075,6 +1075,21 @@ impl Client {
         Ok(())
     }
 
+    /// Stderr ring-buffer snapshot for one server (never logged
+    /// verbatim by default).
+    #[must_use]
+    pub fn server_stderr(&self, server_id: &str) -> Vec<String> {
+        self.inner
+            .supervisor(server_id)
+            .map(|sup| {
+                sup.stderr_snapshot()
+                    .into_iter()
+                    .map(|line| line.to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Manual restart of one server (clears Failed/fatal states).
     pub async fn restart_server(&self, server_id: &str) -> ScodeResult<()> {
         let sup = self.inner.supervisor(server_id).ok_or_else(|| {
@@ -1936,6 +1951,16 @@ impl Client {
     /// Formatting (pending form). Empty result = already
     /// formatted (060 section 6).
     pub fn formatting_pending(&self, doc: DocId) -> ScodeResult<Pending<Vec<IncomingTextEdit>>> {
+        self.formatting_pending_with_options(doc, 4, true)
+    }
+
+    /// Formatting (pending) with explicit server options.
+    pub fn formatting_pending_with_options(
+        &self,
+        doc: DocId,
+        tab_size: u32,
+        insert_spaces: bool,
+    ) -> ScodeResult<Pending<Vec<IncomingTextEdit>>> {
         let responded_at = self.capture_rev(doc);
         let (uri, lang) = self.uri_and_lang(doc)?;
         let server_id = self.server_id_for_capability(&lang, Capability::Formatting)?;
@@ -1947,7 +1972,7 @@ impl Client {
             "textDocument/formatting",
             serde_json::json!({
                 "textDocument": { "uri": uri },
-                "options": { "tabSize": 4, "insertSpaces": true }
+                "options": { "tabSize": tab_size, "insertSpaces": insert_spaces }
             }),
             None,
             timeout_choice(
@@ -1988,7 +2013,17 @@ impl Client {
 
     /// Formatting convenience wrapper.
     pub async fn formatting(&self, doc: DocId) -> ScodeResult<Vec<IncomingTextEdit>> {
-        let pending = self.formatting_pending(doc)?;
+        self.formatting_with_options(doc, 4, true).await
+    }
+
+    /// Formatting convenience wrapper with explicit server options.
+    pub async fn formatting_with_options(
+        &self,
+        doc: DocId,
+        tab_size: u32,
+        insert_spaces: bool,
+    ) -> ScodeResult<Vec<IncomingTextEdit>> {
+        let pending = self.formatting_pending_with_options(doc, tab_size, insert_spaces)?;
         let timeout = timeout_choice(
             self.inner.config.feature_timeouts.formatting,
             self.inner.config.request_timeout,

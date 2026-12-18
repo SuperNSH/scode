@@ -6,7 +6,8 @@ use crate::state::{
 };
 use crate::types::{
     AppEvent, CloseReport, ConflictResolution, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin,
-    OpenOpts, ProjectHandle, RenameReport, SaveAllReport, SaveReport, TabState, TrustDecision,
+    LargeFileMode, OpenOpts, ProjectHandle, RenameReport, SaveAllReport, SaveReport, TabState,
+    TrustDecision,
 };
 use crate::{
     App, canon, flush_session_locked, lsp_forward_delta, persist_session_locked,
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-pub(crate) const MAX_DOC_BYTES: usize = 100 * 1024 * 1024;
+pub(crate) const MAX_DOC_BYTES: usize = 512 * 1024 * 1024;
 
 fn not_found(what: &str) -> ScodeError {
     ScodeError::new(ErrorCode::NotFound, format!("{what} not found"))
@@ -72,7 +73,7 @@ pub(crate) fn open_document_locked(
     path: &Path,
     persist: bool,
 ) -> ScodeResult<DocHandle> {
-    open_document_locked_inner(state, project, path, persist, None, false)
+    open_document_locked_opts(state, project, path, persist, &OpenOpts::default())
 }
 
 pub(crate) fn open_document_locked_opts(
@@ -80,9 +81,29 @@ pub(crate) fn open_document_locked_opts(
     project: ProjectHandle,
     path: &Path,
     persist: bool,
-    allow_binary: bool,
+    opts: &OpenOpts,
 ) -> ScodeResult<DocHandle> {
-    open_document_locked_inner(state, project, path, persist, None, allow_binary)
+    open_document_locked_inner(state, project, path, persist, None, opts)
+}
+
+fn large_file_policy(
+    state: &AppState,
+    bytes: usize,
+    opts: &OpenOpts,
+) -> (LargeFileMode, bool, bool, bool) {
+    let config = state.settings_store.config().document;
+    let mode = if bytes > config.readonly_file_bytes {
+        LargeFileMode::ReadOnly
+    } else if bytes > config.large_file_bytes {
+        LargeFileMode::Large
+    } else {
+        LargeFileMode::Normal
+    };
+    let syntax_enabled = mode == LargeFileMode::Normal || opts.allow_large_file;
+    let lsp_enabled =
+        mode == LargeFileMode::Normal || (mode == LargeFileMode::Large && opts.allow_large_file);
+    let size_read_only = mode == LargeFileMode::ReadOnly && !opts.force_writable;
+    (mode, syntax_enabled, lsp_enabled, size_read_only)
 }
 
 /// `open_document_locked` with optionally prefetched bytes
@@ -95,7 +116,7 @@ fn open_document_locked_inner(
     path: &Path,
     persist: bool,
     prefetched: Option<Vec<u8>>,
-    allow_binary: bool,
+    opts: &OpenOpts,
 ) -> ScodeResult<DocHandle> {
     let root = project_root(state, project)?;
     let resolved = resolve_inside(&root, path)?;
@@ -110,9 +131,12 @@ fn open_document_locked_inner(
         Some(bytes) => bytes,
         None => state.fs.read(&resolved, MAX_DOC_BYTES)?.as_slice().to_vec(),
     };
+    let doc_config = state.settings_store.config().document;
+    let (large_file_mode, syntax_enabled, lsp_enabled, size_read_only) =
+        large_file_policy(state, raw.len(), opts);
     let decoded = decode(&raw);
     let binary = crate::gaps::is_binary_bytes(&raw);
-    if binary && !allow_binary {
+    if binary && !opts.allow_binary {
         return Err(ScodeError::new(
             ErrorCode::Unsupported,
             format!("{} is a binary file", resolved.display()),
@@ -140,8 +164,10 @@ fn open_document_locked_inner(
     let language_name = lang_found.as_ref().map(|(_, n)| n.clone());
     let syntax_language_id = lang_found.as_ref().map(|(id, _)| *id);
     let syntax = match lang_found {
-        Some((id, _)) => scode_syntax::Document::open(&state.registry, id, &text).ok(),
-        None => None,
+        Some((id, _)) if syntax_enabled => {
+            scode_syntax::Document::open(&state.registry, id, &text).ok()
+        }
+        _ => None,
     };
     let doc_id_num = state.next_doc_id;
     state.next_doc_id = state.next_doc_id.saturating_add(1);
@@ -150,7 +176,8 @@ fn open_document_locked_inner(
     state.next_doc_handle = state.next_doc_handle.saturating_add(1);
     let open_seq = state.next_open_seq;
     state.next_open_seq = state.next_open_seq.saturating_add(1);
-    let shadow = ShadowDoc::new(doc_id, &text);
+    let shadow = ShadowDoc::with_config(doc_id, &text, doc_config)
+        .unwrap_or_else(|_| ShadowDoc::new(doc_id, &text));
     let file_state = DocFileState::from_disk(resolved.clone(), hash_bytes(&raw), mtime);
     let entry = DocEntry {
         handle,
@@ -180,12 +207,22 @@ fn open_document_locked_inner(
         held_backup_contents: std::collections::HashSet::new(),
         held_backup_source_removal: false,
         read_only: state.readonly_paths.contains(&resolved),
+        large_file_mode,
+        large_file_features: opts.allow_large_file,
+        force_writable: opts.force_writable,
+        size_read_only,
         deleted_batch: None,
     };
     state.docs.insert(handle, entry);
-    // LSP open (trusted projects only; the client itself lazily
-    // spawns per language and gates >20MB files in sync).
-    if let Some(lang) = &language_name {
+    if large_file_mode != LargeFileMode::Normal {
+        state.events.push_back(AppEvent::LargeFileMode {
+            doc: handle,
+            mode: large_file_mode,
+            syntax_disabled: !syntax_enabled,
+            lsp_disabled: !lsp_enabled,
+        });
+    }
+    if lsp_enabled && let Some(lang) = &language_name {
         // W16-H1: live-trust gate (revoke may have landed while
         // this project's client was being attached).
         let client = state.live_client(project);
@@ -209,7 +246,7 @@ fn open_document_shared_locked(
     state: &mut AppState,
     project: ProjectHandle,
     path: &Path,
-    allow_binary: bool,
+    opts: &OpenOpts,
     source: Arc<dyn DocumentSource>,
     sink: SharedSink,
 ) -> ScodeResult<DocHandle> {
@@ -271,9 +308,11 @@ fn open_document_shared_locked(
         Err(e) if e.code == ErrorCode::NotFound => (text.as_bytes().to_vec(), false),
         Err(e) => return Err(e),
     };
+    let (large_file_mode, syntax_enabled, lsp_enabled, size_read_only) =
+        large_file_policy(state, raw.len(), opts);
     let decoded = decode(&raw);
     let binary = crate::gaps::is_binary_bytes(&raw);
-    if binary && !allow_binary {
+    if binary && !opts.allow_binary {
         return Err(ScodeError::new(
             ErrorCode::Unsupported,
             format!("{} is a binary file", resolved.display()),
@@ -313,8 +352,10 @@ fn open_document_shared_locked(
     let language_name = lang_found.as_ref().map(|(_, n)| n.clone());
     let syntax_language_id = lang_found.as_ref().map(|(id, _)| *id);
     let syntax = match lang_found {
-        Some((id, _)) => scode_syntax::Document::open(&state.registry, id, &text).ok(),
-        None => None,
+        Some((id, _)) if syntax_enabled => {
+            scode_syntax::Document::open(&state.registry, id, &text).ok()
+        }
+        _ => None,
     };
     let adopted = u32::try_from(source.id())
         .ok()
@@ -375,6 +416,10 @@ fn open_document_shared_locked(
         held_backup_contents: std::collections::HashSet::new(),
         held_backup_source_removal: false,
         read_only: state.readonly_paths.contains(&resolved),
+        large_file_mode,
+        large_file_features: opts.allow_large_file,
+        force_writable: opts.force_writable,
+        size_read_only,
         deleted_batch: None,
     };
     if disk_differs {
@@ -387,7 +432,15 @@ fn open_document_shared_locked(
             view: ConflictView::ChangedOnDisk,
         });
     }
-    if let Some(lang) = &language_name {
+    if large_file_mode != LargeFileMode::Normal {
+        state.events.push_back(AppEvent::LargeFileMode {
+            doc: handle,
+            mode: large_file_mode,
+            syntax_disabled: !syntax_enabled,
+            lsp_disabled: !lsp_enabled,
+        });
+    }
+    if lsp_enabled && let Some(lang) = &language_name {
         let client = state.live_client(project);
         if let Some(client) = client {
             let uri = path_to_file_uri(&resolved);
@@ -439,7 +492,7 @@ pub(crate) fn save_locked(
             "editor value is ahead of the mirror (pending); drain via document_edited before saving",
         ));
     }
-    if entry.read_only {
+    if entry.is_read_only() {
         return Err(ScodeError::new(
             ErrorCode::Permission,
             format!("{} is read-only", entry.path.display()),
@@ -625,7 +678,8 @@ fn document_info(e: &DocEntry) -> DocumentInfo {
         conflict: e.file_state.conflict(),
         binary: e.binary,
         tab_state: e.tab_state.clone(),
-        read_only: e.read_only,
+        read_only: e.is_read_only(),
+        large_file_mode: e.large_file_mode,
     }
 }
 
@@ -986,9 +1040,16 @@ impl App {
                     notice = loaded.notice.clone();
                     recovered = loaded.notice.is_none();
                     for tab in &loaded.session.window.open_tabs {
-                        if let Ok(h) =
-                            open_document_locked_opts(&mut state, handle, &tab.path, false, true)
-                        {
+                        if let Ok(h) = open_document_locked_opts(
+                            &mut state,
+                            handle,
+                            &tab.path,
+                            false,
+                            &OpenOpts {
+                                allow_binary: true,
+                                ..OpenOpts::default()
+                            },
+                        ) {
                             let mut restored = state
                                 .ext_projects
                                 .get(&root_for_session)
@@ -1770,7 +1831,7 @@ impl App {
         sink: SharedSink,
     ) -> ScodeResult<DocHandle> {
         let mut state = self.state.lock();
-        open_document_shared_locked(&mut state, p, path, opts.allow_binary, source, sink)
+        open_document_shared_locked(&mut state, p, path, opts, source, sink)
     }
 
     /// Closes a document under the dirty policy.
@@ -1956,12 +2017,17 @@ impl App {
         // close, so a second-read failure (delete/change between
         // the reads) still lost the buffer.
         let mut state = self.state.lock();
-        let (project, path, allow_binary, was_read_only) = {
+        let (project, path, opts, was_read_only) = {
             let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
-            (e.project, e.path.clone(), e.binary, e.read_only)
+            let opts = OpenOpts {
+                allow_binary: e.binary,
+                allow_large_file: e.large_file_features,
+                force_writable: e.force_writable,
+            };
+            (e.project, e.path.clone(), opts, e.read_only)
         };
         let bytes = state.fs.read(&path, MAX_DOC_BYTES)?.as_slice().to_vec();
-        if crate::gaps::is_binary_bytes(&bytes) && !allow_binary {
+        if crate::gaps::is_binary_bytes(&bytes) && !opts.allow_binary {
             return Err(ScodeError::new(
                 ErrorCode::Unsupported,
                 format!("{} is a binary file", path.display()),
@@ -1972,7 +2038,7 @@ impl App {
             state.readonly_paths.insert(path.clone());
         }
         let reloaded =
-            open_document_locked_inner(&mut state, project, &path, true, Some(bytes), allow_binary);
+            open_document_locked_inner(&mut state, project, &path, true, Some(bytes), &opts);
         if reloaded.is_err() && was_read_only {
             crate::state::refresh_readonly_path(&mut state, &path);
         }

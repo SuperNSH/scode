@@ -42,9 +42,10 @@ tree-sitter = "=0.27.3"
 tree-sitter-language = "0.1"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-json = "=0.24.8"
-# Remaining P0 packs (typescript =0.23.2, python =0.25.0, go =0.25.0, md =0.5.4) are
-# verified on crates.io but not pinned here until a crate consumes them (cargo warns
-# on unused workspace dependencies).
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-python = "=0.25.0"
+tree-sitter-go = "=0.25.0"
+tree-sitter-md = "=0.5.4"
 toml = "1.2"
 
 # --- search (scode-search) ---

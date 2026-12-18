@@ -1,0 +1,5 @@
+id = "markdown"
+extensions = ["md", "markdown"]
+filenames = []
+grammar = "tree-sitter-md"
+version = 1

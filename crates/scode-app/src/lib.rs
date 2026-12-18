@@ -47,15 +47,17 @@ pub mod testing;
 mod types;
 
 pub use scode_lsp::features::CompletionOut;
-pub use search::{StructuralSearchOutcome, WorkspaceSearchOutcome};
+pub use search::{
+    StructuralOpenEdits, StructuralRewriteReport, StructuralSearchOutcome, WorkspaceSearchOutcome,
+};
 pub use state::SharedSink;
 pub use types::{
     AppEvent, ApplyCodeAction, CloseReport, Completed, CompletedResult, ConflictResolution,
     DirEntry, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery,
-    HighlightRange, ListOpts, OpenOpts, PendingRequest, PrepareRename, ProjectHandle,
-    RecentProject, RecipeInfo, RenameOpts, RenameOutcome, RenameReport, ReplaceScope,
-    SaveAllReport, SaveReport, SearchHandle, Settings, SettingsPatch, ShutdownReport, TabState,
-    TrustDecision, TrustState,
+    HighlightRange, LargeFileMode, ListOpts, OpenOpts, PendingRequest, PrepareRename,
+    ProjectHandle, RecentProject, RecipeInfo, RenameOpts, RenameOutcome, RenameReport,
+    ReplaceScope, SaveAllReport, SaveReport, SearchHandle, Settings, SettingsPatch, ShutdownReport,
+    TabState, TrustDecision, TrustState,
 };
 
 use scode_lsp::client::{Client, ClientConfig, WorkspaceTrust};
@@ -83,6 +85,9 @@ pub struct AppConfig {
     pub fs: Option<Arc<dyn FileSystem>>,
     /// Per-request LSP timeout used by feature tasks.
     pub request_timeout: Duration,
+    /// Extra roots readable from LSP server responses (dependency
+    /// roots, SDKs), on top of each workspace root.
+    pub allowed_outside_roots: Vec<PathBuf>,
 }
 
 impl Default for AppConfig {
@@ -92,6 +97,7 @@ impl Default for AppConfig {
             recipes: None,
             fs: None,
             request_timeout: Duration::from_secs(10),
+            allowed_outside_roots: Vec::new(),
         }
     }
 }
@@ -117,6 +123,12 @@ impl AppConfig {
         self.fs = Some(fs);
         self
     }
+    /// Adds explicit outside roots readable from LSP responses.
+    #[must_use]
+    pub fn with_allowed_outside_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.allowed_outside_roots = roots;
+        self
+    }
 }
 
 /// The headless application core. All methods take `&self`;
@@ -131,6 +143,7 @@ pub struct App {
     pub(crate) runtime: Option<tokio::runtime::Runtime>,
     pub(crate) hub: Arc<CompletedHub>,
     recipes: Option<Recipes>,
+    allowed_outside_roots: Vec<PathBuf>,
 }
 
 impl App {
@@ -205,6 +218,7 @@ impl App {
             runtime: Some(runtime),
             hub: Arc::new(CompletedHub::new()),
             recipes: config.recipes,
+            allowed_outside_roots: config.allowed_outside_roots,
         })
     }
 
@@ -213,6 +227,7 @@ impl App {
         let mut cfg = ClientConfig::new(root.to_path_buf());
         cfg.recipes = recipes.clone();
         cfg.request_timeout = self.state.lock().request_timeout;
+        cfg.allowed_outside_roots = self.allowed_outside_roots.clone();
         let client = Client::start(
             cfg,
             WorkspaceTrust::Trusted,
@@ -434,7 +449,7 @@ fn load_ext_store(
     (recents, projects)
 }
 
-fn write_ext_store_locked(state: &AppState) {
+pub(crate) fn write_ext_store_locked(state: &AppState) {
     let mut roots: Vec<PathBuf> = state.ext_projects.keys().cloned().collect();
     roots.sort();
     let file = ExtFile {
@@ -582,6 +597,12 @@ pub(crate) fn write_session_locked(state: &mut AppState, project: ProjectHandle)
 /// document is closed/reopened at the current text and realigned
 /// with a synthetic empty delta (see module docs).
 pub(crate) fn lsp_forward_delta(state: &AppState, entry: &DocEntry, delta: &scode_proto::DocDelta) {
+    if entry.large_file_mode == crate::types::LargeFileMode::ReadOnly
+        || (entry.large_file_mode == crate::types::LargeFileMode::Large
+            && !entry.large_file_features)
+    {
+        return;
+    }
     // W16-H1: never forward to a client whose project is no
     // longer live-trusted, even if a handle somehow survives.
     let Some(client) = state.live_client(entry.project) else {

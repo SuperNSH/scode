@@ -17,7 +17,7 @@ regex.workspace = true
 memchr.workspace = true
 ignore.workspace = true
 ast-grep-core.workspace = true
-ast-grep-language = { workspace = true, default-features = false, features = ["tree-sitter-rust", "tree-sitter-json"] }
+ast-grep-language = { workspace = true, default-features = false, features = ["tree-sitter-rust", "tree-sitter-json", "tree-sitter-typescript", "tree-sitter-python", "tree-sitter-go", "tree-sitter-md"] }
 serde-saphyr.workspace = true
 
 [dev-dependencies]

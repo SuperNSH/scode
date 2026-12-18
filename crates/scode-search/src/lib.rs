@@ -38,7 +38,8 @@ pub use palette::PaletteMatcher;
 pub use scode_proto::Utf16Range as TextRange;
 pub use structural::{
     ApplyPlan, LangId, RuleSpec, StopBy, StructuralMatch, StructuralQuery, StructuralSink,
-    build_apply_plan, search_structural, support_lang_for, support_lang_from_name,
+    build_apply_plan, search_structural, search_structural_text, support_lang_for,
+    support_lang_from_name,
 };
 pub use text::{
     Case, CollectSink, CompiledTextQuery, FileMatch, MatchSink, TextQuery, search_slice,

@@ -32,6 +32,21 @@ const RUST_BRACKETS: &str = include_str!("../packs/rust/queries/brackets.scm");
 const JSON_PACK_TOML: &str = include_str!("../packs/json/pack.toml");
 const JSON_HIGHLIGHTS: &str = include_str!("../packs/json/queries/highlights.scm");
 const JSON_FOLDS: &str = include_str!("../packs/json/queries/folds.scm");
+const TYPESCRIPT_PACK_TOML: &str = include_str!("../packs/typescript/pack.toml");
+const TYPESCRIPT_HIGHLIGHTS: &str = include_str!("../packs/typescript/queries/highlights.scm");
+const TYPESCRIPT_FOLDS: &str = include_str!("../packs/typescript/queries/folds.scm");
+const TYPESCRIPT_BRACKETS: &str = include_str!("../packs/typescript/queries/brackets.scm");
+const PYTHON_PACK_TOML: &str = include_str!("../packs/python/pack.toml");
+const PYTHON_HIGHLIGHTS: &str = include_str!("../packs/python/queries/highlights.scm");
+const PYTHON_FOLDS: &str = include_str!("../packs/python/queries/folds.scm");
+const PYTHON_BRACKETS: &str = include_str!("../packs/python/queries/brackets.scm");
+const GO_PACK_TOML: &str = include_str!("../packs/go/pack.toml");
+const GO_HIGHLIGHTS: &str = include_str!("../packs/go/queries/highlights.scm");
+const GO_FOLDS: &str = include_str!("../packs/go/queries/folds.scm");
+const GO_BRACKETS: &str = include_str!("../packs/go/queries/brackets.scm");
+const MARKDOWN_PACK_TOML: &str = include_str!("../packs/markdown/pack.toml");
+const MARKDOWN_HIGHLIGHTS: &str = include_str!("../packs/markdown/queries/highlights.scm");
+const MARKDOWN_FOLDS: &str = include_str!("../packs/markdown/queries/folds.scm");
 
 /// `E_PARSE` for malformed pack metadata (cold).
 #[cold]
@@ -205,7 +220,60 @@ pub fn builtin_packs() -> ScodeResult<Vec<PreparedPack>> {
         brackets_query: None,
         lsp_recipe: json_meta.lsp_recipe,
     };
-    Ok(vec![rust, json])
+    let typescript_meta =
+        parse_pack_toml(TYPESCRIPT_PACK_TOML, "typescript", "tree-sitter-typescript")?;
+    let typescript = PreparedPack {
+        id: typescript_meta.id,
+        extensions: typescript_meta.extensions,
+        filenames: typescript_meta.filenames,
+        line_comment: typescript_meta.line_comment,
+        block_comment: typescript_meta.block_comment,
+        grammar: language_from_fn(tree_sitter_typescript::LANGUAGE_TSX),
+        highlights_query: TYPESCRIPT_HIGHLIGHTS.to_string(),
+        folds_query: Some(TYPESCRIPT_FOLDS.to_string()),
+        brackets_query: Some(TYPESCRIPT_BRACKETS.to_string()),
+        lsp_recipe: typescript_meta.lsp_recipe,
+    };
+    let python_meta = parse_pack_toml(PYTHON_PACK_TOML, "python", "tree-sitter-python")?;
+    let python = PreparedPack {
+        id: python_meta.id,
+        extensions: python_meta.extensions,
+        filenames: python_meta.filenames,
+        line_comment: python_meta.line_comment,
+        block_comment: python_meta.block_comment,
+        grammar: language_from_fn(tree_sitter_python::LANGUAGE),
+        highlights_query: PYTHON_HIGHLIGHTS.to_string(),
+        folds_query: Some(PYTHON_FOLDS.to_string()),
+        brackets_query: Some(PYTHON_BRACKETS.to_string()),
+        lsp_recipe: python_meta.lsp_recipe,
+    };
+    let markdown_meta = parse_pack_toml(MARKDOWN_PACK_TOML, "markdown", "tree-sitter-md")?;
+    let markdown = PreparedPack {
+        id: markdown_meta.id,
+        extensions: markdown_meta.extensions,
+        filenames: markdown_meta.filenames,
+        line_comment: markdown_meta.line_comment,
+        block_comment: markdown_meta.block_comment,
+        grammar: language_from_fn(tree_sitter_md::LANGUAGE),
+        highlights_query: MARKDOWN_HIGHLIGHTS.to_string(),
+        folds_query: Some(MARKDOWN_FOLDS.to_string()),
+        brackets_query: None,
+        lsp_recipe: markdown_meta.lsp_recipe,
+    };
+    let go_meta = parse_pack_toml(GO_PACK_TOML, "go", "tree-sitter-go")?;
+    let go = PreparedPack {
+        id: go_meta.id,
+        extensions: go_meta.extensions,
+        filenames: go_meta.filenames,
+        line_comment: go_meta.line_comment,
+        block_comment: go_meta.block_comment,
+        grammar: language_from_fn(tree_sitter_go::LANGUAGE),
+        highlights_query: GO_HIGHLIGHTS.to_string(),
+        folds_query: Some(GO_FOLDS.to_string()),
+        brackets_query: Some(GO_BRACKETS.to_string()),
+        lsp_recipe: go_meta.lsp_recipe,
+    };
+    Ok(vec![rust, json, typescript, python, markdown, go])
 }
 
 /// Compiles and registers every builtin pack, returning all
@@ -243,7 +311,7 @@ mod tests {
     /// exports only the LanguageFn wrapper type.)
     #[test]
     fn builtin_grammar_abis_accepted_by_tree_sitter() {
-        let cases: [(&str, tree_sitter::Language, &str, &str); 2] = [
+        let cases: [(&str, tree_sitter::Language, &str, &str); 6] = [
             (
                 "rust",
                 language_from_fn(tree_sitter_rust::LANGUAGE),
@@ -255,6 +323,30 @@ mod tests {
                 language_from_fn(tree_sitter_json::LANGUAGE),
                 "[]",
                 "document",
+            ),
+            (
+                "typescript",
+                language_from_fn(tree_sitter_typescript::LANGUAGE_TSX),
+                "const x = 1;",
+                "program",
+            ),
+            (
+                "python",
+                language_from_fn(tree_sitter_python::LANGUAGE),
+                "x = 1",
+                "module",
+            ),
+            (
+                "markdown",
+                language_from_fn(tree_sitter_md::LANGUAGE),
+                "# title\n\nbody\n",
+                "document",
+            ),
+            (
+                "go",
+                language_from_fn(tree_sitter_go::LANGUAGE),
+                "package main",
+                "source_file",
             ),
         ];
         for (name, grammar, source, root_kind) in cases {
@@ -280,7 +372,7 @@ mod tests {
     #[test]
     fn builtin_packs_metadata() {
         let packs = builtin_packs().unwrap();
-        assert_eq!(packs.len(), 2);
+        assert_eq!(packs.len(), 6);
         assert_eq!(packs[0].id, "rust");
         assert_eq!(packs[0].extensions, vec!["rs".to_string()]);
         assert_eq!(packs[0].line_comment.as_deref(), Some("//"));
@@ -296,6 +388,17 @@ mod tests {
         assert_eq!(packs[1].line_comment, None);
         assert!(packs[1].folds_query.is_some());
         assert_eq!(packs[1].brackets_query, None);
+        assert_eq!(packs[2].id, "typescript");
+        assert_eq!(
+            packs[2].lsp_recipe.as_deref(),
+            Some("typescript-language-server")
+        );
+        assert_eq!(packs[3].id, "python");
+        assert_eq!(packs[3].line_comment.as_deref(), Some("#"));
+        assert_eq!(packs[4].id, "markdown");
+        assert_eq!(packs[4].brackets_query, None);
+        assert_eq!(packs[5].id, "go");
+        assert!(packs[5].brackets_query.is_some());
     }
 
     #[test]
@@ -303,7 +406,7 @@ mod tests {
         let mut registry = Registry::new();
         let warnings = register_all(&mut registry).unwrap();
         assert_eq!(warnings, Vec::new());
-        assert_eq!(registry.len(), 2);
+        assert_eq!(registry.len(), 6);
         let rust = registry.by_path(Path::new("src/main.rs")).unwrap();
         assert_eq!(registry.name(rust), Some("rust"));
         assert_eq!(
@@ -319,6 +422,10 @@ mod tests {
             Some(json)
         );
         assert_eq!(registry.by_first_line("#!/usr/bin/env rust"), Some(rust));
+        assert_eq!(
+            registry.by_first_line("#!/usr/bin/env python3"),
+            registry.by_name("python")
+        );
         assert_eq!(registry.by_first_line("plain text"), None);
     }
 }

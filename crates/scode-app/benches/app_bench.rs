@@ -754,6 +754,7 @@ fn open_binary_refused(bencher: divan::Bencher) {
                 &bench_root("w32bin").join("b.bin"),
                 &OpenOpts {
                     allow_binary: false,
+                    ..OpenOpts::default()
                 },
             )
             .map_or(0, |_| 1)

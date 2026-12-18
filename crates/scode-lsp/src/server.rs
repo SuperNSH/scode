@@ -1678,6 +1678,8 @@ mod tests {
             message: msg.into(),
             source: None,
             code: None,
+            tags: Vec::new(),
+            related: Vec::new(),
         }
     }
 
