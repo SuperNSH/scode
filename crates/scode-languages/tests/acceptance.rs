@@ -490,7 +490,10 @@ fn registry_first_line_variants() {
         registry.by_first_line("#!/usr/bin/env -S rust --flag"),
         Some(rust)
     );
-    assert_eq!(registry.by_first_line("#!/usr/bin/env python3"), None);
+    assert_eq!(
+        registry.by_first_line("#!/usr/bin/env python3"),
+        registry.by_name("python")
+    );
     assert_eq!(registry.by_first_line(""), None);
     assert_eq!(registry.by_name("rust"), Some(rust));
     assert_eq!(registry.name(rust), Some("rust"));

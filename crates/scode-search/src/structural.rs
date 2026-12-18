@@ -73,16 +73,12 @@ pub fn support_lang_for(registry: &Registry, id: LangId) -> ScodeResult<SupportL
 /// `E_UNSUPPORTED` naming the request.
 pub fn support_lang_from_name(name: &str) -> ScodeResult<SupportLang> {
     let lower = name.to_ascii_lowercase();
-    match lower.as_str() {
-        "rust" | "rs" => Ok(SupportLang::Rust),
-        "json" => Ok(SupportLang::Json),
-        _ => name.parse::<SupportLang>().map_err(|e| {
-            ScodeError::new(
-                ErrorCode::Unsupported,
-                format!("structural search language {name:?} is not supported: {e}"),
-            )
-        }),
-    }
+    lower.parse::<SupportLang>().map_err(|e| {
+        ScodeError::new(
+            ErrorCode::Unsupported,
+            format!("structural search language {name:?} is not supported: {e}"),
+        )
+    })
 }
 
 /// Best-effort language from a file path via ast-grep's extension
@@ -1334,6 +1330,62 @@ fn search_one_file(
     let Ok(source) = std::str::from_utf8(&bytes) else {
         return Ok(Vec::new());
     };
+    search_source(
+        path,
+        source,
+        lang,
+        rule,
+        fuel,
+        max_per_file,
+        cancel,
+        generation,
+    )
+}
+
+/// Searches one in-memory source slice for structural matches.
+/// Validates the query against registry before matching; overlaps
+/// and fuel/cancel semantics match search_structural.
+pub fn search_structural_text(
+    path: &Path,
+    source: &str,
+    registry: &Registry,
+    q: &StructuralQuery,
+    cancel: &CancelToken,
+) -> ScodeResult<Vec<StructuralMatch>> {
+    let lang = support_lang_for(registry, q.language)?;
+    let spec = q.effective_spec()?;
+    let compiled = compile_spec(&spec, lang, 0, false)?;
+    let generation = cancel.generation();
+    if cancel.is_cancelled() {
+        cancel.acknowledge();
+        return Ok(Vec::new());
+    }
+    if q.max_results == 0 {
+        return Ok(Vec::new());
+    }
+    search_source(
+        path,
+        source,
+        lang,
+        &compiled,
+        q.fuel_nodes,
+        q.max_results,
+        cancel,
+        generation,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_source(
+    path: &Path,
+    source: &str,
+    lang: SupportLang,
+    rule: &CompiledRule,
+    fuel: u64,
+    max_per_file: usize,
+    cancel: &CancelToken,
+    generation: u64,
+) -> ScodeResult<Vec<StructuralMatch>> {
     let ast = lang.ast_grep(source);
     let mut mapper = crate::text::Utf16Mapper::new(source);
     let mut fuel_counter = Fuel {

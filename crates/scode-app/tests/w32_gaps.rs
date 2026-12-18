@@ -690,7 +690,14 @@ fn w32_g8_binary_guard_boundaries_utf16_and_allow() {
     );
     assert_eq!(app.document_text(u16doc).expect("u16 text"), "ab\ncd\n");
     let allowed = app
-        .open_document_with(project, &p0, &OpenOpts { allow_binary: true })
+        .open_document_with(
+            project,
+            &p0,
+            &OpenOpts {
+                allow_binary: true,
+                ..OpenOpts::default()
+            },
+        )
         .expect("allow binary opens");
     let allowed_info = app.document(allowed).expect("allowed info");
     assert!(allowed_info.binary, "{allowed_info:?}");
@@ -705,6 +712,7 @@ fn w32_g8_binary_guard_boundaries_utf16_and_allow() {
             &p8191,
             &OpenOpts {
                 allow_binary: false,
+                ..OpenOpts::default()
             },
         )
         .expect_err("explicit deny refuses");
@@ -720,7 +728,14 @@ fn w32_g8_binary_session_restore_reopens_with_allow() {
     let app = plain_app(&fx.storage);
     let project = open_untrusted(&app, &fx.root);
     let doc = app
-        .open_document_with(project, &bin, &OpenOpts { allow_binary: true })
+        .open_document_with(
+            project,
+            &bin,
+            &OpenOpts {
+                allow_binary: true,
+                ..OpenOpts::default()
+            },
+        )
         .expect("open binary allowed");
     assert!(app.document(doc).expect("info").binary);
     app.close_project(project, scode_app::DirtyPolicy::Discard)

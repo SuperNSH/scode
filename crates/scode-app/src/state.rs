@@ -4,7 +4,8 @@
 //! owns the buffer and undo (030 section 4, 040 section 9).
 
 use crate::types::{
-    AppEvent, DocHandle, ProjectHandle, RecentProject, SearchHandle, Settings, TabState,
+    AppEvent, DocHandle, LargeFileMode, ProjectHandle, RecentProject, SearchHandle, Settings,
+    TabState,
 };
 use scode_doc::ShadowDoc;
 use scode_index::{EngineId, FileIndex, WatchHandle};
@@ -648,10 +649,18 @@ pub(crate) struct DocEntry {
     pub held_backup_source_removal: bool,
     /// Opened read-only; saves refuse `E_PERMISSION`.
     pub read_only: bool,
+    pub large_file_mode: LargeFileMode,
+    pub large_file_features: bool,
+    pub force_writable: bool,
+    pub size_read_only: bool,
     pub deleted_batch: Option<u64>,
 }
 
 impl DocEntry {
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only || self.size_read_only
+    }
+
     pub(crate) fn resync_text(&self, normalized: &str, dominant_eol: Eol) -> String {
         if !self.doc.is_shared() {
             return normalized.to_string();

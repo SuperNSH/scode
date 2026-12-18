@@ -404,11 +404,18 @@ impl App {
                 recipes.status_of(&recipe.id, &[]),
                 Some(scode_lsp::router::RecipeStatus::Installed(_))
             );
+            let install_command = recipe
+                .install
+                .get(std::env::consts::OS)
+                .or_else(|| recipe.install.get("linux"))
+                .or_else(|| recipe.install.values().next())
+                .map(|hint| hint.to_string());
             for language in &recipe.languages {
                 out.push(RecipeInfo {
                     language: language.to_string(),
                     display_name: recipe.name.to_string(),
                     available,
+                    install_command: install_command.clone(),
                 });
             }
         }
@@ -723,6 +730,25 @@ impl App {
             }
             None => false,
         }
+    }
+
+    /// Clears persistent index state (frecency/query history) for a
+    /// project; the in-memory file list keeps working.
+    pub fn clear_index(&self, project: ProjectHandle) -> ScodeResult<()> {
+        let state = self.state.lock();
+        let proj = state
+            .projects
+            .get(&project)
+            .ok_or_else(|| crate::features::not_found("project"))?;
+        if let Some(index) = &proj.index {
+            index.reset_persistent()?;
+        }
+        Ok(())
+    }
+
+    /// Converts a `file://` URI from an LSP result into a path.
+    pub fn uri_to_path(&self, uri: &str) -> ScodeResult<PathBuf> {
+        scode_lsp::features::uri_to_path(uri)
     }
 
     /// Opens a document outside every project root (or

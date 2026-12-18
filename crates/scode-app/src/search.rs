@@ -4,13 +4,16 @@
 use crate::App;
 use crate::project::doc_locked;
 use crate::state::AppState;
-use crate::types::{DocHandle, FindCase, FindMatch, FindQuery, ProjectHandle, ReplaceScope};
+use crate::types::{
+    DocHandle, EditOrigin, FindCase, FindMatch, FindQuery, ProjectHandle, ReplaceScope,
+};
 use scode_proto::{ErrorCode, LineColRange, ScodeError, ScodeResult, TextEdit, Utf16Range};
 use scode_search::{
     CancelToken, CollectSink, FileMatch, PaletteMatcher, SearchReport, StructuralMatch,
     StructuralQuery, StructuralSink, TextQuery, search_slice_compiled, search_structural,
-    search_text,
+    search_structural_text, search_text,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_FIND_MATCHES: usize = 10_000;
@@ -33,8 +36,48 @@ pub struct StructuralSearchOutcome {
     pub matches: Vec<StructuralMatch>,
 }
 
+/// Editor edits produced for one open document by a structural rewrite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructuralOpenEdits {
+    /// Open document handle.
+    pub doc: DocHandle,
+    /// Document path.
+    pub path: PathBuf,
+    /// Applied mirror edits the Editor must apply.
+    pub edits: Vec<TextEdit>,
+}
+
+/// Outcome of applying structural rewrite matches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructuralRewriteReport {
+    /// Paths rewritten (sorted).
+    pub edited_paths: Vec<PathBuf>,
+    /// Editor edits for open documents.
+    pub open_edits: Vec<StructuralOpenEdits>,
+    /// Number of text edits applied.
+    pub edits_applied: usize,
+}
+
 struct CollectStructural {
     matches: Vec<StructuralMatch>,
+}
+
+fn rollback_structural_rewrite(
+    state: &mut AppState,
+    applied_open: &[(DocHandle, Vec<TextEdit>, String)],
+    applied_closed: &[(PathBuf, Vec<u8>)],
+) {
+    for (doc, edits, original) in applied_open.iter().rev() {
+        if let Ok(inverse) = crate::features::inverse_edits(original, edits) {
+            let _ =
+                crate::project::apply_edits_locked(state, *doc, &inverse, EditOrigin::Programmatic);
+        }
+    }
+    for (path, original) in applied_closed.iter().rev() {
+        let _ = state
+            .fs
+            .write_atomic(path, original, scode_workspace::WriteOptions::default());
+    }
 }
 
 impl StructuralSink for CollectStructural {
@@ -341,27 +384,58 @@ impl App {
         q: &StructuralQuery,
         cancel: CancelToken,
     ) -> ScodeResult<StructuralSearchOutcome> {
-        // W15 M7: clone the Arc index + registry, drop the
-        // lock, then scan (see `search_workspace`).
-        let (index, root, registry) = {
-            let state = self.state.lock();
+        let (index, root, registry, dirty) = {
+            let mut state = self.state.lock();
+            crate::shared::drain_all_shared_locked(&mut state);
             let proj = state
                 .projects
                 .get(&p)
                 .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
+            let mut dirty: Vec<(PathBuf, String)> = state
+                .docs
+                .values()
+                .filter(|d| d.project == p && d.doc.is_dirty())
+                .map(|d| (d.path.clone(), d.doc.text()))
+                .collect();
+            dirty.sort_by(|a, b| a.0.cmp(&b.0));
             (
                 proj.index.clone(),
                 proj.root.clone(),
                 state.registry.clone(),
+                dirty,
             )
         };
         let mut sink = CollectStructural {
             matches: Vec::new(),
         };
-        let report = match index.as_deref() {
+        let mut report = match index.as_deref() {
             Some(idx) => search_structural(Some(idx), &root, &registry, q, &mut sink, &cancel, 0)?,
             None => search_structural(None, &root, &registry, q, &mut sink, &cancel, 0)?,
         };
+        let dirty_paths: Vec<PathBuf> = dirty.iter().map(|(path, _)| path.clone()).collect();
+        let mut matches = sink.matches;
+        matches.retain(|m| !dirty_paths.contains(&m.path));
+        if q.max_results > 0 {
+            for (path, text) in &dirty {
+                if matches.len() >= q.max_results {
+                    report.truncated = true;
+                    break;
+                }
+                if !q.opt_in_large && text.len() as u64 > scode_search::MAX_STRUCTURAL_FILE_BYTES {
+                    continue;
+                }
+                let slice = search_structural_text(path, text, &registry, q, &cancel)?;
+                matches.extend(slice);
+                if !cancel.is_current(cancel.generation()) {
+                    break;
+                }
+            }
+        }
+        if matches.len() > q.max_results {
+            matches.truncate(q.max_results);
+            report.truncated = true;
+        }
+        report.matches = matches.len();
         // W16-L4: same close-during-scan recheck as text search.
         {
             let state = self.state.lock();
@@ -369,10 +443,137 @@ impl App {
                 return Err(ScodeError::new(ErrorCode::NotFound, "project not found"));
             }
         }
-        Ok(StructuralSearchOutcome {
-            report,
-            matches: sink.matches,
-        })
+        Ok(StructuralSearchOutcome { report, matches })
+    }
+
+    /// Applies structural rewrite matches atomically through the
+    /// workspace layer: open documents through the mirror
+    /// (returning Editor edits), closed files via atomic writes,
+    /// with full rollback on any failure. Matches must carry
+    /// `fix_preview` and stay inside the project.
+    pub fn apply_structural_rewrite(
+        &self,
+        p: ProjectHandle,
+        matches: &[StructuralMatch],
+    ) -> ScodeResult<StructuralRewriteReport> {
+        struct Prepared {
+            path: PathBuf,
+            fixed_text: String,
+            edits: Vec<TextEdit>,
+            open_doc: Option<DocHandle>,
+            original_text: String,
+            original_bytes: Option<Vec<u8>>,
+        }
+        if matches.is_empty() {
+            return Ok(StructuralRewriteReport::default());
+        }
+        let mut state = self.state.lock();
+        let root = state
+            .projects
+            .get(&p)
+            .map(|proj| proj.root.clone())
+            .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
+        let mut groups: BTreeMap<PathBuf, Vec<StructuralMatch>> = BTreeMap::new();
+        for m in matches {
+            let resolved = crate::resolve_inside(&root, &m.path)?;
+            let mut normalized = m.clone();
+            normalized.path = resolved.clone();
+            groups.entry(resolved).or_default().push(normalized);
+        }
+        let mut prepared = Vec::with_capacity(groups.len());
+        for (path, group) in groups {
+            let open_doc = state
+                .docs
+                .values()
+                .find(|d| d.project == p && d.path == path)
+                .map(|d| d.handle);
+            let original_text = if let Some(doc) = open_doc {
+                let entry = state
+                    .docs
+                    .get(&doc)
+                    .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "document not found"))?;
+                if !entry.doc.is_shared() && entry.doc.pending() {
+                    return Err(ScodeError::conflict(
+                        "editor value is ahead of the mirror (pending); drain via document_edited before rewriting",
+                    ));
+                }
+                entry.doc.text()
+            } else {
+                let bytes = state
+                    .fs
+                    .read(&path, crate::project::MAX_DOC_BYTES)?
+                    .as_slice()
+                    .to_vec();
+                String::from_utf8(bytes).map_err(|_| {
+                    ScodeError::new(
+                        ErrorCode::Unsupported,
+                        format!("structural rewrite requires UTF-8 text: {}", path.display()),
+                    )
+                })?
+            };
+            let plan = scode_search::build_apply_plan(&path, &original_text, &group)?;
+            let original_bytes = if open_doc.is_some() {
+                None
+            } else {
+                Some(original_text.as_bytes().to_vec())
+            };
+            prepared.push(Prepared {
+                path,
+                fixed_text: plan.fixed_text.to_string(),
+                edits: plan.utf16_edits.iter().cloned().collect(),
+                open_doc,
+                original_text,
+                original_bytes,
+            });
+        }
+        let mut report = StructuralRewriteReport::default();
+        let mut applied_open: Vec<(DocHandle, Vec<TextEdit>, String)> = Vec::new();
+        let mut applied_closed: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+        for item in &prepared {
+            if let Some(doc) = item.open_doc {
+                match crate::project::apply_edits_locked(
+                    &mut state,
+                    doc,
+                    &item.edits,
+                    EditOrigin::Programmatic,
+                ) {
+                    Ok(applied_edits) => {
+                        report.edited_paths.push(item.path.clone());
+                        report.edits_applied += item.edits.len();
+                        report.open_edits.push(StructuralOpenEdits {
+                            doc,
+                            path: item.path.clone(),
+                            edits: applied_edits.clone(),
+                        });
+                        applied_open.push((doc, applied_edits, item.original_text.clone()));
+                    }
+                    Err(err) => {
+                        rollback_structural_rewrite(&mut state, &applied_open, &applied_closed);
+                        return Err(err);
+                    }
+                }
+            } else {
+                match state.fs.write_atomic(
+                    &item.path,
+                    item.fixed_text.as_bytes(),
+                    scode_workspace::WriteOptions::default(),
+                ) {
+                    Ok(_) => {
+                        report.edited_paths.push(item.path.clone());
+                        report.edits_applied += item.edits.len();
+                        applied_closed.push((
+                            item.path.clone(),
+                            item.original_bytes.clone().unwrap_or_default(),
+                        ));
+                    }
+                    Err(err) => {
+                        rollback_structural_rewrite(&mut state, &applied_open, &applied_closed);
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(report)
     }
 
     /// Quick-open scored file search (index-backed).
@@ -390,6 +591,7 @@ impl App {
                 .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
             proj.index.clone()
         };
+        let limit = limit.min(50);
         let result = match index.as_deref() {
             Some(idx) => idx.search_paths(query, limit),
             None => Ok(Vec::new()),

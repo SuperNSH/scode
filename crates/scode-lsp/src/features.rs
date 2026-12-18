@@ -12,7 +12,7 @@ use crate::positions::{PositionEncoding, lsp_range_to_line_col_range};
 use parking_lot::Mutex;
 use scode_doc::DocCoords;
 use scode_proto::{
-    ErrorCode, LineColRange, RequestId, Revision, ScodeError, ScodeResult, TextEdit,
+    ErrorCode, LineColRange, RequestId, Revision, ScodeError, ScodeResult, TextEdit, Utf16Range,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -67,6 +67,26 @@ pub fn apply_response(meta: &ResponseMeta) -> ScodeResult<()> {
     Ok(())
 }
 
+/// Diagnostic tag mapped from LSP tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DiagnosticTagOut {
+    /// Unnecessary code.
+    Unnecessary,
+    /// Deprecated code.
+    Deprecated,
+}
+
+/// Related diagnostic information location and message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelatedInformationOut {
+    /// Related target URI.
+    pub uri: String,
+    /// Related range in editor (utf-16) coordinates.
+    pub range: LineColRange,
+    /// Related message.
+    pub message: String,
+}
+
 /// One typed diagnostic (060 diagnostics budget path).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticOut {
@@ -80,6 +100,10 @@ pub struct DiagnosticOut {
     pub source: Option<Box<str>>,
     /// Diagnostic code rendered as text when present.
     pub code: Option<Box<str>>,
+    /// LSP diagnostic tags (unnecessary/deprecated).
+    pub tags: Vec<DiagnosticTagOut>,
+    /// Related information entries with convertible ranges.
+    pub related: Vec<RelatedInformationOut>,
 }
 
 /// Version filter for publishDiagnostics: a push older than the
@@ -129,12 +153,38 @@ pub fn convert_diagnostics(
             lsp_types::NumberOrString::Number(n) => n.to_string().into_boxed_str(),
             lsp_types::NumberOrString::String(s) => s.into_boxed_str(),
         });
+        let tags = d
+            .tags
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|tag| match tag {
+                lsp_types::DiagnosticTag::UNNECESSARY => Some(DiagnosticTagOut::Unnecessary),
+                lsp_types::DiagnosticTag::DEPRECATED => Some(DiagnosticTagOut::Deprecated),
+                _ => None,
+            })
+            .collect();
+        let related = d
+            .related_information
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|info| {
+                let c = coords?;
+                let range = lsp_range_to_line_col_range(&info.location.range, c, enc).ok()?;
+                Some(RelatedInformationOut {
+                    uri: info.location.uri.as_str().to_string(),
+                    range,
+                    message: info.message,
+                })
+            })
+            .collect();
         out.push(DiagnosticOut {
             range,
             severity,
             message: d.message.into_boxed_str(),
             source: d.source.map(|s| s.into_boxed_str()),
             code,
+            tags,
+            related,
         });
     }
     out
@@ -197,6 +247,12 @@ pub struct CompletionItemOut {
     /// `additionalTextEdits` converted to UTF-16 edits;
     /// unconvertible edits are dropped, never fabricated.
     pub additional_text_edits: Vec<TextEdit>,
+    /// `filterText` when provided by the server.
+    pub filter_text: Option<String>,
+    /// `sortText` when provided by the server.
+    pub sort_text: Option<String>,
+    /// UTF-16 range from the item's `textEdit`, when convertible.
+    pub range: Option<Utf16Range>,
 }
 
 /// Completion result: items plus the list-level
@@ -244,6 +300,17 @@ pub(crate) fn convert_completion(
                     })
                 })
                 .collect();
+            let range = it.text_edit.as_ref().and_then(|edit| {
+                let c = coords?;
+                let raw = match edit {
+                    lsp_types::CompletionTextEdit::Edit(te) => &te.range,
+                    lsp_types::CompletionTextEdit::InsertAndReplace(ir) => &ir.replace,
+                };
+                let lc = lsp_range_to_line_col_range(raw, c, enc).ok()?;
+                let start = c.line_col_to_utf16(lc.start).ok()?;
+                let end = c.line_col_to_utf16(lc.end).ok()?;
+                Some(Utf16Range { start, end })
+            });
             CompletionItemOut {
                 label: it.label.into_boxed_str(),
                 kind: it.kind.map(|k| match serde_json::to_value(k) {
@@ -260,6 +327,9 @@ pub(crate) fn convert_completion(
                 }),
                 insert_text: it.insert_text.map(|s| s.into_boxed_str()),
                 additional_text_edits,
+                filter_text: it.filter_text,
+                sort_text: it.sort_text,
+                range,
             }
         })
         .collect();

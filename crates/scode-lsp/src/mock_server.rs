@@ -138,6 +138,9 @@ pub fn maybe_run_mock_server() {
         record_line(&record, &format!("envkey={k}"));
     }
     record_line(&record, &format!("script={script}"));
+    if script == "stderr" {
+        eprintln!("mock stderr line");
+    }
 
     let stdin = std::io::stdin();
     let mut input = BufReader::new(stdin.lock());
@@ -321,6 +324,33 @@ pub fn maybe_run_mock_server() {
                         let stale_v = if version > 0 { version - 1 } else { 0 };
                         send_diagnostics(&mut out, &uri, stale_v, "stale diagnostic");
                     }
+                    "diagnostics_rich" => {
+                        send_json(
+                            &mut out,
+                            &serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "method": "textDocument/publishDiagnostics",
+                                "params": {
+                                    "uri": uri,
+                                    "version": version,
+                                    "diagnostics": [{
+                                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                                        "severity": 1,
+                                        "message": "rich diagnostic",
+                                        "source": "mock",
+                                        "tags": [1, 2],
+                                        "relatedInformation": [{
+                                            "location": {
+                                                "uri": "file:///tmp/related.rs",
+                                                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}}
+                                            },
+                                            "message": "see related"
+                                        }]
+                                    }]
+                                }
+                            }),
+                        );
+                    }
                     "malformed" => {
                         send_malformed(&mut out);
                         send_diagnostics(&mut out, &uri, version, "mock diagnostic");
@@ -487,6 +517,13 @@ pub fn maybe_run_mock_server() {
                         "isIncomplete": true,
                         "items": [{
                             "label": "mock_item", "kind": 6, "detail": "mock detail",
+                            "insertText": "mock_insert",
+                            "filterText": "mock_filter",
+                            "sortText": "9",
+                            "textEdit": {
+                                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 4}},
+                                "newText": "mock_insert"
+                            },
                             "additionalTextEdits": [{
                                 "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
                                 "newText": "imported"
@@ -595,6 +632,18 @@ pub fn maybe_run_mock_server() {
                     .and_then(|u| u.as_str())
                     .unwrap_or("")
                     .to_string();
+                if script == "many_references" {
+                    let locs: Vec<serde_json::Value> = (0..10_005)
+                        .map(|_| {
+                            serde_json::json!({
+                                "uri": uri,
+                                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}
+                            })
+                        })
+                        .collect();
+                    reply(serde_json::Value::Array(locs));
+                    continue;
+                }
                 let (c0, c1) = if script == "definition_utf8" {
                     (4, 5)
                 } else {
@@ -605,7 +654,24 @@ pub fn maybe_run_mock_server() {
                 );
             }
             "textDocument/formatting" => {
-                record_line(&record, "frame method=formatting");
+                let tab_size = params
+                    .pointer("/options/tabSize")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let insert_spaces = params
+                    .pointer("/options/insertSpaces")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                record_line(
+                    &record,
+                    &format!(
+                        "frame method=formatting tabSize={tab_size} insertSpaces={insert_spaces}"
+                    ),
+                );
+                if script == "format_empty" {
+                    reply(serde_json::Value::Null);
+                    continue;
+                }
                 reply(
                     serde_json::json!([{ "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "formatted\n" }]),
                 );

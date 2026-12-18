@@ -139,6 +139,8 @@ pub struct RecipeInfo {
     pub display_name: String,
     /// Whether the server binary resolves and is enabled.
     pub available: bool,
+    /// Platform install command when the recipe declares one.
+    pub install_command: Option<String>,
 }
 
 /// Prepared rename target (`App::prepare_rename`).
@@ -220,6 +222,18 @@ pub enum ConflictResolution {
     Reload,
 }
 
+/// Size policy class of an open document (040 section 7, F-33).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LargeFileMode {
+    /// Within the normal size limits.
+    #[default]
+    Normal,
+    /// Above the large-file threshold; syntax/LSP off by default.
+    Large,
+    /// Above the read-only threshold; saves refuse unless forced.
+    ReadOnly,
+}
+
 /// Snapshot of one open document (`App::document`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentInfo {
@@ -265,8 +279,12 @@ pub struct DocumentInfo {
     /// language override, preview).
     pub tab_state: TabState,
     /// Opened read-only outside every project root (or via
-    /// `open_document_read_only`); saves refuse `E_PERMISSION`.
+    /// `open_document_read_only`) or above the read-only size
+    /// threshold without an explicit override; saves refuse
+    /// `E_PERMISSION`.
     pub read_only: bool,
+    /// Size policy class for large-file behaviour (F-33).
+    pub large_file_mode: LargeFileMode,
 }
 
 /// One entry of an explorer directory listing (`App::list_dir`).
@@ -308,6 +326,10 @@ impl Default for ListOpts {
 pub struct OpenOpts {
     /// Open a file the binary guard would otherwise refuse.
     pub allow_binary: bool,
+    /// Enable syntax and language servers for a large file.
+    pub allow_large_file: bool,
+    /// Allow saving a file above the read-only size threshold.
+    pub force_writable: bool,
 }
 
 /// Per-tab UI state persisted with the session (F-01/F-77).
@@ -702,6 +724,17 @@ pub enum AppEvent {
         path: PathBuf,
         /// Backup file path.
         backup: PathBuf,
+    },
+    /// A document opened in a large-file mode (warning once).
+    LargeFileMode {
+        /// Document opened.
+        doc: DocHandle,
+        /// Size policy class.
+        mode: LargeFileMode,
+        /// Syntax highlighting is disabled.
+        syntax_disabled: bool,
+        /// Language servers are disabled.
+        lsp_disabled: bool,
     },
 }
 

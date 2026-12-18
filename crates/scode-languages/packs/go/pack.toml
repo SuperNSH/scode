@@ -1,0 +1,7 @@
+id = "go"
+extensions = ["go"]
+filenames = []
+line_comment = "//"
+block_comment = ["/*", "*/"]
+grammar = "tree-sitter-go"
+version = 1

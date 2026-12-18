@@ -543,7 +543,7 @@ pub(crate) fn apply_plan_locked(
 /// Inverse edits for `edits` applied to `pre_text`, expressed
 /// in post-edit UTF-16 coordinates (ascending) so
 /// `apply_edits_locked` can undo the batch (W15 M2).
-fn inverse_edits(pre_text: &str, edits: &[TextEdit]) -> ScodeResult<Vec<TextEdit>> {
+pub(crate) fn inverse_edits(pre_text: &str, edits: &[TextEdit]) -> ScodeResult<Vec<TextEdit>> {
     let mut out: Vec<TextEdit> = Vec::new();
     let mut shift: i64 = 0;
     for edit in edits {
@@ -939,6 +939,15 @@ impl App {
                 ScodeError::new(ErrorCode::Permission, "LSP disabled (untrusted project)")
             }
         })?;
+        if entry.large_file_mode == crate::types::LargeFileMode::ReadOnly
+            || (entry.large_file_mode == crate::types::LargeFileMode::Large
+                && !entry.large_file_features)
+        {
+            return Err(ScodeError::new(
+                ErrorCode::Unsupported,
+                "LSP disabled for large file",
+            ));
+        }
         let lang = entry.language_name.clone().ok_or_else(|| {
             ScodeError::new(
                 ErrorCode::Unsupported,
@@ -1329,6 +1338,8 @@ impl App {
     /// the mirror and returns them for the Editor.
     pub fn format_document(&self, doc: DocHandle) -> ScodeResult<PendingRequest<Vec<TextEdit>>> {
         let (client, doc_id, lang, rev, recipes) = self.lsp_for(doc)?;
+        let settings = self.state.lock().settings.clone();
+        let (tab_size, insert_spaces) = (settings.tab_size, settings.insert_spaces);
         let timeout = self.state.lock().request_timeout;
         let reg: Registration<Vec<TextEdit>> = self.register(doc, rev);
         let pending = reg.pending;
@@ -1342,7 +1353,7 @@ impl App {
             let mut in_apply = false;
             let mut result: ScodeResult<Vec<TextEdit>> = async {
                 wait_ready(&client, &recipes, &lang, timeout, &flag).await?;
-                let fut = client.formatting(doc_id);
+                let fut = client.formatting_with_options(doc_id, tab_size, insert_spaces);
                 let incoming: Vec<IncomingTextEdit> = tokio::select! {
                     biased;
                     _ = cancel_wait(flag.clone()) => return Err(ScodeError::cancelled()),
@@ -1764,6 +1775,27 @@ impl App {
             }
             None => false,
         }
+    }
+
+    /// Stderr ring-buffer lines for one configured server.
+    pub fn lsp_stderr(
+        &self,
+        p: crate::types::ProjectHandle,
+        server_id: &str,
+    ) -> ScodeResult<Vec<String>> {
+        let state = self.state.lock();
+        let proj = state.projects.get(&p).ok_or_else(|| not_found("project"))?;
+        if !state.trust.is_trusted(&proj.root) {
+            return Err(ScodeError::new(
+                ErrorCode::Permission,
+                "LSP disabled (untrusted project)",
+            ));
+        }
+        Ok(proj
+            .client
+            .as_ref()
+            .map(|c| c.server_stderr(server_id))
+            .unwrap_or_default())
     }
 
     /// Current LSP server statuses for a project (empty when the
