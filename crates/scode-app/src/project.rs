@@ -91,7 +91,7 @@ fn large_file_policy(
     bytes: usize,
     opts: &OpenOpts,
 ) -> (LargeFileMode, bool, bool, bool) {
-    let config = state.settings_store.config().document;
+    let config = state.settings_effective.config().document;
     let mode = if bytes > config.readonly_file_bytes {
         LargeFileMode::ReadOnly
     } else if bytes > config.large_file_bytes {
@@ -131,7 +131,7 @@ fn open_document_locked_inner(
         Some(bytes) => bytes,
         None => state.fs.read(&resolved, MAX_DOC_BYTES)?.as_slice().to_vec(),
     };
-    let doc_config = state.settings_store.config().document;
+    let doc_config = state.settings_effective.config().document;
     let (large_file_mode, syntax_enabled, lsp_enabled, size_read_only) =
         large_file_policy(state, raw.len(), opts);
     let decoded = decode(&raw);
@@ -702,8 +702,7 @@ impl App {
             ));
         }
         let root_c = canon(root);
-        let recipes = self.default_recipes();
-        let (handle, root_for_session, index_storage) = {
+        let (handle, root_for_session, index_storage, recipes) = {
             let mut state = self.state.lock();
             if state
                 .projects
@@ -744,6 +743,8 @@ impl App {
             // off-lock and fills these fields in.
             let hash = scode_workspace::storage::workspace_hash(&root_c);
             let index_storage = IndexStorage::new(state.paths.root().join("index").join(&hash));
+            let placeholder_layers = scode_workspace::SettingsLayers::new();
+            let placeholder_effective = placeholder_layers.merge();
             let proj = ProjectState {
                 handle,
                 root: root_c.clone(),
@@ -753,7 +754,11 @@ impl App {
                 watcher: None,
                 index_watch: None,
                 client: None,
-                recipes: recipes.clone(),
+                recipes: crate::intel::combined_base_recipes(&state),
+                settings_layers: placeholder_layers,
+                settings_effective: placeholder_effective,
+                lsp_consents: Vec::new(),
+                needs_restart: false,
                 index_partial_emitted: false,
                 index_complete_emitted: false,
                 last_status: None,
@@ -769,8 +774,17 @@ impl App {
                 detached_file: None,
             };
             state.projects.insert(handle, proj);
-            (handle, root_c, index_storage)
+            state.active_project = Some(handle);
+            crate::intel::rescan_user_recipes_locked(&mut state);
+            crate::intel::reload_settings_locked(&mut state, false);
+            let recipes = state
+                .projects
+                .get(&handle)
+                .map(|p| p.recipes.clone())
+                .unwrap_or_else(scode_lsp::router::Recipes::empty);
+            (handle, root_c, index_storage, recipes)
         };
+        crate::intel::start_project_settings_watcher(self, handle, root_for_session.clone());
         // Background installer: index open + index/workspace
         // watchers, entirely off the app lock (W15 M6/L7).
         // Failures queue `RescanNeeded` instead of the pre-fix
@@ -1236,6 +1250,10 @@ impl App {
                 proj.index_watch.take();
                 client_arc = proj.client.take();
             }
+            if state.active_project == Some(handle) {
+                state.active_project = state.projects.keys().copied().min_by_key(|h| h.as_u64());
+                crate::intel::reload_settings_locked(&mut state, false);
+            }
             (client_arc, closed_paths)
         };
         self.hub.notify_poll();
@@ -1291,7 +1309,7 @@ impl App {
     pub fn trust(&self, root: &Path, trust_parent: bool) -> ScodeResult<()> {
         let target = canon(root);
         {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
             if trust_parent {
                 let _ = state.trust.trust_parent_of(&target);
             } else {
@@ -1301,6 +1319,7 @@ impl App {
             state
                 .trust
                 .save(state.fs.as_ref(), &state.paths.trust_file())?;
+            crate::intel::reload_settings_locked(&mut state, false);
         }
         self.attach_clients_to_live_trusted();
         Ok(())
@@ -1393,6 +1412,7 @@ impl App {
             state
                 .trust
                 .save(state.fs.as_ref(), &state.paths.trust_file())?;
+            crate::intel::reload_settings_locked(&mut state, false);
             let roots: Vec<(ProjectHandle, PathBuf)> = state
                 .projects
                 .values()
@@ -1435,6 +1455,7 @@ impl App {
         for client in &clients {
             self.shutdown_client_blocking(client);
         }
+        self.hub.notify_poll();
         Ok(())
     }
 

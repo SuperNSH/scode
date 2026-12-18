@@ -1428,6 +1428,38 @@ impl App {
                     }
                 }
             }
+            let restart_handles: Vec<ProjectHandle> = {
+                let mut state = self.state.lock();
+                let lsp_on = state.settings.lsp_enabled;
+                let mut handles: Vec<ProjectHandle> = state
+                    .projects
+                    .iter()
+                    .filter(|(_, p)| p.needs_restart)
+                    .map(|(h, _)| *h)
+                    .collect();
+                handles.sort_by_key(|h| h.as_u64());
+                let mut ready = Vec::new();
+                for handle in handles {
+                    let info = state
+                        .projects
+                        .get(&handle)
+                        .map(|p| (p.root.clone(), p.client.is_some(), p.needs_restart));
+                    let Some((root, has_client, needed)) = info else {
+                        continue;
+                    };
+                    let live = state.trust.is_trusted(&root);
+                    if let Some(proj) = state.projects.get_mut(&handle) {
+                        proj.needs_restart = false;
+                    }
+                    if needed && lsp_on && has_client && live {
+                        ready.push(handle);
+                    }
+                }
+                ready
+            };
+            for handle in restart_handles {
+                let _ = self.restart_lsp(handle);
+            }
             if !out.is_empty() {
                 return out;
             }

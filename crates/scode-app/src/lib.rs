@@ -47,6 +47,9 @@ pub mod testing;
 mod types;
 
 pub use scode_lsp::features::CompletionOut;
+pub use scode_workspace::{
+    EffectiveSettings, SettingOrigin, SettingsLayers, SettingsReport, SettingsSources,
+};
 pub use search::{
     StructuralOpenEdits, StructuralRewriteReport, StructuralSearchOutcome, WorkspaceSearchOutcome,
 };
@@ -54,10 +57,10 @@ pub use state::SharedSink;
 pub use types::{
     AppEvent, ApplyCodeAction, CloseReport, Completed, CompletedResult, ConflictResolution,
     DirEntry, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery,
-    HighlightRange, LargeFileMode, ListOpts, OpenOpts, PendingRequest, PrepareRename,
-    ProjectHandle, RecentProject, RecipeInfo, RenameOpts, RenameOutcome, RenameReport,
-    ReplaceScope, SaveAllReport, SaveReport, SearchHandle, Settings, SettingsPatch, ShutdownReport,
-    TabState, TrustDecision, TrustState,
+    HighlightRange, LargeFileMode, ListOpts, LspConsentInfo, OpenOpts, PendingRequest,
+    PrepareRename, ProjectHandle, RecentProject, RecipeFileStatus, RecipeInfo, RenameOpts,
+    RenameOutcome, RenameReport, ReplaceScope, SaveAllReport, SaveReport, SearchHandle,
+    SettingDiff, Settings, SettingsPatch, ShutdownReport, TabState, TrustDecision, TrustState,
 };
 
 use scode_lsp::client::{Client, ClientConfig, WorkspaceTrust};
@@ -142,7 +145,6 @@ pub struct App {
     /// parked worker threads and printed tokio panics).
     pub(crate) runtime: Option<tokio::runtime::Runtime>,
     pub(crate) hub: Arc<CompletedHub>,
-    recipes: Option<Recipes>,
     allowed_outside_roots: Vec<PathBuf>,
 }
 
@@ -189,7 +191,11 @@ impl App {
             .build()
             .map_err(|e| ScodeError::new(ErrorCode::Internal, format!("tokio runtime: {e}")))?;
         let (recents, ext_projects) = load_ext_store(fs.as_ref(), &ext_store_path_for(&paths));
-        let (settings_store, settings) = intel::load_app_settings(fs.as_ref(), &paths);
+        let base_recipes = config.recipes.clone().unwrap_or_else(Recipes::builtins);
+        let (discovered_recipes, recipe_status) =
+            intel::discover_user_recipes(fs.as_ref(), &paths.lsp_dir());
+        let (settings_layers, settings_effective, settings) =
+            intel::load_app_settings(fs.as_ref(), &paths);
         let state = AppState {
             fs,
             paths,
@@ -207,19 +213,25 @@ impl App {
             request_timeout: config.request_timeout,
             recents,
             ext_projects,
-            settings_store,
+            settings_layers,
+            settings_effective,
             settings,
+            active_project: None,
+            base_recipes,
+            discovered_recipes,
+            recipe_status,
             searches: std::collections::HashMap::new(),
             next_search: 1,
             readonly_paths: std::collections::HashSet::new(),
         };
-        Ok(Self {
+        let app = Self {
             state: Arc::new(parking_lot::Mutex::new(state)),
             runtime: Some(runtime),
             hub: Arc::new(CompletedHub::new()),
-            recipes: config.recipes,
             allowed_outside_roots: config.allowed_outside_roots,
-        })
+        };
+        intel::spawn_config_watcher(&app);
+        Ok(app)
     }
 
     /// Builds an LSP client for a trusted project root.
@@ -247,13 +259,6 @@ impl App {
                 let _ = tokio::time::timeout(Duration::from_secs(2), client.shutdown()).await;
             });
         }));
-    }
-
-    pub(crate) fn default_recipes(&self) -> Recipes {
-        match &self.recipes {
-            Some(r) => r.clone(),
-            None => Recipes::builtins(),
-        }
     }
 }
 

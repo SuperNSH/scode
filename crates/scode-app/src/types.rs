@@ -11,7 +11,7 @@ use scode_proto::{
     ByteRange, DocId, LineCol, LineColRange, RequestId, Revision, ScodeError, ScodeResult,
     TextEdit, Utf16Range,
 };
-use scode_workspace::{ConflictView, Encoding, Eol};
+use scode_workspace::{ConflictView, Encoding, Eol, SettingOrigin};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -128,6 +128,47 @@ pub struct SettingsPatch {
     pub search_exclude: Option<Vec<String>>,
     /// Whether language servers may spawn.
     pub lsp_enabled: Option<bool>,
+}
+
+/// One setting diff reported by `AppEvent::SettingsDiff` (W68-07).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingDiff {
+    /// Dotted setting key.
+    pub key: String,
+    /// Origin before the change.
+    pub before_origin: SettingOrigin,
+    /// Origin after the change.
+    pub after_origin: SettingOrigin,
+    /// Serialized JSON value before, when present.
+    pub before_value: Option<String>,
+    /// Serialized JSON value after, when present.
+    pub after_value: Option<String>,
+}
+
+/// Consent-sheet row for a settings-configured server command (W68-05).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LspConsentInfo {
+    /// Server/recipe id the command applies to.
+    pub server_id: String,
+    /// Resolved or configured command shown to the user.
+    pub command: String,
+    /// Layer that configured the command.
+    pub source: SettingOrigin,
+}
+
+/// Status of one `<config>/lsp/<id>.json` recipe file (W68-06).
+/// Invalid files carry an `E_PARSE` error and never affect the other
+/// recipes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeFileStatus {
+    /// Recipe file path.
+    pub path: PathBuf,
+    /// Recipe id (from the file, or its stem when parsing failed).
+    pub id: Option<String>,
+    /// Whether the file parsed and was applied.
+    pub ok: bool,
+    /// Parse error when `ok` is false.
+    pub error: Option<ScodeError>,
 }
 
 /// One language-server recipe row (`App::lsp_recipes`).
@@ -704,10 +745,36 @@ pub enum AppEvent {
         /// Root to rescan.
         root: PathBuf,
     },
-    /// Settings changed via `update_settings` (live apply).
+    /// Settings changed via `update_settings`, `reset_setting`, or
+    /// the settings watcher (live apply).
     SettingsChanged {
         /// New effective settings snapshot.
         settings: Settings,
+    },
+    /// Per-key origins/values changed (W68-07, reset/update/watcher).
+    SettingsDiff {
+        /// Changed keys.
+        diffs: Vec<SettingDiff>,
+    },
+    /// A trusted workspace layer configured an LSP server command
+    /// (W68-05): the consent sheet must show it before spawn.
+    LspConsent {
+        /// Owning project.
+        project: ProjectHandle,
+        /// Server/recipe id.
+        server_id: String,
+        /// Command that will be executed (never through a shell).
+        command: String,
+        /// Layer that configured the command (`Workspace` for
+        /// workspace settings).
+        source: SettingOrigin,
+    },
+    /// A user recipe file failed to parse (E_PARSE status).
+    RecipeError {
+        /// Recipe file path.
+        path: PathBuf,
+        /// `E_PARSE` error with detail.
+        error: ScodeError,
     },
     /// Streamed workspace-search rows for one handle.
     SearchRows {

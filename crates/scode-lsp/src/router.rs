@@ -15,7 +15,7 @@ use scode_proto::{LineCol, RequestId, Revision, ScodeError, ScodeResult};
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -48,6 +48,10 @@ pub struct Recipe {
     /// initialize time; serde_json::Value stays out of the API).
     #[serde(deserialize_with = "de_raw_json")]
     pub initialization_options: Option<String>,
+    /// LSP trace level (`off`, `messages`, `verbose`), sent via
+    /// `$/setTrace` after initialize when set (W68-05).
+    #[serde(default)]
+    pub trace: Option<Box<str>>,
     /// Per-platform install hints shown when not installed.
     pub install: std::collections::BTreeMap<Box<str>, Box<str>>,
     /// Whether this is the default recipe for its languages.
@@ -66,6 +70,7 @@ impl Default for Recipe {
             args: Vec::new(),
             env: std::collections::BTreeMap::new(),
             initialization_options: None,
+            trace: None,
             install: std::collections::BTreeMap::new(),
             default: false,
             disabled: false,
@@ -125,7 +130,20 @@ pub fn resolve_binary(command: &str, path_env: Option<&OsString>) -> Option<Path
         }
     }
     if let Some(home) = std::env::var_os("HOME") {
-        let candidate = PathBuf::from(home).join(".cargo/bin").join(command);
+        let home = PathBuf::from(home);
+        for rel in [".cargo/bin", ".local/bin"] {
+            let candidate = home.join(rel).join(command);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+        let local = home.join("bin").join(command);
+        if is_executable_file(&local) {
+            return Some(local);
+        }
+    }
+    for dir in ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"] {
+        let candidate = Path::new(dir).join(command);
         if is_executable_file(&candidate) {
             return Some(candidate);
         }
@@ -153,9 +171,10 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 
 /// Ordered recipe set: builtins plus settings/user recipes. A
 /// user recipe with a builtin id replaces it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Recipes {
     recipes: Vec<Recipe>,
+    language_map: std::collections::BTreeMap<Box<str>, Box<str>>,
 }
 
 impl Recipes {
@@ -191,6 +210,7 @@ impl Recipes {
             .insert("linux".into(), "pip install pyright".into());
         Self {
             recipes: vec![ra, ts, py],
+            language_map: std::collections::BTreeMap::new(),
         }
     }
 
@@ -231,7 +251,26 @@ impl Recipes {
     pub fn empty() -> Self {
         Self {
             recipes: Vec::new(),
+            language_map: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Remaps one language id to a specific server id (W68-05
+    /// `lsp.languages.<lang>`). The router consults this before the
+    /// recipe language lists.
+    pub fn set_language_mapping(&mut self, language: &str, server_id: &str) {
+        self.language_map.insert(language.into(), server_id.into());
+    }
+
+    /// Clears all language remaps.
+    pub fn clear_language_mappings(&mut self) {
+        self.language_map.clear();
+    }
+
+    /// Explicit language → server mapping, if any.
+    #[must_use]
+    pub fn language_mapping(&self, language_id: &str) -> Option<&str> {
+        self.language_map.get(language_id).map(|id| id.as_ref())
     }
 
     /// Adds or replaces one recipe by id.
@@ -249,6 +288,11 @@ impl Recipes {
         &self.recipes
     }
 
+    /// Mutable access to all recipes (workspace setting overrides).
+    pub fn all_mut(&mut self) -> &mut [Recipe] {
+        &mut self.recipes
+    }
+
     /// Recipe by id.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&Recipe> {
@@ -264,6 +308,11 @@ impl Recipes {
         language_id: &str,
         disabled_ids: &[Box<str>],
     ) -> Vec<Box<str>> {
+        if let Some(mapped) = self.language_map.get(language_id) {
+            let ok = self.get(mapped).is_some_and(|r| !r.disabled)
+                && !disabled_ids.iter().any(|d| d == mapped);
+            return if ok { vec![mapped.clone()] } else { Vec::new() };
+        }
         let mut matched: Vec<&Recipe> = self
             .recipes
             .iter()

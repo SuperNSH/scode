@@ -2,21 +2,26 @@ use crate::App;
 use crate::features::{apply_plan_locked, cancel_wait, not_found, wait_ready};
 use crate::state::{AppState, SearchStream, SearchStreamMsg};
 use crate::types::{
-    AppEvent, CancelSignal, CompletedResult, DocHandle, EditOrigin, PendingRequest, PrepareRename,
-    ProjectHandle, RawCompleted, RecipeInfo, RenameOpts, RenameOutcome, SearchHandle, Settings,
-    SettingsPatch,
+    AppEvent, CancelSignal, CompletedResult, DocHandle, EditOrigin, LspConsentInfo, PendingRequest,
+    PrepareRename, ProjectHandle, RawCompleted, RecipeFileStatus, RecipeInfo, RenameOpts,
+    RenameOutcome, SearchHandle, SettingDiff, Settings, SettingsPatch,
 };
 use crate::{canon, persist_session_locked};
 use scode_lsp::features::PlannedOp;
+use scode_lsp::router::{Recipe, Recipes};
 use scode_proto::{
     EolKind, ErrorCode, LineCol, RequestId, Revision, ScodeError, ScodeResult, Utf16Range,
 };
 use scode_search::{FileMatch, MatchSink, TextQuery};
 use scode_workspace::{
-    Encoding, Eol, FileSystem, FsEvent, FsEventKind, SettingsStore, StoragePaths, hash_bytes,
+    EffectiveSettings, Encoding, Eol, FileSystem, FsEvent, FsEventKind, SettingOrigin,
+    SettingsLayers, SettingsReport, SettingsSources, StoragePaths, WatchEvent, hash_bytes,
+    layer_file_set,
 };
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Weak, mpsc};
+use std::time::Duration;
 
 struct Registration<T> {
     pending: PendingRequest<T>,
@@ -73,18 +78,14 @@ pub(crate) fn eol_from_label(label: &str) -> Eol {
     }
 }
 
-fn unknown_value(store: &SettingsStore, dotted: &str) -> Option<serde_json::Value> {
-    if let Some(json) = store.unknown_json(dotted) {
-        return serde_json::from_str(&json).ok();
-    }
-    let (section, field) = dotted.split_once('.')?;
-    let section_json = store.unknown_json(section)?;
-    let value: serde_json::Value = serde_json::from_str(&section_json).ok()?;
-    value.get(field).cloned()
+fn effective_value(effective: &EffectiveSettings, dotted: &str) -> Option<serde_json::Value> {
+    effective
+        .value_json(dotted)
+        .and_then(|json| serde_json::from_str(&json).ok())
 }
 
-fn unknown_string_list(store: &SettingsStore, dotted: &str) -> Vec<String> {
-    match unknown_value(store, dotted) {
+fn effective_string_list(effective: &EffectiveSettings, dotted: &str) -> Vec<String> {
+    match effective_value(effective, dotted) {
         Some(serde_json::Value::Array(items)) => items
             .iter()
             .filter_map(|item| item.as_str().map(|s| s.to_string()))
@@ -93,19 +94,19 @@ fn unknown_string_list(store: &SettingsStore, dotted: &str) -> Vec<String> {
     }
 }
 
-pub(crate) fn settings_from_store(store: &SettingsStore) -> Settings {
-    let editor = &store.config().editor;
+pub(crate) fn settings_from_effective(effective: &EffectiveSettings) -> Settings {
+    let editor = &effective.config().editor;
     let default_eol = match editor.default_eol {
         EolKind::Lf => "lf",
         EolKind::CrLf => "crlf",
         EolKind::Cr => "cr",
         EolKind::Mixed => "mixed",
     };
-    let files_encoding = unknown_value(store, "files.encoding")
+    let files_encoding = effective_value(effective, "files.encoding")
         .and_then(|v| v.as_str().map(|s| s.to_string()))
         .filter(|label| encoding_from_label(label).is_some())
         .unwrap_or_else(|| "auto".to_string());
-    let lsp_enabled = unknown_value(store, "lsp.enabled")
+    let lsp_enabled = effective_value(effective, "lsp.enabled")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     Settings {
@@ -113,8 +114,8 @@ pub(crate) fn settings_from_store(store: &SettingsStore) -> Settings {
         insert_spaces: editor.insert_spaces,
         default_eol: default_eol.to_string(),
         files_encoding,
-        files_exclude: unknown_string_list(store, "files.exclude"),
-        search_exclude: unknown_string_list(store, "search.exclude"),
+        files_exclude: effective_string_list(effective, "files.exclude"),
+        search_exclude: effective_string_list(effective, "search.exclude"),
         lsp_enabled,
     }
 }
@@ -123,29 +124,732 @@ pub(crate) fn settings_file_path(paths: &StoragePaths) -> PathBuf {
     paths.root().join("settings.json")
 }
 
-pub(crate) fn load_app_settings(
-    fs: &dyn FileSystem,
-    paths: &StoragePaths,
-) -> (SettingsStore, Arc<Settings>) {
-    let user = fs
-        .read(&settings_file_path(paths), 4 * 1024 * 1024)
-        .ok()
-        .map(|bytes| String::from_utf8_lossy(bytes.as_slice()).into_owned());
-    let env: Vec<(String, String)> = std::env::vars_os()
+fn process_env_pairs() -> Vec<(String, String)> {
+    std::env::vars_os()
         .filter_map(|(key, value)| {
             let key = key.to_string_lossy().into_owned();
             key.starts_with("SCODE__")
                 .then(|| (key, value.to_string_lossy().into_owned()))
         })
+        .collect()
+}
+
+fn read_text_layer(fs: &dyn FileSystem, path: &Path) -> Option<String> {
+    fs.read(path, 4 * 1024 * 1024)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(bytes.as_slice()).into_owned())
+}
+
+fn layers_for_root(
+    fs: &dyn FileSystem,
+    paths: &StoragePaths,
+    root: Option<&Path>,
+    env: Vec<(String, String)>,
+) -> SettingsLayers {
+    let user_path = settings_file_path(paths);
+    match root {
+        Some(root) => match SettingsLayers::load_with_env(fs, &user_path, root, env.clone()) {
+            Ok(layers) => layers,
+            Err(_) => SettingsLayers::from_sources(&SettingsSources {
+                user: read_text_layer(fs, &user_path),
+                vscode: None,
+                scode: None,
+                env,
+            }),
+        },
+        None => SettingsLayers::from_sources(&SettingsSources {
+            user: read_text_layer(fs, &user_path),
+            vscode: None,
+            scode: None,
+            env,
+        }),
+    }
+}
+
+pub(crate) fn load_app_settings(
+    fs: &dyn FileSystem,
+    paths: &StoragePaths,
+) -> (SettingsLayers, EffectiveSettings, Arc<Settings>) {
+    let layers = layers_for_root(fs, paths, None, process_env_pairs());
+    let effective = layers.merge();
+    let settings = Arc::new(settings_from_effective(&effective));
+    (layers, effective, settings)
+}
+
+fn parse_recipe_documents(text: &str) -> Result<Vec<Recipe>, String> {
+    let stripped = scode_workspace::strip_jsonc(text);
+    let value: serde_json::Value =
+        serde_json::from_str(&stripped).map_err(|e| format!("invalid JSON: {e}"))?;
+    let items: Vec<serde_json::Value> = match &value {
+        serde_json::Value::Array(items) => items.clone(),
+        serde_json::Value::Object(map) => match map.get("recipes") {
+            Some(serde_json::Value::Array(items)) => items.clone(),
+            Some(_) => return Err("\"recipes\" must be an array".to_string()),
+            None => vec![value.clone()],
+        },
+        other => return Err(format!("expected recipe object or array, got {other}")),
+    };
+    if items.is_empty() {
+        return Err("recipe file contains no recipes".to_string());
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let recipe: Recipe =
+            serde_json::from_value(item).map_err(|e| format!("recipe invalid: {e}"))?;
+        if recipe.id.trim().is_empty() {
+            return Err("recipe id must not be empty".to_string());
+        }
+        if recipe.command.trim().is_empty() {
+            return Err(format!("recipe {} command must not be empty", recipe.id));
+        }
+        out.push(recipe);
+    }
+    Ok(out)
+}
+
+/// Discovers user recipes in `<config>/lsp/*.json` (W68-06). Invalid
+/// files yield an `E_PARSE` status and never affect other recipes.
+pub(crate) fn discover_user_recipes(
+    fs: &dyn FileSystem,
+    dir: &Path,
+) -> (Recipes, Vec<RecipeFileStatus>) {
+    let mut discovered = Recipes::empty();
+    let mut statuses = Vec::new();
+    match fs.metadata(dir) {
+        Ok(meta) if meta.is_dir => {}
+        Ok(_) => return (discovered, statuses),
+        Err(error) if error.code == ErrorCode::NotFound => return (discovered, statuses),
+        Err(error) => {
+            statuses.push(RecipeFileStatus {
+                path: dir.to_path_buf(),
+                id: None,
+                ok: false,
+                error: Some(error),
+            });
+            return (discovered, statuses);
+        }
+    }
+    let mut entries = match fs.read_dir_bounded(dir, 256) {
+        Ok(listing) => listing.entries,
+        Err(error) if error.code == ErrorCode::NotFound => return (discovered, statuses),
+        Err(error) => {
+            statuses.push(RecipeFileStatus {
+                path: dir.to_path_buf(),
+                id: None,
+                ok: false,
+                error: Some(error),
+            });
+            return (discovered, statuses);
+        }
+    };
+    entries.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    for entry in entries {
+        if entry.is_dir {
+            continue;
+        }
+        let path = entry.path.clone();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let bytes = match fs.read(&path, 1024 * 1024) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                statuses.push(RecipeFileStatus {
+                    path,
+                    id: stem,
+                    ok: false,
+                    error: Some(error),
+                });
+                continue;
+            }
+        };
+        let text = String::from_utf8_lossy(bytes.as_slice());
+        match parse_recipe_documents(&text) {
+            Ok(recipes) => {
+                let ids: Vec<String> = recipes.iter().map(|r| r.id.to_string()).collect();
+                for recipe in recipes {
+                    discovered.upsert(recipe);
+                }
+                statuses.push(RecipeFileStatus {
+                    path,
+                    id: Some(ids.join(",")),
+                    ok: true,
+                    error: None,
+                });
+            }
+            Err(message) => {
+                let error = ScodeError::new(
+                    ErrorCode::Parse,
+                    format!("recipe file {}: {message}", path.display()),
+                )
+                .with_detail(message)
+                .with_source(path.display().to_string());
+                statuses.push(RecipeFileStatus {
+                    path,
+                    id: stem,
+                    ok: false,
+                    error: Some(error),
+                });
+            }
+        }
+    }
+    (discovered, statuses)
+}
+
+pub(crate) fn combined_base_recipes(state: &AppState) -> Recipes {
+    let mut recipes = state.base_recipes.clone();
+    for recipe in state.discovered_recipes.all() {
+        recipes.upsert(recipe.clone());
+    }
+    recipes
+}
+
+fn deep_merge_json(target: &mut serde_json::Value, incoming: &serde_json::Value) {
+    match (target, incoming) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                match a.get_mut(k) {
+                    Some(existing) => deep_merge_json(existing, v),
+                    None => {
+                        a.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (t, v) => *t = v.clone(),
+    }
+}
+
+fn insert_json_path(root: &mut serde_json::Value, path: &[&str], value: serde_json::Value) {
+    let Some((last, rest)) = path.split_last() else {
+        *root = value;
+        return;
+    };
+    if !root.is_object() {
+        *root = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let mut current = root;
+    for part in rest {
+        if !current.is_object() {
+            *current = serde_json::Value::Object(serde_json::Map::new());
+        }
+        let serde_json::Value::Object(map) = current else {
+            return;
+        };
+        let entry = map
+            .entry((*part).to_string())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        current = entry;
+    }
+    if !current.is_object() {
+        *current = serde_json::Value::Object(serde_json::Map::new());
+    }
+    if let serde_json::Value::Object(map) = current {
+        map.insert((*last).to_string(), value);
+    }
+}
+
+fn build_lsp_root(effective: &EffectiveSettings) -> Option<serde_json::Value> {
+    let mut root = serde_json::Value::Object(serde_json::Map::new());
+    let mut any = false;
+    for key in effective.origins().keys() {
+        if key != "lsp" && !key.starts_with("lsp.") {
+            continue;
+        }
+        let Some(text) = effective.value_json(key) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if key == "lsp" && value.is_object() {
+            deep_merge_json(&mut root, &value);
+            any = true;
+        } else if let Some(rest) = key.strip_prefix("lsp.") {
+            let parts: Vec<&str> = rest.split('.').collect();
+            if parts.iter().any(|p| p.is_empty()) {
+                continue;
+            }
+            insert_json_path(&mut root, &parts, value);
+            any = true;
+        }
+    }
+    any.then_some(root)
+}
+
+#[derive(Default, Clone)]
+struct LspOverride {
+    command: Option<(String, SettingOrigin)>,
+    args: Option<Vec<Box<str>>>,
+    env: BTreeMap<Box<str>, Box<str>>,
+    initialization_options: Option<String>,
+    trace: Option<String>,
+    disabled: Option<bool>,
+}
+
+fn parse_override(
+    prefix: &str,
+    value: &serde_json::Value,
+    effective: &EffectiveSettings,
+) -> Option<LspOverride> {
+    let obj = value.as_object()?;
+    let mut out = LspOverride::default();
+    for (key, field) in obj {
+        match key.as_str() {
+            "command" => {
+                if let Some(command) = field.as_str() {
+                    out.command = Some((
+                        command.to_string(),
+                        effective.origin(&format!("{prefix}.command")),
+                    ));
+                }
+            }
+            "args" => {
+                if let Some(items) = field.as_array() {
+                    let mut args = Vec::new();
+                    let mut ok = true;
+                    for item in items {
+                        if let Some(text) = item.as_str() {
+                            args.push(Box::<str>::from(text));
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        out.args = Some(args);
+                    }
+                }
+            }
+            "env" => {
+                if let Some(map) = field.as_object() {
+                    for (env_key, env_value) in map {
+                        if let Some(text) = env_value.as_str() {
+                            out.env.insert(Box::from(env_key.as_str()), Box::from(text));
+                        }
+                    }
+                }
+            }
+            "initializationOptions" | "initialization_options" => {
+                out.initialization_options = Some(field.to_string());
+            }
+            "trace" => {
+                if let Some(text) = field.as_str() {
+                    out.trace = Some(text.to_string());
+                }
+            }
+            "disabled" => {
+                if let Some(flag) = field.as_bool() {
+                    out.disabled = Some(flag);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+fn compute_effective_recipes(
+    base: &Recipes,
+    effective: &EffectiveSettings,
+    _trusted: bool,
+) -> (Recipes, Vec<LspConsentInfo>) {
+    let mut recipes = base.clone();
+    let mut consents = Vec::new();
+    let Some(root) = build_lsp_root(effective) else {
+        return (recipes, consents);
+    };
+    let Some(root_obj) = root.as_object() else {
+        return (recipes, consents);
+    };
+    let mut by_name: BTreeMap<String, LspOverride> = BTreeMap::new();
+    let mut by_server: BTreeMap<String, LspOverride> = BTreeMap::new();
+    let mut languages: BTreeMap<String, String> = BTreeMap::new();
+    for (key, value) in root_obj {
+        match key.as_str() {
+            "enabled" => {}
+            "languages" => {
+                if let Some(map) = value.as_object() {
+                    for (lang, target) in map {
+                        if let Some(target) = target.as_str() {
+                            languages.insert(lang.clone(), target.to_string());
+                        }
+                    }
+                }
+            }
+            "servers" => {
+                if let Some(map) = value.as_object() {
+                    for (id, item) in map {
+                        if let Some(parsed) =
+                            parse_override(&format!("lsp.servers.{id}"), item, effective)
+                        {
+                            by_server.insert(id.clone(), parsed);
+                        }
+                    }
+                }
+            }
+            other => {
+                if let Some(parsed) = parse_override(&format!("lsp.{other}"), value, effective) {
+                    by_name.insert(other.to_string(), parsed);
+                }
+            }
+        }
+    }
+    for recipe in recipes.all_mut() {
+        let mut command_origin = SettingOrigin::Default;
+        let mut apply = |override_obj: &LspOverride| {
+            if let Some((command, origin)) = &override_obj.command {
+                recipe.command = Box::from(command.as_str());
+                command_origin = *origin;
+            }
+            if let Some(args) = &override_obj.args {
+                recipe.args = args.clone();
+            }
+            for (key, value) in &override_obj.env {
+                recipe.env.insert(key.clone(), value.clone());
+            }
+            if let Some(init) = &override_obj.initialization_options {
+                recipe.initialization_options = Some(init.clone());
+            }
+            if let Some(trace) = &override_obj.trace {
+                recipe.trace = Some(Box::from(trace.as_str()));
+            }
+            if let Some(disabled) = override_obj.disabled {
+                recipe.disabled = disabled;
+            }
+        };
+        let langs: Vec<String> = recipe.languages.iter().map(|l| l.to_string()).collect();
+        for lang in &langs {
+            if let Some(override_obj) = by_name.get(lang) {
+                apply(override_obj);
+            }
+        }
+        if let Some(override_obj) = by_name.get(recipe.id.as_ref()) {
+            apply(override_obj);
+        }
+        if let Some(override_obj) = by_server.get(recipe.id.as_ref()) {
+            apply(override_obj);
+        }
+        if command_origin != SettingOrigin::Default {
+            consents.push(LspConsentInfo {
+                server_id: recipe.id.to_string(),
+                command: recipe.command.to_string(),
+                source: command_origin,
+            });
+        }
+    }
+    for (lang, server_id) in languages {
+        recipes.set_language_mapping(&lang, &server_id);
+    }
+    (recipes, consents)
+}
+
+fn diff_effective(old: &EffectiveSettings, new: &EffectiveSettings) -> Vec<SettingDiff> {
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    keys.extend(old.origins().keys().cloned());
+    keys.extend(new.origins().keys().cloned());
+    keys.extend(old.unknown_keys());
+    keys.extend(new.unknown_keys());
+    let mut diffs = Vec::new();
+    for key in keys {
+        let before_value = old.value_json(&key);
+        let after_value = new.value_json(&key);
+        let before_origin = old.origin(&key);
+        let after_origin = new.origin(&key);
+        if before_value != after_value || before_origin != after_origin {
+            diffs.push(SettingDiff {
+                key,
+                before_origin,
+                after_origin,
+                before_value,
+                after_value,
+            });
+        }
+    }
+    diffs
+}
+
+fn recompute_all_project_recipes_locked(state: &mut AppState) {
+    let base = combined_base_recipes(state);
+    let mut handles: Vec<ProjectHandle> = state.projects.keys().copied().collect();
+    handles.sort_by_key(|h| h.as_u64());
+    for handle in handles {
+        let Some(proj) = state.projects.get(&handle) else {
+            continue;
+        };
+        let trusted = state.trust.is_trusted(&proj.root);
+        let effective = proj.settings_effective.clone();
+        let old_recipes = proj.recipes.clone();
+        let old_consents = proj.lsp_consents.clone();
+        let had_client = proj.client.is_some();
+        let (recipes, consents) = compute_effective_recipes(&base, &effective, trusted);
+        let new_consents: Vec<LspConsentInfo> = consents
+            .iter()
+            .filter(|c| !old_consents.contains(c))
+            .cloned()
+            .collect();
+        for consent in new_consents {
+            state.events.push_back(AppEvent::LspConsent {
+                project: handle,
+                server_id: consent.server_id,
+                command: consent.command,
+                source: consent.source,
+            });
+        }
+        let recipes_changed = recipes != old_recipes;
+        if let Some(proj) = state.projects.get_mut(&handle) {
+            proj.recipes = recipes;
+            proj.lsp_consents = consents;
+            if recipes_changed && had_client && trusted {
+                proj.needs_restart = true;
+            }
+        }
+    }
+}
+
+pub(crate) fn rescan_user_recipes_locked(state: &mut AppState) -> bool {
+    let fs = state.fs.clone();
+    let dir = state.paths.lsp_dir();
+    let (discovered, status) = discover_user_recipes(fs.as_ref(), &dir);
+    let old_errors: BTreeMap<PathBuf, String> = state
+        .recipe_status
+        .iter()
+        .filter_map(|s| {
+            let error = s.error.as_ref()?;
+            Some((s.path.clone(), error.message.clone()))
+        })
         .collect();
-    let store = SettingsStore::load_from_sources(&scode_workspace::SettingsSources {
-        user,
-        vscode: None,
-        scode: None,
-        env,
+    for status in &status {
+        if let Some(error) = &status.error {
+            let new_msg = error.message.clone();
+            if old_errors.get(&status.path) != Some(&new_msg) {
+                state.events.push_back(AppEvent::RecipeError {
+                    path: status.path.clone(),
+                    error: error.clone(),
+                });
+            }
+        }
+    }
+    let changed = discovered != state.discovered_recipes;
+    state.discovered_recipes = discovered;
+    state.recipe_status = status;
+    if changed {
+        recompute_all_project_recipes_locked(state);
+    }
+    changed
+}
+
+pub(crate) fn reload_settings_locked(state: &mut AppState, rescan_recipes: bool) -> Vec<AppEvent> {
+    if rescan_recipes {
+        rescan_user_recipes_locked(state);
+    }
+    let fs = state.fs.clone();
+    let paths = state.paths.clone();
+    let env = process_env_pairs();
+    let base = combined_base_recipes(state);
+    let old_global_effective = state.settings_effective.clone();
+    let old_global_settings = state.settings.clone();
+    let active_project = state.active_project;
+    let mut handles: Vec<ProjectHandle> = state.projects.keys().copied().collect();
+    handles.sort_by_key(|h| h.as_u64());
+    let mut chosen_layers: Option<SettingsLayers> = None;
+    let mut chosen_effective: Option<EffectiveSettings> = None;
+    for handle in handles {
+        let Some(proj) = state.projects.get(&handle) else {
+            continue;
+        };
+        let root = proj.root.clone();
+        let trusted = state.trust.is_trusted(&root);
+        let old_recipes = proj.recipes.clone();
+        let old_consents = proj.lsp_consents.clone();
+        let had_client = proj.client.is_some();
+        let layers = layers_for_root(fs.as_ref(), &paths, Some(&root), env.clone());
+        let effective = layers.merge_with_trust(trusted);
+        let (recipes, consents) = compute_effective_recipes(&base, &effective, trusted);
+        let new_consents: Vec<LspConsentInfo> = consents
+            .iter()
+            .filter(|c| !old_consents.contains(c))
+            .cloned()
+            .collect();
+        for consent in new_consents {
+            state.events.push_back(AppEvent::LspConsent {
+                project: handle,
+                server_id: consent.server_id,
+                command: consent.command,
+                source: consent.source,
+            });
+        }
+        let recipes_changed = recipes != old_recipes;
+        if let Some(proj) = state.projects.get_mut(&handle) {
+            proj.settings_layers = layers.clone();
+            proj.settings_effective = effective.clone();
+            proj.recipes = recipes;
+            proj.lsp_consents = consents;
+            if recipes_changed && had_client && trusted {
+                proj.needs_restart = true;
+            }
+        }
+        if active_project == Some(handle) {
+            chosen_layers = Some(layers);
+            chosen_effective = Some(effective);
+        }
+    }
+    let (global_layers, global_effective) = match (chosen_layers, chosen_effective) {
+        (Some(layers), Some(effective)) => (layers, effective),
+        _ => {
+            let layers = layers_for_root(fs.as_ref(), &paths, None, env);
+            let effective = layers.merge();
+            (layers, effective)
+        }
+    };
+    let new_settings = settings_from_effective(&global_effective);
+    let diffs = diff_effective(&old_global_effective, &global_effective);
+    state.settings_layers = global_layers;
+    state.settings_effective = global_effective;
+    let mut events = Vec::new();
+    let settings_changed = *old_global_settings != new_settings || !diffs.is_empty();
+    if *old_global_settings != new_settings {
+        state.settings = Arc::new(new_settings.clone());
+    }
+    if settings_changed {
+        events.push(AppEvent::SettingsChanged {
+            settings: new_settings,
+        });
+    }
+    if !diffs.is_empty() {
+        events.push(AppEvent::SettingsDiff { diffs });
+    }
+    for event in &events {
+        state.events.push_back(event.clone());
+    }
+    events
+}
+
+pub(crate) fn start_project_settings_watcher(app: &App, handle: ProjectHandle, root: PathBuf) {
+    let state_weak: Weak<parking_lot::Mutex<AppState>> = Arc::downgrade(&app.state);
+    let hub_weak: Weak<crate::types::CompletedHub> = Arc::downgrade(&app.hub);
+    let compat = root.join(".vscode/settings.json");
+    let workspace = root.join(".scode/settings.json");
+    let _ = scode_proto::thread_names::spawn_named("scode-app-settings-ws", move || {
+        let mut watcher =
+            scode_workspace::Watcher::with_timeout(&root, Duration::from_millis(50), &[]).ok();
+        loop {
+            {
+                let Some(state_arc) = state_weak.upgrade() else {
+                    break;
+                };
+                let exists = state_arc.lock().projects.contains_key(&handle);
+                if !exists {
+                    break;
+                }
+            }
+            let event = match &mut watcher {
+                Some(w) => w.recv_timeout(Duration::from_millis(2)).ok().flatten(),
+                None => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    None
+                }
+            };
+            let relevant = match event {
+                Some(WatchEvent::Batch(events)) => events.iter().any(|ev| {
+                    ev.path == compat
+                        || ev.path == workspace
+                        || ev.old_path.as_deref() == Some(compat.as_path())
+                        || ev.old_path.as_deref() == Some(workspace.as_path())
+                }),
+                Some(WatchEvent::RescanNeeded) => true,
+                None => false,
+            };
+            if relevant {
+                let Some(state_arc) = state_weak.upgrade() else {
+                    break;
+                };
+                {
+                    let mut state = state_arc.lock();
+                    if !state.projects.contains_key(&handle) {
+                        break;
+                    }
+                    reload_settings_locked(&mut state, false);
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.notify_poll();
+                }
+            }
+        }
     });
-    let settings = settings_from_store(&store);
-    (store, Arc::new(settings))
+}
+
+fn append_recipe_error_warnings(state: &AppState, report: &mut SettingsReport) {
+    for status in &state.recipe_status {
+        if let Some(error) = &status.error {
+            let line = format!(
+                "{}: {}: {}",
+                error.code,
+                status.path.display(),
+                error.message
+            );
+            if !report.warnings.contains(&line) {
+                report.warnings.push(line);
+            }
+        }
+    }
+}
+
+pub(crate) fn spawn_config_watcher(app: &App) {
+    let state_weak: Weak<parking_lot::Mutex<AppState>> = Arc::downgrade(&app.state);
+    let hub_weak: Weak<crate::types::CompletedHub> = Arc::downgrade(&app.hub);
+    let (root, user_file, lsp_dir) = {
+        let state = app.state.lock();
+        (
+            state.paths.root().to_path_buf(),
+            settings_file_path(&state.paths),
+            state.paths.lsp_dir(),
+        )
+    };
+    let _ = scode_proto::thread_names::spawn_named("scode-app-settings-cfg", move || {
+        let mut watcher =
+            scode_workspace::Watcher::with_timeout(&root, Duration::from_millis(50), &[]).ok();
+        loop {
+            {
+                if state_weak.upgrade().is_none() {
+                    break;
+                }
+            }
+            let event = match &mut watcher {
+                Some(w) => w.recv_timeout(Duration::from_millis(2)).ok().flatten(),
+                None => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    None
+                }
+            };
+            let relevant = match event {
+                Some(WatchEvent::Batch(events)) => events.iter().any(|ev| {
+                    ev.path == user_file
+                        || ev.old_path.as_deref() == Some(user_file.as_path())
+                        || ev.path.starts_with(&lsp_dir)
+                        || ev
+                            .old_path
+                            .as_deref()
+                            .is_some_and(|p| p.starts_with(&lsp_dir))
+                }),
+                Some(WatchEvent::RescanNeeded) => true,
+                None => false,
+            };
+            if relevant {
+                let Some(state_arc) = state_weak.upgrade() else {
+                    break;
+                };
+                {
+                    let mut state = state_arc.lock();
+                    reload_settings_locked(&mut state, true);
+                }
+                if let Some(hub) = hub_weak.upgrade() {
+                    hub.notify_poll();
+                }
+            }
+        }
+    });
 }
 
 pub(crate) fn effective_query(q: &TextQuery, settings: &Settings) -> TextQuery {
@@ -185,13 +889,78 @@ impl App {
         self.state.lock().settings.clone()
     }
 
+    /// Effective settings snapshot with per-key origins (W68-02).
+    #[must_use]
+    pub fn effective_settings(&self) -> EffectiveSettings {
+        self.state.lock().settings_effective.clone()
+    }
+
+    /// Effective settings for one open project (W68-02/05).
+    pub fn settings_for(&self, project: ProjectHandle) -> ScodeResult<EffectiveSettings> {
+        let state = self.state.lock();
+        state
+            .projects
+            .get(&project)
+            .map(|proj| proj.settings_effective.clone())
+            .ok_or_else(|| not_found("project"))
+    }
+
+    /// Settings report for the active workspace: warnings plus
+    /// ignored dangerous keys when untrusted (W68-01/03). Invalid
+    /// user recipe files also surface as `E_PARSE` warnings here.
+    #[must_use]
+    pub fn settings_report(&self) -> SettingsReport {
+        let state = self.state.lock();
+        let mut report = state.settings_effective.report().clone();
+        append_recipe_error_warnings(&state, &mut report);
+        report
+    }
+
+    /// Settings report for one open project.
+    pub fn settings_report_for(&self, project: ProjectHandle) -> ScodeResult<SettingsReport> {
+        let state = self.state.lock();
+        let mut report = state
+            .projects
+            .get(&project)
+            .map(|proj| proj.settings_effective.report().clone())
+            .ok_or_else(|| not_found("project"))?;
+        append_recipe_error_warnings(&state, &mut report);
+        Ok(report)
+    }
+
+    /// Raw settings layers of the active workspace (user, compat,
+    /// workspace, env) as last loaded.
+    #[must_use]
+    pub fn settings_layers(&self) -> SettingsLayers {
+        self.state.lock().settings_layers.clone()
+    }
+
+    /// User recipe file discovery status (W68-06). Invalid files
+    /// carry `E_PARSE`.
+    #[must_use]
+    pub fn lsp_recipe_status(&self) -> Vec<RecipeFileStatus> {
+        let mut state = self.state.lock();
+        rescan_user_recipes_locked(&mut state);
+        state.recipe_status.clone()
+    }
+
+    /// Consent-sheet rows for a project's workspace-configured
+    /// server commands (W68-05).
+    pub fn lsp_consents(&self, project: ProjectHandle) -> ScodeResult<Vec<LspConsentInfo>> {
+        let state = self.state.lock();
+        state
+            .projects
+            .get(&project)
+            .map(|proj| proj.lsp_consents.clone())
+            .ok_or_else(|| not_found("project"))
+    }
+
     /// Applies a settings patch live. Validation is atomic:
     /// an invalid patch returns `E_PARSE` with detail and
-    /// applies nothing. The accepted snapshot is persisted to
-    /// the per-app user settings file (best effort, like
-    /// session writes) and broadcast as `SettingsChanged`.
-    /// `lsp.enabled=false` shuts running clients down;
-    /// `true` attaches clients to live-trusted projects.
+    /// applies nothing. The accepted keys are written to the user
+    /// settings layer, layers are re-merged, and `SettingsChanged` /
+    /// `SettingsDiff` are broadcast. `lsp.enabled=false` shuts
+    /// running clients down; `true` attaches live-trusted projects.
     pub fn update_settings(&self, patch: SettingsPatch) -> ScodeResult<()> {
         if let Some(label) = &patch.files_encoding
             && encoding_from_label(label).is_none()
@@ -200,17 +969,43 @@ impl App {
                 "files.encoding {label:?} is not a known encoding label (auto|utf8|utf8bom|utf16le|utf16be|latin1)"
             )));
         }
+        if let Some(value) = patch.tab_size
+            && (value == 0 || value > u32::from(u8::MAX))
+        {
+            return Err(parse_detail(
+                "editor.tab_size must be between 1 and 255".to_string(),
+            ));
+        }
+        if let Some(value) = &patch.default_eol
+            && !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "lf" | "crlf" | "cr" | "mixed"
+            )
+        {
+            return Err(parse_detail(format!(
+                "editor.default_eol {value:?} is not one of lf|crlf|cr|mixed"
+            )));
+        }
         if let Some(list) = &patch.files_exclude {
             validate_globs(list)?;
         }
         if let Some(list) = &patch.search_exclude {
             validate_globs(list)?;
         }
+        let old_lsp_enabled = self.state.lock().settings.lsp_enabled;
         {
             let mut state = self.state.lock();
-            let mut candidate = state.settings_store.clone();
+            let user_path = settings_file_path(&state.paths);
+            let mut user_text = state
+                .settings_layers
+                .user_text()
+                .map(|s| s.to_string())
+                .or_else(|| read_text_layer(state.fs.as_ref(), &user_path));
             let mut apply = |key: &str, json: String| -> ScodeResult<()> {
-                candidate.edit(key, &json).map_err(ensure_detail)
+                let next = layer_file_set(user_text.as_deref(), key, Some(&json))
+                    .map_err(ensure_detail)?;
+                user_text = Some(next);
+                Ok(())
             };
             if let Some(value) = patch.tab_size {
                 apply("editor.tab_size", value.to_string())?;
@@ -246,54 +1041,108 @@ impl App {
                 apply("lsp.enabled", value.to_string())?;
             }
             drop(apply);
-            let snapshot = settings_from_store(&candidate);
-            state.settings_store = candidate;
-            state.settings = Arc::new(snapshot.clone());
-            state
-                .events
-                .push_back(AppEvent::SettingsChanged { settings: snapshot });
-            if let Ok(json) = state.settings_store.to_json_string() {
-                let path = settings_file_path(&state.paths);
+            let candidate_sources = SettingsSources {
+                user: user_text.clone(),
+                vscode: state.settings_layers.compat_text().map(|s| s.to_string()),
+                scode: state
+                    .settings_layers
+                    .workspace_text()
+                    .map(|s| s.to_string()),
+                env: state.settings_layers.env().to_vec(),
+            };
+            let trusted = state
+                .active_project
+                .is_none_or(|h| state.project_live_trusted(h));
+            let candidate =
+                SettingsLayers::from_sources(&candidate_sources).merge_with_trust(trusted);
+            let _ = settings_from_effective(&candidate);
+            if let Some(text) = &user_text {
                 let _ = state.fs.write_atomic(
-                    &path,
-                    json.as_bytes(),
+                    &user_path,
+                    text.as_bytes(),
                     scode_workspace::WriteOptions::default(),
                 );
             }
+            reload_settings_locked(&mut state, false);
         }
         self.hub.notify_poll();
-        match patch.lsp_enabled {
-            Some(false) => {
-                let (clients, docs) = {
-                    let mut state = self.state.lock();
-                    let mut clients = Vec::new();
-                    let mut affected = Vec::new();
-                    for proj in state.projects.values_mut() {
-                        if let Some(client) = proj.client.take() {
-                            clients.push(client);
-                            affected.push(proj.handle);
-                        }
+        let new_lsp_enabled = self.state.lock().settings.lsp_enabled;
+        if old_lsp_enabled && !new_lsp_enabled {
+            let (clients, docs) = {
+                let mut state = self.state.lock();
+                let mut clients = Vec::new();
+                let mut affected = Vec::new();
+                for proj in state.projects.values_mut() {
+                    if let Some(client) = proj.client.take() {
+                        clients.push(client);
+                        affected.push(proj.handle);
                     }
-                    let docs = state
-                        .docs
-                        .values()
-                        .filter(|d| affected.contains(&d.project))
-                        .map(|d| d.handle)
-                        .collect::<Vec<_>>();
-                    (clients, docs)
-                };
-                if !docs.is_empty() {
-                    self.hub.cancel_for_docs(&docs);
                 }
-                for client in &clients {
-                    self.shutdown_client_blocking(client);
-                }
+                let docs = state
+                    .docs
+                    .values()
+                    .filter(|d| affected.contains(&d.project))
+                    .map(|d| d.handle)
+                    .collect::<Vec<_>>();
+                (clients, docs)
+            };
+            if !docs.is_empty() {
+                self.hub.cancel_for_docs(&docs);
             }
-            Some(true) => {
-                self.attach_clients_to_live_trusted();
+            for client in &clients {
+                self.shutdown_client_blocking(client);
             }
-            None => {}
+        } else if !old_lsp_enabled && new_lsp_enabled {
+            self.attach_clients_to_live_trusted();
         }
+        Ok(())
+    }
+
+    /// Resets one setting by deleting the override from the layer
+    /// that currently supplies it (W68-07). Resetting a workspace
+    /// override reveals the next lower layer (for example User) and
+    /// emits `SettingsDiff`. Compat (`.vscode`) is read-only and
+    /// env cannot be edited, so those return an error.
+    pub fn reset_setting(&self, key: &str) -> ScodeResult<()> {
+        let mut state = self.state.lock();
+        let origin = state.settings_effective.origin(key);
+        let path = match origin {
+            SettingOrigin::Default => return Ok(()),
+            SettingOrigin::User => settings_file_path(&state.paths),
+            SettingOrigin::Workspace => {
+                let handle = state
+                    .active_project
+                    .ok_or_else(|| not_found("active workspace"))?;
+                let root = state
+                    .projects
+                    .get(&handle)
+                    .map(|p| p.root.clone())
+                    .ok_or_else(|| not_found("active workspace"))?;
+                root.join(".scode/settings.json")
+            }
+            SettingOrigin::Compat => {
+                return Err(ScodeError::new(
+                    ErrorCode::Permission,
+                    "\".vscode/settings.json\" is read-only compatibility settings; override in user settings instead",
+                ));
+            }
+            SettingOrigin::Env => {
+                return Err(ScodeError::new(
+                    ErrorCode::Unsupported,
+                    "environment overrides (SCODE__*) cannot be reset from settings",
+                ));
+            }
+        };
+        let existing = read_text_layer(state.fs.as_ref(), &path);
+        let next = layer_file_set(existing.as_deref(), key, None).map_err(ensure_detail)?;
+        state.fs.write_atomic(
+            &path,
+            next.as_bytes(),
+            scode_workspace::WriteOptions::default(),
+        )?;
+        reload_settings_locked(&mut state, false);
+        drop(state);
+        self.hub.notify_poll();
         Ok(())
     }
 
@@ -327,10 +1176,10 @@ impl App {
             for entry in state.docs.values_mut().filter(|d| d.project == project) {
                 entry.last_diagnostics_generation = 0;
             }
-            let old_client = state
-                .projects
-                .get_mut(&project)
-                .and_then(|proj| proj.client.take());
+            let old_client = state.projects.get_mut(&project).and_then(|proj| {
+                proj.needs_restart = false;
+                proj.client.take()
+            });
             let mut docs = Vec::new();
             let mut doc_handles = Vec::new();
             for entry in state.docs.values().filter(|d| d.project == project) {
@@ -391,7 +1240,8 @@ impl App {
     /// untrusted projects still list.
     pub fn lsp_recipes(&self, project: ProjectHandle) -> ScodeResult<Vec<RecipeInfo>> {
         let recipes = {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
+            rescan_user_recipes_locked(&mut state);
             let proj = state
                 .projects
                 .get(&project)
@@ -420,6 +1270,19 @@ impl App {
             }
         }
         Ok(out)
+    }
+
+    /// Effective recipe set for one project (base recipes plus
+    /// user recipe files plus workspace overrides, trust-gated).
+    pub fn lsp_effective_recipes(&self, project: ProjectHandle) -> ScodeResult<Recipes> {
+        let mut state = self.state.lock();
+        rescan_user_recipes_locked(&mut state);
+        let state = &*state;
+        state
+            .projects
+            .get(&project)
+            .map(|proj| proj.recipes.clone())
+            .ok_or_else(|| not_found("project"))
     }
 
     /// Overrides the language of one document (syntax +
@@ -793,6 +1656,7 @@ impl App {
             } else {
                 let handle = ProjectHandle::new(state.next_project);
                 state.next_project = state.next_project.saturating_add(1);
+                let base_recipes = combined_base_recipes(&state);
                 state.projects.insert(
                     handle,
                     crate::state::ProjectState {
@@ -804,7 +1668,11 @@ impl App {
                         watcher: None,
                         index_watch: None,
                         client: None,
-                        recipes: self.default_recipes(),
+                        recipes: base_recipes,
+                        settings_layers: SettingsLayers::new(),
+                        settings_effective: SettingsLayers::new().merge(),
+                        lsp_consents: Vec::new(),
+                        needs_restart: false,
                         index_partial_emitted: false,
                         index_complete_emitted: false,
                         last_status: None,
