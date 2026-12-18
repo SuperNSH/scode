@@ -715,6 +715,7 @@ pub(crate) struct ProjectState {
     pub needs_restart: bool,
     pub index_partial_emitted: bool,
     pub index_complete_emitted: bool,
+    pub index_is_placeholder: bool,
     pub last_status: Option<Vec<ServerStatus>>,
     /// Watcher events not yet processed (W15 L9: `poll_events`
     /// bounds work per call and defers the remainder here
@@ -793,4 +794,5 @@ pub(crate) struct AppState {
     pub searches: HashMap<SearchHandle, SearchStream>,
     pub next_search: u64,
     pub readonly_paths: HashSet<PathBuf>,
+    pub index_fast_path: bool,
 }

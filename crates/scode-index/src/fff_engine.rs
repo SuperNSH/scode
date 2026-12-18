@@ -5,9 +5,9 @@
 //! `ContentCacheBudget::zero()` in `types.rs`).
 
 use crate::{
-    EngineId, FileIndex, IndexEvent, IndexEventKind, IndexStats, MatchSource, PathMatch,
-    RawWatchItem, StoragePaths, WatchHandle, current_rss_bytes, err, ignore_engine, scorer,
-    sort_matches, watch_channel,
+    EngineId, FileIndex, IndexDirEntry, IndexEvent, IndexEventKind, IndexStats, MatchSource,
+    PathMatch, RawWatchItem, StoragePaths, WatchHandle, current_rss_bytes, err, ignore_engine,
+    scorer, sort_matches, watch_channel,
 };
 use fff_search::{
     ContentCacheBudget, FFFMode, FilePicker, FilePickerOptions, FrecencyTracker,
@@ -19,7 +19,9 @@ use notify::RecursiveMode;
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 use parking_lot::{Mutex, RwLock};
 use scode_proto::{ErrorCode, ScodeResult};
+use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 #[cfg(target_os = "linux")]
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -60,6 +62,238 @@ fn supplement_entry(rel: &Path, is_dir: bool, bytes: u64) -> SupplementEntry {
         rel: rel.to_path_buf().into_boxed_path(),
         is_dir,
         bytes,
+    }
+}
+
+fn cmp_name_ci(a: &str, b: &str) -> CmpOrdering {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.is_ascii() && bb.is_ascii() {
+        for (x, y) in ab.iter().zip(bb.iter()) {
+            let lx = x.to_ascii_lowercase();
+            let ly = y.to_ascii_lowercase();
+            if lx != ly {
+                return lx.cmp(&ly);
+            }
+        }
+        return ab.len().cmp(&bb.len());
+    }
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
+}
+
+fn cmp_index_entry(a: &IndexDirEntry, b: &IndexDirEntry) -> CmpOrdering {
+    b.is_dir
+        .cmp(&a.is_dir)
+        .then_with(|| {
+            let an = a.name.to_string_lossy();
+            let bn = b.name.to_string_lossy();
+            cmp_name_ci(&an, &bn)
+        })
+        .then_with(|| a.name.as_encoded_bytes().cmp(b.name.as_encoded_bytes()))
+}
+
+struct DirMap {
+    root: PathBuf,
+    cap: usize,
+    dirs: RwLock<HashMap<PathBuf, Arc<Vec<IndexDirEntry>>>>,
+    ready: AtomicBool,
+}
+
+fn collect_dirs(root: &Path, cap: usize) -> Option<HashMap<PathBuf, Arc<Vec<IndexDirEntry>>>> {
+    let mut dirs: HashMap<PathBuf, Arc<Vec<IndexDirEntry>>> = HashMap::new();
+    let mut stack = vec![PathBuf::new()];
+    let mut visited = 0usize;
+    while let Some(rel) = stack.pop() {
+        let abs = root.join(&rel);
+        let mut entries = Vec::new();
+        if let Ok(reader) = std::fs::read_dir(&abs) {
+            for entry in reader {
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                visited = visited.saturating_add(1);
+                if visited > cap {
+                    return None;
+                }
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                let name = entry.file_name();
+                let child_rel = rel.join(&name);
+                if ignore_engine::is_skipped_dir(&child_rel) {
+                    continue;
+                }
+                let is_dir = ft.is_dir();
+                entries.push(IndexDirEntry { name, is_dir });
+                if is_dir {
+                    stack.push(child_rel);
+                }
+            }
+        }
+        entries.sort_by(cmp_index_entry);
+        dirs.insert(rel, Arc::new(entries));
+    }
+    Some(dirs)
+}
+
+impl DirMap {
+    fn build(root: &Path, cap: usize) -> Option<Self> {
+        let dirs = collect_dirs(root, cap)?;
+        Some(Self {
+            root: root.to_path_buf(),
+            cap,
+            dirs: RwLock::new(dirs),
+            ready: AtomicBool::new(true),
+        })
+    }
+
+    fn rebuild(&self) {
+        match collect_dirs(&self.root, self.cap) {
+            Some(dirs) => {
+                *self.dirs.write() = dirs;
+                self.ready.store(true, Ordering::Release);
+            }
+            None => self.ready.store(false, Ordering::Release),
+        }
+    }
+
+    fn upsert_entry(
+        dirs: &mut HashMap<PathBuf, Arc<Vec<IndexDirEntry>>>,
+        parent: &Path,
+        name: OsString,
+        is_dir: bool,
+    ) {
+        let mut bucket = dirs
+            .get(parent)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Vec::new()));
+        let entries = Arc::make_mut(&mut bucket);
+        if let Some(pos) = entries.iter().position(|e| e.name == name) {
+            entries.remove(pos);
+        }
+        entries.push(IndexDirEntry { name, is_dir });
+        entries.sort_by(cmp_index_entry);
+        dirs.insert(parent.to_path_buf(), bucket);
+    }
+
+    fn collect_subtree(
+        &self,
+        dirs: &mut HashMap<PathBuf, Arc<Vec<IndexDirEntry>>>,
+        start_rel: &Path,
+    ) {
+        let mut stack = vec![start_rel.to_path_buf()];
+        while let Some(rel) = stack.pop() {
+            let abs = self.root.join(&rel);
+            let mut entries = Vec::new();
+            if let Ok(reader) = std::fs::read_dir(&abs) {
+                for entry in reader {
+                    let Ok(entry) = entry else {
+                        continue;
+                    };
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    let name = entry.file_name();
+                    let child_rel = rel.join(&name);
+                    if ignore_engine::is_skipped_dir(&child_rel) {
+                        continue;
+                    }
+                    let is_dir = ft.is_dir();
+                    entries.push(IndexDirEntry { name, is_dir });
+                    if is_dir {
+                        stack.push(child_rel);
+                    }
+                }
+            }
+            entries.sort_by(cmp_index_entry);
+            dirs.insert(rel, Arc::new(entries));
+        }
+    }
+
+    fn upsert_path(
+        &self,
+        dirs: &mut HashMap<PathBuf, Arc<Vec<IndexDirEntry>>>,
+        path: &Path,
+        is_dir: bool,
+        refresh_children: bool,
+    ) {
+        let Ok(rel) = path.strip_prefix(&self.root) else {
+            return;
+        };
+        if rel.as_os_str().is_empty() || ignore_engine::is_skipped_dir(rel) {
+            return;
+        }
+        let Some(parent) = rel.parent() else {
+            return;
+        };
+        let Some(name) = path.file_name() else {
+            return;
+        };
+        Self::upsert_entry(dirs, parent, name.to_os_string(), is_dir);
+        if is_dir {
+            dirs.entry(rel.to_path_buf())
+                .or_insert_with(|| Arc::new(Vec::new()));
+            if refresh_children {
+                self.collect_subtree(dirs, rel);
+            }
+        }
+    }
+
+    fn remove_path(&self, dirs: &mut HashMap<PathBuf, Arc<Vec<IndexDirEntry>>>, path: &Path) {
+        let Ok(rel) = path.strip_prefix(&self.root) else {
+            return;
+        };
+        if rel.as_os_str().is_empty() {
+            return;
+        }
+        if let (Some(parent), Some(name)) = (rel.parent(), path.file_name()) {
+            let mut bucket = dirs
+                .get(parent)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(Vec::new()));
+            let entries = Arc::make_mut(&mut bucket);
+            if let Some(pos) = entries.iter().position(|e| e.name == name) {
+                entries.remove(pos);
+            }
+            dirs.insert(parent.to_path_buf(), bucket);
+        }
+        let prefix = rel;
+        dirs.retain(|key, _| !(key.as_path() == prefix || key.starts_with(prefix)));
+    }
+
+    fn apply_events(&self, events: &[IndexEvent]) {
+        if !self.ready.load(Ordering::Acquire) {
+            return;
+        }
+        let mut dirs = self.dirs.write();
+        for ev in events {
+            match ev.kind {
+                IndexEventKind::Created | IndexEventKind::Modified => {
+                    let is_dir = std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir());
+                    let refresh = ev.kind == IndexEventKind::Created && is_dir;
+                    self.upsert_path(&mut dirs, &ev.path, is_dir, refresh);
+                }
+                IndexEventKind::Removed => self.remove_path(&mut dirs, &ev.path),
+                IndexEventKind::Renamed => {
+                    if let Some(old) = &ev.old_path {
+                        self.remove_path(&mut dirs, old);
+                    }
+                    let is_dir = std::fs::symlink_metadata(&ev.path).is_ok_and(|m| m.is_dir());
+                    self.upsert_path(&mut dirs, &ev.path, is_dir, is_dir);
+                }
+                IndexEventKind::Rescan => {}
+            }
+        }
+    }
+
+    fn dir_entries(&self, dir: &Path) -> Option<Arc<Vec<IndexDirEntry>>> {
+        if !self.ready.load(Ordering::Acquire) {
+            return None;
+        }
+        let rel = dir.strip_prefix(&self.root).ok()?;
+        self.dirs.read().get(rel).cloned()
     }
 }
 
@@ -261,6 +495,7 @@ pub struct FffIndex {
     frecency_flush_tx: Mutex<Option<mpsc::Sender<PathBuf>>>,
     frecency_flush_pending: Arc<AtomicUsize>,
     watch_stop: Mutex<Option<WatchBridgeStop>>,
+    dir_map: Option<Arc<DirMap>>,
 }
 
 type WatchBridgeStop = (
@@ -537,6 +772,7 @@ impl FffIndex {
                 frecency_flush_tx: Mutex::new(None),
                 frecency_flush_pending: Arc::new(AtomicUsize::new(0)),
                 watch_stop: Mutex::new(None),
+                dir_map: None,
             });
         }
         storage.ensure()?;
@@ -666,12 +902,14 @@ impl FffIndex {
             .expect("spawn fff frecency flush thread");
         }
         let watch_registry = Arc::new(Mutex::new(Vec::new()));
+        let dir_map = DirMap::build(&canonical, cap).map(Arc::new);
         let (watch_stop, watch_started) = match start_fff_watch_bridge(
             canonical.clone(),
             picker.clone(),
             frecency.clone(),
             Arc::clone(&watch_registry),
             Arc::clone(&shutdown),
+            dir_map.clone(),
         ) {
             Ok(stop) => (Some(stop), true),
             Err(failure) => {
@@ -703,6 +941,7 @@ impl FffIndex {
             frecency_flush_tx: Mutex::new(Some(frecency_flush_tx)),
             frecency_flush_pending,
             watch_stop: Mutex::new(watch_stop),
+            dir_map,
         })
     }
 
@@ -948,6 +1187,7 @@ impl FffIndex {
                     frecency.clone(),
                     Arc::clone(&registry),
                     Arc::clone(&shutdown),
+                    self.dir_map.clone(),
                 )
             },
             |stop| stop_fff_watch_bridge(&stop),
@@ -977,6 +1217,7 @@ fn start_fff_watch_bridge(
     frecency: SharedFrecency,
     registry: WatchRegistry,
     shutdown: Arc<AtomicBool>,
+    dir_map: Option<Arc<DirMap>>,
 ) -> Result<WatchBridgeStop, WatchFailure> {
     let (event_tx, event_rx) = mpsc::channel::<DebounceEventResult>();
     let wake_tx = event_tx.clone();
@@ -1008,6 +1249,7 @@ fn start_fff_watch_bridge(
             debouncer,
             event_rx,
             stop_rx,
+            dir_map,
         });
     })
     .map_err(|e| WatchFailure {
@@ -1097,6 +1339,7 @@ struct FffWatchBridge {
     debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
     event_rx: mpsc::Receiver<DebounceEventResult>,
     stop_rx: mpsc::Receiver<()>,
+    dir_map: Option<Arc<DirMap>>,
 }
 
 fn fff_watch_bridge_loop(bridge: FffWatchBridge) {
@@ -1109,6 +1352,7 @@ fn fff_watch_bridge_loop(bridge: FffWatchBridge) {
         mut debouncer,
         event_rx,
         stop_rx,
+        dir_map,
     } = bridge;
     let mut matcher = build_root_ignore_matcher(&root);
     loop {
@@ -1179,6 +1423,9 @@ fn fff_watch_bridge_loop(bridge: FffWatchBridge) {
                     }
                     events.extend(synthesized);
                 }
+                if let Some(map) = &dir_map {
+                    map.apply_events(&events);
+                }
                 let renamed_dirs: Vec<PathBuf> = events
                     .iter()
                     .filter(|e| e.kind == IndexEventKind::Renamed && fff_is_dir(&e.path))
@@ -1210,6 +1457,9 @@ fn fff_watch_bridge_loop(bridge: FffWatchBridge) {
                             old_path: None,
                         })
                         .collect();
+                    if let Some(map) = &dir_map {
+                        map.apply_events(&only_events);
+                    }
                     if apply_events_to_picker(&picker, &only_events) {
                         needs_rescan = true;
                     }
@@ -1218,6 +1468,9 @@ fn fff_watch_bridge_loop(bridge: FffWatchBridge) {
             }
         }
         if needs_rescan {
+            if let Some(map) = &dir_map {
+                map.rebuild();
+            }
             let _ = picker.trigger_full_rescan_async(&frecency);
             dispatch.push(IndexEvent {
                 kind: IndexEventKind::Rescan,
@@ -1407,6 +1660,19 @@ impl FileIndex for FffIndex {
         out.truncate(limit);
         Ok(out)
     }
+
+    fn dir_entries(&self, dir: &Path) -> Option<Arc<Vec<IndexDirEntry>>> {
+        if self.fallback.is_some() || !self.watch_started.load(Ordering::Acquire) {
+            return None;
+        }
+        let map = self.dir_map.as_ref()?;
+        let entries = map.dir_entries(dir)?;
+        if !self.stats().complete {
+            return None;
+        }
+        Some(entries)
+    }
+
     fn watch(&self) -> ScodeResult<WatchHandle> {
         if let Some(fallback) = &self.fallback {
             return fallback.watch();

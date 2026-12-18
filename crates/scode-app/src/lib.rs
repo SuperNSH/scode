@@ -37,6 +37,7 @@
 mod features;
 mod gaps;
 mod intel;
+mod listdir;
 mod poll;
 mod project;
 mod search;
@@ -46,6 +47,7 @@ mod state;
 pub mod testing;
 mod types;
 
+pub use listdir::ListStream;
 pub use scode_lsp::features::CompletionOut;
 pub use scode_workspace::{
     EffectiveSettings, SettingOrigin, SettingsLayers, SettingsReport, SettingsSources,
@@ -56,8 +58,8 @@ pub use search::{
 pub use state::SharedSink;
 pub use types::{
     AppEvent, ApplyCodeAction, CloseReport, Completed, CompletedResult, ConflictResolution,
-    DirEntry, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch, FindQuery,
-    HighlightRange, LargeFileMode, ListOpts, LspConsentInfo, OpenOpts, PendingRequest,
+    DirEntry, DirMeta, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch,
+    FindQuery, HighlightRange, LargeFileMode, ListOpts, LspConsentInfo, OpenOpts, PendingRequest,
     PrepareRename, ProjectHandle, RecentProject, RecipeFileStatus, RecipeInfo, RenameOpts,
     RenameOutcome, RenameReport, ReplaceScope, SaveAllReport, SaveReport, SearchHandle,
     SettingDiff, Settings, SettingsPatch, ShutdownReport, TabState, TrustDecision, TrustState,
@@ -91,6 +93,8 @@ pub struct AppConfig {
     /// Extra roots readable from LSP server responses (dependency
     /// roots, SDKs), on top of each workspace root.
     pub allowed_outside_roots: Vec<PathBuf>,
+    /// Allow a warm index to serve explorer directory pages.
+    pub index_fast_path: bool,
 }
 
 impl Default for AppConfig {
@@ -101,6 +105,7 @@ impl Default for AppConfig {
             fs: None,
             request_timeout: Duration::from_secs(10),
             allowed_outside_roots: Vec::new(),
+            index_fast_path: true,
         }
     }
 }
@@ -130,6 +135,12 @@ impl AppConfig {
     #[must_use]
     pub fn with_allowed_outside_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.allowed_outside_roots = roots;
+        self
+    }
+    /// Enables or disables the warm-index directory fast path.
+    #[must_use]
+    pub fn with_index_fast_path(mut self, enabled: bool) -> Self {
+        self.index_fast_path = enabled;
         self
     }
 }
@@ -223,6 +234,7 @@ impl App {
             searches: std::collections::HashMap::new(),
             next_search: 1,
             readonly_paths: std::collections::HashSet::new(),
+            index_fast_path: config.index_fast_path,
         };
         let app = Self {
             state: Arc::new(parking_lot::Mutex::new(state)),

@@ -1675,6 +1675,7 @@ impl App {
                         needs_restart: false,
                         index_partial_emitted: false,
                         index_complete_emitted: false,
+                        index_is_placeholder: false,
                         last_status: None,
                         pending_fs_events: std::collections::VecDeque::new(),
                         pending_fs_batch: None,

@@ -328,6 +328,15 @@ pub struct DocumentInfo {
     pub large_file_mode: LargeFileMode,
 }
 
+/// Optional second-pass metadata for one explorer entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirMeta {
+    /// Entry length in bytes (0 for directories).
+    pub len: u64,
+    /// Modification time in epoch milliseconds, when known.
+    pub modified_ms: Option<u64>,
+}
+
 /// One entry of an explorer directory listing (`App::list_dir`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirEntry {
@@ -342,6 +351,9 @@ pub struct DirEntry {
     pub len: u64,
     /// Modification time in epoch milliseconds, when known.
     pub modified_ms: Option<u64>,
+    /// Metadata when the second pass filled it; `None` on a
+    /// streaming first page.
+    pub meta: Option<DirMeta>,
 }
 
 /// Options for `App::list_dir`.
