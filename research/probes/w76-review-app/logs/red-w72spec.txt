@@ -1,0 +1,3 @@
+PASS w72-spec-follow-onto-other-bytes-never-leaves-a-stale-clean-document path=sub/other.txt view=Clean text="DIFFERENT\n" events=[Reloaded(rev=Revision(1)), FileChanged(other.txt)]
+FAILURES 0 [] (0 s)
+exit 0
