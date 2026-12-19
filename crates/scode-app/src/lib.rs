@@ -59,9 +59,9 @@ pub use state::SharedSink;
 pub use types::{
     AppEvent, ApplyCodeAction, CloseReport, Completed, CompletedResult, ConflictResolution,
     DirEntry, DirMeta, DirtyPolicy, DocHandle, DocumentInfo, EditOrigin, FindCase, FindMatch,
-    FindQuery, HighlightRange, LargeFileMode, ListOpts, LspConsentInfo, OpenOpts, PendingRequest,
-    PrepareRename, ProjectHandle, RecentProject, RecipeFileStatus, RecipeInfo, RenameOpts,
-    RenameOutcome, RenameReport, ReplaceScope, SaveAllReport, SaveReport, SearchHandle,
+    FindQuery, HighlightRange, LargeFileMode, ListOpts, LspConsentInfo, MoveCandidate, OpenOpts,
+    PendingRequest, PrepareRename, ProjectHandle, RecentProject, RecipeFileStatus, RecipeInfo,
+    RenameOpts, RenameOutcome, RenameReport, ReplaceScope, SaveAllReport, SaveReport, SearchHandle,
     SettingDiff, Settings, SettingsPatch, ShutdownReport, TabState, TrustDecision, TrustState,
 };
 
@@ -220,7 +220,6 @@ impl App {
             next_doc_id: 1,
             next_request: 1,
             next_open_seq: 1,
-            fs_batch_seq: 0,
             request_timeout: config.request_timeout,
             recents,
             ext_projects,

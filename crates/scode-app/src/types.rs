@@ -326,6 +326,12 @@ pub struct DocumentInfo {
     pub read_only: bool,
     /// Size policy class for large-file behaviour (F-33).
     pub large_file_mode: LargeFileMode,
+    /// The move candidates currently offered for a `DeletedOnDisk`
+    /// document whose file vanished without an explicit rename (W71);
+    /// empty when nothing is offered or the prompt was dismissed. This is
+    /// the synchronous re-read of the last `MoveCandidates` event, for a
+    /// UI that needs the prompt state outside the event stream (focus).
+    pub move_candidates: Vec<MoveCandidate>,
 }
 
 /// Optional second-pass metadata for one explorer entry.
@@ -815,6 +821,30 @@ pub enum AppEvent {
         /// Language servers are disabled.
         lsp_disabled: bool,
     },
+    /// A document's file vanished without an explicit rename naming it
+    /// (W71): the bounded scan under the project root found these paths
+    /// carrying the document's last known disk content. Emitted once per
+    /// removal (an empty list is a plain deletion) and again by
+    /// `reconcile_moves` when the list changes; the UI offers Follow
+    /// (`App::follow_move`), Keep (`App::dismiss_move_candidates`) or
+    /// Save As. Never followed automatically.
+    MoveCandidates {
+        /// Document that is `DeletedOnDisk`.
+        doc: DocHandle,
+        /// Candidate destinations, same directory first, possibly empty.
+        candidates: Vec<MoveCandidate>,
+    },
+}
+
+/// One possible destination of a document whose file disappeared from
+/// disk (W71): a path carrying the document's last known disk content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveCandidate {
+    /// Candidate path (under the project root, never backup-shaped
+    /// relative to the document, never another open document's path).
+    pub path: PathBuf,
+    /// Whether the candidate lives in the document's last directory.
+    pub is_dir_parent_same: bool,
 }
 
 /// Pollable handle for an async feature request. The typed result

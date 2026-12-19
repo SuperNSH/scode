@@ -2334,6 +2334,21 @@ mod w16_tests {
         assert_eq!(actions.len(), 2, "{actions:?}");
         let old_path = root.join("main.rs");
         let new_path = root.join("renamed.rs");
+        let installer_done = Instant::now() + Duration::from_secs(10);
+        while app
+            .state
+            .lock()
+            .projects
+            .get(&project)
+            .is_some_and(|proj| proj.watcher.is_none())
+        {
+            assert!(
+                Instant::now() < installer_done,
+                "installer never installed the watcher"
+            );
+            let _ = app.poll_events(Duration::from_millis(20));
+        }
+        let _ = app.poll_events(Duration::from_millis(200));
         std::fs::rename(&old_path, &new_path).expect("physical rename");
         std::fs::write(&old_path, "SENTINEL\n").expect("sentinel at old path");
         {

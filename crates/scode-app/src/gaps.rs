@@ -448,11 +448,14 @@ impl App {
                 .ok_or_else(|| not_found("document"))?;
             let old_path = entry.path.clone();
             entry.path = target.clone();
-            entry.file_state =
+            let mut file_state =
                 DocFileState::from_disk(target.clone(), report.hash, report.modified);
+            file_state.disk_len = Some(report.bytes_written);
+            entry.file_state = file_state;
             let marked = entry.doc.mark_saved_current(rev);
             entry.clear_code_actions();
             entry.backup = None;
+            entry.move_prompt = crate::state::MovePrompt::None;
             entry.binary = binary;
             (entry.language_name.clone(), entry.doc_id, old_path, marked)
         };
@@ -466,7 +469,6 @@ impl App {
             .unwrap_or_default();
         crate::state::refresh_readonly_path(&mut state, &old_path);
         crate::state::refresh_readonly_path(&mut state, &target);
-        crate::state::refresh_file_identity(&mut state, doc);
         if let Some(client) = state.live_client(project) {
             let _ = client.close_document(doc_id);
             if let Some(lang) = &lang {
@@ -548,6 +550,7 @@ impl App {
                 (text, bom, None, eol, dominant_eol, encoding)
             };
         let hash = hash_bytes(&bytes);
+        let disk_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let mtime = state.fs.metadata(&path).ok().and_then(|m| m.modified);
         let binary = is_binary_bytes(&bytes);
         let resync_delta = {
@@ -580,7 +583,10 @@ impl App {
             entry.encoding.dominant_eol = dominant_eol;
             entry.encoding.guessed_label = guessed_label;
             entry.binary = binary;
-            entry.file_state.external_write_observed(hash, mtime);
+            entry
+                .file_state
+                .external_write_observed_with_len(hash, Some(disk_len), mtime);
+            entry.move_prompt = crate::state::MovePrompt::None;
             entry.doc.mark_saved_current(delta.to);
             delta
         };
@@ -737,6 +743,7 @@ impl App {
         backups.remove_backup(&info.doc_path)?;
         let decoded = decode(&backup_bytes);
         let hash = hash_bytes(&backup_bytes);
+        let disk_len = u64::try_from(backup_bytes.len()).unwrap_or(u64::MAX);
         let mtime = state.fs.metadata(&path).ok().and_then(|m| m.modified);
         let binary = is_binary_bytes(&backup_bytes);
         let resync_delta = {
@@ -765,7 +772,10 @@ impl App {
             entry.encoding = EncodingInfo::from_decoded(&decoded);
             entry.binary = binary;
             entry.backup = None;
-            entry.file_state.external_write_observed(hash, mtime);
+            entry
+                .file_state
+                .external_write_observed_with_len(hash, Some(disk_len), mtime);
+            entry.move_prompt = crate::state::MovePrompt::None;
             entry.doc.mark_saved_current(delta.to);
             delta
         };

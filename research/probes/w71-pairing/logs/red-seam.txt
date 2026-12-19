@@ -1,0 +1,8 @@
+seam rebuilt from /home/thragg/cache/w71-red-base/crates/scode-app/src at d531a34
+Files /home/thragg/cache/w71-red-base/crates/scode-app/src/lib.rs and /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/lib.rs differ
+Only in /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src: w55_seam.rs
+661a662,664
+> 
+> #[doc(hidden)]
+> pub mod w55_seam;
+watch seam rebuilt from /home/thragg/cache/w71-red-base/crates/scode-workspace/src/watch.rs

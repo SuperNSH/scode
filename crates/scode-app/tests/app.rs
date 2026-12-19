@@ -153,6 +153,36 @@ fn wait_index_ready(app: &App, timeout: Duration) {
     });
 }
 
+/// W71: a rename the watcher reports without an explicit `Renamed`
+/// leaves the document `DeletedOnDisk` with the destination offered as
+/// a move candidate; the UI follows it explicitly. Polls until the
+/// candidate naming `target` is offered, follows it, and waits for the
+/// document to sit at `target`.
+fn follow_offered_move(app: &App, doc: DocHandle, target: &Path, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        for ev in app.poll_events(Duration::from_millis(50)) {
+            if let AppEvent::MoveCandidates { doc: d, candidates } = &ev
+                && *d == doc
+                && candidates.iter().any(|candidate| candidate.path == target)
+            {
+                app.follow_move(doc, target)
+                    .unwrap_or_else(|e| panic!("{what}: follow_move refused: {e:?}"));
+            }
+        }
+        let info = app.document(doc).expect("info");
+        if info.path == target {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: the move to {target:?} was never offered and followed (path stuck at {:?}, conflict {:?})",
+            info.path,
+            info.conflict
+        );
+    }
+}
+
 fn utf16_len(s: &str) -> u32 {
     u32::try_from(s.encode_utf16().count()).unwrap_or(u32::MAX)
 }
@@ -2885,19 +2915,12 @@ fn w18_m2_external_rename_at_index_ready_repaths_regression() {
         matches!(ev, AppEvent::IndexReady { complete: true, .. })
     });
     std::fs::rename(&target, &moved).expect("external rename at complete+0ms");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let _ = app.poll_events(Duration::from_millis(50));
-        if app.document(doc).expect("info").path == moved {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "W18-M2 regression: external rename at IndexReady-complete was missed permanently (path stuck at {:?}, conflict {:?})",
-            app.document(doc).expect("info2").path,
-            app.document(doc).expect("info3").conflict
-        );
-    }
+    follow_offered_move(
+        &app,
+        doc,
+        &moved,
+        "W18-M2/W71: an external rename at IndexReady-complete must be followed explicitly or by the explicit rename event",
+    );
     assert_eq!(app.document_text(doc).expect("text kept"), "v1\n");
     assert!(
         matches!(
@@ -3144,27 +3167,18 @@ fn w19_unpaired_rename_after_save_repaths_regression() {
             path.file_stem().expect("stem").to_string_lossy()
         ));
         std::fs::rename(&path, &moved).expect("external rename immediately after save");
-        let deadline = Instant::now() + Duration::from_secs(6);
-        loop {
-            let _ = app.poll_events(Duration::from_millis(50));
-            let info = app.document(doc).expect("info");
-            if info.path == moved {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "W19 regression: save-adjacent external rename stranded the doc (path stuck at {:?}, conflict {:?}, model {:?})",
-                info.path,
-                info.conflict,
-                moved
-            );
-        }
+        follow_offered_move(
+            &app,
+            doc,
+            &moved,
+            "W71: save-adjacent external rename (unpaired Removed+Created) must be offered and followable",
+        );
         assert!(
             matches!(
                 app.document(doc).expect("info final").conflict,
                 scode_workspace::ConflictView::Clean
             ),
-            "W19 regression: re-pathed doc still shows DeletedOnDisk after save-adjacent rename"
+            "W71: followed doc still shows DeletedOnDisk after save-adjacent rename"
         );
         let text = app.document_text(doc).expect("text after rename");
         app.document_edited(doc, &format!("{text}// after\n"))
@@ -3365,27 +3379,18 @@ fn w20_l2_api_plus_external_rename_same_window_repaths_regression() {
             "api rename must re-path synchronously"
         );
         std::fs::rename(&mid, &fin).expect("external rename in same window");
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let _ = app.poll_events(Duration::from_millis(50));
-            let info = app.document(doc).expect("info");
-            if info.path == fin {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "W20-L2 regression: api+external rename chain stranded the doc (path stuck at {:?}, conflict {:?}, model {:?})",
-                info.path,
-                info.conflict,
-                fin
-            );
-        }
+        follow_offered_move(
+            &app,
+            doc,
+            &fin,
+            "W71: api+external rename chain (chain-collapsed Renamed naming no path of the doc) must be surfaced and followable",
+        );
         assert!(
             matches!(
                 app.document(doc).expect("info final").conflict,
                 scode_workspace::ConflictView::Clean
             ),
-            "W20-L2 regression: chain-re-pathed doc not Clean"
+            "W71: followed doc not Clean after api+external rename chain"
         );
     }
     let _ = fx;
@@ -3570,27 +3575,18 @@ fn w22_l1_external_move_plus_rename_repaths_regression() {
         app.save_document(doc)
             .expect("save before external move+rename");
         std::fs::rename(&src, &fin).expect("external move+rename in one step");
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let _ = app.poll_events(Duration::from_millis(50));
-            let info = app.document(doc).expect("info");
-            if info.path == fin {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "W22-L1 regression (shape D): save+external move+rename stranded the doc (path stuck at {:?}, conflict {:?}, model {:?})",
-                info.path,
-                info.conflict,
-                fin
-            );
-        }
+        follow_offered_move(
+            &app,
+            doc,
+            &fin,
+            "W71 (shape D): save+external move+rename (unpaired Removed+Created) must be offered and followable",
+        );
         assert!(
             matches!(
                 app.document(doc).expect("info final").conflict,
                 scode_workspace::ConflictView::Clean
             ),
-            "W22-L1 regression (shape D): re-pathed doc not Clean"
+            "W71 (shape D): followed doc not Clean"
         );
         let text = app.document_text(doc).expect("text after move");
         app.document_edited(doc, &format!("{text}// after\n"))
@@ -3624,27 +3620,18 @@ fn w22_l1_external_move_plus_rename_repaths_regression() {
             "api rename must re-path synchronously"
         );
         std::fs::rename(&mid, &fin).expect("external move+rename in same window");
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let _ = app.poll_events(Duration::from_millis(50));
-            let info = app.document(doc).expect("info");
-            if info.path == fin {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "W22-L1 regression (shape B): api+external move+rename chain stranded the doc (path stuck at {:?}, conflict {:?}, model {:?})",
-                info.path,
-                info.conflict,
-                fin
-            );
-        }
+        follow_offered_move(
+            &app,
+            doc,
+            &fin,
+            "W71 (shape B): api+external move+rename chain must be surfaced and followable",
+        );
         assert!(
             matches!(
                 app.document(doc).expect("info final").conflict,
                 scode_workspace::ConflictView::Clean
             ),
-            "W22-L1 regression (shape B): chain-re-pathed doc not Clean"
+            "W71 (shape B): followed doc not Clean"
         );
         let text = app.document_text(doc).expect("text after move");
         app.document_edited(doc, &format!("{text}// after\n"))

@@ -1,0 +1,183 @@
+[09:12:42] start: cargo test -p scode-app --release --tests --offline -- --ignored
+   Compiling rustix v1.1.6
+   Compiling rand_core v0.10.1
+   Compiling getrandom v0.4.4
+   Compiling tracing v0.1.44
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-proto)
+   Compiling anstyle v1.0.15
+   Compiling bit-vec v0.10.2
+   Compiling tracing-subscriber v0.3.23
+   Compiling bit-set v0.11.1
+   Compiling ahash v0.8.17
+   Compiling fff-grep v0.12.0
+   Compiling fff-query-parser v0.12.0
+   Compiling annotate-snippets v0.12.18
+   Compiling tempfile v3.27.0
+   Compiling tracing-appender v0.2.5
+   Compiling fff-search v0.12.0
+   Compiling terminal_size v0.4.4
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-doc)
+   Compiling ast-grep-core v0.51.4
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-syntax)
+   Compiling clap_lex v1.1.2
+   Compiling clap_builder v4.6.10
+   Compiling ast-grep-language v0.51.4
+   Compiling serde-saphyr v3.1.0
+   Compiling wait-timeout v0.2.1
+   Compiling fnv v1.0.7
+   Compiling quick-error v1.2.3
+   Compiling rusty-fork v0.3.1
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-workspace)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-search)
+   Compiling clap v4.6.10
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-languages)
+   Compiling chacha20 v0.10.2
+   Compiling rand v0.10.5
+   Compiling rand_xorshift v0.5.0
+   Compiling divan-macros v0.1.21
+   Compiling condtype v1.3.0
+   Compiling unarray v0.1.4
+   Compiling regex-lite v0.1.9
+   Compiling divan v0.1.21
+   Compiling proptest v1.12.0
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+    Finished `release` profile [optimized] target(s) in 17m 15s
+     Running unittests src/lib.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/f69928fdfb43b565/out/scode_app-f69928fdfb43b565)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 71 filtered out; finished in 0.00s
+
+     Running tests/app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/4fdceb8fceb688f2/out/app-4fdceb8fceb688f2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 62 filtered out; finished in 0.00s
+
+     Running tests/real_server.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/cd4274e67a5274ab/out/real_server-cd4274e67a5274ab)
+
+running 1 test
+test real_rust_analyzer_diagnostics_and_definition ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.97s
+
+     Running tests/w31_perf.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/80d77bff1a1400aa/out/w31_perf-80d77bff1a1400aa)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w31b_x3.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/11afab09c8f825ed/out/w31b_x3-11afab09c8f825ed)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/w32_gaps.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/c812411109291d78/out/w32_gaps-c812411109291d78)
+
+running 1 test
+test w32_g1_list_dir_root_of_100k_tree_within_20ms ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 6.21s
+
+     Running tests/w32_intel.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/103e20eaa40e1c70/out/w32_intel-103e20eaa40e1c70)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
+
+     Running tests/w43_shared_doc.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/23d98960cb19a9c0/out/w43_shared_doc-23d98960cb19a9c0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w44_fix_app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/d49904a1b0fc05fb/out/w44_fix_app-d49904a1b0fc05fb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests/w46_fix_app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/91a2aa5d3ef76027/out/w46_fix_app-91a2aa5d3ef76027)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests/w51_fix_app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/1d9a501e7a281f15/out/w51_fix_app-1d9a501e7a281f15)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests/w54_fix_app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/cddf2ccdd4868f21/out/w54_fix_app-cddf2ccdd4868f21)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests/w57_fix_app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/71b1ba27bc8c81fa/out/w57_fix_app-71b1ba27bc8c81fa)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w59_fix_app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/ef911ca9d35284ff/out/w59_fix_app-ef911ca9d35284ff)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests/w60_fix_app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/b113165224bb3adb/out/w60_fix_app-b113165224bb3adb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/w62_fix_app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/b2929be39a1e408f/out/w62_fix_app-b2929be39a1e408f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/w64_fix_app.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/50cf20ecf79aeca8/out/w64_fix_app-50cf20ecf79aeca8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/w67_formatting.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/db3782321233f4ad/out/w67_formatting-db3782321233f4ad)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/w67_parity.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/dd82dc0381015bfc/out/w67_parity-dd82dc0381015bfc)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests/w67_structural.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/18a9e80cc4e78207/out/w67_structural-18a9e80cc4e78207)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/w68_settings.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/8390f4e0ebb04d2e/out/w68_settings-8390f4e0ebb04d2e)
+
+running 1 test
+test w68_real_rust_analyzer_workspace_args_reach_server ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.87s
+
+     Running tests/w69_listdir.rs (/home/thragg/cache/w71-pairing-target/release/build/scode-app/401649beff4e506e/out/w69_listdir-401649beff4e506e)
+
+running 1 test
+test w69_perf_cold_1k_10k_100k_and_warm_100k ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 7.94s
+
+[09:30:17] exit 0

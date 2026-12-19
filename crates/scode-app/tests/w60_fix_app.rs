@@ -75,9 +75,15 @@ fn settle(app: &App, secs: u64) -> Vec<AppEvent> {
     all
 }
 
+/// W71: a rename whose explicit event the debouncer loses inside the
+/// same window as an atomic replace of the destination is never guessed
+/// by the single-file watcher: either the explicit rename is visible
+/// and followed, or the watcher rescans and the app surfaces the watched
+/// file as `DeletedOnDisk`; the read-only document then follows the
+/// destination explicitly (nothing is written) and shows its bytes.
 #[test]
-fn w60_02_detached_ro_same_batch_rename_and_atomic_replace_reloads_new_text() {
-    let fx = make_fixture("w60-ro-atomic-");
+fn w71_detached_ro_same_batch_rename_and_atomic_replace_is_surfaced_and_followable() {
+    let fx = make_fixture("w71-ro-atomic-");
     let file = write_file(&fx.base, "watched.txt", "v1\n");
     let app = plain_app(&fx.storage);
     let doc = app.open_document_read_only(&file).expect("open ro");
@@ -87,14 +93,35 @@ fn w60_02_detached_ro_same_batch_rename_and_atomic_replace_reloads_new_text() {
     std::fs::rename(&file, &renamed).expect("rename watched file");
     std::fs::write(&tmp, "v2\n").expect("write temp replacement");
     std::fs::rename(&tmp, &renamed).expect("atomic replace renamed file");
-    poll_until(
-        &app,
-        Duration::from_secs(8),
-        |ev| matches!(ev, AppEvent::DocumentReloaded { doc: d, .. } if *d == doc),
-    );
+    let mut saw_rescan = false;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        for ev in app.poll_events(Duration::from_millis(20)) {
+            saw_rescan |= matches!(ev, AppEvent::RescanNeeded { .. });
+        }
+        let followed = app.document(doc).is_ok_and(|i| i.path == renamed);
+        let surfaced = saw_rescan
+            && app
+                .document(doc)
+                .is_ok_and(|i| i.path == file && i.conflict == ConflictView::DeletedOnDisk);
+        if followed || surfaced {
+            break;
+        }
+    }
     let info = app.document(doc).expect("info");
+    if info.path == file {
+        assert!(
+            saw_rescan && info.conflict == ConflictView::DeletedOnDisk,
+            "no explicit rename: the vanished watched file must be surfaced, never a silent stay: {info:?}"
+        );
+        assert_eq!(app.document_text(doc).unwrap_or_default(), "v1\n");
+        app.follow_move(doc, &renamed)
+            .expect("W71: explicit follow of the replaced destination");
+    }
+    let info = app.document(doc).expect("info after follow");
     assert_eq!(info.path, renamed);
     assert_eq!(info.conflict, ConflictView::Clean);
+    assert!(info.read_only);
     assert_eq!(app.document_text(doc).unwrap_or_default(), "v2\n");
     assert_eq!(std::fs::read_to_string(&renamed).unwrap(), "v2\n");
     assert!(!file.exists());

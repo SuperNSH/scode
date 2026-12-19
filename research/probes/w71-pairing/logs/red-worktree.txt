@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD d531a34)
+HEAD is now at d531a34 docs(briefs): W71 external-rename handling explicit-only (closes W66 residuals by construction)
+base=d531a34
+17:    crate::poll::process_fs_event(&mut state, project, kind, path, old, None, &mut out);

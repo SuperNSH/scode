@@ -1,0 +1,344 @@
+[08:07:47] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml
+     Locking 4 packages to highest compatible versions
+      Adding tree-sitter-go v0.25.0
+      Adding tree-sitter-md v0.5.4
+      Adding tree-sitter-python v0.25.0
+      Adding tree-sitter-typescript v0.23.2
+   Compiling rustc-hash v2.1.4
+   Compiling socket2 v0.6.7
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling fff-search v0.12.0
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-workspace)
+   Compiling tokio v1.54.2
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-lsp)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-search)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/seam)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+   Compiling w53-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/probe)
+error: let chains are only allowed in Rust 2024 or later
+   --> src/w52.rs:584:16
+    |
+584 |             if let AppEvent::MoveCandidates { doc: d, candidates } = &ev
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `count` found for enum `Result<std::fs::ReadDir, std::io::Error>` in the current scope
+   --> src/w52.rs:305:58
+    |
+305 |     let entries = std::fs::read_dir(fx.root.join("big")).count().unwrap();
+    |                                                          ^^^^^ `Result<std::fs::ReadDir, std::io::Error>` is not an iterator
+    |
+help: call `.into_iter()` first
+    |
+305 |     let entries = std::fs::read_dir(fx.root.join("big")).into_iter().count().unwrap();
+    |                                                          ++++++++++++
+
+warning: unused variable: `fake_b`
+   --> src/missed.rs:179:14
+    |
+179 |         let (fake_b, source_b, sink_b) = shared_pair(631, "b\n");
+    |              ^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_b`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `batch_followed`
+   --> src/overflow.rs:107:13
+    |
+107 | ...   let batch_followed = ev1.iter().any(|e| matches!(e, AppEvent::FileChanged { .. } | AppEvent::Conflict { .. } | AppEvent::Docu...
+    |           ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_batch_followed`
+
+warning: unused variable: `fake`
+   --> src/w51.rs:146:14
+    |
+146 |         let (fake, source, sink) = shared_pair(410, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake_crlf`
+   --> src/w51.rs:224:14
+    |
+224 |         let (fake_crlf, source_crlf, sink_crlf) = shared_pair(415, "a\r\nb\r\n");
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_crlf`
+
+warning: unused variable: `info`
+   --> src/w51.rs:248:13
+    |
+248 |         let info = app.document(doc).unwrap();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+For more information about this error, try `rustc --explain E0599`.
+warning: `w53-review-app-probe` (bin "w53-review-app-probe") generated 5 warnings
+error: could not compile `w53-review-app-probe` (bin "w53-review-app-probe") due to 2 previous errors; 5 warnings emitted
+[08:09:41] exit 101
+[08:12:01] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/seam)
+   Compiling w53-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/probe)
+warning: unused variable: `fake_b`
+   --> src/missed.rs:179:14
+    |
+179 |         let (fake_b, source_b, sink_b) = shared_pair(631, "b\n");
+    |              ^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_b`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `batch_followed`
+   --> src/overflow.rs:107:13
+    |
+107 | ...   let batch_followed = ev1.iter().any(|e| matches!(e, AppEvent::FileChanged { .. } | AppEvent::Conflict { .. } | AppEvent::Docu...
+    |           ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_batch_followed`
+
+warning: unused variable: `fake`
+   --> src/w51.rs:146:14
+    |
+146 |         let (fake, source, sink) = shared_pair(410, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake_crlf`
+   --> src/w51.rs:224:14
+    |
+224 |         let (fake_crlf, source_crlf, sink_crlf) = shared_pair(415, "a\r\nb\r\n");
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_crlf`
+
+warning: unused variable: `info`
+   --> src/w51.rs:248:13
+    |
+248 |         let info = app.document(doc).unwrap();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+warning: `w53-review-app-probe` (bin "w53-review-app-probe") generated 5 warnings (run `cargo fix --bin "w53-review-app-probe" -p w53-review-app-probe` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 39s
+[08:13:41] exit 0
+[08:16:54] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml
+error: manifest path `research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml` does not exist
+[08:16:54] exit 101
+[08:18:08] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml
+   Compiling w53-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/probe)
+warning: unused variable: `fake_b`
+   --> src/missed.rs:179:14
+    |
+179 |         let (fake_b, source_b, sink_b) = shared_pair(631, "b\n");
+    |              ^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_b`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `batch_followed`
+   --> src/overflow.rs:107:13
+    |
+107 | ...   let batch_followed = ev1.iter().any(|e| matches!(e, AppEvent::FileChanged { .. } | AppEvent::Conflict { .. } | AppEvent::Docu...
+    |           ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_batch_followed`
+
+warning: unused variable: `fake`
+   --> src/w51.rs:146:14
+    |
+146 |         let (fake, source, sink) = shared_pair(410, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake_crlf`
+   --> src/w51.rs:224:14
+    |
+224 |         let (fake_crlf, source_crlf, sink_crlf) = shared_pair(415, "a\r\nb\r\n");
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_crlf`
+
+warning: unused variable: `info`
+   --> src/w51.rs:248:13
+    |
+248 |         let info = app.document(doc).unwrap();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+warning: `w53-review-app-probe` (bin "w53-review-app-probe") generated 5 warnings (run `cargo fix --bin "w53-review-app-probe" -p w53-review-app-probe` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 18s
+[08:19:26] exit 0
+[08:20:37] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml
+   Compiling w53-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/probe)
+warning: unused variable: `fake_b`
+   --> src/missed.rs:179:14
+    |
+179 |         let (fake_b, source_b, sink_b) = shared_pair(631, "b\n");
+    |              ^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_b`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `batch_followed`
+   --> src/overflow.rs:107:13
+    |
+107 | ...   let batch_followed = ev1.iter().any(|e| matches!(e, AppEvent::FileChanged { .. } | AppEvent::Conflict { .. } | AppEvent::Docu...
+    |           ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_batch_followed`
+
+warning: unused variable: `fake`
+   --> src/w51.rs:146:14
+    |
+146 |         let (fake, source, sink) = shared_pair(410, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake_crlf`
+   --> src/w51.rs:224:14
+    |
+224 |         let (fake_crlf, source_crlf, sink_crlf) = shared_pair(415, "a\r\nb\r\n");
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_crlf`
+
+warning: unused variable: `info`
+   --> src/w51.rs:248:13
+    |
+248 |         let info = app.document(doc).unwrap();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+warning: `w53-review-app-probe` (bin "w53-review-app-probe") generated 5 warnings (run `cargo fix --bin "w53-review-app-probe" -p w53-review-app-probe` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 19s
+[08:21:56] exit 0
+[08:23:22] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml
+   Compiling w53-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/probe)
+warning: unused variable: `fake_b`
+   --> src/missed.rs:179:14
+    |
+179 |         let (fake_b, source_b, sink_b) = shared_pair(631, "b\n");
+    |              ^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_b`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `batch_followed`
+   --> src/overflow.rs:107:13
+    |
+107 | ...   let batch_followed = ev1.iter().any(|e| matches!(e, AppEvent::FileChanged { .. } | AppEvent::Conflict { .. } | AppEvent::Docu...
+    |           ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_batch_followed`
+
+warning: unused variable: `fake`
+   --> src/w51.rs:146:14
+    |
+146 |         let (fake, source, sink) = shared_pair(410, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake_crlf`
+   --> src/w51.rs:224:14
+    |
+224 |         let (fake_crlf, source_crlf, sink_crlf) = shared_pair(415, "a\r\nb\r\n");
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_crlf`
+
+warning: unused variable: `info`
+   --> src/w51.rs:248:13
+    |
+248 |         let info = app.document(doc).unwrap();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+warning: `w53-review-app-probe` (bin "w53-review-app-probe") generated 5 warnings (run `cargo fix --bin "w53-review-app-probe" -p w53-review-app-probe` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 17s
+[08:24:40] exit 0
+[08:28:07] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml
+   Compiling scode-app-seam v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/seam)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+   Compiling w53-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/probe)
+warning: unused variable: `fake_b`
+   --> src/missed.rs:179:14
+    |
+179 |         let (fake_b, source_b, sink_b) = shared_pair(631, "b\n");
+    |              ^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_b`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `batch_followed`
+   --> src/overflow.rs:107:13
+    |
+107 | ...   let batch_followed = ev1.iter().any(|e| matches!(e, AppEvent::FileChanged { .. } | AppEvent::Conflict { .. } | AppEvent::Docu...
+    |           ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_batch_followed`
+
+warning: unused variable: `fake`
+   --> src/w51.rs:146:14
+    |
+146 |         let (fake, source, sink) = shared_pair(410, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake_crlf`
+   --> src/w51.rs:224:14
+    |
+224 |         let (fake_crlf, source_crlf, sink_crlf) = shared_pair(415, "a\r\nb\r\n");
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_crlf`
+
+warning: unused variable: `info`
+   --> src/w51.rs:248:13
+    |
+248 |         let info = app.document(doc).unwrap();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+warning: `w53-review-app-probe` (bin "w53-review-app-probe") generated 5 warnings (run `cargo fix --bin "w53-review-app-probe" -p w53-review-app-probe` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 31s
+[08:29:38] exit 0
+[08:33:31] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml
+   Compiling scode-app-seam v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/seam)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+   Compiling w53-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/probe)
+warning: unused variable: `fake_b`
+   --> src/missed.rs:179:14
+    |
+179 |         let (fake_b, source_b, sink_b) = shared_pair(631, "b\n");
+    |              ^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_b`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `batch_followed`
+   --> src/overflow.rs:107:13
+    |
+107 | ...   let batch_followed = ev1.iter().any(|e| matches!(e, AppEvent::FileChanged { .. } | AppEvent::Conflict { .. } | AppEvent::Docu...
+    |           ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_batch_followed`
+
+warning: unused variable: `fake`
+   --> src/w51.rs:146:14
+    |
+146 |         let (fake, source, sink) = shared_pair(410, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake_crlf`
+   --> src/w51.rs:224:14
+    |
+224 |         let (fake_crlf, source_crlf, sink_crlf) = shared_pair(415, "a\r\nb\r\n");
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_crlf`
+
+warning: unused variable: `info`
+   --> src/w51.rs:248:13
+    |
+248 |         let info = app.document(doc).unwrap();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+warning: `w53-review-app-probe` (bin "w53-review-app-probe") generated 5 warnings (run `cargo fix --bin "w53-review-app-probe" -p w53-review-app-probe` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 42s
+[08:35:13] exit 0
+[08:50:49] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w53-review-app/probe/Cargo.toml
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/seam)
+   Compiling w53-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/probe)
+warning: unused variable: `fake_b`
+   --> src/missed.rs:179:14
+    |
+179 |         let (fake_b, source_b, sink_b) = shared_pair(631, "b\n");
+    |              ^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_b`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `batch_followed`
+   --> src/overflow.rs:107:13
+    |
+107 | ...   let batch_followed = ev1.iter().any(|e| matches!(e, AppEvent::FileChanged { .. } | AppEvent::Conflict { .. } | AppEvent::Docu...
+    |           ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_batch_followed`
+
+warning: unused variable: `fake`
+   --> src/w51.rs:146:14
+    |
+146 |         let (fake, source, sink) = shared_pair(410, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake_crlf`
+   --> src/w51.rs:224:14
+    |
+224 |         let (fake_crlf, source_crlf, sink_crlf) = shared_pair(415, "a\r\nb\r\n");
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_crlf`
+
+warning: unused variable: `info`
+   --> src/w51.rs:248:13
+    |
+248 |         let info = app.document(doc).unwrap();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+warning: `w53-review-app-probe` (bin "w53-review-app-probe") generated 5 warnings (run `cargo fix --bin "w53-review-app-probe" -p w53-review-app-probe` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 42s
+[08:52:32] exit 0
