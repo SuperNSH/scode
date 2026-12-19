@@ -11,17 +11,20 @@ use crate::{App, canon, lsp_forward_delta};
 use scode_index::IndexEventKind;
 use scode_proto::{ChangeOrigin, ScodeError, ScodeResult};
 use scode_workspace::{
-    ConflictView, FileSystem, FsEventKind, IgnoreSet, WatchEvent, decode, hash_bytes,
+    ConflictView, FileSystem, FsEvent, FsEventKind, IgnoreSet, WatchEvent, decode, edge_hashes,
+    hash_bytes,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use unicode_normalization::UnicodeNormalization;
 
 /// Directory entries examined at most, per bounded move scan (W71 P-2).
 pub(crate) const MOVE_SCAN_MAX_ENTRIES: usize = 2_000;
 /// Levels below the project root descended at most, per bounded move scan.
 pub(crate) const MOVE_SCAN_MAX_DEPTH: usize = 4;
-/// Wall-clock budget of one bounded move scan, under the state lock.
+/// Wall-clock budget of one bounded move scan.
 pub(crate) const MOVE_SCAN_BUDGET: Duration = Duration::from_millis(50);
 
 /// The three bounds of a bounded move scan (W71 P-2): whichever comes first.
@@ -66,37 +69,74 @@ fn project_root(state: &AppState, project: ProjectHandle) -> PathBuf {
         .unwrap_or_default()
 }
 
+fn path_within(path: &Path, ancestor: &Path) -> bool {
+    path == ancestor || path.starts_with(ancestor)
+}
+
+/// Whether `path` has a component the watcher never reports (its default
+/// ignore set: `.git`, `node_modules`, `target`, ...). The project watcher
+/// is created without user excludes, so this is exactly what it skips.
+fn default_ignored(path: &Path) -> bool {
+    IgnoreSet::new(&[]).is_ignored(path)
+}
+
 fn is_timestamp_suffix(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 64
         && text.bytes().all(|b| {
-            b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b':' | b'T' | b'Z' | b'+')
+            b.is_ascii_digit()
+                || matches!(
+                    b,
+                    b'-' | b'_' | b'.' | b':' | b'T' | b'Z' | b'+' | b't' | b'z'
+                )
         })
         && text.bytes().filter(|b| b.is_ascii_digit()).count() >= 6
 }
 
+/// One file-name component in the comparison form of the backup
+/// predicate (W73 R-05): NFC-normalized (an NFD spelling of the same
+/// name compares equal) and case-folded (`F.TXT~` is `f.txt~`).
+fn normalized_component(name: &str) -> String {
+    name.nfc().flat_map(char::to_lowercase).collect()
+}
+
+/// Whether the (normalized) component `dest` is a backup of the
+/// (normalized) component `source`: vim/emacs/kate backup, swap and lock
+/// shapes, numbered and timestamped variants, relative to the source name.
+/// An unrelated name is never a backup of `source`, and neither is
+/// `source` itself.
 fn backup_name_matches(source: &str, dest: &str) -> bool {
-    if source.is_empty() || dest.is_empty() {
+    if source.is_empty() || dest.is_empty() || source == dest {
         return false;
     }
-    if let Some(ext) = dest.strip_prefix(&format!(".{source}.")) {
-        return matches!(ext, "swp" | "swo" | "swx");
+    for marker in ["swp", "swo", "swoz", "swx"] {
+        if dest == format!(".{source}.{marker}") {
+            return true;
+        }
     }
-    if dest
-        .strip_prefix(&format!("#{source}#"))
-        .is_some_and(|s| s.is_empty())
-    {
+    if dest == format!(".#{source}#") || dest == format!("#{source}#") {
+        return true;
+    }
+    if dest == format!("~{source}") {
         return true;
     }
     let Some(rest) = dest.strip_prefix(source) else {
         return false;
     };
-    if rest == "~" {
+    if matches!(
+        rest,
+        "~" | "~~" | ".swp" | ".swo" | ".swoz" | ".swx" | ".bak" | ".orig" | ".bak~"
+    ) {
         return true;
     }
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     if let Some(nums) = rest.strip_prefix(".~").and_then(|r| r.strip_suffix('~'))
-        && !nums.is_empty()
-        && nums.bytes().all(|b| b.is_ascii_digit())
+        && digits(nums)
+    {
+        return true;
+    }
+    if let Some(nums) = rest.strip_prefix('.').and_then(|r| r.strip_suffix('~'))
+        && digits(nums)
     {
         return true;
     }
@@ -106,8 +146,7 @@ fn backup_name_matches(source: &str, dest: &str) -> bool {
                 return true;
             }
             if let Some(ts) = tail.strip_prefix(['.', '~', '-', '_'])
-                && (is_timestamp_suffix(ts)
-                    || (!ts.is_empty() && ts.bytes().all(|b| b.is_ascii_digit())))
+                && (is_timestamp_suffix(ts) || digits(ts))
             {
                 return true;
             }
@@ -123,68 +162,53 @@ fn backup_name_matches(source: &str, dest: &str) -> bool {
         .is_some_and(is_timestamp_suffix)
 }
 
+fn relative_components<'a>(root: &Path, path: &'a Path) -> impl Iterator<Item = &'a OsStr> + 'a {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|component| component.as_os_str())
+}
+
 // why: Emacs backup-by-copying:nil and Vim backupcopy=auto save by renaming the original to a backup and writing a new file at the original name.
 /// A destination with a backup-shaped path component is never a re-path
 /// target, in any watcher emission shape or batch timing. Owner decision
-/// (W58-02, reaffirmed W71): vim/emacs backup-rename saves must stay on
-/// the real file; the trade-off is that a user who deliberately renames a
-/// file or directory to a backup-shaped name (`x.orig`, `x~`, `#x#`, ...)
-/// sees `DeletedOnDisk` at the old path and must reopen the moved file.
-/// Destination parent components below the common ancestor are matched
-/// against every source component (W66-03), independent of depth; a
-/// component the source already carries is not a backup of it. The
-/// basename check applies only when the parents are unchanged, keeping
-/// the W60-01 cross-directory backup-shaped-basename decision intact.
-fn is_backup_destination(source: &Path, dest: &Path) -> bool {
-    let (Some(source_parent), Some(dest_parent)) = (source.parent(), dest.parent()) else {
-        return false;
-    };
-    if source_parent == dest_parent {
-        let (Some(src), Some(dst)) = (
-            source.file_name().and_then(|s| s.to_str()),
-            dest.file_name().and_then(|s| s.to_str()),
-        ) else {
+/// (W58-02, reaffirmed W71 and W73 R-05): vim/emacs backup-rename saves
+/// must stay on the real file, in the same directory and across
+/// directories alike (vim `backupdir=.backup`); the trade-off is that a
+/// user who deliberately renames a file or directory to a backup of its
+/// own name (`x.orig`, `x~`, `#x#`, `~x`, ...) sees `DeletedOnDisk` at the
+/// old path and must reopen the moved file, while an unrelated name
+/// (`~notes.md` for `f.txt`) is a legitimate destination and is followed.
+/// A destination is backup-shaped when any of its components below the
+/// project root (the basename included, at every depth) is a backup of
+/// any component of the source below the root; a component the source
+/// already carries is not a backup of it.
+fn backup_destination(root: &Path, source: &Path, dest: &Path) -> bool {
+    let source_names: Vec<String> = relative_components(root, source)
+        .filter_map(|component| component.to_str())
+        .map(normalized_component)
+        .collect();
+    relative_components(root, dest).any(|component| {
+        let Some(name) = component.to_str() else {
             return false;
         };
-        return backup_name_matches(src, dst);
-    }
-    let source_names: Vec<&str> = source
-        .components()
-        .filter_map(|component| component.as_os_str().to_str())
-        .collect();
-    let src: Vec<_> = source_parent.components().collect();
-    let dst: Vec<_> = dest_parent.components().collect();
-    let mut common = 0usize;
-    while common < src.len() && common < dst.len() && src[common] == dst[common] {
-        common += 1;
-    }
-    for component in &dst[common..] {
-        let Some(dest_name) = component.as_os_str().to_str() else {
-            continue;
-        };
-        if source_names.contains(&dest_name) {
-            continue;
-        }
-        if source_names
-            .iter()
-            .any(|source_name| backup_name_matches(source_name, dest_name))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn path_within(path: &Path, ancestor: &Path) -> bool {
-    path == ancestor || path.starts_with(ancestor)
+        let name = normalized_component(name);
+        !source_names.contains(&name)
+            && source_names
+                .iter()
+                .any(|source_name| backup_name_matches(source_name, &name))
+    })
 }
 
 /// Content identity of a document's last known disk bytes: the recorded
-/// hash plus the recorded length when the app observed one.
+/// hash, the recorded length and the recorded head/tail edges when the
+/// app observed them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ContentKey {
     pub hash: u64,
     pub len: Option<u64>,
+    pub head: u64,
+    pub tail: u64,
 }
 
 impl ContentKey {
@@ -194,6 +218,25 @@ impl ContentKey {
 
     fn may_match(&self, len: u64) -> bool {
         self.len.is_none_or(|known| known == len)
+    }
+
+    fn edges_known(&self) -> bool {
+        self.head != 0 || self.tail != 0
+    }
+
+    fn edges_match(&self, head: u64, tail: u64) -> bool {
+        self.head == head && self.tail == tail
+    }
+}
+
+impl ContentKey {
+    fn of_entry(entry: &DocEntry) -> Self {
+        Self {
+            hash: entry.file_state.disk_hash,
+            len: entry.file_state.disk_len,
+            head: entry.file_state.disk_edges.0,
+            tail: entry.file_state.disk_edges.1,
+        }
     }
 }
 
@@ -207,14 +250,105 @@ pub(crate) struct MoveScan {
     pub depth_limited: bool,
 }
 
+/// What reading one candidate file produced.
+enum CandidateRead {
+    /// The full-content hash; the edges matched a key (or a key records
+    /// no edges), so the caller compares it against every key.
+    Hash(u64),
+    /// The content matches no key.
+    Different,
+    /// The deadline passed while reading: the scan stops.
+    Expired,
+}
+
+/// Reads a same-length candidate (W73 R-07c): the head edge first (the
+/// whole file when it is not longer than the edge), then the tail edge,
+/// and only when both edges match a key — or a key records no edges —
+/// the whole content in 1 MiB chunks with the deadline checked between
+/// chunks, hashed incrementally.
+fn read_candidate(
+    fs: &dyn FileSystem,
+    path: &Path,
+    len: u64,
+    keys: &[ContentKey],
+    deadline: Instant,
+) -> CandidateRead {
+    if len > crate::project::MAX_DOC_BYTES as u64 {
+        return CandidateRead::Different;
+    }
+    let edge = len.min(scode_workspace::IDENTITY_EDGE_BYTES as u64);
+    let Ok(edge_len) = usize::try_from(edge) else {
+        return CandidateRead::Different;
+    };
+    let Ok(head) = fs.read_range(path, 0, edge_len) else {
+        return CandidateRead::Different;
+    };
+    if head.len() != edge_len {
+        return CandidateRead::Different;
+    }
+    let head_hash = hash_bytes(&head);
+    if edge == len {
+        return if keys.iter().any(|key| key.matches(head_hash, len)) {
+            CandidateRead::Hash(head_hash)
+        } else {
+            CandidateRead::Different
+        };
+    }
+    let tail_start = len - edge;
+    let Ok(tail) = fs.read_range(path, tail_start, edge_len) else {
+        return CandidateRead::Different;
+    };
+    if tail.len() != edge_len {
+        return CandidateRead::Different;
+    }
+    let tail_hash = hash_bytes(&tail);
+    let keys_needing_full_read: Vec<&ContentKey> =
+        keys.iter().filter(|key| key.may_match(len)).collect();
+    let unknown_edges = keys_needing_full_read.iter().any(|key| !key.edges_known());
+    if !unknown_edges
+        && !keys_needing_full_read
+            .iter()
+            .any(|key| key.edges_match(head_hash, tail_hash))
+    {
+        return CandidateRead::Different;
+    }
+    let mut hasher = scode_workspace::Fnv1a64::new();
+    let mut offset = 0u64;
+    while offset < len {
+        if Instant::now() >= deadline {
+            return CandidateRead::Expired;
+        }
+        let want = usize::try_from((len - offset).min(scode_workspace::READ_CHUNK_BYTES as u64))
+            .unwrap_or(scode_workspace::READ_CHUNK_BYTES);
+        let Ok(chunk) = fs.read_range(path, offset, want) else {
+            return CandidateRead::Different;
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        offset += chunk.len() as u64;
+        hasher.write(&chunk);
+    }
+    if offset != len {
+        return CandidateRead::Different;
+    }
+    let hash = hasher.finish();
+    if keys.iter().any(|key| key.matches(hash, len)) {
+        CandidateRead::Hash(hash)
+    } else {
+        CandidateRead::Different
+    }
+}
+
 /// Lists every regular file under `root` whose content identity equals
 /// one of `keys`: the directories in `prefer` (the documents' own, where a
 /// same-directory rename lands) are visited first, then breadth-first from
 /// the root, at most `max_depth` levels below the root, at most
 /// `max_entries` directory entries and `budget` of wall time, whichever
-/// comes first. A file is read only when its size can match a key.
-/// Symlinks and the watcher's default ignored names are skipped;
-/// unreadable directories are skipped. Never panics.
+/// comes first. A file is read only when its size can match a key, and
+/// then head and tail edges before the whole content. Symlinks and the
+/// watcher's default ignored names are skipped; unreadable directories are
+/// skipped. Never panics.
 pub(crate) fn scan_move_candidates(
     fs: &dyn FileSystem,
     root: &Path,
@@ -293,14 +427,18 @@ pub(crate) fn scan_move_candidates(
             if !keys.iter().any(|key| key.may_match(meta.len)) {
                 continue;
             }
-            let Ok(bytes) = fs.read(&entry.path, crate::project::MAX_DOC_BYTES) else {
-                continue;
-            };
-            let hash = hash_bytes(bytes.as_slice());
-            let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-            for (index, key) in keys.iter().enumerate() {
-                if key.matches(hash, len) {
-                    scan.matches.push((index, entry.path.clone()));
+            match read_candidate(fs, &entry.path, meta.len, keys, deadline) {
+                CandidateRead::Hash(hash) => {
+                    for (index, key) in keys.iter().enumerate() {
+                        if key.matches(hash, meta.len) {
+                            scan.matches.push((index, entry.path.clone()));
+                        }
+                    }
+                }
+                CandidateRead::Different => {}
+                CandidateRead::Expired => {
+                    scan.truncated = true;
+                    return scan;
                 }
             }
         }
@@ -319,118 +457,415 @@ fn sort_move_candidates(candidates: &mut [MoveCandidate]) {
     });
 }
 
-/// Moves one or more documents to `DeletedOnDisk` after a removal no
-/// explicit `Renamed` explains, and offers their move candidates: a
-/// bounded scan under the project root lists every file carrying each
-/// document's last known disk content. `MoveCandidates` is emitted once
-/// per removal (a duplicate removal of an already-offered document emits
-/// only its `Conflict`), an empty list means a plain deletion, and a
-/// dismissed prompt stays dismissed. Returns whether anything was
-/// offered. Nothing is ever re-pathed here.
-fn unexplained_removals(
-    state: &mut AppState,
-    project: ProjectHandle,
-    docs: &[DocHandle],
-    out: &mut Vec<AppEvent>,
-) -> bool {
-    let mut offered: Vec<DocHandle> = Vec::new();
-    for doc in docs {
-        let Some(entry) = state.docs.get_mut(doc) else {
-            continue;
-        };
-        mark_deleted_on_disk(entry);
-        let view = doc_info_conflict(entry);
-        if matches!(entry.move_prompt, MovePrompt::None) {
-            entry.move_prompt = MovePrompt::Offered(Vec::new());
-            offered.push(*doc);
-        }
-        out.push(AppEvent::Conflict { doc: *doc, view });
-    }
-    if offered.is_empty() {
-        return false;
-    }
-    for (doc, candidates) in scan_offers(state, project, &offered) {
-        if let Some(entry) = state.docs.get_mut(&doc) {
-            entry.move_prompt = MovePrompt::Offered(candidates.clone());
-        }
-        out.push(AppEvent::MoveCandidates { doc, candidates });
-    }
-    true
+/// One document's part of a candidate scan request: snapshotted under the
+/// state lock so the scan itself can run without it (W73 R-07b).
+#[derive(Clone, Debug)]
+pub(crate) struct ScanDoc {
+    pub doc: DocHandle,
+    pub path: PathBuf,
+    pub key: ContentKey,
 }
 
-/// The bounded candidate scan for the given `DeletedOnDisk` documents
-/// of one project: per document, the paths under the project root that
-/// carry its last known disk content, excluding its own path, paths
-/// open as other documents and backup-shaped destinations.
-fn scan_offers(
-    state: &AppState,
+/// A project's open-document state as a bounded scan needs it, taken
+/// under the state lock.
+#[derive(Clone, Debug)]
+struct ScanSnapshot {
     project: ProjectHandle,
-    docs: &[DocHandle],
-) -> Vec<(DocHandle, Vec<MoveCandidate>)> {
-    let root = project_root(state, project);
-    let keys: Vec<(DocHandle, PathBuf, ContentKey)> = docs
+    root: PathBuf,
+    open_paths: HashSet<PathBuf>,
+    revision: Option<u64>,
+}
+
+impl ScanSnapshot {
+    fn take(state: &AppState, project: ProjectHandle) -> Self {
+        Self {
+            project,
+            root: project_root(state, project),
+            open_paths: state
+                .docs
+                .values()
+                .filter(|entry| entry.project == project)
+                .map(|entry| entry.path.clone())
+                .collect(),
+            revision: state
+                .projects
+                .get(&project)
+                .and_then(|proj| proj.watcher.as_ref())
+                .map(|watcher| watcher.revision()),
+        }
+    }
+}
+
+/// The bounded candidate scan for `docs` of one project: per document,
+/// the paths under the project root that carry its last known disk
+/// content, excluding its own path, paths open as other documents and
+/// backup-shaped destinations. One shared walk for every document.
+fn scan_docs(fs: &dyn FileSystem, snapshot: &ScanSnapshot, docs: &[ScanDoc]) -> ScanResult {
+    if docs.is_empty() {
+        return ScanResult::default();
+    }
+    let prefer: Vec<PathBuf> = docs
         .iter()
-        .filter_map(|doc| {
-            state.docs.get(doc).map(|entry| {
-                (
-                    *doc,
-                    entry.path.clone(),
-                    ContentKey {
-                        hash: entry.file_state.disk_hash,
-                        len: entry.file_state.disk_len,
-                    },
-                )
-            })
-        })
+        .filter_map(|doc| doc.path.parent().map(Path::to_path_buf))
         .collect();
-    let ignore = IgnoreSet::new(&[]);
-    let prefer: Vec<PathBuf> = keys
-        .iter()
-        .filter_map(|(_, path, _)| path.parent().map(Path::to_path_buf))
-        .collect();
+    let keys: Vec<ContentKey> = docs.iter().map(|doc| doc.key).collect();
     let scan = scan_move_candidates(
-        state.fs.as_ref(),
-        &root,
+        fs,
+        &snapshot.root,
         &prefer,
-        &keys
-            .iter()
-            .map(|(_, _, key)| *key)
-            .collect::<Vec<ContentKey>>(),
-        &ignore,
+        &keys,
+        &IgnoreSet::new(&[]),
         MOVE_SCAN_BOUNDS,
     );
-    let open_paths: HashSet<PathBuf> = state
-        .docs
-        .values()
-        .filter(|entry| entry.project == project)
-        .map(|entry| entry.path.clone())
-        .collect();
     let mut per_doc: HashMap<DocHandle, Vec<MoveCandidate>> = HashMap::new();
     for (index, path) in scan.matches {
-        let (doc, doc_path, _) = &keys[index];
-        if path == *doc_path || open_paths.contains(&path) || is_backup_destination(doc_path, &path)
+        let doc = &docs[index];
+        if path == doc.path
+            || snapshot.open_paths.contains(&path)
+            || backup_destination(&snapshot.root, &doc.path, &path)
         {
             continue;
         }
-        per_doc.entry(*doc).or_default().push(MoveCandidate {
-            is_dir_parent_same: path.parent() == doc_path.parent(),
+        per_doc.entry(doc.doc).or_default().push(MoveCandidate {
+            is_dir_parent_same: path.parent() == doc.path.parent(),
             path,
         });
     }
-    keys.iter()
-        .map(|(doc, _, _)| {
-            let mut candidates = per_doc.remove(doc).unwrap_or_default();
-            sort_move_candidates(&mut candidates);
-            (*doc, candidates)
+    let candidates: Vec<(DocHandle, Vec<MoveCandidate>)> = docs
+        .iter()
+        .map(|doc| {
+            let mut list = per_doc.remove(&doc.doc).unwrap_or_default();
+            sort_move_candidates(&mut list);
+            (doc.doc, list)
         })
-        .collect()
+        .collect();
+    ScanResult {
+        candidates,
+        scanned: true,
+    }
+}
+
+/// What one bounded scan found, per document.
+#[derive(Debug, Default)]
+struct ScanResult {
+    candidates: Vec<(DocHandle, Vec<MoveCandidate>)>,
+    scanned: bool,
+}
+
+impl ScanResult {
+    fn list(&self, doc: DocHandle) -> Option<&[MoveCandidate]> {
+        self.candidates
+            .iter()
+            .find(|(handle, _)| *handle == doc)
+            .map(|(_, list)| list.as_slice())
+    }
+}
+
+/// Notes a completed scan on the project (W73 R-07d: the revision it
+/// covered, when it ran, how many ran).
+fn record_scan(state: &mut AppState, project: ProjectHandle, revision: Option<u64>) {
+    if let Some(proj) = state.projects.get_mut(&project) {
+        proj.move_scans = proj.move_scans.saturating_add(1);
+        proj.move_scan_revision = revision;
+        proj.move_scan_at = Some(Instant::now());
+    }
+}
+
+/// How a batch came to name a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Touch {
+    /// The batch asked to re-observe the document (Created/Modified at
+    /// its path, a rename onto it, the backup hold with the source
+    /// rewritten): a file still missing afterwards is a document whose
+    /// file was expected back and is not — rescan-surfaced even when its
+    /// removal was already offered.
+    Observe,
+    /// The batch reported the document's file gone (Removed, a refused
+    /// rename destination): a duplicate of a removal already offered emits
+    /// no second rescan.
+    Remove,
+}
+
+/// One document the batch-end step re-observes, snapshotted under the lock.
+#[derive(Clone, Debug)]
+struct TouchedDoc {
+    doc: DocHandle,
+    path: PathBuf,
+    key: ContentKey,
+    touch: Touch,
+    /// The prompt was `None` when planned: a missing file is a first offer.
+    first: bool,
+    /// An offer was live when planned: a missing file re-offers on change.
+    live: bool,
+    /// The removal was a backup hold when planned: the next event naming
+    /// the path makes it a plain removal (rescan, re-offer on change).
+    held: bool,
+}
+
+/// The batch-end work of one project (W73 R-01..R-03, R-07): planned under
+/// the state lock, resolved (content reads and one shared candidate scan)
+/// without it, applied under it again.
+pub(crate) struct FsBatchWork {
+    snapshot: ScanSnapshot,
+    fs: std::sync::Arc<dyn FileSystem>,
+    touched: Vec<TouchedDoc>,
+    reoffer: Vec<ScanDoc>,
+    removed_events: Vec<(PathBuf, Vec<DocHandle>)>,
+    tails: Vec<(DocHandle, PathBuf, PathBuf)>,
+    repathed_any: bool,
+}
+
+impl FsBatchWork {
+    fn plan(
+        state: &mut AppState,
+        project: ProjectHandle,
+        touched: &[(DocHandle, Touch)],
+        reoffer: &[DocHandle],
+        removed_events: Vec<(PathBuf, Vec<DocHandle>)>,
+        tails: Vec<(DocHandle, PathBuf, PathBuf)>,
+        repathed_any: bool,
+    ) -> Option<Self> {
+        let snapshot = ScanSnapshot::take(state, project);
+        let fs = state.fs.clone();
+        let touched: Vec<TouchedDoc> = touched
+            .iter()
+            .filter_map(|(doc, touch)| {
+                let entry = state.docs.get(doc)?;
+                Some(TouchedDoc {
+                    doc: *doc,
+                    path: entry.path.clone(),
+                    key: ContentKey::of_entry(entry),
+                    touch: *touch,
+                    first: matches!(entry.move_prompt, MovePrompt::None),
+                    live: live_offer(entry),
+                    held: matches!(entry.move_prompt, MovePrompt::Held),
+                })
+            })
+            .collect();
+        let reoffer: Vec<ScanDoc> = reoffer
+            .iter()
+            .filter_map(|doc| {
+                let entry = state.docs.get(doc)?;
+                Some(ScanDoc {
+                    doc: *doc,
+                    path: entry.path.clone(),
+                    key: ContentKey::of_entry(entry),
+                })
+            })
+            .collect();
+        if touched.is_empty() && reoffer.is_empty() && tails.is_empty() {
+            return None;
+        }
+        Some(Self {
+            snapshot,
+            fs,
+            touched,
+            reoffer,
+            removed_events,
+            tails,
+            repathed_any,
+        })
+    }
+
+    /// Reads every touched document's path and runs one shared candidate
+    /// scan for the documents that need one: no state lock held.
+    fn resolve(self) -> FsBatchResolved {
+        let mut present: Vec<(DocHandle, PathBuf, Vec<u8>)> = Vec::new();
+        let mut missing: Vec<TouchedDoc> = Vec::new();
+        for doc in &self.touched {
+            match self.fs.read(&doc.path, crate::project::MAX_DOC_BYTES) {
+                Ok(bytes) => present.push((doc.doc, doc.path.clone(), bytes.as_slice().to_vec())),
+                Err(e) => {
+                    if std::env::var_os("W73_DEBUG_WATCH").is_some() {
+                        eprintln!(
+                            "READFAIL doc={:?} path={:?} err={:?} meta={:?}",
+                            doc.doc,
+                            doc.path,
+                            e.code,
+                            self.fs.metadata(&doc.path).is_ok()
+                        );
+                    }
+                    missing.push(doc.clone());
+                }
+            }
+        }
+        let scan_set: Vec<ScanDoc> = self
+            .reoffer
+            .iter()
+            .cloned()
+            .chain(
+                missing
+                    .iter()
+                    .filter(|doc| doc.first || doc.live || doc.held)
+                    .map(|doc| ScanDoc {
+                        doc: doc.doc,
+                        path: doc.path.clone(),
+                        key: doc.key,
+                    }),
+            )
+            .collect();
+        let scan = scan_docs(self.fs.as_ref(), &self.snapshot, &scan_set);
+        FsBatchResolved {
+            snapshot: self.snapshot,
+            present,
+            missing,
+            reoffer: self.reoffer,
+            removed_events: self.removed_events,
+            tails: self.tails,
+            repathed_any: self.repathed_any,
+            scan,
+        }
+    }
+}
+
+/// A resolved batch end, waiting to be applied under the state lock.
+pub(crate) struct FsBatchResolved {
+    snapshot: ScanSnapshot,
+    present: Vec<(DocHandle, PathBuf, Vec<u8>)>,
+    missing: Vec<TouchedDoc>,
+    reoffer: Vec<ScanDoc>,
+    removed_events: Vec<(PathBuf, Vec<DocHandle>)>,
+    tails: Vec<(DocHandle, PathBuf, PathBuf)>,
+    repathed_any: bool,
+    scan: ScanResult,
+}
+
+impl FsBatchResolved {
+    /// Whether a prompt changed: a first offer, a changed re-offer, or a
+    /// newly surfaced removal.
+    fn apply(mut self, state: &mut AppState, out: &mut Vec<AppEvent>) -> usize {
+        let project = self.snapshot.project;
+        let root = self.snapshot.root.clone();
+        let mut changed = 0usize;
+        let mut present_docs: HashSet<DocHandle> = HashSet::new();
+        for (doc, path, bytes) in std::mem::take(&mut self.present) {
+            if std::env::var_os("W73_DEBUG_WATCH").is_some() {
+                eprintln!("PRESENT doc={doc:?} path={path:?}");
+            }
+            let Some(entry) = state.docs.get(&doc) else {
+                continue;
+            };
+            if entry.path != path {
+                continue;
+            }
+            present_docs.insert(doc);
+            observe_disk_bytes(state, doc, &path, bytes, out);
+        }
+        for (path, docs) in std::mem::take(&mut self.removed_events) {
+            let all_present = docs.iter().all(|doc| {
+                state
+                    .docs
+                    .get(doc)
+                    .is_none_or(|_| present_docs.contains(doc))
+            });
+            if all_present {
+                out.push(AppEvent::FileChanged {
+                    project,
+                    path: path.clone(),
+                });
+            }
+        }
+        if self.scan.scanned {
+            record_scan(state, project, self.snapshot.revision);
+        }
+        let rescan_root = root.clone();
+        for doc in std::mem::take(&mut self.missing) {
+            let Some(entry) = state.docs.get_mut(&doc.doc) else {
+                continue;
+            };
+            if entry.path != doc.path {
+                continue;
+            }
+            if std::env::var_os("W73_DEBUG_WATCH").is_some() {
+                eprintln!(
+                    "MISSING doc={:?} path={:?} touch={:?} first={} held={}",
+                    doc.doc,
+                    doc.path,
+                    doc.touch,
+                    matches!(entry.move_prompt, MovePrompt::None),
+                    matches!(entry.move_prompt, MovePrompt::Held)
+                );
+            }
+            mark_deleted_on_disk(entry);
+            let first = matches!(entry.move_prompt, MovePrompt::None);
+            let held = matches!(entry.move_prompt, MovePrompt::Held);
+            let live = live_offer(entry);
+            let view = doc_info_conflict(entry);
+            out.push(AppEvent::Conflict { doc: doc.doc, view });
+            if first {
+                let candidates = self
+                    .scan
+                    .list(doc.doc)
+                    .map(<[MoveCandidate]>::to_vec)
+                    .unwrap_or_default();
+                entry.move_prompt = MovePrompt::Offered(candidates.clone());
+                out.push(AppEvent::MoveCandidates {
+                    doc: doc.doc,
+                    candidates,
+                });
+                changed += 1;
+                out.push(AppEvent::RescanNeeded {
+                    project,
+                    root: rescan_root.clone(),
+                });
+            } else if held || live {
+                let observe = doc.touch == Touch::Observe;
+                reoffer(
+                    entry,
+                    self.scan.list(doc.doc),
+                    &mut |event| out.push(event),
+                    &mut changed,
+                );
+                if held || (live && observe) {
+                    out.push(AppEvent::RescanNeeded {
+                        project,
+                        root: rescan_root.clone(),
+                    });
+                }
+            }
+        }
+        for doc in std::mem::take(&mut self.reoffer) {
+            let Some(entry) = state.docs.get_mut(&doc.doc) else {
+                continue;
+            };
+            if !entry.file_state.deleted
+                || entry.path != doc.path
+                || entry.file_state.consented
+                || matches!(entry.move_prompt, MovePrompt::None | MovePrompt::Dismissed)
+            {
+                continue;
+            }
+            let held = matches!(entry.move_prompt, MovePrompt::Held);
+            reoffer(
+                entry,
+                self.scan.list(doc.doc),
+                &mut |event| out.push(event),
+                &mut changed,
+            );
+            if held {
+                out.push(AppEvent::RescanNeeded {
+                    project,
+                    root: rescan_root.clone(),
+                });
+            }
+        }
+        for (doc, old_path, new_path) in std::mem::take(&mut self.tails) {
+            if state.docs.contains_key(&doc) {
+                repath_doc_tail(state, project, doc, &old_path, &new_path, out);
+            }
+        }
+        if self.repathed_any {
+            crate::persist_session_locked(state, project);
+        }
+        changed
+    }
 }
 
 /// Observe the bytes just read at a document's path: an equal hash is the
 /// app's own write echo (or clears a stale `DeletedOnDisk`), a changed
 /// hash reloads a clean document and surfaces `ChangedOnDisk` for a
-/// dirty one. The file is demonstrably present, so no deletion state
-/// survives a successful read.
+/// dirty one. The file is demonstrably present, so no deletion state and
+/// no move prompt survive a successful read (W73 R-10).
 fn observe_disk_bytes(
     state: &mut AppState,
     doc: DocHandle,
@@ -440,12 +875,16 @@ fn observe_disk_bytes(
 ) {
     let hash = hash_bytes(&bytes);
     let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let edges = edge_hashes(&bytes);
     let mtime = state.fs.metadata(path).ok().and_then(|m| m.modified);
     let Some(entry) = state.docs.get_mut(&doc) else {
         return;
     };
     if hash == entry.file_state.disk_hash {
         if !entry.file_state.deleted {
+            if entry.move_prompt != MovePrompt::None {
+                entry.move_prompt = MovePrompt::None;
+            }
             return;
         }
         entry.file_state.deleted = false;
@@ -459,7 +898,7 @@ fn observe_disk_bytes(
     if entry.doc.is_dirty() {
         entry
             .file_state
-            .external_write_observed_with_len(hash, Some(len), mtime);
+            .external_write_observed_with_identity(hash, Some(len), edges, mtime);
         entry.file_state.deleted = false;
         entry.move_prompt = MovePrompt::None;
         out.push(AppEvent::Conflict {
@@ -491,7 +930,7 @@ fn observe_disk_bytes(
             entry.syntax_stale = true;
             entry
                 .file_state
-                .external_write_observed_with_len(hash, Some(len), mtime);
+                .external_write_observed_with_identity(hash, Some(len), edges, mtime);
             entry.file_state.deleted = false;
             entry.move_prompt = MovePrompt::None;
             entry.doc.mark_saved_current(delta.to);
@@ -501,7 +940,7 @@ fn observe_disk_bytes(
             out.push(AppEvent::DocumentReloaded { doc, rev });
         }
         Err(_) => {
-            external_write_without_reload(entry, hash, Some(len), mtime);
+            external_write_without_reload(entry, hash, Some(len), edges, mtime);
             entry.file_state.deleted = false;
             entry.move_prompt = MovePrompt::None;
             out.push(AppEvent::Conflict {
@@ -512,6 +951,36 @@ fn observe_disk_bytes(
     }
 }
 
+/// Inline (state lock held) form of the batch end for documents whose
+/// file an event or a sweep found gone with no explicit rename explaining
+/// it (W71 P-1): `DeletedOnDisk` + `Conflict`, one first `MoveCandidates`
+/// offer per removal from one shared bounded scan, a re-offer only when a
+/// live offer's list changed, `RescanNeeded` for every first offer. A
+/// dismissed prompt stays dismissed. Nothing is ever re-pathed here.
+/// Returns whether a prompt changed.
+fn unexplained_removals(
+    state: &mut AppState,
+    project: ProjectHandle,
+    docs: &[DocHandle],
+    out: &mut Vec<AppEvent>,
+) -> bool {
+    if docs.is_empty() {
+        return false;
+    }
+    let touched: Vec<(DocHandle, Touch)> = docs.iter().map(|doc| (*doc, Touch::Remove)).collect();
+    let Some(work) =
+        FsBatchWork::plan(state, project, &touched, &[], Vec::new(), Vec::new(), false)
+    else {
+        return false;
+    };
+    let mut events = Vec::new();
+    let changed = work.resolve().apply(state, &mut events);
+    out.extend(events);
+    changed > 0
+}
+
+/// Re-observe one document at `path` right away (the single-file watcher's
+/// rescan path): reload, conflict, or an unexplained removal.
 fn doc_content_observed(
     state: &mut AppState,
     project: ProjectHandle,
@@ -610,65 +1079,380 @@ fn repath_doc_tail(
     });
 }
 
-/// Explicit `Renamed(from = document path, to)`: re-path, observe the
-/// bytes now at the destination (a vanished destination is an
-/// unexplained removal at the new path, changed bytes reload a clean
-/// document or conflict a dirty one), notify LSP, emit `FileChanged`.
-/// Session persistence stays with callers.
-fn repath_doc(
-    state: &mut AppState,
+/// State carried across the events of one coalesced watcher batch of a
+/// project (W73 R-01..R-03): documents are selected for a rename by
+/// their path when the batch started, re-pathed at most once per batch,
+/// and every document the batch names is re-observed once, at batch end,
+/// against the final disk state — an intermediate observation within the
+/// batch never surfaces.
+struct FsBatch {
     project: ProjectHandle,
-    doc: DocHandle,
-    old_doc_path: &Path,
-    new_doc_path: &Path,
-    out: &mut Vec<AppEvent>,
-) {
-    repath_doc_state(state, project, doc, old_doc_path, new_doc_path);
-    doc_content_observed(state, project, doc, new_doc_path, out);
-    repath_doc_tail(state, project, doc, old_doc_path, new_doc_path, out);
+    snapshot: Vec<(DocHandle, PathBuf)>,
+    repathed: HashSet<DocHandle>,
+    touched: Vec<(DocHandle, Touch)>,
+    touched_set: HashSet<DocHandle>,
+    reoffer: Vec<DocHandle>,
+    removed_events: Vec<(PathBuf, Vec<DocHandle>)>,
+    tails: Vec<(DocHandle, PathBuf, PathBuf)>,
+    repathed_any: bool,
 }
 
-/// `follow_move` destination observation: the move is an external write
-/// of the document's file, so a dirty buffer keeps its text and shows
-/// `ChangedOnDisk`; a clean one picks up the bytes now at the new path.
-fn settle_after_follow(
+impl FsBatch {
+    fn new(state: &AppState, project: ProjectHandle) -> Self {
+        Self {
+            project,
+            snapshot: state
+                .docs
+                .values()
+                .filter(|entry| entry.project == project)
+                .map(|entry| (entry.handle, entry.path.clone()))
+                .collect(),
+            repathed: HashSet::new(),
+            touched: Vec::new(),
+            touched_set: HashSet::new(),
+            reoffer: Vec::new(),
+            removed_events: Vec::new(),
+            tails: Vec::new(),
+            repathed_any: false,
+        }
+    }
+
+    fn touch(&mut self, doc: DocHandle, how: Touch) {
+        if self.touched_set.insert(doc) {
+            self.touched.push((doc, how));
+        } else if how == Touch::Observe {
+            for entry in self.touched.iter_mut() {
+                if entry.0 == doc {
+                    entry.1 = Touch::Observe;
+                }
+            }
+        }
+    }
+
+    fn docs_at_or_under(state: &AppState, project: ProjectHandle, path: &Path) -> Vec<DocHandle> {
+        let mut docs: Vec<(PathBuf, DocHandle)> = state
+            .docs
+            .values()
+            .filter(|entry| {
+                entry.project == project && (entry.path == path || entry.path.starts_with(path))
+            })
+            .map(|entry| (entry.path.clone(), entry.handle))
+            .collect();
+        docs.sort_by(|a, b| a.0.cmp(&b.0));
+        docs.into_iter().map(|(_, doc)| doc).collect()
+    }
+
+    fn process(
+        &mut self,
+        state: &mut AppState,
+        kind: FsEventKind,
+        path: &Path,
+        old_path: Option<&Path>,
+        out: &mut Vec<AppEvent>,
+    ) {
+        let project = self.project;
+        let path_c = canon(path);
+        // Rename: re-path every open doc at/under the old location
+        // (W15 H3: folder renames observed via the watcher were
+        // previously exact-match only, leaving descendants stale),
+        // selected by path at the start of the batch (W73 R-02).
+        if kind == FsEventKind::Renamed {
+            let Some(old) = old_path else {
+                out.push(AppEvent::FileChanged {
+                    project,
+                    path: path_c.clone(),
+                });
+                return;
+            };
+            let old_c = canon(old);
+            let root = project_root(state, project);
+            if root == old_c || root.starts_with(&old_c) {
+                // The project root itself was renamed away (W53-06):
+                // every document keeps its in-root path and is re-observed;
+                // the project demands a rescan whatever became of them.
+                let docs: Vec<DocHandle> = state
+                    .docs
+                    .values()
+                    .filter(|entry| entry.project == project)
+                    .map(|entry| entry.handle)
+                    .collect();
+                for doc in docs {
+                    self.touch(doc, Touch::Remove);
+                }
+                out.push(AppEvent::RescanNeeded {
+                    project,
+                    root: root.clone(),
+                });
+                return;
+            }
+            let mut repathed_here = 0usize;
+            for (doc, pre_path) in self.snapshot.clone() {
+                if !(pre_path == old_c || pre_path.starts_with(&old_c))
+                    || self.repathed.contains(&doc)
+                {
+                    continue;
+                }
+                let Some(entry) = state.docs.get(&doc) else {
+                    continue;
+                };
+                if entry.path != pre_path {
+                    continue;
+                }
+                let suffix = pre_path.strip_prefix(&old_c).unwrap_or(Path::new(""));
+                let new_path = if suffix.as_os_str().is_empty() {
+                    path_c.clone()
+                } else {
+                    path_c.join(suffix)
+                };
+                if backup_destination(&root, &old_c, &path_c)
+                    || backup_destination(&root, &pre_path, &new_path)
+                {
+                    // The documented hold: the document stays on its
+                    // path; the source is re-observed when it was
+                    // rewritten (vim/emacs write the new file at once),
+                    // otherwise it is `DeletedOnDisk`, explained — no
+                    // prompt, and no duplicate removal turns it into a
+                    // first offer (W73 R-10).
+                    let source_present = state.fs.metadata(&pre_path).is_ok();
+                    if source_present {
+                        self.touch(doc, Touch::Observe);
+                    } else if let Some(e) = state.docs.get_mut(&doc) {
+                        let was_deleted = e.file_state.deleted;
+                        mark_deleted_on_disk(e);
+                        if !was_deleted && matches!(e.move_prompt, MovePrompt::None) {
+                            e.move_prompt = MovePrompt::Held;
+                        }
+                        let view = doc_info_conflict(e);
+                        out.push(AppEvent::Conflict { doc, view });
+                    }
+                    if let Some(proj) = state.projects.get_mut(&project)
+                        && let Some(watcher) = proj.watcher.as_mut()
+                        && watcher
+                            .only()
+                            .is_some_and(|only| only != pre_path.as_path())
+                    {
+                        watcher.set_only(&pre_path);
+                    }
+                    repathed_here += 1;
+                    continue;
+                }
+                if !path_within(&new_path, &root) || default_ignored(&new_path) {
+                    // Refused (W73 R-06): outside the root or under an
+                    // ignored component is never a re-path target; the
+                    // document's file left, so it is surfaced at batch
+                    // end as an unexplained removal.
+                    self.repathed.insert(doc);
+                    self.touch(doc, Touch::Remove);
+                    continue;
+                }
+                if std::env::var_os("W73_DEBUG_WATCH").is_some() {
+                    eprintln!(
+                        "CANDIDATE doc={doc:?} pre={pre_path:?} new={new_path:?} deleted={} prompt={:?} conflict={}",
+                        entry.file_state.deleted, entry.move_prompt, entry.file_state.conflict
+                    );
+                }
+                if entry.file_state.deleted && pre_path == old_c {
+                    // W73 R-12(a): the source was absent, so a rename of
+                    // the document's own path is not the document's
+                    // rename (a new file took the path and left); the
+                    // destination is surfaced as a candidate when the
+                    // removal is live or held. A renamed ancestor folder
+                    // still carries its deleted documents along.
+                    if live_offer(entry) || held(entry) {
+                        self.reoffer.push(doc);
+                    }
+                    continue;
+                }
+                repath_doc_state(state, project, doc, &pre_path, &new_path);
+                self.repathed.insert(doc);
+                self.repathed_any = true;
+                self.touch(doc, Touch::Observe);
+                self.tails.push((doc, pre_path, new_path));
+                repathed_here += 1;
+            }
+            // W73 R-01: every other document at or under the destination
+            // had its file replaced by the moved one: re-observed once.
+            for doc in Self::docs_at_or_under(state, project, &path_c) {
+                if !self.repathed.contains(&doc) {
+                    self.touch(doc, Touch::Observe);
+                }
+            }
+            if repathed_here == 0 {
+                out.push(AppEvent::FileChanged {
+                    project,
+                    path: path_c.clone(),
+                });
+            }
+            return;
+        }
+        let doc = state
+            .docs
+            .values()
+            .find(|d| d.project == project && d.path == path_c)
+            .map(|d| d.handle);
+        match (kind, doc) {
+            (FsEventKind::Created | FsEventKind::Modified, Some(doc)) => {
+                self.touch(doc, Touch::Observe)
+            }
+            (FsEventKind::Created | FsEventKind::Modified, None) => {
+                out.push(AppEvent::FileChanged {
+                    project,
+                    path: path_c,
+                });
+            }
+            (FsEventKind::Removed, Some(doc)) => {
+                self.touch(doc, Touch::Remove);
+                self.removed_events.push((path_c, vec![doc]));
+            }
+            (FsEventKind::Removed, None) => {
+                // W20-M1: a folder removed on disk arrives as a
+                // single Removed(dir) with no per-file events; every
+                // open document at/under it is re-observed and the ones
+                // whose file is gone are surfaced exactly like an exact
+                // Removed. A path with no open descendants keeps the
+                // plain FileChanged.
+                let descendants = Self::docs_at_or_under(state, project, &path_c);
+                if descendants.is_empty() {
+                    out.push(AppEvent::FileChanged {
+                        project,
+                        path: path_c,
+                    });
+                } else {
+                    for doc in &descendants {
+                        self.touch(*doc, Touch::Remove);
+                    }
+                    self.removed_events.push((path_c, descendants));
+                }
+            }
+            (FsEventKind::Renamed, _) => {}
+        }
+    }
+
+    /// The batch-end step, planned under the lock: optionally sweeps for
+    /// documents whose file is gone while the app believes it present.
+    fn plan(self, state: &mut AppState, sweep: bool) -> Option<FsBatchWork> {
+        let mut batch = self;
+        if sweep {
+            let missing: Vec<DocHandle> = state
+                .docs
+                .values()
+                .filter(|entry| {
+                    entry.project == batch.project
+                        && !entry.file_state.deleted
+                        && !batch.touched_set.contains(&entry.handle)
+                        && state.fs.metadata(&entry.path).is_err()
+                })
+                .map(|entry| entry.handle)
+                .collect();
+            for doc in missing {
+                batch.touch(doc, Touch::Remove);
+            }
+        }
+        let live_reoffer: Vec<DocHandle> = batch
+            .reoffer
+            .iter()
+            .copied()
+            .filter(|doc| {
+                state
+                    .docs
+                    .get(doc)
+                    .is_some_and(|entry| live_offer(entry) || held(entry))
+            })
+            .collect();
+        FsBatchWork::plan(
+            state,
+            batch.project,
+            &batch.touched,
+            &live_reoffer,
+            std::mem::take(&mut batch.removed_events),
+            std::mem::take(&mut batch.tails),
+            batch.repathed_any,
+        )
+    }
+}
+
+fn live_offer(entry: &DocEntry) -> bool {
+    matches!(&entry.move_prompt, MovePrompt::Offered(_)) && !entry.file_state.consented
+}
+
+/// A deleted document whose removal is explained by a backup hold: the
+/// next event naming its path turns the hold into a plain removal.
+fn held(entry: &DocEntry) -> bool {
+    matches!(entry.move_prompt, MovePrompt::Held)
+}
+
+/// Re-offers a deleted document from `list` (W73 R-10/R-12): a hold
+/// becomes a plain, live offer (emitting the list only when a candidate
+/// appeared, never an empty first offer); a live offer re-emits only
+/// when its list changed.
+fn reoffer(
+    entry: &mut DocEntry,
+    list: Option<&[MoveCandidate]>,
+    emit: &mut impl FnMut(AppEvent),
+    changed: &mut usize,
+) {
+    let Some(list) = list else {
+        return;
+    };
+    let previous = match &entry.move_prompt {
+        MovePrompt::Offered(previous) => previous.clone(),
+        MovePrompt::Held => Vec::new(),
+        _ => return,
+    };
+    let list_changed = previous.as_slice() != list;
+    entry.move_prompt = MovePrompt::Offered(list.to_vec());
+    if list_changed {
+        emit(AppEvent::MoveCandidates {
+            doc: entry.handle,
+            candidates: list.to_vec(),
+        });
+        *changed += 1;
+    }
+}
+
+/// Processes the events of one coalesced watcher batch of `project` and
+/// finishes the batch inline (state lock held throughout): the form used
+/// by the installer's buffered events and by single-event callers.
+pub(crate) fn process_fs_batch(
     state: &mut AppState,
     project: ProjectHandle,
-    doc: DocHandle,
-    new_path: &Path,
+    events: &[FsEvent],
     out: &mut Vec<AppEvent>,
 ) {
-    let Some(bytes) = read_doc_bytes(state, new_path) else {
-        unexplained_removals(state, project, &[doc], out);
-        out.push(AppEvent::RescanNeeded {
-            project,
-            root: project_root(state, project),
-        });
-        return;
-    };
-    let dirty = state
-        .docs
-        .get(&doc)
-        .is_some_and(|entry| entry.doc.is_dirty());
-    if !dirty {
-        observe_disk_bytes(state, doc, new_path, bytes, out);
+    if events.is_empty() {
         return;
     }
-    let hash = hash_bytes(&bytes);
-    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    let mtime = state.fs.metadata(new_path).ok().and_then(|m| m.modified);
-    let Some(entry) = state.docs.get_mut(&doc) else {
-        return;
-    };
-    entry
-        .file_state
-        .external_write_observed_with_len(hash, Some(len), mtime);
-    entry.file_state.deleted = false;
-    entry.move_prompt = MovePrompt::None;
-    out.push(AppEvent::Conflict {
-        doc,
-        view: ConflictView::ChangedOnDisk,
-    });
+    let mut batch = FsBatch::new(state, project);
+    for event in events {
+        batch.process(
+            state,
+            event.kind,
+            &event.path,
+            event.old_path.as_deref(),
+            out,
+        );
+    }
+    if let Some(work) = batch.plan(state, false) {
+        work.resolve().apply(state, out);
+    }
+}
+
+/// Processes one watcher event as a batch of its own (no sweep): the
+/// single-event form the tests use.
+#[cfg(test)]
+pub(crate) fn process_fs_event(
+    state: &mut AppState,
+    project: ProjectHandle,
+    kind: FsEventKind,
+    path: &Path,
+    old_path: Option<&Path>,
+    out: &mut Vec<AppEvent>,
+) {
+    let mut batch = FsBatch::new(state, project);
+    batch.process(state, kind, path, old_path, out);
+    if let Some(work) = batch.plan(state, false) {
+        work.resolve().apply(state, out);
+    }
 }
 
 /// Documents of `project` whose path is gone from disk while the app
@@ -690,11 +1474,15 @@ pub(crate) fn surface_missing_docs(
         })
         .map(|entry| entry.handle)
         .collect();
-    if unexplained_removals(state, project, &missing, out) {
-        out.push(AppEvent::RescanNeeded {
-            project,
-            root: project_root(state, project),
-        });
+    if missing.is_empty() {
+        return;
+    }
+    let touched: Vec<(DocHandle, Touch)> =
+        missing.iter().map(|doc| (*doc, Touch::Remove)).collect();
+    if let Some(work) =
+        FsBatchWork::plan(state, project, &touched, &[], Vec::new(), Vec::new(), false)
+    {
+        work.resolve().apply(state, out);
     }
 }
 
@@ -726,184 +1514,6 @@ fn reobserve_single_file_watch(
     }
 }
 
-pub(crate) fn process_fs_event(
-    state: &mut AppState,
-    project: ProjectHandle,
-    kind: FsEventKind,
-    path: &Path,
-    old_path: Option<&Path>,
-    out: &mut Vec<AppEvent>,
-) {
-    let path_c = canon(path);
-    // Rename: re-path every open doc at/under the old location
-    // (W15 H3: folder renames observed via the watcher were
-    // previously exact-match only, leaving descendants stale).
-    if kind == FsEventKind::Renamed {
-        let Some(old) = old_path else {
-            out.push(AppEvent::FileChanged {
-                project,
-                path: path_c,
-            });
-            return;
-        };
-        let old_c = canon(old);
-        let root = state.projects.get(&project).map(|p| p.root.clone());
-        if root
-            .as_deref()
-            .is_some_and(|root| root == old_c || root.starts_with(&old_c))
-        {
-            let docs: Vec<&DocEntry> = state
-                .docs
-                .values()
-                .filter(|d| d.project == project)
-                .collect();
-            let (present, missing): (Vec<&DocEntry>, Vec<&DocEntry>) = docs
-                .into_iter()
-                .partition(|entry| state.fs.metadata(&entry.path).is_ok());
-            for entry in &present {
-                out.push(AppEvent::Conflict {
-                    doc: entry.handle,
-                    view: doc_info_conflict(entry),
-                });
-            }
-            let missing: Vec<DocHandle> = missing.iter().map(|entry| entry.handle).collect();
-            unexplained_removals(state, project, &missing, out);
-            out.push(AppEvent::RescanNeeded {
-                project,
-                root: root.unwrap_or_default(),
-            });
-            return;
-        }
-        let affected: Vec<(DocHandle, std::path::PathBuf, std::path::PathBuf)> = state
-            .docs
-            .values()
-            .filter(|d| d.project == project && (d.path == old_c || d.path.starts_with(&old_c)))
-            .map(|d| {
-                let suffix = d
-                    .path
-                    .strip_prefix(&old_c)
-                    .unwrap_or(std::path::Path::new(""));
-                let new_path = if suffix.as_os_str().is_empty() {
-                    path_c.clone()
-                } else {
-                    path_c.join(suffix)
-                };
-                (d.handle, d.path.clone(), new_path)
-            })
-            .collect();
-        let had_docs = !affected.is_empty();
-        for (doc, old_doc_path, new_doc_path) in affected {
-            if is_backup_destination(&old_c, &path_c)
-                || is_backup_destination(&old_doc_path, &new_doc_path)
-            {
-                let source_present = read_doc_bytes(state, &old_doc_path).is_some();
-                if source_present {
-                    doc_content_observed(state, project, doc, &old_doc_path, out);
-                } else if let Some(e) = state.docs.get_mut(&doc) {
-                    mark_deleted_on_disk(e);
-                    let view = doc_info_conflict(e);
-                    out.push(AppEvent::Conflict { doc, view });
-                }
-                if let Some(proj) = state.projects.get_mut(&project)
-                    && let Some(watcher) = proj.watcher.as_mut()
-                    && watcher
-                        .only()
-                        .is_some_and(|only| only != old_doc_path.as_path())
-                {
-                    watcher.set_only(&old_doc_path);
-                }
-                continue;
-            }
-            repath_doc(state, project, doc, &old_doc_path, &new_doc_path, out);
-        }
-        // W16-L2: persist the re-pathed tabs (pre-fix the
-        // session still held the old path, so a fresh App
-        // reopened the renamed folder with no tabs).
-        if had_docs {
-            crate::persist_session_locked(state, project);
-            return;
-        }
-    }
-    let doc = state
-        .docs
-        .values()
-        .find(|d| d.project == project && d.path == path_c)
-        .map(|d| d.handle);
-    let Some(doc) = doc else {
-        // W20-M1: a folder removed on disk arrives as a
-        // single Removed(dir) with no per-file events, so the
-        // exact-doc lookup above misses every open descendant.
-        // Expand to all docs at/under the removed path: mark each
-        // DeletedOnDisk, offer its move candidates and emit its
-        // Conflict, exactly like an exact Removed. A path with no
-        // open descendants keeps the plain FileChanged below.
-        if kind == FsEventKind::Removed {
-            let mut descendants: Vec<(PathBuf, DocHandle)> = state
-                .docs
-                .values()
-                .filter(|d| {
-                    d.project == project
-                        && d.path.starts_with(&path_c)
-                        && state.fs.metadata(&d.path).is_err()
-                })
-                .map(|d| (d.path.clone(), d.handle))
-                .collect();
-            descendants.sort_by(|a, b| a.0.cmp(&b.0));
-            if !descendants.is_empty() {
-                let handles: Vec<DocHandle> = descendants.iter().map(|(_, doc)| *doc).collect();
-                let offered = unexplained_removals(state, project, &handles, out);
-                if offered {
-                    out.push(AppEvent::RescanNeeded {
-                        project,
-                        root: project_root(state, project),
-                    });
-                }
-                return;
-            }
-        }
-        out.push(AppEvent::FileChanged {
-            project,
-            path: path_c,
-        });
-        return;
-    };
-    match kind {
-        FsEventKind::Created | FsEventKind::Modified => {
-            doc_content_observed(state, project, doc, &path_c, out);
-        }
-        FsEventKind::Removed => {
-            // W26-M1 (split emission): a Removed(dest) arriving after the
-            // rename that re-pathed this doc, while the file exists at
-            // dest, is the overwritten inode (or a recreate whose Created
-            // batch follows), not a deletion. Genuine removals have the
-            // path missing.
-            if state.fs.metadata(&path_c).is_ok() {
-                out.push(AppEvent::FileChanged {
-                    project,
-                    path: path_c,
-                });
-                return;
-            }
-            if unexplained_removals(state, project, &[doc], out) {
-                out.push(AppEvent::RescanNeeded {
-                    project,
-                    root: project_root(state, project),
-                });
-            }
-        }
-        FsEventKind::Renamed => {
-            // A doc already sits at the rename destination: editors and
-            // write_atomic replace a file by renaming a temp file over
-            // it, which the debouncer reports as Renamed(tmp -> file).
-            doc_content_observed(state, project, doc, &path_c, out);
-            out.push(AppEvent::FileChanged {
-                project,
-                path: path_c,
-            });
-        }
-    }
-}
-
 impl App {
     /// Polls all event sources for up to `timeout` and returns
     /// one coalesced batch. LSP results older than their
@@ -926,7 +1536,7 @@ impl App {
             self.hub.note_poll_iteration();
             let generation = self.hub.poll_generation();
             let mut out: Vec<AppEvent> = Vec::new();
-            {
+            let project_handles: Vec<ProjectHandle> = {
                 let mut state = self.state.lock();
                 crate::shared::drain_all_shared_locked(&mut state);
                 // Queued lifecycle events (session, backups...).
@@ -1025,217 +1635,230 @@ impl App {
                         }
                     }
                 }
-                // Per-project sources.
-                let project_handles: Vec<ProjectHandle> = state.projects.keys().copied().collect();
-                for handle in project_handles {
-                    if state.projects.get(&handle).is_some_and(|p| {
-                        p.session_dirty
-                            && p.session_last_write
-                                .is_some_and(|t| t.elapsed() >= crate::SESSION_WRITE_INTERVAL)
-                    }) {
-                        crate::write_session_locked(&mut state, handle);
-                    }
-                    // Index readiness + watch batches.
-                    let (stats_opt, watch_batch) = {
-                        let proj = state.projects.get(&handle);
-                        let stats = proj.and_then(|p| p.index.as_ref().map(|i| i.stats()));
-                        let batch =
-                            proj.and_then(|p| p.index_watch.as_ref().and_then(|w| w.try_recv()));
-                        (stats, batch)
-                    };
-                    if let Some(stats) = stats_opt {
-                        let root = state
-                            .projects
-                            .get(&handle)
-                            .map(|p| p.root.clone())
-                            .unwrap_or_default();
-                        let mut emit_partial = false;
-                        let mut emit_complete = false;
-                        if let Some(proj) = state.projects.get_mut(&handle) {
-                            if stats.files > 0 && !proj.index_partial_emitted {
-                                proj.index_partial_emitted = true;
-                                emit_partial = true;
-                            }
-                            if stats.complete
-                                && !proj.index_complete_emitted
-                                && !proj.index_is_placeholder
-                            {
-                                proj.index_complete_emitted = true;
-                                emit_complete = true;
-                            }
-                        }
-                        let engine = state
-                            .projects
-                            .get(&handle)
-                            .map(|p| p.engine)
-                            .unwrap_or(scode_index::EngineId::Ignore);
-                        // W15 L1: emit BOTH events when a slow
-                        // poller first observes a completed
-                        // scan (pre-fix `else if` coalesced the
-                        // pair into a single complete=true and
-                        // the partial was never delivered).
-                        if emit_partial {
-                            out.push(AppEvent::IndexReady {
-                                project: handle,
-                                root: root.clone(),
-                                files: stats.files,
-                                complete: false,
-                                engine,
-                            });
-                        }
-                        if emit_complete {
-                            out.push(AppEvent::IndexReady {
-                                project: handle,
-                                root,
-                                files: stats.files,
-                                complete: true,
-                                engine,
-                            });
-                        }
-                    }
-                    if let Some(batch) = watch_batch {
-                        let root = state
-                            .projects
-                            .get(&handle)
-                            .map(|p| p.root.clone())
-                            .unwrap_or_default();
-                        for ev in &batch {
-                            if ev.kind == IndexEventKind::Rescan {
-                                out.push(AppEvent::RescanNeeded {
-                                    project: handle,
-                                    root: root.clone(),
-                                });
-                            }
-                        }
-                    }
-                    // Watcher batch (non-blocking poll), bounded
-                    // per call (W15 L9): at most
-                    // `MAX_FS_EVENTS_PER_POLL` events are
-                    // processed per project per poll_events
-                    // call; the remainder stays queued in
-                    // `pending_fs_events` for the next call
-                    // instead of holding the lock (and blowing
-                    // the caller's timeout) for a whole batch.
-                    const MAX_FS_EVENTS_PER_POLL: usize = 256;
-                    if state
+                state.projects.keys().copied().collect()
+            };
+            // Per-project sources. The state lock is taken per project
+            // and released around a batch's content reads and candidate
+            // scan (W73 R-07b): those never run under it.
+            for handle in project_handles {
+                let mut state = self.state.lock();
+                if state.projects.get(&handle).is_some_and(|p| {
+                    p.session_dirty
+                        && p.session_last_write
+                            .is_some_and(|t| t.elapsed() >= crate::SESSION_WRITE_INTERVAL)
+                }) {
+                    crate::write_session_locked(&mut state, handle);
+                }
+                // Index readiness + watch batches.
+                let (stats_opt, watch_batch) = {
+                    let proj = state.projects.get(&handle);
+                    let stats = proj.and_then(|p| p.index.as_ref().map(|i| i.stats()));
+                    let batch =
+                        proj.and_then(|p| p.index_watch.as_ref().and_then(|w| w.try_recv()));
+                    (stats, batch)
+                };
+                if let Some(stats) = stats_opt {
+                    let root = state
                         .projects
                         .get(&handle)
-                        .is_some_and(|p| p.pending_fs_events.is_empty())
-                    {
-                        let watch_ev = {
-                            match state.projects.get_mut(&handle) {
-                                Some(proj) => match &mut proj.watcher {
-                                    Some(w) => w.poll().ok().flatten(),
-                                    None => None,
-                                },
-                                None => None,
-                            }
-                        };
-                        match watch_ev {
-                            Some(WatchEvent::Batch(events)) => {
-                                if let Some(proj) = state.projects.get_mut(&handle) {
-                                    proj.pending_fs_events.extend(events);
-                                }
-                            }
-                            Some(WatchEvent::RescanNeeded) => {
-                                let root = state
-                                    .projects
-                                    .get(&handle)
-                                    .map(|p| p.root.clone())
-                                    .unwrap_or_default();
-                                out.push(AppEvent::RescanNeeded {
-                                    project: handle,
-                                    root,
-                                });
-                                reobserve_single_file_watch(&mut state, handle, &mut out);
-                            }
-                            None => {}
+                        .map(|p| p.root.clone())
+                        .unwrap_or_default();
+                    let mut emit_partial = false;
+                    let mut emit_complete = false;
+                    if let Some(proj) = state.projects.get_mut(&handle) {
+                        if stats.files > 0 && !proj.index_partial_emitted {
+                            proj.index_partial_emitted = true;
+                            emit_partial = true;
+                        }
+                        if stats.complete
+                            && !proj.index_complete_emitted
+                            && !proj.index_is_placeholder
+                        {
+                            proj.index_complete_emitted = true;
+                            emit_complete = true;
                         }
                     }
-                    let processed = {
-                        let mut budget = MAX_FS_EVENTS_PER_POLL;
-                        while budget > 0 {
-                            let next = state
-                                .projects
-                                .get_mut(&handle)
-                                .and_then(|p| p.pending_fs_events.pop_front());
-                            let Some(ev) = next else {
-                                break;
-                            };
-                            budget -= 1;
-                            process_fs_event(
-                                &mut state,
-                                handle,
-                                ev.kind,
-                                &ev.path,
-                                ev.old_path.as_deref(),
-                                &mut out,
-                            );
-                        }
-                        MAX_FS_EVENTS_PER_POLL - budget
-                    };
-                    if processed > 0 {
-                        surface_missing_docs(&mut state, handle, &mut out);
+                    let engine = state
+                        .projects
+                        .get(&handle)
+                        .map(|p| p.engine)
+                        .unwrap_or(scode_index::EngineId::Ignore);
+                    // W15 L1: emit BOTH events when a slow
+                    // poller first observes a completed
+                    // scan (pre-fix `else if` coalesced the
+                    // pair into a single complete=true and
+                    // the partial was never delivered).
+                    if emit_partial {
+                        out.push(AppEvent::IndexReady {
+                            project: handle,
+                            root: root.clone(),
+                            files: stats.files,
+                            complete: false,
+                            engine,
+                        });
                     }
-                    // Diagnostics + LSP status diffs.
-                    let client = state.live_client(handle);
-                    if let Some(client) = &client {
-                        let status = client.status();
-                        let changed = match state.projects.get(&handle) {
-                            Some(proj) => proj.last_status.as_ref() != Some(&status),
-                            None => false,
-                        };
-                        if changed {
-                            if let Some(proj) = state.projects.get_mut(&handle) {
-                                proj.last_status = Some(status.clone());
-                            }
-                            out.push(AppEvent::LspStatus {
+                    if emit_complete {
+                        out.push(AppEvent::IndexReady {
+                            project: handle,
+                            root,
+                            files: stats.files,
+                            complete: true,
+                            engine,
+                        });
+                    }
+                }
+                if let Some(batch) = watch_batch {
+                    let root = state
+                        .projects
+                        .get(&handle)
+                        .map(|p| p.root.clone())
+                        .unwrap_or_default();
+                    for ev in &batch {
+                        if ev.kind == IndexEventKind::Rescan {
+                            out.push(AppEvent::RescanNeeded {
                                 project: handle,
-                                status,
+                                root: root.clone(),
                             });
                         }
-                        let docs: Vec<DocHandle> = state
-                            .docs
-                            .values()
-                            .filter(|d| d.project == handle)
-                            .map(|d| d.handle)
-                            .collect();
-                        for doc in docs {
-                            let uri = {
-                                let e = state.docs.get(&doc).expect("doc present");
-                                scode_lsp::features::path_to_file_uri(&e.path)
-                            };
-                            // W15 L9: check the generation
-                            // FIRST; only clone the diagnostics
-                            // snapshot when it actually moved
-                            // (the 3ms poll loop previously
-                            // re-cloned every doc's diagnostics
-                            // on every iteration).
-                            let generation = client.diagnostics_generation(&uri);
-                            let known_generation =
-                                state.docs.get(&doc).map(|e| e.last_diagnostics_generation);
-                            if known_generation == Some(generation) {
-                                continue;
+                    }
+                }
+                // Watcher batch (non-blocking poll), bounded
+                // per call (W15 L9): at most
+                // `MAX_FS_EVENTS_PER_POLL` events are
+                // processed per project per poll_events
+                // call; the remainder stays queued in
+                // `pending_fs_events` for the next call
+                // instead of holding the lock (and blowing
+                // the caller's timeout) for a whole batch.
+                const MAX_FS_EVENTS_PER_POLL: usize = 256;
+                if state
+                    .projects
+                    .get(&handle)
+                    .is_some_and(|p| p.pending_fs_events.is_empty())
+                {
+                    let watch_ev = {
+                        match state.projects.get_mut(&handle) {
+                            Some(proj) => match &mut proj.watcher {
+                                Some(w) => w.poll().ok().flatten(),
+                                None => None,
+                            },
+                            None => None,
+                        }
+                    };
+                    match watch_ev {
+                        Some(WatchEvent::Batch(events)) => {
+                            if let Some(proj) = state.projects.get_mut(&handle) {
+                                proj.pending_fs_events.extend(events);
                             }
-                            let diags = client.diagnostics(&uri);
-                            // W14 task 2: emit on every arrival
-                            // (generation moved), dedup only the
-                            // `changed` flag (snapshot compare).
-                            let mut emit: Option<bool> = None;
-                            if let Some(e) = state.docs.get_mut(&doc) {
-                                let changed = e.last_diagnostics != diags;
-                                e.last_diagnostics = diags.clone();
-                                e.last_diagnostics_generation = generation;
-                                emit = Some(changed);
-                            }
-                            if let Some(changed) = emit {
-                                out.push(AppEvent::DiagnosticsUpdated {
-                                    doc,
-                                    diagnostics: diags,
-                                    changed,
-                                    generation,
-                                });
-                            }
+                        }
+                        Some(WatchEvent::RescanNeeded) => {
+                            let root = state
+                                .projects
+                                .get(&handle)
+                                .map(|p| p.root.clone())
+                                .unwrap_or_default();
+                            out.push(AppEvent::RescanNeeded {
+                                project: handle,
+                                root,
+                            });
+                            reobserve_single_file_watch(&mut state, handle, &mut out);
+                        }
+                        None => {}
+                    }
+                }
+                let mut events: Vec<FsEvent> = Vec::new();
+                while events.len() < MAX_FS_EVENTS_PER_POLL {
+                    let next = state
+                        .projects
+                        .get_mut(&handle)
+                        .and_then(|p| p.pending_fs_events.pop_front());
+                    let Some(ev) = next else {
+                        break;
+                    };
+                    events.push(ev);
+                }
+                if !events.is_empty() {
+                    let mut batch = FsBatch::new(&state, handle);
+                    for event in &events {
+                        batch.process(
+                            &mut state,
+                            event.kind,
+                            &event.path,
+                            event.old_path.as_deref(),
+                            &mut out,
+                        );
+                    }
+                    if std::env::var_os("W73_DEBUG_WATCH").is_some() {
+                        eprintln!(
+                            "PLAN events={events:?} touched={:?} removed={:?}",
+                            batch.touched, batch.removed_events
+                        );
+                    }
+                    if let Some(work) = batch.plan(&mut state, true) {
+                        drop(state);
+                        let resolved = work.resolve();
+                        state = self.state.lock();
+                        resolved.apply(&mut state, &mut out);
+                    }
+                }
+                // Diagnostics + LSP status diffs.
+                let client = state.live_client(handle);
+                if let Some(client) = &client {
+                    let status = client.status();
+                    let changed = match state.projects.get(&handle) {
+                        Some(proj) => proj.last_status.as_ref() != Some(&status),
+                        None => false,
+                    };
+                    if changed {
+                        if let Some(proj) = state.projects.get_mut(&handle) {
+                            proj.last_status = Some(status.clone());
+                        }
+                        out.push(AppEvent::LspStatus {
+                            project: handle,
+                            status,
+                        });
+                    }
+                    let docs: Vec<DocHandle> = state
+                        .docs
+                        .values()
+                        .filter(|d| d.project == handle)
+                        .map(|d| d.handle)
+                        .collect();
+                    for doc in docs {
+                        let uri = {
+                            let e = state.docs.get(&doc).expect("doc present");
+                            scode_lsp::features::path_to_file_uri(&e.path)
+                        };
+                        // W15 L9: check the generation
+                        // FIRST; only clone the diagnostics
+                        // snapshot when it actually moved
+                        // (the 3ms poll loop previously
+                        // re-cloned every doc's diagnostics
+                        // on every iteration).
+                        let generation = client.diagnostics_generation(&uri);
+                        let known_generation =
+                            state.docs.get(&doc).map(|e| e.last_diagnostics_generation);
+                        if known_generation == Some(generation) {
+                            continue;
+                        }
+                        let diags = client.diagnostics(&uri);
+                        // W14 task 2: emit on every arrival
+                        // (generation moved), dedup only the
+                        // `changed` flag (snapshot compare).
+                        let mut emit: Option<bool> = None;
+                        if let Some(e) = state.docs.get_mut(&doc) {
+                            let changed = e.last_diagnostics != diags;
+                            e.last_diagnostics = diags.clone();
+                            e.last_diagnostics_generation = generation;
+                            emit = Some(changed);
+                        }
+                        if let Some(changed) = emit {
+                            out.push(AppEvent::DiagnosticsUpdated {
+                                doc,
+                                diagnostics: diags,
+                                changed,
+                                generation,
+                            });
                         }
                     }
                 }
@@ -1289,28 +1912,24 @@ impl App {
     /// listed candidate, or lie inside the document's project root and
     /// not be backup-shaped relative to the document; it must exist and
     /// no other document of the project may sit there. The buffer is
-    /// kept: a clean document shows the bytes now at `to`, a dirty one
-    /// keeps its text and shows `ChangedOnDisk`; a single-file watcher
-    /// is retargeted to `to`. Refusals leave everything untouched:
-    /// `E_NOT_FOUND` (document, project or `to`), `E_CONFLICT` (document
-    /// not deleted on disk, or `to` already open), `E_PERMISSION` (`to`
-    /// outside the root and not listed), `E_PARSE` (`to` backup-shaped).
+    /// kept: destination bytes equal to the document's base bytes change
+    /// nothing (a pure move keeps a recorded KeepMine, W73 R-09), other
+    /// bytes reload a clean document and surface `ChangedOnDisk` for a
+    /// dirty one; a single-file watcher is retargeted to `to` (the new
+    /// parent first, so a refusal keeps the old watch, W73 R-08).
+    /// Refusals leave everything untouched: `E_NOT_FOUND` (document,
+    /// project or `to`), `E_CONFLICT` (document not deleted on disk, or
+    /// `to` already open), `E_PERMISSION` (`to` outside the root or
+    /// under an ignored component), `E_PARSE` (`to` backup-shaped).
     pub fn follow_move(&self, doc: DocHandle, to: &Path) -> ScodeResult<()> {
         let mut state = self.state.lock();
         let to_c = canon(to);
-        let (project, old_path, deleted, listed) = {
+        let (project, old_path, deleted) = {
             let entry = state
                 .docs
                 .get(&doc)
                 .ok_or_else(|| crate::features::not_found("document"))?;
-            let listed = matches!(&entry.move_prompt,
-                MovePrompt::Offered(candidates) if candidates.iter().any(|candidate| candidate.path == to_c));
-            (
-                entry.project,
-                entry.path.clone(),
-                entry.file_state.deleted,
-                listed,
-            )
+            (entry.project, entry.path.clone(), entry.file_state.deleted)
         };
         if !deleted {
             return Err(ScodeError::conflict(format!(
@@ -1323,17 +1942,26 @@ impl App {
             .get(&project)
             .map(|proj| proj.root.clone())
             .ok_or_else(|| crate::features::not_found("project"))?;
-        if !listed && !path_within(&to_c, &root) {
+        if !path_within(&to_c, &root) {
             return Err(ScodeError::new(
                 scode_proto::ErrorCode::Permission,
                 format!(
-                    "{} is outside the project root {} and not a listed move candidate",
+                    "{} is outside the project root {}",
                     to_c.display(),
                     root.display()
                 ),
             ));
         }
-        if is_backup_destination(&old_path, &to_c) {
+        if default_ignored(&to_c) {
+            return Err(ScodeError::new(
+                scode_proto::ErrorCode::Permission,
+                format!(
+                    "{} is under an ignored component; following it would leave the document unwatched",
+                    to_c.display()
+                ),
+            ));
+        }
+        if backup_destination(&root, &old_path, &to_c) {
             return Err(ScodeError::new(
                 scode_proto::ErrorCode::Parse,
                 format!(
@@ -1379,7 +2007,7 @@ impl App {
         }
         let mut events = Vec::new();
         repath_doc_state(&mut state, project, doc, &old_path, &to_c);
-        settle_after_follow(&mut state, project, doc, &to_c, &mut events);
+        doc_content_observed(&mut state, project, doc, &to_c, &mut events);
         repath_doc_tail(&mut state, project, doc, &old_path, &to_c, &mut events);
         crate::persist_session_locked(&mut state, project);
         state.events.extend(events);
@@ -1387,15 +2015,24 @@ impl App {
     }
 
     /// Withdraws the `MoveCandidates` prompt of `doc` (W71 P-2: the user
-    /// chose Keep or Save As). The same removal is not offered again by
-    /// a duplicate removal event or by `reconcile_moves`; a file that
-    /// reappears and vanishes again is a new removal.
+    /// chose Keep or Save As). Only a `DeletedOnDisk` document carries a
+    /// prompt (spec `Dismiss == /\ deleted`, W73 R-10): on a document whose
+    /// file is present the call is `E_CONFLICT` and changes nothing. The
+    /// same removal is not offered again by a duplicate removal event or
+    /// by `reconcile_moves`; a file that reappears and vanishes again is a
+    /// new removal.
     pub fn dismiss_move_candidates(&self, doc: DocHandle) -> ScodeResult<()> {
         let mut state = self.state.lock();
         let entry = state
             .docs
             .get_mut(&doc)
             .ok_or_else(|| crate::features::not_found("document"))?;
+        if !entry.file_state.deleted {
+            return Err(ScodeError::conflict(format!(
+                "{} is present on disk; there is no move prompt to dismiss",
+                entry.path.display()
+            )));
+        }
         entry.move_prompt = MovePrompt::Dismissed;
         Ok(())
     }
@@ -1403,54 +2040,97 @@ impl App {
     /// Re-runs the bounded move scan for every `DeletedOnDisk` document
     /// whose candidates were offered and not dismissed, and surfaces
     /// documents whose file is gone while the app still believes it
-    /// present (W71 P-3). Emits `MoveCandidates` when a list changed and
+    /// present (W71 P-3); a `DeletedOnDisk` document whose file exists
+    /// again is re-observed (healed) whatever became of the event
+    /// (W73 R-11). Emits `MoveCandidates` when a list changed and
     /// `RescanNeeded` when a document is newly surfaced; never re-paths
     /// anything. Returns the number of documents whose prompt changed.
-    /// The UI calls it on `RescanNeeded` and on focus; there is no
-    /// polling thread.
+    /// The scan runs at most once per debounce window and not at all
+    /// while the watcher's tree revision is the one the last scan
+    /// covered (W73 R-07d), and it runs outside the state lock. The UI
+    /// calls it on `RescanNeeded` and on focus; there is no polling
+    /// thread.
     pub fn reconcile_moves(&self) -> ScodeResult<usize> {
+        struct Plan {
+            project: ProjectHandle,
+            heal: Vec<DocHandle>,
+            missing: Vec<DocHandle>,
+            offered: Vec<DocHandle>,
+            skip_scan: bool,
+        }
+        let plans: Vec<Plan> = {
+            let state = self.state.lock();
+            let projects: Vec<ProjectHandle> = state.projects.keys().copied().collect();
+            projects
+                .into_iter()
+                .map(|project| {
+                    let mut heal = Vec::new();
+                    let mut missing = Vec::new();
+                    let mut offered = Vec::new();
+                    for entry in state.docs.values().filter(|entry| entry.project == project) {
+                        if entry.file_state.deleted {
+                            if state.fs.metadata(&entry.path).is_ok() {
+                                heal.push(entry.handle);
+                            } else if live_offer(entry) {
+                                offered.push(entry.handle);
+                            }
+                        } else if state.fs.metadata(&entry.path).is_err() {
+                            missing.push(entry.handle);
+                        }
+                    }
+                    let revision = state
+                        .projects
+                        .get(&project)
+                        .and_then(|proj| proj.watcher.as_ref())
+                        .map(|watcher| watcher.revision());
+                    let skip_scan = missing.is_empty()
+                        && state.projects.get(&project).is_some_and(|proj| {
+                            proj.move_scan_revision == revision
+                                || proj.move_scan_at.is_some_and(|at| {
+                                    at.elapsed() < scode_workspace::watch::DEFAULT_DEBOUNCE
+                                })
+                        });
+                    Plan {
+                        project,
+                        heal,
+                        missing,
+                        offered,
+                        skip_scan,
+                    }
+                })
+                .collect()
+        };
+        let mut resolved: Vec<FsBatchResolved> = Vec::new();
+        for plan in &plans {
+            let mut touched: Vec<(DocHandle, Touch)> =
+                plan.heal.iter().map(|doc| (*doc, Touch::Observe)).collect();
+            touched.extend(plan.missing.iter().map(|doc| (*doc, Touch::Remove)));
+            let reoffer: Vec<DocHandle> = if plan.skip_scan {
+                Vec::new()
+            } else {
+                plan.offered.clone()
+            };
+            let work = {
+                let mut state = self.state.lock();
+                FsBatchWork::plan(
+                    &mut state,
+                    plan.project,
+                    &touched,
+                    &reoffer,
+                    Vec::new(),
+                    Vec::new(),
+                    false,
+                )
+            };
+            if let Some(work) = work {
+                resolved.push(work.resolve());
+            }
+        }
         let mut state = self.state.lock();
         let mut out = Vec::new();
         let mut changed = 0usize;
-        let projects: Vec<ProjectHandle> = state.projects.keys().copied().collect();
-        for project in projects {
-            let mut missing: Vec<DocHandle> = Vec::new();
-            let mut offered: Vec<DocHandle> = Vec::new();
-            for entry in state.docs.values().filter(|entry| entry.project == project) {
-                if entry.file_state.deleted {
-                    if matches!(&entry.move_prompt, MovePrompt::Offered(_))
-                        && !entry.file_state.consented
-                    {
-                        offered.push(entry.handle);
-                    }
-                } else if state.fs.metadata(&entry.path).is_err() {
-                    missing.push(entry.handle);
-                }
-            }
-            if !missing.is_empty() && unexplained_removals(&mut state, project, &missing, &mut out)
-            {
-                changed += missing.len();
-                out.push(AppEvent::RescanNeeded {
-                    project,
-                    root: project_root(&state, project),
-                });
-            }
-            if offered.is_empty() {
-                continue;
-            }
-            for (doc, candidates) in scan_offers(&state, project, &offered) {
-                let list_changed = state.docs.get(&doc).is_some_and(|entry| {
-                    matches!(&entry.move_prompt, MovePrompt::Offered(previous) if *previous != candidates)
-                });
-                if !list_changed {
-                    continue;
-                }
-                if let Some(entry) = state.docs.get_mut(&doc) {
-                    entry.move_prompt = MovePrompt::Offered(candidates.clone());
-                }
-                out.push(AppEvent::MoveCandidates { doc, candidates });
-                changed += 1;
-            }
+        for resolved_work in resolved {
+            changed += resolved_work.apply(&mut state, &mut out);
         }
         state.events.extend(out);
         Ok(changed)
@@ -1980,7 +2660,11 @@ mod w52_tests {
         app.follow_move(doc, &b).expect("follow");
         let info = app.document(doc).expect("info after follow");
         assert_eq!(info.path, b);
-        assert_eq!(info.conflict, ConflictView::ChangedOnDisk);
+        assert_eq!(
+            info.conflict,
+            ConflictView::Clean,
+            "W73 R-09: a pure move (same bytes) of a dirty document is no external write"
+        );
         assert!(info.dirty);
         assert_eq!(app.document_text(doc).expect("text kept"), "v1 edited\n");
     }
@@ -2068,17 +2752,27 @@ mod w52_tests {
         app.follow_move(doc, &b).expect("follow");
         let info = app.document(doc).expect("info after follow");
         assert_eq!(info.path, b);
-        assert_eq!(info.conflict, ConflictView::ChangedOnDisk);
+        assert_eq!(
+            info.conflict,
+            ConflictView::Clean,
+            "W73 R-09: the followed file carries the document's own bytes"
+        );
         assert!(info.dirty);
         assert_eq!(app.document_text(doc).expect("text kept"), "v1 edited\n");
         assert_eq!(
-            app.save_document(doc).map_err(|e| e.code),
-            Err(scode_proto::ErrorCode::Conflict)
+            std::fs::read_to_string(&b).unwrap(),
+            "v1\n",
+            "nothing is written by the follow"
         );
         std::fs::write(&b, "v2\n").unwrap();
+        inject(&app, project, FsEventKind::Modified, &b, None);
         let info = app.document(doc).expect("info");
         assert_eq!(info.path, b);
-        assert_eq!(info.conflict, ConflictView::ChangedOnDisk);
+        assert_eq!(
+            info.conflict,
+            ConflictView::ChangedOnDisk,
+            "an external write at the followed path conflicts the dirty document"
+        );
     }
 
     #[test]
@@ -2406,6 +3100,8 @@ mod w54_tests {
         let key = ContentKey {
             hash: hash_bytes(&std::fs::read(&paths[2_400]).unwrap()),
             len: None,
+            head: 0,
+            tail: 0,
         };
         let scan = scan_move_candidates(
             &fs,
@@ -2425,6 +3121,8 @@ mod w54_tests {
         let early = ContentKey {
             hash: hash_bytes(&early_bytes),
             len: Some(u64::try_from(early_bytes.len()).unwrap_or(u64::MAX)),
+            head: 0,
+            tail: 0,
         };
         let scan = scan_move_candidates(
             &fs,
@@ -2494,6 +3192,8 @@ mod w54_tests {
         let key = ContentKey {
             hash: hash_bytes(content),
             len: Some(4),
+            head: 0,
+            tail: 0,
         };
         let scan = scan_move_candidates(
             &fs,
@@ -2525,6 +3225,8 @@ mod w54_tests {
         let key = ContentKey {
             hash: u64::MAX,
             len: None,
+            head: 0,
+            tail: 0,
         };
         let started = Instant::now();
         let scan = scan_move_candidates(
@@ -2564,6 +3266,8 @@ mod w54_tests {
         let key = ContentKey {
             hash: hash_bytes(content),
             len: Some(6),
+            head: 0,
+            tail: 0,
         };
         let scan = scan_move_candidates(
             &fs,
@@ -3252,9 +3956,12 @@ mod w60_tests {
         }
     }
 
+    /// W73 R-05 re-decided W60-01: the basename rule applies across
+    /// directories too (vim `backupdir`), so `cd/a.txt -> other/a.txt~` is
+    /// the documented hold, not a follow.
     #[test]
-    fn w60_01_cross_directory_backup_shaped_basename_still_follows() {
-        let (app, root, project) = fixture("cross-dir-follow");
+    fn w73_cross_directory_backup_shaped_basename_is_held() {
+        let (app, root, project) = fixture("cross-dir-hold");
         let cd = root.join("cd");
         let other = root.join("other");
         std::fs::create_dir_all(&cd).unwrap();
@@ -3264,11 +3971,21 @@ mod w60_tests {
         std::fs::write(&source, "v1\n").unwrap();
         let doc = app.open_document(project, &source).expect("open");
         std::fs::rename(&source, &dest).unwrap();
-        inject_batch(&app, project, FsEventKind::Renamed, &dest, Some(&source));
+        let out = inject_batch(&app, project, FsEventKind::Renamed, &dest, Some(&source));
         let info = app.document(doc).expect("info");
-        assert_eq!(info.path, dest);
-        assert_eq!(info.conflict, ConflictView::Clean);
+        assert_eq!(info.path, source);
+        assert_eq!(info.conflict, ConflictView::DeletedOnDisk);
         assert_eq!(app.document_text(doc).unwrap_or_default(), "v1\n");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "v1\n");
+        assert!(
+            out.iter()
+                .all(|ev| !matches!(ev, AppEvent::RescanNeeded { .. })),
+            "the hold is explained, not an unexplained removal: {out:?}"
+        );
+        assert_eq!(
+            app.follow_move(doc, &dest).map_err(|e| e.code),
+            Err(ErrorCode::Parse)
+        );
     }
 }
 
@@ -4015,22 +4732,20 @@ mod w71_tests {
         let events = super::w26_tests::drain_events(&app);
         let info = app.document(doc).expect("info");
         assert_eq!(info.path, b);
-        assert_eq!(info.conflict, ConflictView::ChangedOnDisk);
+        assert_eq!(
+            info.conflict,
+            ConflictView::Clean,
+            "W73 R-09: the followed file carries the document's own bytes: no conflict"
+        );
         assert!(info.dirty);
         assert_eq!(app.document_text(doc).unwrap_or_default(), "USER EDITS\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "v1\n");
         assert!(
-            events.iter().any(|e| matches!(e, AppEvent::Conflict { doc: d, view: ConflictView::ChangedOnDisk } if *d == doc)),
+            events.iter().all(|e| !matches!(e, AppEvent::Conflict { doc: d, view: ConflictView::ChangedOnDisk } if *d == doc)),
             "{events:?}"
         );
-        assert_eq!(
-            app.save_document(doc).map_err(|e| e.code),
-            Err(ErrorCode::Conflict)
-        );
-        app.resolve_conflict(doc, ConflictResolution::KeepMine)
-            .unwrap();
         app.save_document(doc)
-            .expect("consented save at the followed path");
+            .expect("a pure move leaves the dirty document savable at the followed path");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "USER EDITS\n");
         assert!(!a.exists(), "the old path is not resurrected");
     }
@@ -4278,6 +4993,7 @@ mod w71_tests {
             ("d/f.txt", "d/f.txt~/f.txt"),
             ("d/sub~/f.txt", "e/sub~/sub~~/f.txt"),
             ("d/sub/f.txt", "e/inner/sub~/f.txt"),
+            ("d/a.txt", "e/a.txt~"),
         ] {
             let (app, root, project) = fixture("pred-hold");
             let a = write(&root, src, "v1\n");
@@ -4298,7 +5014,6 @@ mod w71_tests {
         for (src, dest) in [
             ("d/a~/f.txt", "e/a~/f.txt"),
             ("d/sub/f.txt", "e/f.txt"),
-            ("d/a.txt", "e/a.txt~"),
             ("x.txt", "y~"),
             ("z.txt", "d~/z.txt"),
         ] {
@@ -4422,9 +5137,18 @@ mod w71_tests {
             ConflictView::DeletedOnDisk
         );
         let moved = write(&docs, "sub/moved.txt", "v2\n");
-        assert_eq!(app.reconcile_moves().expect("reconcile"), 1);
+        assert_eq!(
+            app.reconcile_moves().expect("reconcile"),
+            0,
+            "W73 R-07d: the watcher has not yet delivered the new directory, so the tree revision is the one the last scan covered"
+        );
         let events = super::w26_tests::drain_events(&app);
         assert_eq!(offered(&events, ro).len(), 1, "{events:?}");
+        assert_eq!(
+            app.reconcile_moves().expect("reconcile"),
+            0,
+            "the delivered offer already carries the scan of the current tree"
+        );
         app.follow_move(ro, &moved)
             .expect("a read-only document follows an explicit move; nothing is written");
         let info = app.document(ro).expect("info");

@@ -73,6 +73,10 @@ pub struct DocFileState {
     /// Length in bytes of the content when last read/saved/observed;
     /// `None` when that observation recorded no length.
     pub disk_len: Option<u64>,
+    /// [`crate::fs::edge_hashes`] of the content when last
+    /// read/saved/observed: the head and tail identities a bounded move
+    /// scan compares before reading a whole file. `(0, 0)` = unknown.
+    pub disk_edges: (u64, u64),
 }
 
 impl DocFileState {
@@ -94,10 +98,12 @@ impl DocFileState {
             disk_mtime: None,
             disk_hash: 0,
             disk_len: None,
+            disk_edges: (0, 0),
         }
     }
 
-    /// State for a file just read from disk with `disk_hash`/`mtime`.
+    /// State for a file just read from disk with `disk_hash`/`mtime`
+    /// (head/tail identity unknown).
     #[must_use]
     pub fn from_disk(
         path: impl Into<PathBuf>,
@@ -109,6 +115,27 @@ impl DocFileState {
             disk_mtime,
             ..Self::new(path)
         }
+    }
+
+    /// [`Self::from_disk`] with the head/tail identity of the same bytes
+    /// ([`crate::fs::edge_hashes`]).
+    #[must_use]
+    pub fn from_disk_with_edges(
+        path: impl Into<PathBuf>,
+        disk_hash: u64,
+        disk_edges: (u64, u64),
+        disk_mtime: Option<SystemTime>,
+    ) -> Self {
+        Self {
+            disk_edges,
+            ..Self::from_disk(path, disk_hash, disk_mtime)
+        }
+    }
+
+    /// Records the head/tail identity of the content `disk_hash` was
+    /// computed from (callers that took the hash from somewhere else).
+    pub fn set_disk_edges(&mut self, disk_edges: (u64, u64)) {
+        self.disk_edges = disk_edges;
     }
 
     fn sync_dirty(&mut self) {
@@ -167,6 +194,7 @@ impl DocFileState {
         self.disk_hash = report.hash;
         self.disk_mtime = report.modified;
         self.disk_len = Some(report.bytes_written);
+        self.disk_edges = crate::fs::edge_hashes(bytes);
         self.conflict = false;
         self.consented = false;
         self.deleted = false;
@@ -200,9 +228,7 @@ impl DocFileState {
     /// then records `disk_hash`/`disk_mtime`. A clean observed write
     /// is the silent-reload case of 090 §6.
     pub fn external_write_observed(&mut self, disk_hash: u64, disk_mtime: Option<SystemTime>) {
-        self.external_write();
-        self.disk_hash = disk_hash;
-        self.disk_mtime = disk_mtime;
+        self.external_write_observed_with_len(disk_hash, None, disk_mtime);
     }
 
     /// [`Self::external_write_observed`] with the observed content
@@ -213,8 +239,23 @@ impl DocFileState {
         disk_len: Option<u64>,
         disk_mtime: Option<SystemTime>,
     ) {
-        self.external_write_observed(disk_hash, disk_mtime);
+        self.external_write_observed_with_identity(disk_hash, disk_len, (0, 0), disk_mtime);
+    }
+
+    /// [`Self::external_write_observed_with_len`] with the observed
+    /// head/tail identity recorded next to the hash and length.
+    pub fn external_write_observed_with_identity(
+        &mut self,
+        disk_hash: u64,
+        disk_len: Option<u64>,
+        disk_edges: (u64, u64),
+        disk_mtime: Option<SystemTime>,
+    ) {
+        self.external_write();
+        self.disk_hash = disk_hash;
         self.disk_len = disk_len;
+        self.disk_edges = disk_edges;
+        self.disk_mtime = disk_mtime;
     }
 
     /// Observes the file deleted on disk (watcher Remove). Dirty
@@ -280,11 +321,25 @@ impl DocFileState {
     /// Reload with the freshly read disk identity attached; the
     /// identity is only recorded when the gated reload actually ran.
     pub fn reload_with_disk_state(&mut self, disk_hash: u64, disk_mtime: Option<SystemTime>) {
+        self.reload_with_disk_identity(disk_hash, None, (0, 0), disk_mtime);
+    }
+
+    /// [`Self::reload_with_disk_state`] with the observed length and
+    /// head/tail identity recorded next to the hash.
+    pub fn reload_with_disk_identity(
+        &mut self,
+        disk_hash: u64,
+        disk_len: Option<u64>,
+        disk_edges: (u64, u64),
+        disk_mtime: Option<SystemTime>,
+    ) {
         if !self.conflict && !self.deleted {
             return;
         }
         self.reload_unchecked();
         self.disk_hash = disk_hash;
+        self.disk_len = disk_len;
+        self.disk_edges = disk_edges;
         self.disk_mtime = disk_mtime;
     }
 

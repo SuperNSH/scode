@@ -80,6 +80,11 @@ pub(crate) enum MovePrompt {
     Offered(Vec<MoveCandidate>),
     /// The user chose Keep; the same removal is not offered again.
     Dismissed,
+    /// `DeletedOnDisk` because an explicit rename to a backup-shaped
+    /// destination explains the removal (W73 R-10): no prompt, no first
+    /// offer on a duplicate removal; the next removal or rename event
+    /// that names the path makes it a plain, live (re-offered) removal.
+    Held,
 }
 
 pub(crate) fn refresh_readonly_path(state: &mut AppState, path: &Path) {
@@ -94,11 +99,13 @@ pub(crate) fn external_write_without_reload(
     entry: &mut DocEntry,
     disk_hash: u64,
     disk_len: Option<u64>,
+    disk_edges: (u64, u64),
     mtime: Option<std::time::SystemTime>,
 ) {
     entry.file_state.disk_rev = entry.file_state.disk_rev.saturating_add(1);
     entry.file_state.disk_hash = disk_hash;
     entry.file_state.disk_len = disk_len;
+    entry.file_state.disk_edges = disk_edges;
     entry.file_state.disk_mtime = mtime;
     entry.file_state.conflict = true;
     entry.file_state.consented = false;
@@ -648,6 +655,13 @@ pub(crate) struct ProjectState {
     /// attach, no session-restore identity of its own.
     pub detached: bool,
     pub detached_file: Option<PathBuf>,
+    /// W73 R-07d: the watcher tree revision the last bounded move scan
+    /// covered, and when it ran; `reconcile_moves` skips the scan while
+    /// the revision is unchanged and runs at most one per debounce window.
+    pub move_scan_revision: Option<u64>,
+    pub move_scan_at: Option<std::time::Instant>,
+    /// Bounded move scans run for this project (W73 R-07 numbers).
+    pub move_scans: u64,
 }
 
 pub(crate) enum SearchStreamMsg {

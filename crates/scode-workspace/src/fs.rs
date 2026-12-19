@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -22,16 +22,66 @@ use std::time::SystemTime;
 /// Read chunk size: 1 MiB (090 §2 requires chunked 1–4 MB reads).
 pub const READ_CHUNK_BYTES: usize = 1024 * 1024;
 
+/// Bytes of a file's head and tail that a bounded move scan compares
+/// before it reads the whole file.
+pub const IDENTITY_EDGE_BYTES: usize = 64 * 1024;
+
+/// Incremental FNV-1a 64-bit: [`hash_bytes`] fed chunk by chunk, so a
+/// reader can stop between chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fnv1a64(u64);
+
+impl Fnv1a64 {
+    /// The FNV-1a 64 offset basis.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    /// Folds `bytes` into the hash.
+    pub fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    /// The hash of everything written so far.
+    #[must_use]
+    pub const fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for Fnv1a64 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// FNV-1a 64-bit hash of `bytes` (deterministic, dependency-free).
 /// Used for disk-content identity in save/conflict and backup naming.
 #[must_use]
 pub fn hash_bytes(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut hash = Fnv1a64::new();
+    hash.write(bytes);
+    hash.finish()
+}
+
+/// Head and tail identity of `bytes`: [`hash_bytes`] of the first and of
+/// the last [`IDENTITY_EDGE_BYTES`] bytes, both of the whole content
+/// when it is not longer than that.
+#[must_use]
+pub fn edge_hashes(bytes: &[u8]) -> (u64, u64) {
+    if bytes.len() <= IDENTITY_EDGE_BYTES {
+        let whole = hash_bytes(bytes);
+        (whole, whole)
+    } else {
+        (
+            hash_bytes(&bytes[..IDENTITY_EDGE_BYTES]),
+            hash_bytes(&bytes[bytes.len() - IDENTITY_EDGE_BYTES..]),
+        )
     }
-    hash
 }
 
 /// Maps an `io::Error` plus path/op into a stable [`ScodeError`]
@@ -202,6 +252,18 @@ pub trait FileSystem: Send + Sync {
     /// Reads `path` in 1 MiB chunks; fails with `E_UNSUPPORTED`
     /// ("too large") once the content exceeds `max` bytes.
     fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes>;
+    /// Reads at most `len` bytes of `path` starting at `offset` (fewer
+    /// when the file ends first, empty past the end). The default reads
+    /// `offset + len` bytes through [`Self::read`] and slices (foreign
+    /// implementations); [`LocalFs`] seeks and reads only the range.
+    fn read_range(&self, path: &Path, offset: u64, len: usize) -> ScodeResult<Vec<u8>> {
+        let end = usize::try_from(offset.saturating_add(len as u64)).unwrap_or(usize::MAX);
+        let bytes = self.read(path, end)?;
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        Ok(bytes.as_slice()[start..].to_vec())
+    }
     /// Atomically replaces `path` with `bytes` (temp file in the same
     /// directory, fsync per `opts`, then rename). Never truncates the
     /// target first; preserves permissions of an existing target.
@@ -826,6 +888,29 @@ impl FileSystem for LocalFs {
             }
         }
         Ok(FileBytes::new(out))
+    }
+
+    fn read_range(&self, path: &Path, offset: u64, len: usize) -> ScodeResult<Vec<u8>> {
+        let mut handle = File::open(path).map_err(|e| io_error(path, "read", &e))?;
+        handle
+            .seek(io::SeekFrom::Start(offset))
+            .map_err(|e| io_error(path, "seek", &e))?;
+        let mut out: Vec<u8> = Vec::with_capacity(len.min(READ_CHUNK_BYTES));
+        while out.len() < len {
+            let want = (len - out.len()).min(READ_CHUNK_BYTES);
+            let start = out.len();
+            out.resize(start + want, 0);
+            match handle.read(&mut out[start..]) {
+                Ok(0) => {
+                    out.truncate(start);
+                    break;
+                }
+                Ok(n) => out.truncate(start + n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => out.truncate(start),
+                Err(e) => return Err(io_error(path, "read", &e)),
+            }
+        }
+        Ok(out)
     }
 
     fn write_atomic(

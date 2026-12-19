@@ -47,7 +47,8 @@ pub use encoding::{
 };
 pub use fs::{
     BoundedDirListing, DirEntry, FaultAction, FaultInjectingFs, FaultStep, FileBytes, FileSystem,
-    FsyncPolicy, LocalFs, Metadata, WriteOptions, WriteReport, hash_bytes,
+    Fnv1a64, FsyncPolicy, IDENTITY_EDGE_BYTES, LocalFs, Metadata, READ_CHUNK_BYTES, WriteOptions,
+    WriteReport, edge_hashes, hash_bytes,
 };
 pub use ops::{
     OptimisticOp, create_file, create_folder, delete_file, delete_folder, rename_checked, rollback,

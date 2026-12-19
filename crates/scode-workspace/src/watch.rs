@@ -61,6 +61,11 @@ pub struct FsEvent {
     pub path: PathBuf,
     /// Rename source; `Some` only for `Renamed`.
     pub old_path: Option<PathBuf>,
+    /// Kernel rename cookie of a `Renamed` event (inotify `cookie`,
+    /// the backend's tracker): one cookie per `rename(2)`, so two
+    /// renames with different cookies moved two different files.
+    /// `None` for every other kind and for events built without one.
+    pub cookie: Option<u64>,
 }
 
 impl FsEvent {
@@ -71,6 +76,7 @@ impl FsEvent {
             kind: FsEventKind::Created,
             path: path.into(),
             old_path: None,
+            cookie: None,
         }
     }
 
@@ -81,6 +87,7 @@ impl FsEvent {
             kind: FsEventKind::Modified,
             path: path.into(),
             old_path: None,
+            cookie: None,
         }
     }
 
@@ -91,6 +98,7 @@ impl FsEvent {
             kind: FsEventKind::Removed,
             path: path.into(),
             old_path: None,
+            cookie: None,
         }
     }
 
@@ -101,7 +109,15 @@ impl FsEvent {
             kind: FsEventKind::Renamed,
             path: new.into(),
             old_path: Some(old.into()),
+            cookie: None,
         }
+    }
+
+    /// The same event carrying the kernel rename `cookie`.
+    #[must_use]
+    pub fn with_cookie(mut self, cookie: Option<u64>) -> Self {
+        self.cookie = cookie;
+        self
     }
 }
 
@@ -583,6 +599,12 @@ impl Coalescer {
     }
 }
 
+/// Whether two `Renamed` events carrying these cookies moved two
+/// different files: distinct kernel cookies are one `rename(2)` each.
+fn two_files(a: &Option<u64>, b: &Option<u64>) -> bool {
+    matches!((a, b), (Some(x), Some(y)) if x != y)
+}
+
 /// Coalesces `raw` into at most `max_batch` events, reporting
 /// whether truncation happened (090 §3 batching rule).
 ///
@@ -773,7 +795,15 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
                                 // Rename chain src->old->dest.
                                 let src =
                                     slot.old_path.clone().unwrap_or_else(|| slot.path.clone());
-                                let intermediate_destroyed = state.destroyed.remove(&old);
+                                let intermediate_destroyed =
+                                    if src == dest && two_files(&slot.cookie, &event.cookie) {
+                                        // A swap: the file at `old` left by this
+                                        // rename; nothing there was destroyed.
+                                        state.destroyed.remove(&old);
+                                        false
+                                    } else {
+                                        state.destroyed.remove(&old)
+                                    };
                                 if dest_alias.is_some() {
                                     state.tombstone(idx);
                                     if src == dest {
@@ -781,10 +811,15 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
                                     } else {
                                         state.push_event(FsEvent::renamed(src, dest));
                                     }
-                                } else if src == dest {
+                                } else if src == dest && !two_files(&slot.cookie, &event.cookie) {
                                     // Rename back: net Modified(src),
                                     // never a self-rename (W9 M1b).
                                     state.replace(idx, FsEvent::modified(dest));
+                                } else if src == dest {
+                                    // Two kernel cookies (W73 R-04): two
+                                    // files swapped places, not one file
+                                    // moved back; both renames stand.
+                                    state.push_event(event.clone());
                                 } else {
                                     state.repath(idx, dest);
                                 }
@@ -926,110 +961,6 @@ fn drop_overwritten_dest_removals(events: &mut Vec<FsEvent>, exists: impl Fn(&Pa
     });
 }
 
-/// W26-M1 (unpaired shape): renaming onto a pre-existing
-/// destination can arrive with no Both rename at all. Captured
-/// raw debounced emission (Linux, notify-debouncer-full):
-/// Modify(Name(From))[src] + Remove(Folder)[dest] -- the
-/// MOVED_TO half is lost when it overwrites the destination
-/// inode, whose removal is reported instead. Translate yields
-/// [Removed(src), Removed(dest)], which coalesce passes through
-/// and the app strands DeletedOnDisk. At convert time the
-/// filesystem disambiguates: dest still exists, src is absent
-/// (or recreated later in the batch), no rename in the batch
-/// involves either path, dest was not created earlier in the
-/// batch, and no later Created/rename-in recreates dest
-/// (rename-then-delete-then-recreate). Then the pair is the
-/// overwrite rename: rewrite the src removal as
-/// Renamed(src->dest) and drop the dest removal. Any other
-/// shape (both absent, dest recreated, src still present) is
-/// left untouched for coalesce.
-fn synthesize_unpaired_overwrite_renames(
-    events: &mut Vec<FsEvent>,
-    exists: impl Fn(&Path) -> bool,
-) {
-    if events.len() < 2 {
-        return;
-    }
-    let mut rename_involved: HashSet<PathBuf> = HashSet::new();
-    let mut first_in: HashMap<PathBuf, usize> = HashMap::new();
-    let mut last_in: HashMap<PathBuf, usize> = HashMap::new();
-    for (i, event) in events.iter().enumerate() {
-        if event.kind == FsEventKind::Renamed {
-            rename_involved.insert(event.path.clone());
-            if let Some(old) = &event.old_path {
-                rename_involved.insert(old.clone());
-            }
-        }
-        let decisive_in = event.kind == FsEventKind::Created
-            || (event.kind == FsEventKind::Renamed
-                && event.old_path.as_deref() != Some(event.path.as_path()));
-        if decisive_in {
-            first_in.entry(event.path.clone()).or_insert(i);
-            last_in.insert(event.path.clone(), i);
-        }
-    }
-    let mut exists_cache: HashMap<PathBuf, bool> = HashMap::new();
-    let mut unmatched_src: Vec<usize> = Vec::new();
-    let mut seen_removed: HashSet<PathBuf> = HashSet::new();
-    let mut consumed_src: HashSet<usize> = HashSet::new();
-    let mut replacements: Vec<(usize, PathBuf, PathBuf)> = Vec::new();
-    let mut drop_idx: HashSet<usize> = HashSet::new();
-    for (j, event) in events.iter().enumerate() {
-        if event.kind != FsEventKind::Removed {
-            continue;
-        }
-        let dest = event.path.clone();
-        let already_removed = !seen_removed.insert(dest.clone());
-        let dest_ok = !already_removed
-            && !rename_involved.contains(&dest)
-            && first_in.get(&dest).is_none_or(|&fi| fi > j)
-            && last_in.get(&dest).is_none_or(|&li| li < j)
-            && *exists_cache
-                .entry(dest.clone())
-                .or_insert_with(|| exists(&dest));
-        let mut paired = false;
-        if dest_ok {
-            for &si in &unmatched_src {
-                if consumed_src.contains(&si) {
-                    continue;
-                }
-                let src = events[si].path.clone();
-                if src == dest || rename_involved.contains(&src) {
-                    continue;
-                }
-                let src_recreated_later = last_in.get(&src).is_some_and(|&li| li > si);
-                let src_absent = src_recreated_later
-                    || !*exists_cache
-                        .entry(src.clone())
-                        .or_insert_with(|| exists(&src));
-                if !src_absent {
-                    continue;
-                }
-                consumed_src.insert(si);
-                replacements.push((si, src, dest.clone()));
-                drop_idx.insert(j);
-                paired = true;
-                break;
-            }
-        }
-        if !paired {
-            unmatched_src.push(j);
-        }
-    }
-    if drop_idx.is_empty() {
-        return;
-    }
-    for (si, src, dest) in replacements {
-        events[si] = FsEvent::renamed(src, dest);
-    }
-    let mut idx = 0usize;
-    events.retain(|_| {
-        let keep = !drop_idx.contains(&idx);
-        idx += 1;
-        keep
-    });
-}
-
 fn notify_error(action: &str, path: &Path, error: &notify::Error) -> ScodeError {
     let code = match error.kind {
         notify::ErrorKind::PathNotFound => ErrorCode::NotFound,
@@ -1048,6 +979,7 @@ pub struct Watcher {
     root: PathBuf,
     pending_rescan: bool,
     only: Option<PathBuf>,
+    revision: u64,
 }
 
 impl Watcher {
@@ -1118,6 +1050,7 @@ impl Watcher {
             root: root_buf,
             pending_rescan: false,
             only: None,
+            revision: 0,
         })
     }
 
@@ -1125,6 +1058,15 @@ impl Watcher {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Tree revision: advances by one on every emission this watcher
+    /// delivers (a batch of any size or a rescan demand). A consumer that
+    /// re-scans the tree can skip the scan while the revision is the one
+    /// it last scanned (W73 R-07d).
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The single file this watcher reports on, when it watches one.
@@ -1163,10 +1105,13 @@ impl Watcher {
         if let Some(parent) = to.parent()
             && parent != self.root.as_path()
         {
-            let _ = self.debouncer.unwatch(&self.root);
+            // W73 R-08: the new parent is watched first; the old one is
+            // released only once that succeeded, so a refusal leaves the
+            // previous watch (and `only`) untouched.
             self.debouncer
                 .watch(parent, RecursiveMode::NonRecursive)
                 .map_err(|e| notify_error("watch retarget", parent, &e))?;
+            let _ = self.debouncer.unwatch(&self.root);
             self.root = parent.to_path_buf();
         }
         self.only = Some(to.to_path_buf());
@@ -1190,6 +1135,7 @@ impl Watcher {
     }
 
     fn convert(&mut self, result: DebounceEventResult) -> WatchEvent {
+        self.revision = self.revision.wrapping_add(1);
         match result {
             Err(_errors) => WatchEvent::RescanNeeded,
             Ok(debounced) => {
@@ -1271,13 +1217,7 @@ impl Watcher {
                     Some(batch) => batch,
                     None => raw
                         .into_iter()
-                        .filter(|event| {
-                            !self.ignore.is_ignored(&event.path)
-                                && !event
-                                    .old_path
-                                    .as_ref()
-                                    .is_some_and(|old| self.ignore.is_ignored(old))
-                        })
+                        .filter_map(|event| departures_and_arrivals(event, &self.ignore))
                         .filter(|event| {
                             self.only.is_none()
                                 || names_chain_node(event, &chain)
@@ -1350,13 +1290,6 @@ impl Watcher {
                 drop_overwritten_dest_removals(&mut filtered, |path| {
                     std::fs::symlink_metadata(path).is_ok()
                 });
-                // W26-M1 (unpaired shape): From(src)+Remove(dest) with
-                // dest present and src absent at delivery is the same
-                // overwrite rename with the Both half lost; synthesize
-                // Renamed(src->dest) (see the helper).
-                synthesize_unpaired_overwrite_renames(&mut filtered, |path| {
-                    std::fs::symlink_metadata(path).is_ok()
-                });
                 let outcome = coalesce_with_limit(&filtered, MAX_WATCH_BATCH);
                 let mut events = outcome.events;
                 if content_changed
@@ -1410,6 +1343,26 @@ impl Watcher {
     }
 }
 
+/// Applies the ignore set to one translated event (W73 R-06): a
+/// `Renamed` whose destination is ignored is reported as the
+/// `Removed(source)` it means for the watched tree, one whose source is
+/// ignored as the `Created(destination)`; a rename between two ignored
+/// paths is dropped like every other ignored event. Without this a move
+/// into `node_modules/` or `.git/` vanished whole and the document at
+/// the source never learned that its file left.
+fn departures_and_arrivals(event: FsEvent, ignore: &IgnoreSet) -> Option<FsEvent> {
+    if event.kind != FsEventKind::Renamed {
+        return (!ignore.is_ignored(&event.path)).then_some(event);
+    }
+    let from = event.old_path.clone().unwrap_or_else(|| event.path.clone());
+    match (ignore.is_ignored(&from), ignore.is_ignored(&event.path)) {
+        (false, false) => Some(event),
+        (true, false) => Some(FsEvent::created(event.path)),
+        (false, true) => Some(FsEvent::removed(from)),
+        (true, true) => None,
+    }
+}
+
 /// Bounded recursive listing of a just-created directory
 /// (W14 MEDIUM-1): returns Created events for every entry
 /// (files, dirs, symlinks) not already in `present`, plus
@@ -1457,7 +1410,15 @@ fn scan_created_dir(
 
 /// Translates debounced backend events into our [`FsEvent`] stream
 /// before coalescing. Unpaired rename-from becomes Removed and
-/// unpaired rename-to becomes Created.
+/// unpaired rename-to becomes Created, except that an unpaired
+/// from/to pair of one emission is joined into `Renamed` only by the
+/// kernel rename cookie (the backend's tracker, `notify::Event::tracker`:
+/// inotify sets one per `rename(2)`), falling back to a single-candidate
+/// pairing when no cookie exists at all — exactly one unpaired from and
+/// one unpaired to in the whole emission, every tracker `None` (backends
+/// without cookies; the inotify `MOVE_SELF` from carries none). Any
+/// other unpaired shape is left as facts: a deletion is never rewritten
+/// into a rename (W73 R-04).
 fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
     // W19 (re-fuzz): notify-debouncer-full also emits duplicate
     // unpaired From events for the source of a paired Both
@@ -1489,23 +1450,26 @@ fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
             *to_dest_counts.entry(d.event.paths[1].clone()).or_insert(0) += 1;
         }
     }
-    let mut out = Vec::new();
-    for debounced in events {
+    let mut out: Vec<Positioned> = Vec::new();
+    let mut unpaired_from: Vec<(usize, PathBuf, Option<u64>)> = Vec::new();
+    let mut unpaired_to: Vec<(usize, PathBuf, Option<u64>)> = Vec::new();
+    for (position, debounced) in events.iter().enumerate() {
         let event = &debounced.event;
         match &event.kind {
             EventKind::Create(_) => {
                 for path in &event.paths {
-                    out.push(FsEvent::created(path.clone()));
+                    out.push((position, FsEvent::created(path.clone())));
                 }
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
                 if event.paths.len() >= 2 {
-                    out.push(FsEvent::renamed(
-                        event.paths[0].clone(),
-                        event.paths[1].clone(),
+                    out.push((
+                        position,
+                        FsEvent::renamed(event.paths[0].clone(), event.paths[1].clone())
+                            .with_cookie(cookie_of(event)),
                     ));
                 } else if let Some(path) = event.paths.first() {
-                    out.push(FsEvent::modified(path.clone()));
+                    out.push((position, FsEvent::modified(path.clone())));
                 }
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
@@ -1514,7 +1478,7 @@ fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
                         Some(remaining) if *remaining > 0 => {
                             *remaining -= 1;
                         }
-                        _ => out.push(FsEvent::removed(path.clone())),
+                        _ => unpaired_from.push((position, path.clone(), cookie_of(event))),
                     }
                 }
             }
@@ -1524,31 +1488,102 @@ fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
                         Some(remaining) if *remaining > 0 => {
                             *remaining -= 1;
                         }
-                        _ => out.push(FsEvent::created(path.clone())),
+                        _ => unpaired_to.push((position, path.clone(), cookie_of(event))),
                     }
                 }
             }
             EventKind::Modify(ModifyKind::Name(_)) => {
                 for path in &event.paths {
-                    out.push(FsEvent::modified(path.clone()));
+                    out.push((position, FsEvent::modified(path.clone())));
                 }
             }
             EventKind::Modify(_) => {
                 for path in &event.paths {
-                    out.push(FsEvent::modified(path.clone()));
+                    out.push((position, FsEvent::modified(path.clone())));
                 }
             }
             EventKind::Remove(_) => {
                 for path in &event.paths {
-                    out.push(FsEvent::removed(path.clone()));
+                    out.push((position, FsEvent::removed(path.clone())));
                 }
             }
             EventKind::Any => {
                 for path in &event.paths {
-                    out.push(FsEvent::modified(path.clone()));
+                    out.push((position, FsEvent::modified(path.clone())));
                 }
             }
             EventKind::Access(_) | EventKind::Other => {}
+        }
+    }
+    out.extend(pair_unpaired_renames(&unpaired_from, &unpaired_to));
+    out.sort_by_key(|(position, _)| *position);
+    out.into_iter().map(|(_, event)| event).collect()
+}
+
+/// The kernel rename cookie of a backend event, if the backend set one.
+fn cookie_of(event: &notify::Event) -> Option<u64> {
+    event.tracker().map(|tracker| tracker as u64)
+}
+
+type Positioned = (usize, FsEvent);
+
+/// Joins the unpaired rename-from/to halves of one emission into
+/// `Renamed` events by kernel cookie (see [`translate`]); the halves
+/// that stay unpaired become `Removed`/`Created` at their own position.
+fn pair_unpaired_renames(
+    unpaired_from: &[(usize, PathBuf, Option<u64>)],
+    unpaired_to: &[(usize, PathBuf, Option<u64>)],
+) -> Vec<Positioned> {
+    let mut used_from: HashSet<usize> = HashSet::new();
+    let mut used_to: HashSet<usize> = HashSet::new();
+    let mut out: Vec<Positioned> = Vec::new();
+    let mut from_by_cookie: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (index, (_, _, cookie)) in unpaired_from.iter().enumerate() {
+        if let Some(cookie) = cookie {
+            from_by_cookie.entry(*cookie).or_default().push(index);
+        }
+    }
+    let mut to_by_cookie: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (index, (_, _, cookie)) in unpaired_to.iter().enumerate() {
+        if let Some(cookie) = cookie {
+            to_by_cookie.entry(*cookie).or_default().push(index);
+        }
+    }
+    let mut paired: Vec<(usize, usize)> = Vec::new();
+    for (cookie, froms) in &from_by_cookie {
+        if let Some(tos) = to_by_cookie.get(cookie) {
+            for (from, to) in froms.iter().zip(tos) {
+                paired.push((*from, *to));
+            }
+        }
+    }
+    if !unpaired_from.is_empty()
+        && !unpaired_to.is_empty()
+        && unpaired_from.iter().all(|(_, _, cookie)| cookie.is_none())
+        && unpaired_to.iter().all(|(_, _, cookie)| cookie.is_none())
+        && unpaired_from.len() == 1
+        && unpaired_to.len() == 1
+    {
+        paired.push((0, 0));
+    }
+    for (from, to) in paired {
+        used_from.insert(from);
+        used_to.insert(to);
+        let (from_position, from_path, cookie) = &unpaired_from[from];
+        let (to_position, to_path, _) = &unpaired_to[to];
+        out.push((
+            (*from_position).max(*to_position),
+            FsEvent::renamed(from_path.clone(), to_path.clone()).with_cookie(*cookie),
+        ));
+    }
+    for (index, (position, path, _)) in unpaired_from.iter().enumerate() {
+        if !used_from.contains(&index) {
+            out.push((*position, FsEvent::removed(path.clone())));
+        }
+    }
+    for (index, (position, path, _)) in unpaired_to.iter().enumerate() {
+        if !used_to.contains(&index) {
+            out.push((*position, FsEvent::created(path.clone())));
         }
     }
     out
@@ -2494,55 +2529,55 @@ mod tests {
         assert_eq!(coalesce(&raw), vec![FsEvent::renamed(p("a"), p("b"))]);
     }
 
-    /// W26-M1 regression (unpaired shape, red on pre-fix code):
-    /// captured real emission for a folder rename onto a
-    /// pre-existing empty dir is From(src) + Remove(dest) with
-    /// no Both -- translate yields [Removed(src), Removed(dest)]
-    /// although dest exists and src is gone at delivery. Convert
-    /// must synthesize Renamed(src->dest) instead of stranding
-    /// the doc DeletedOnDisk at src.
+    /// W73 R-04: `From(src) + Remove(dest)` with dest present and src
+    /// absent at delivery is never rewritten into a rename. Pre-fix the
+    /// unpaired-overwrite synthesis did (`rm a b; recreate b` moved the
+    /// a document onto b); now the facts stand: two removals.
     #[test]
-    fn w26_m1_convert_unpaired_overwrite_dest_exists_synthesizes_rename() {
-        use notify::Event;
-        fn deb(kind: EventKind, paths: &[&str]) -> notify_debouncer_full::DebouncedEvent {
-            let mut event = Event::new(kind);
-            for path in paths {
-                event = event.add_path(PathBuf::from(path));
-            }
+    fn w73_convert_unpaired_from_plus_remove_is_never_synthesized_into_a_rename() {
+        fn deb(kind: EventKind, path: &Path) -> notify_debouncer_full::DebouncedEvent {
             notify_debouncer_full::DebouncedEvent {
-                event,
+                event: notify::Event::new(kind).add_path(path.to_path_buf()),
                 time: Instant::now(),
             }
         }
-        let dir = TestDir::new("watch-w26m1-unpaired-present");
+        let dir = TestDir::new("watch-w73-unpaired");
         let root = dir.path().to_path_buf();
         let other = root.join("other");
         let sub = root.join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        let mut watcher = Watcher::new(&root, &[]).unwrap();
-        let batch = vec![
-            deb(
-                EventKind::Modify(ModifyKind::Name(RenameMode::From)),
-                &[other.to_str().unwrap()],
-            ),
-            deb(
-                EventKind::Remove(notify::event::RemoveKind::Any),
-                &[sub.to_str().unwrap()],
-            ),
-        ];
-        match watcher.convert(Ok(batch)) {
-            WatchEvent::Batch(events) => assert_eq!(
-                events,
-                vec![FsEvent::renamed(other.clone(), sub.clone())],
-                "W26-M1 regression: unpaired From+Remove overwrite was not synthesized into Renamed although dest exists and src is absent"
-            ),
-            WatchEvent::RescanNeeded => panic!("unexpected RescanNeeded"),
+        std::fs::write(&other, b"moved\n").unwrap();
+        for present in [false, true] {
+            if present {
+                std::fs::create_dir(&sub).unwrap();
+            } else {
+                let _ = std::fs::remove_dir(&sub);
+            }
+            let mut watcher = Watcher::new(&root, &[]).unwrap();
+            let batch = vec![
+                deb(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+                    &other,
+                ),
+                deb(EventKind::Remove(notify::event::RemoveKind::Any), &sub),
+            ];
+            match watcher.convert(Ok(batch)) {
+                WatchEvent::Batch(events) => assert_eq!(
+                    events,
+                    vec![
+                        FsEvent::removed(other.clone()),
+                        FsEvent::removed(sub.clone())
+                    ],
+                    "dest present={present}: an unpaired From and a removal are two removals, never a rename"
+                ),
+                WatchEvent::RescanNeeded => panic!("unexpected RescanNeeded"),
+            }
         }
     }
 
     /// W26-M1 unpaired controls: dest absent keeps the removal
     /// pair; a later Created(dest) (delete-then-recreate) keeps
     /// the pair for coalesce (delete+create becomes Modified).
+    /// W73: unchanged by the deletion of the synthesis.
     #[test]
     fn w26_m1_convert_unpaired_overwrite_controls() {
         use notify::Event;
@@ -2610,32 +2645,258 @@ mod tests {
         }
     }
 
-    /// W26-M1 unpaired helper cases (synthetic existence):
-    /// dest-only-present synthesizes, both-present and
-    /// both-absent keep the pair, a src recreated later in the
-    /// batch still pairs (and keeps its Created).
+    fn tracked(
+        kind: EventKind,
+        paths: &[&str],
+        cookie: Option<usize>,
+    ) -> notify_debouncer_full::DebouncedEvent {
+        let mut event = notify::Event::new(kind);
+        for path in paths {
+            event = event.add_path(PathBuf::from(path));
+        }
+        if let Some(cookie) = cookie {
+            event = event.set_tracker(cookie);
+        }
+        notify_debouncer_full::DebouncedEvent {
+            event,
+            time: Instant::now(),
+        }
+    }
+
+    fn from(path: &str, cookie: Option<usize>) -> notify_debouncer_full::DebouncedEvent {
+        tracked(
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            &[path],
+            cookie,
+        )
+    }
+
+    fn to(path: &str, cookie: Option<usize>) -> notify_debouncer_full::DebouncedEvent {
+        tracked(
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            &[path],
+            cookie,
+        )
+    }
+
+    /// W73 R-04: unpaired rename halves are joined only by the kernel
+    /// cookie (one `rename(2)` each), or by the documented single-candidate
+    /// fallback when no backend set any cookie.
     #[test]
-    fn w26_m1_synthesize_unpaired_overwrite_predicate_cases() {
-        let mut raw = vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))];
-        synthesize_unpaired_overwrite_renames(&mut raw, |path| path == p("b"));
-        assert_eq!(raw, vec![FsEvent::renamed(p("a"), p("b"))]);
-        assert_eq!(coalesce(&raw), vec![FsEvent::renamed(p("a"), p("b"))]);
-        let mut raw = vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))];
-        synthesize_unpaired_overwrite_renames(&mut raw, |_| false);
-        assert_eq!(raw.len(), 2, "both absent must keep the pair");
-        let mut raw = vec![FsEvent::removed(p("a")), FsEvent::removed(p("b"))];
-        synthesize_unpaired_overwrite_renames(&mut raw, |_| true);
-        assert_eq!(raw.len(), 2, "src still present must keep the pair");
-        let mut raw = vec![
-            FsEvent::removed(p("a")),
-            FsEvent::removed(p("b")),
-            FsEvent::created(p("a")),
-        ];
-        synthesize_unpaired_overwrite_renames(&mut raw, |path| path == p("a") || path == p("b"));
+    fn w73_translate_pairs_unpaired_halves_by_kernel_cookie_only() {
+        let both = |from: &str, to_: &str, cookie: Option<usize>| {
+            tracked(
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                &[from, to_],
+                cookie,
+            )
+        };
         assert_eq!(
-            coalesce(&raw),
-            vec![FsEvent::renamed(p("a"), p("b")), FsEvent::created(p("a"))]
+            translate(&[from("/w/a", Some(7)), to("/w/b", Some(7))]),
+            vec![FsEvent::renamed(p("/w/a"), p("/w/b")).with_cookie(Some(7))],
+            "same cookie: one rename"
         );
+        assert_eq!(
+            translate(&[from("/w/a", Some(7)), to("/w/b", Some(8))]),
+            vec![FsEvent::removed(p("/w/a")), FsEvent::created(p("/w/b"))],
+            "different cookies: two facts, never a rename"
+        );
+        assert_eq!(
+            translate(&[from("/w/a", None), to("/w/b", None)]),
+            vec![FsEvent::renamed(p("/w/a"), p("/w/b"))],
+            "no cookies anywhere and exactly one candidate each: the fallback pairs them"
+        );
+        assert_eq!(
+            translate(&[from("/w/a", None), from("/w/c", None), to("/w/b", None)]),
+            vec![
+                FsEvent::removed(p("/w/a")),
+                FsEvent::removed(p("/w/c")),
+                FsEvent::created(p("/w/b"))
+            ],
+            "no cookies and two candidates: nothing is paired"
+        );
+        assert_eq!(
+            translate(&[from("/w/a", Some(1)), to("/w/b", None)]),
+            vec![FsEvent::removed(p("/w/a")), FsEvent::created(p("/w/b"))],
+            "a cookie on one side only: nothing is paired"
+        );
+        assert_eq!(
+            translate(&[
+                from("/w/a", Some(7)),
+                tracked(
+                    EventKind::Remove(notify::event::RemoveKind::Any),
+                    &["/w/x"],
+                    None
+                ),
+                to("/w/b", Some(7)),
+            ]),
+            vec![
+                FsEvent::removed(p("/w/x")),
+                FsEvent::renamed(p("/w/a"), p("/w/b")).with_cookie(Some(7))
+            ],
+            "the joined rename is emitted at the later half's position"
+        );
+        assert_eq!(
+            translate(&[both("/w/a", "/w/b", Some(3)), from("/w/a", None)]),
+            vec![FsEvent::renamed(p("/w/a"), p("/w/b")).with_cookie(Some(3))],
+            "a Both keeps its cookie; a cookieless duplicate From of its source is still consumed"
+        );
+    }
+
+    /// W73 R-04: two renames with distinct kernel cookies are two files
+    /// (a swap through a temp), never a rename-back; without cookies the
+    /// W9 M1b rename-back collapse is unchanged.
+    #[test]
+    fn w73_coalesce_keeps_a_cookie_swap_and_still_collapses_a_rename_back() {
+        let swap = vec![
+            FsEvent::renamed(p("a"), p("b")).with_cookie(Some(1)),
+            FsEvent::renamed(p("b"), p("a")).with_cookie(Some(2)),
+        ];
+        assert_eq!(coalesce(&swap), swap, "a swap keeps both renames");
+        let dir = TestDir::new("watch-w73-swap");
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.txt"), b"A\n").unwrap();
+        std::fs::write(root.join("b.txt"), b"A\n").unwrap();
+        let mut watcher = Watcher::new(&root, &[]).unwrap();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        let batch = vec![
+            tracked(
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                &[a.to_str().unwrap(), b.to_str().unwrap()],
+                Some(1),
+            ),
+            tracked(
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                &[b.to_str().unwrap(), a.to_str().unwrap()],
+                Some(2),
+            ),
+        ];
+        assert_eq!(
+            watcher.convert(Ok(batch)),
+            WatchEvent::Batch(vec![
+                FsEvent::renamed(a.clone(), b.clone()).with_cookie(Some(1)),
+                FsEvent::renamed(b.clone(), a.clone()).with_cookie(Some(2)),
+            ]),
+            "delivered: the two renames of the two files, nothing else"
+        );
+        let chain = vec![
+            FsEvent::renamed(p("a"), p("t")).with_cookie(Some(1)),
+            FsEvent::renamed(p("t"), p("b")).with_cookie(Some(2)),
+        ];
+        assert_eq!(
+            coalesce(&chain),
+            vec![
+                FsEvent::renamed(p("a"), p("b")).with_cookie(Some(1)),
+                FsEvent::removed(p("t"))
+            ],
+            "a chain of one file still collapses to its net rename (plus the W12 defensive Removed of the intermediate)"
+        );
+        assert_eq!(
+            coalesce(&[
+                FsEvent::renamed(p("a"), p("b")).with_cookie(Some(1)),
+                FsEvent::renamed(p("b"), p("a")).with_cookie(None),
+            ]),
+            vec![FsEvent::modified(p("a")), FsEvent::removed(p("b"))],
+            "cookies on one side only: the rename-back rule decides, as without cookies"
+        );
+    }
+
+    /// W73 R-06: a paired rename into an ignored component is the
+    /// departure of the source; one out of an ignored component is the
+    /// arrival at the destination; nothing is dropped whole.
+    #[test]
+    fn w73_convert_reports_renames_across_the_ignore_boundary_as_facts() {
+        let dir = TestDir::new("watch-w73-ignored-rename");
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::fs::write(root.join("f.txt"), b"v1\n").unwrap();
+        let mut watcher = Watcher::new(&root, &[]).unwrap();
+        let src = root.join("f.txt");
+        let ignored = root.join("node_modules/g.txt");
+        let batch = vec![tracked(
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            &[src.to_str().unwrap(), ignored.to_str().unwrap()],
+            Some(1),
+        )];
+        assert_eq!(
+            watcher.convert(Ok(batch)),
+            WatchEvent::Batch(vec![FsEvent::removed(src.clone())]),
+            "into an ignored component: the departure"
+        );
+        let back = vec![tracked(
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            &[ignored.to_str().unwrap(), src.to_str().unwrap()],
+            Some(2),
+        )];
+        assert_eq!(
+            watcher.convert(Ok(back)),
+            WatchEvent::Batch(vec![FsEvent::created(src.clone())]),
+            "out of an ignored component: the arrival"
+        );
+        let both_ignored = vec![tracked(
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            &[
+                ignored.to_str().unwrap(),
+                root.join("node_modules/h.txt").to_str().unwrap(),
+            ],
+            Some(3),
+        )];
+        assert_eq!(
+            watcher.convert(Ok(both_ignored)),
+            WatchEvent::Batch(vec![]),
+            "inside the ignored component: dropped like any ignored event"
+        );
+        assert_eq!(watcher.revision(), 3, "one revision per emission");
+    }
+
+    /// W73 R-08: a single-file watch whose new parent cannot be watched
+    /// (no read permission) keeps its old watch and its `only`.
+    #[test]
+    fn w73_retarget_failure_keeps_the_old_watch() {
+        let dir = TestDir::new("watch-w73-retarget-order");
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let file = docs.join("watched.txt");
+        std::fs::write(&file, b"v1\n").unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        let mut watcher = Watcher::new_single_file(&file, &[]).unwrap();
+        let _ = watcher.poll();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
+        }
+        let err = watcher.retarget(&file, &locked.join("moved.txt"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(unix)]
+        assert!(
+            err.is_err(),
+            "an unreadable new parent refuses the retarget: {err:?}"
+        );
+        #[cfg(not(unix))]
+        let _ = err;
+        assert_eq!(watcher.only(), Some(file.as_path()), "only is untouched");
+        assert_eq!(
+            watcher.root(),
+            docs.as_path(),
+            "the old parent is still watched"
+        );
+        std::fs::write(&file, b"v2\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = false;
+        while Instant::now() < deadline && !seen {
+            if let Ok(Some(WatchEvent::Batch(events))) =
+                watcher.recv_timeout(Duration::from_millis(200))
+            {
+                seen = events.iter().any(|e| e.path == file);
+            }
+        }
+        assert!(seen, "the old watch still reports the watched file");
     }
 
     #[test]
