@@ -53,9 +53,9 @@ impl std::fmt::Display for Verdict {
     }
 }
 
-/// One audited record: its p50/p95/p99, the p95 budget that applies
-/// (if any), and the resulting verdict. All times are in milliseconds
-/// (records in a non-ms unit have no budget here).
+/// One audited record: its p50/p95/p99, the p95 or p50 budget
+/// that applies (if any), and the resulting verdict. All times are
+/// in milliseconds (records in a non-ms unit have no budget here).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuditRow {
     pub scenario: String,
@@ -66,6 +66,7 @@ pub struct AuditRow {
     pub min: f64,
     pub p95: f64,
     pub p99: f64,
+    pub budget_p50: Option<f64>,
     pub budget_p95: Option<f64>,
     pub verdict: Verdict,
     pub full_text_bytes_per_rev: Option<f64>,
@@ -101,6 +102,18 @@ pub fn budget_p95_for(record: &BenchRecord) -> Option<f64> {
     }
 }
 
+pub fn budget_p50_for(record: &BenchRecord) -> Option<f64> {
+    if record.unit != "ms" {
+        return None;
+    }
+    match (record.scenario.as_str(), record.metric.as_str()) {
+        ("syntax_typing_error_doc_1k", "reparse_ms") => Some(2.0),
+        ("syntax_typing_error_doc_10k", "reparse_ms") => Some(3.0),
+        ("syntax_typing_error_doc_50k", "reparse_ms") => Some(5.0),
+        _ => None,
+    }
+}
+
 /// Pure verdict logic: at-or-under budget passes, over budget fails,
 /// no budget is `NoBudget`.
 pub fn verdict_for(p95: f64, budget_p95: Option<f64>) -> Verdict {
@@ -116,6 +129,7 @@ pub const ADR0013_SHARED_DOC_FULL_TEXT_BYTES_PER_REV: f64 = 0.0;
 /// Audit one record.
 pub fn audit_record(record: &BenchRecord) -> AuditRow {
     let budget_p95 = budget_p95_for(record);
+    let budget_p50 = budget_p50_for(record);
     let is_replay = record.scenario.starts_with("typing_replay");
     let is_oracle = record.metric == "memcpy_oracle_ms";
     let (full_text_bytes_per_rev, note) = if is_replay && is_oracle {
@@ -138,11 +152,26 @@ pub fn audit_record(record: &BenchRecord) -> AuditRow {
             None,
             "W69-03: warm index first page <= 20 ms p50 (flat-100k shape)".to_string(),
         )
+    } else if record.scenario == "syntax_reparse_1char_1k" {
+        (
+            None,
+            "W70: error-free-result comment-line edits; PRD 050 §8 <= 8 ms p95".to_string(),
+        )
+    } else if let Some(budget) = budget_p50 {
+        (
+            None,
+            format!("W70: sequential error-doc typing p50 budget <= {budget:.0} ms"),
+        )
     } else {
         (None, String::new())
     };
     let min = record.samples.iter().copied().fold(f64::INFINITY, f64::min);
     let min = if min.is_finite() { min } else { record.p50 };
+    let verdict = if let Some(budget) = budget_p50 {
+        verdict_for(record.p50, Some(budget))
+    } else {
+        verdict_for(record.p95, budget_p95)
+    };
     AuditRow {
         scenario: record.scenario.clone(),
         fixture: record.fixture.clone(),
@@ -152,8 +181,9 @@ pub fn audit_record(record: &BenchRecord) -> AuditRow {
         min,
         p95: record.p95,
         p99: record.p99,
+        budget_p50,
         budget_p95,
-        verdict: verdict_for(record.p95, budget_p95),
+        verdict,
         full_text_bytes_per_rev,
         method: record.method.clone(),
         note,
@@ -210,9 +240,10 @@ pub fn format_audit_table(rows: &[AuditRow]) -> String {
             Some(value) => format!("{value:.2}"),
             None => "-".to_string(),
         };
-        let budget = match row.budget_p95 {
-            Some(budget) => format!("{budget:.2}"),
-            None => "-".to_string(),
+        let budget = match (row.budget_p50, row.budget_p95) {
+            (Some(budget), _) => format!("{budget:.2} p50"),
+            (None, Some(budget)) => format!("{budget:.2}"),
+            (None, None) => "-".to_string(),
         };
         let full_text = match row.full_text_bytes_per_rev {
             Some(value) => format!("{value:.0}"),
@@ -352,6 +383,30 @@ mod tests {
             let other = audit_record(&record(scenario, "other_ms", budget));
             assert_eq!(other.budget_p95, None, "{scenario}/other_ms");
         }
+    }
+
+    #[test]
+    fn w70_typing_error_budgets_are_p50() {
+        for (scenario, budget) in [
+            ("syntax_typing_error_doc_1k", 2.0),
+            ("syntax_typing_error_doc_10k", 3.0),
+            ("syntax_typing_error_doc_50k", 5.0),
+        ] {
+            let mut rec = record(scenario, "reparse_ms", 99.0);
+            rec.p50 = budget;
+            let pass = audit_record(&rec);
+            assert_eq!(pass.budget_p50, Some(budget), "{scenario}");
+            assert_eq!(pass.budget_p95, None, "{scenario}");
+            assert_eq!(pass.verdict, Verdict::Pass, "{scenario} at p50 budget");
+            rec.p50 = budget + 0.01;
+            assert_eq!(audit_record(&rec).verdict, Verdict::Fail, "{scenario}");
+            let other = audit_record(&record(scenario, "other_ms", budget));
+            assert_eq!(other.budget_p50, None, "{scenario}/other_ms");
+        }
+        let mut rec = record("syntax_typing_error_doc_1k", "reparse_ms", 1.5);
+        rec.p50 = 1.5;
+        let table = format_audit_table(&[audit_record(&rec)]);
+        assert!(table.contains("2.00 p50"), "{table}");
     }
 
     #[test]
