@@ -1,6 +1,6 @@
 use scode_app::{
-    App, AppConfig, ConflictResolution, DirtyPolicy, ListOpts, ProjectHandle, SettingsPatch,
-    TrustDecision,
+    App, AppConfig, AppEvent, ConflictResolution, DirtyPolicy, ListOpts, ProjectHandle,
+    SettingsPatch, TrustDecision,
 };
 use scode_proto::ErrorCode;
 use scode_workspace::{ConflictView, Encoding, Eol};
@@ -312,11 +312,24 @@ fn attack_ext_delete_clean_doc_in_renamed_folder_marks_deleted_on_disk() {
         .expect("api rename c");
     std::fs::rename(&capi, fx.root.join("sub/capi13.txt")).expect("ext rename c");
     let doc_path = fx.root.join("sub/capi13.txt");
-    settle_until(&app, || {
-        app.document(doc)
-            .map(|i| i.path == doc_path)
-            .unwrap_or(false)
-    });
+    {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.document(doc).is_ok_and(|i| i.path != doc_path) {
+            for ev in app.poll_events(Duration::from_millis(20)) {
+                if let AppEvent::MoveCandidates { doc: d, candidates } = &ev
+                    && *d == doc
+                    && candidates.iter().any(|c| c.path == doc_path)
+                {
+                    app.follow_move(doc, &doc_path)
+                        .expect("W71: follow the offered chain-collapsed move");
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "W71: api+external rename chain neither arrived as an explicit rename nor was offered"
+            );
+        }
+    }
     std::fs::rename(fx.root.join("sub"), fx.root.join("folder6")).expect("folder rename 1");
     let folder6_path = fx.root.join("folder6/capi13.txt");
     settle_until(&app, || {

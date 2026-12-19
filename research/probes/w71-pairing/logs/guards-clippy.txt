@@ -1,0 +1,142 @@
+[08:48:27] start: cargo clippy --workspace --all-targets --offline -- -D warnings
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-proto)
+   Compiling scode-bench v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-bench)
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-doc)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-syntax)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-index)
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-lsp)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-languages)
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-search)
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-workspace)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+error: this `if` statement can be collapsed
+    --> crates/scode-app/src/intel.rs:1737:29
+     |
+1737 | / ...                   if let Some(kind) = event_kind {
+1738 | | ...                       if let Some(proj) = state.projects.get_mut(&handle) {
+1739 | | ...                           proj.pending_fs_events.push_back(FsEvent {
+1740 | | ...                               kind,
+...    |
+1745 | | ...                   }
+     | |_______________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+     = note: `-D clippy::collapsible-if` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::collapsible_if)]`
+help: collapse nested if block
+     |
+1737 ~                             if let Some(kind) = event_kind
+1738 ~                                 && let Some(proj) = state.projects.get_mut(&handle) {
+1739 |                                     proj.pending_fs_events.push_back(FsEvent {
+ ...
+1743 |                                     });
+1744 ~                                 }
+     |
+
+error: this function has too many arguments (8/7)
+   --> crates/scode-app/src/poll.rs:203:1
+    |
+203 | / pub(crate) fn scan_move_candidates(
+204 | |     fs: &dyn FileSystem,
+205 | |     root: &Path,
+206 | |     prefer: &[PathBuf],
+...   |
+211 | |     max_depth: usize,
+212 | | ) -> MoveScan {
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
+    = note: `-D clippy::too-many-arguments` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::too_many_arguments)]`
+
+error: this `if` statement can be collapsed
+   --> crates/scode-app/src/poll.rs:536:9
+    |
+536 | /         if proj
+537 | |             .watcher
+538 | |             .as_mut()
+539 | |             .is_some_and(|w| w.only().is_some_and(|only| only != new_doc_path))
+...   |
+544 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+539 ~             .is_some_and(|w| w.only().is_some_and(|only| only != new_doc_path))
+540 ~             && let Some(watcher) = proj.watcher.as_mut() {
+541 |                 watcher.set_only(new_doc_path);
+542 ~             }
+    |
+
+error: could not compile `scode-app` (lib) due to 3 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `scode-app` (lib test) due to 3 previous errors
+[08:48:33] exit 101
+[08:50:12] start: cargo clippy --workspace --all-targets --offline -- -D warnings
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-workspace)
+error: you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`
+    --> crates/scode-workspace/src/watch.rs:2733:17
+     |
+2733 | /                 match watcher.recv_timeout(Duration::from_millis(150)).unwrap() {
+2734 | |                     Some(WatchEvent::Batch(batch)) => {
+2735 | |                         assert!(
+2736 | |                             watcher.only() != Some(renamed.as_path()),
+...    |
+2750 | |                     _ => {}
+2751 | |                 }
+     | |_________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#single_match
+     = note: `-D clippy::single-match` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::single_match)]`
+help: try
+     |
+2733 ~                 if let Some(WatchEvent::Batch(batch)) = watcher.recv_timeout(Duration::from_millis(150)).unwrap() {
+2734 +                     assert!(
+2735 +                         watcher.only() != Some(renamed.as_path()),
+2736 +                         "W71: the replaced sibling is never guessed: {batch:?}"
+2737 +                     );
+2738 +                     assert!(
+2739 +                         batch
+2740 +                             .iter()
+2741 +                             .all(|e| e.path == file
+2742 +                                 || e.old_path.as_deref() == Some(file.as_path())),
+2743 +                         "W71: only facts about the watched path are reported: {batch:?}"
+2744 +                     );
+2745 +                     saw_recreation |= batch
+2746 +                         .iter()
+2747 +                         .any(|e| e.path == file && e.kind != FsEventKind::Removed);
+2748 +                 }
+     |
+
+error: you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`
+    --> crates/scode-workspace/src/watch.rs:3190:13
+     |
+3190 | /             match watcher.recv_timeout(Duration::from_millis(200)).unwrap() {
+3191 | |                 Some(WatchEvent::Batch(batch)) => seen.extend(batch),
+3192 | |                 _ => {}
+3193 | |             }
+     | |_____________^ help: try: `if let Some(WatchEvent::Batch(batch)) = watcher.recv_timeout(Duration::from_millis(200)).unwrap() { seen.extend(batch) }`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#single_match
+
+error: could not compile `scode-workspace` (lib test) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+[08:50:14] exit 101
+[08:50:34] start: cargo clippy --workspace --all-targets --offline -- -D warnings
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-workspace)
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-search)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-syntax)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-languages)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-index)
+    Checking scode-bench v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-bench)
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-doc)
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-proto)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.67s
+[08:50:39] exit 0
+[09:06:32] start: cargo clippy --workspace --all-targets --offline -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.09s
+[09:06:33] exit 0

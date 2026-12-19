@@ -1,0 +1,679 @@
+[07:34:39] start: cargo build --release --offline --manifest-path /home/thragg/cache/w71-red-base/research/probes/w71-pairing/probe/Cargo.toml
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.230
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling syn v3.0.10
+   Compiling cc v1.14.0
+   Compiling serde v1.0.230
+   Compiling libc v0.2.191
+   Compiling memchr v2.8.4
+   Compiling serde_derive v1.0.230
+   Compiling tree-sitter-language v0.1.9
+   Compiling aho-corasick v1.1.5
+   Compiling regex-syntax v0.8.12
+   Compiling smallvec v1.16.6
+   Compiling synstructure v0.14.0
+   Compiling log v0.4.35
+   Compiling cfg-if v1.0.5
+   Compiling regex-automata v0.4.19
+   Compiling rustversion v1.0.23
+   Compiling zerofrom-derive v0.1.8
+   Compiling crossbeam-utils v0.8.23
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling stable_deref_trait v1.2.1
+   Compiling thiserror v2.0.21
+   Compiling yoke v0.8.4
+   Compiling scopeguard v1.2.0
+   Compiling zerovec-derive v0.11.7
+   Compiling thiserror-impl v2.0.21
+   Compiling syn v2.0.119
+   Compiling zerovec v0.11.9
+   Compiling displaydoc v0.2.7
+   Compiling bitflags v2.13.2
+   Compiling siphasher v1.0.5
+   Compiling zmij v1.0.23
+   Compiling rand_core v0.6.4
+   Compiling simdutf8 v0.1.5
+   Compiling rand v0.8.8
+   Compiling phf_shared v0.11.3
+   Compiling pin-project-lite v0.2.19
+   Compiling tracing-core v0.1.37
+   Compiling phf_generator v0.11.3
+   Compiling same-file v1.0.6
+   Compiling serde_json v1.0.157
+   Compiling crossbeam-epoch v0.9.21
+   Compiling inotify-sys v0.1.8
+   Compiling walkdir v2.5.1
+   Compiling phf_macros v0.11.3
+   Compiling tinystr v0.8.5
+   Compiling bstr v1.14.0
+   Compiling mio v1.2.6
+   Compiling tracing-attributes v0.1.32
+   Compiling crossbeam-deque v0.8.8
+   Compiling utf_types v1.0.0
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling once_cell v1.21.4
+   Compiling itoa v1.0.19
+   Compiling icu_locale_core v2.4.0
+   Compiling utf8_iter v1.1.0
+   Compiling tracing v0.1.45
+   Compiling phf v0.11.3
+   Compiling zerotrie v0.2.5
+   Compiling potential_utf v0.1.6
+   Compiling encoding_rs v0.8.44
+   Compiling regex v1.13.2
+   Compiling ptr_meta_derive v0.3.2
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling notify v9.0.0-rc.8
+   Compiling ptr_meta v0.3.2
+   Compiling icu_provider v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling inotify v0.11.5
+   Compiling doxygen-rs v0.4.2
+   Compiling notify-types v2.3.1
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-proto)
+   Compiling tree-sitter v0.27.3
+   Compiling xxhash-rust v0.8.21
+   Compiling getrandom v0.4.4
+   Compiling multiversion_no_op v1.0.0
+   Compiling core_detect v1.0.0
+   Compiling lmdb-master-sys v0.2.6
+   Compiling rancor v0.1.3
+   Compiling constant_time_eq v0.6.2
+   Compiling errno v0.3.15
+   Compiling bytecheck_derive v0.8.3
+   Compiling rustc-hash v2.1.5
+   Compiling zerocopy v0.8.66
+   Compiling rayon-core v1.13.0
+   Compiling streaming-iterator v0.1.9
+   Compiling rustix v1.1.6
+   Compiling version_check v0.9.5
+   Compiling parking_lot_core v0.9.12
+   Compiling file-id v0.2.3
+   Compiling cpufeatures v0.3.2
+   Compiling lazy_static v1.5.1
+   Compiling sharded-slab v0.1.7
+   Compiling ahash v0.8.17
+   Compiling bytecheck v0.8.3
+   Compiling signal-hook-registry v1.4.9
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling tracing-log v0.2.0
+   Compiling globset v0.4.22
+   Compiling munge_macro v0.4.7
+   Compiling lock_api v0.5.0
+   Compiling crossbeam-queue v0.3.14
+   Compiling matchers v0.2.0
+   Compiling thread_local v1.1.10
+   Compiling parking_lot_core v0.10.0
+   Compiling bincode v1.3.3
+   Compiling blake3 v1.8.9
+   Compiling tree-sitter-md v0.5.4
+   Compiling tree-sitter-python v0.25.0
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-go v0.25.0
+   Compiling tree-sitter-json v0.24.8
+   Compiling heed v0.22.1
+   Compiling deranged v0.5.9
+   Compiling option-ext v0.2.0
+   Compiling autocfg v1.5.2
+   Compiling linux-raw-sys v0.12.1
+   Compiling nu-ansi-term v0.50.3
+   Compiling num-conv v0.2.2
+   Compiling heed-traits v0.20.0
+   Compiling powerfmt v0.2.1
+   Compiling time-core v0.1.9
+   Compiling byteorder v1.5.1
+   Compiling foldhash v0.1.5
+   Compiling time v0.3.55
+   Compiling hashbrown v0.15.5
+   Compiling heed-types v0.21.0
+   Compiling tracing-subscriber v0.3.24
+   Compiling num-traits v0.2.19
+   Compiling dirs-sys v0.4.1
+   Compiling parking_lot v0.13.0
+   Compiling synchronoise v1.0.1
+   Compiling munge v0.4.7
+   Compiling ignore v0.4.35
+   Compiling idna_adapter v1.2.2
+   Compiling rend v0.5.4
+   Compiling lock_api v0.4.14
+   Compiling crossbeam-channel v0.5.17
+   Compiling page_size v0.6.0
+   Compiling memmap2 v0.9.12
+   Compiling rkyv_derive v0.8.18
+   Compiling fff-search v0.12.0
+   Compiling percent-encoding v2.3.2
+   Compiling hashbrown v0.17.2
+   Compiling arrayvec v0.7.9
+   Compiling str_indices v0.4.4
+   Compiling fastrand v2.5.0
+   Compiling either v1.19.0
+   Compiling bit-vec v0.10.2
+   Compiling symlink v0.1.0
+   Compiling rayon v1.12.0
+   Compiling bit-set v0.11.1
+   Compiling tracing-appender v0.2.6
+   Compiling tempfile v3.27.0
+   Compiling ropey v1.6.1
+   Compiling rkyv v0.8.18
+   Compiling form_urlencoded v1.2.3
+   Compiling parking_lot v0.12.5
+   Compiling idna v1.1.0
+   Compiling dirs v5.0.1
+   Compiling imara-diff v0.2.0
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling encoding_rs_io v0.1.8
+   Compiling fff-grep v0.12.1
+   Compiling grep-matcher v0.1.10
+   Compiling pathdiff v0.2.3
+   Compiling neo_frizbee v0.13.3
+   Compiling anstyle v1.0.15
+   Compiling winnow v1.0.5
+   Compiling arraydeque v0.5.1
+   Compiling fff-query-parser v0.12.1
+   Compiling unicode-width v0.2.3
+   Compiling glidesort v0.1.2
+   Compiling granit-parser v3.1.0
+   Compiling annotate-snippets v0.12.18
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-doc)
+   Compiling url v2.5.9
+   Compiling ast-grep-core v0.51.4
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-syntax)
+   Compiling serde_repr v0.1.21
+   Compiling tokio-macros v2.7.2
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling serde_spanned v1.1.3
+   Compiling bytes v1.12.2
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling nohash-hasher v0.2.0
+   Compiling base64 v0.23.1
+   Compiling bitflags v1.3.2
+   Compiling lsp-types v0.95.1
+   Compiling serde-saphyr v3.1.0
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling tokio v1.54.2
+   Compiling ast-grep-language v0.51.4
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-index)
+   Compiling grep-regex v0.1.15
+   Compiling grep-searcher v0.1.18
+   Compiling chardetng v1.0.0
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-workspace)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-search)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-languages)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam)
+error[E0609]: no field `disk_len` on type `DocFileState`
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/gaps.rs:453:24
+    |
+453 |             file_state.disk_len = Some(report.bytes_written);
+    |                        ^^^^^^^^ unknown field
+    |
+help: a field with a similar name exists
+    |
+453 -             file_state.disk_len = Some(report.bytes_written);
+453 +             file_state.disk_rev = Some(report.bytes_written);
+    |
+
+error[E0599]: no method named `external_write_observed_with_len` found for struct `DocFileState` in the current scope
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/gaps.rs:587:18
+    |
+586 |             entry.file_state
+587 |                 .external_write_observed_with_len(hash, Some(disk_len), mtime);
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `external_write_observed` with a similar name, but with different arguments
+   --> /proc/self/cwd/src/save.rs:197:4
+
+error[E0599]: no method named `external_write_observed_with_len` found for struct `DocFileState` in the current scope
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/gaps.rs:775:18
+    |
+774 |             entry.file_state
+775 |                 .external_write_observed_with_len(hash, Some(disk_len), mtime);
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `external_write_observed` with a similar name, but with different arguments
+   --> /proc/self/cwd/src/save.rs:197:4
+
+error[E0609]: no field `disk_len` on type `DocFileState`
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/poll.rs:343:47
+    |
+343 |                         len: entry.file_state.disk_len,
+    |                                               ^^^^^^^^ unknown field
+    |
+help: a field with a similar name exists
+    |
+343 -                         len: entry.file_state.disk_len,
+343 +                         len: entry.file_state.disk_rev,
+    |
+
+error[E0599]: no method named `external_write_observed_with_len` found for struct `DocFileState` in the current scope
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/poll.rs:424:14
+    |
+422 |         entry
+423 |             .file_state
+424 |             .external_write_observed_with_len(hash, Some(len), mtime);
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `external_write_observed` with a similar name, but with different arguments
+   --> /proc/self/cwd/src/save.rs:197:4
+
+error[E0599]: no method named `external_write_observed_with_len` found for struct `DocFileState` in the current scope
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/poll.rs:456:18
+    |
+454 |             entry
+455 |                 .file_state
+456 |                 .external_write_observed_with_len(hash, Some(len), mtime);
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `external_write_observed` with a similar name, but with different arguments
+   --> /proc/self/cwd/src/save.rs:197:4
+
+error[E0599]: no method named `external_write_observed_with_len` found for struct `DocFileState` in the current scope
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/poll.rs:628:10
+    |
+626 |     entry
+627 |         .file_state
+628 |         .external_write_observed_with_len(hash, Some(len), mtime);
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `external_write_observed` with a similar name, but with different arguments
+   --> /proc/self/cwd/src/save.rs:197:4
+
+error[E0599]: no method named `retarget` found for mutable reference `&mut Watcher` in the current scope
+    --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/poll.rs:1334:59
+     |
+1334 |                 Some(only) if only == old_path => watcher.retarget(&old_path, &to_c)?,
+     |                                                           ^^^^^^^^ method not found in `&mut Watcher`
+
+error[E0609]: no field `disk_len` on type `DocFileState`
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/project.rs:181:16
+    |
+181 |     file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
+    |                ^^^^^^^^ unknown field
+    |
+help: a field with a similar name exists
+    |
+181 -     file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
+181 +     file_state.disk_rev = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
+    |
+
+error[E0609]: no field `disk_len` on type `DocFileState`
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/project.rs:377:16
+    |
+377 |     file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
+    |                ^^^^^^^^ unknown field
+    |
+help: a field with a similar name exists
+    |
+377 -     file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
+377 +     file_state.disk_rev = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
+    |
+
+error[E0609]: no field `disk_len` on type `DocFileState`
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/state.rs:101:22
+    |
+101 |     entry.file_state.disk_len = disk_len;
+    |                      ^^^^^^^^ unknown field
+    |
+help: a field with a similar name exists
+    |
+101 -     entry.file_state.disk_len = disk_len;
+101 +     entry.file_state.disk_rev = disk_len;
+    |
+
+Some errors have detailed explanations: E0599, E0609.
+For more information about an error, try `rustc --explain E0599`.
+error: could not compile `scode-app-seam` (lib) due to 11 previous errors
+warning: build failed, waiting for other jobs to finish...
+[07:35:06] exit 101
+[07:38:00] start: cargo build --release --offline --manifest-path /home/thragg/cache/w71-red-base/research/probes/w71-pairing/probe/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-index)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-search)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-workspace)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam)
+error: couldn't find file `/home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/lib.rs`
+
+error: could not compile `scode-app-seam` (lib) due to 1 previous error
+[07:38:00] exit 101
+[07:41:04] start: cargo build --release --offline --manifest-path /home/thragg/cache/w71-red-base/research/probes/w71-pairing/probe/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-languages)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-search)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-workspace)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam)
+error[E0061]: this function takes 7 arguments but 6 arguments were supplied
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/w55_seam.rs:17:5
+    |
+ 17 |     crate::poll::process_fs_event(&mut state, project, kind, path, old, &mut out);
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^                                       -------- argument #6 of type `std::option::Option<u64>` is missing
+    |
+note: function defined here
+   --> /home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam/src/poll.rs:690:15
+    |
+690 | pub(crate) fn process_fs_event(
+    |               ^^^^^^^^^^^^^^^^
+...
+696 |     batch: Option<u64>,
+    |     ------------------
+help: provide the argument
+    |
+ 17 |     crate::poll::process_fs_event(&mut state, project, kind, path, old, /* Option<u64> */, &mut out);
+    |                                                                         ++++++++++++++++++
+
+For more information about this error, try `rustc --explain E0061`.
+error: could not compile `scode-app-seam` (lib) due to 1 previous error
+[07:41:06] exit 101
+[07:42:43] start: cargo build --release --offline --manifest-path /home/thragg/cache/w71-red-base/research/probes/w71-pairing/probe/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-index)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-search)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-workspace)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam)
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/cache/w71-red-base/research/probes/w71-pairing/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:27:19
+   |
+27 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0599]: no method named `follow_move` found for struct `scode_app_seam::App` in the current scope
+    --> src/w60.rs:1268:13
+     |
+1268 |         app.follow_move(doc, &renamed).expect("W71: explicit follow of the replaced destination");
+     |             ^^^^^^^^^^^ method not found in `scode_app_seam::App`
+
+error[E0599]: no variant named `MoveCandidates` found for enum `scode_app_seam::AppEvent`
+   --> src/main.rs:344:23
+    |
+344 | ...   AppEvent::MoveCandidates { doc: d, candidates } if *d == doc => format!("MoveCandidates({})", candidates.iter().map(|c| c.pat...
+    |                 ^^^^^^^^^^^^^^ variant not found in `scode_app_seam::AppEvent`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:421:14
+    |
+421 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:438:13
+    |
+438 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:471:14
+    |
+471 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:487:14
+    |
+487 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:501:14
+    |
+501 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:641:10
+    |
+641 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:738:10
+    |
+738 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:740:10
+    |
+740 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `p`
+    --> src/w60.rs:1202:19
+     |
+1202 |     let (fx, app, p, docs) = settled_docs("w60-dir-real-watcher", &files, &[false]);
+     |                   ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:341:10
+    |
+341 |     let (fx, src, backup, app, _p, doc) = hold_file_setup("w64-hold-reload-fail", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:364:10
+    |
+364 |     let (fx, src, backup, app, p, doc) = hold_file_setup("w64-hold-reopen", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:402:10
+    |
+402 |     let (fx, src, backup, app, _p, doc) = hold_file_setup("w64-hold-reload-resolve", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `backup`
+   --> src/w64.rs:467:19
+    |
+467 |     let (fx, src, backup, app, p, doc) = hold_file_setup("w64-genuine-dir", false);
+    |                   ^^^^^^ help: if this is intentional, prefix it with an underscore: `_backup`
+
+warning: unused variable: `has_write`
+   --> src/w66.rs:563:13
+    |
+563 |         let has_write = match &ev {
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_write`
+
+For more information about this error, try `rustc --explain E0599`.
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 15 warnings
+error: could not compile `w55-review-app-probe` (bin "w55-review-app-probe") due to 2 previous errors; 15 warnings emitted
+[07:43:04] exit 101
+[07:43:45] start: cargo build --release --offline --manifest-path /home/thragg/cache/w71-red-base/research/probes/w71-pairing/probe/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-index)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-languages)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-search)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-lsp)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w71-red-base/crates/scode-workspace)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/cache/w71-red-base/research/probes/w71-pairing/seam)
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/cache/w71-red-base/research/probes/w71-pairing/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:27:19
+   |
+27 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fake`
+   --> src/w54.rs:421:14
+    |
+421 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:438:13
+    |
+438 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:471:14
+    |
+471 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:487:14
+    |
+487 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:501:14
+    |
+501 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:641:10
+    |
+641 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:738:10
+    |
+738 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:740:10
+    |
+740 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `p`
+    --> src/w60.rs:1202:19
+     |
+1202 |     let (fx, app, p, docs) = settled_docs("w60-dir-real-watcher", &files, &[false]);
+     |                   ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: variable does not need to be mutable
+    --> src/w60.rs:1264:9
+     |
+1264 |     let mut info = app.document(doc).unwrap();
+     |         ----^^^^
+     |         |
+     |         help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fx`
+   --> src/w64.rs:341:10
+    |
+341 |     let (fx, src, backup, app, _p, doc) = hold_file_setup("w64-hold-reload-fail", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:364:10
+    |
+364 |     let (fx, src, backup, app, p, doc) = hold_file_setup("w64-hold-reopen", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:402:10
+    |
+402 |     let (fx, src, backup, app, _p, doc) = hold_file_setup("w64-hold-reload-resolve", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `backup`
+   --> src/w64.rs:467:19
+    |
+467 |     let (fx, src, backup, app, p, doc) = hold_file_setup("w64-genuine-dir", false);
+    |                   ^^^^^^ help: if this is intentional, prefix it with an underscore: `_backup`
+
+warning: unused variable: `has_write`
+   --> src/w66.rs:563:13
+    |
+563 |         let has_write = match &ev {
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_write`
+
+warning: struct `CaseBad` is never constructed
+   --> src/w60.rs:136:8
+    |
+136 | struct CaseBad(String);
+    |        ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `coalesce` is never used
+   --> src/watch_seam.rs:860:8
+    |
+860 | pub fn coalesce(raw: &[FsEvent]) -> Vec<FsEvent> {
+    |        ^^^^^^^^
+
+warning: fields `receiver` and `root` are never read
+    --> src/watch_seam.rs:1107:5
+     |
+1105 | pub struct Watcher {
+     |            ------- fields in this struct
+1106 |     debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+1107 |     receiver: Receiver<DebounceEventResult>,
+     |     ^^^^^^^^
+1108 |     ignore: IgnoreSet,
+1109 |     root: PathBuf,
+     |     ^^^^
+
+warning: multiple associated items are never used
+    --> src/watch_seam.rs:1117:12
+     |
+1115 | impl Watcher {
+     | ------------ associated items in this implementation
+1116 |     /// Watches `root` recursively with the standard 75 ms debounce.
+1117 |     pub fn new(root: impl AsRef<Path>, user_excludes: &[String]) -> ScodeResult<Self> {
+     |            ^^^
+...
+1147 |     pub fn with_timeout(
+     |            ^^^^^^^^^^^^
+...
+1190 |     pub fn root(&self) -> &Path {
+     |            ^^^^
+...
+1201 |     pub fn set_only(&mut self, path: impl AsRef<Path>) {
+     |            ^^^^^^^^
+...
+1211 |     pub fn ignore(&self) -> &IgnoreSet {
+     |            ^^^^^^
+...
+1218 |     pub fn add_path(&mut self, path: impl AsRef<Path>) -> ScodeResult<()> {
+     |            ^^^^^^^^
+...
+1448 |     pub fn poll(&mut self) -> ScodeResult<Option<WatchEvent>> {
+     |            ^^^^
+...
+1465 |     pub fn recv_timeout(&mut self, wait: Duration) -> ScodeResult<Option<WatchEvent>> {
+     |            ^^^^^^^^^^^^
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 20 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 16 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 22s
+[07:45:07] exit 0

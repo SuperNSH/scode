@@ -1,0 +1,8 @@
+seam rebuilt from /home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app/src at d531a34
+diff vs crates (expected: only lib.rs tail + new file):
+Files /home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app/src/lib.rs and /home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/seam/src/lib.rs differ
+Only in /home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w53-review-app/seam/src: w53_seam.rs
+660a661,663
+> 
+> #[doc(hidden)]
+> pub mod w53_seam;

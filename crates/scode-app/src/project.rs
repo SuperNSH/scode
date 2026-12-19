@@ -159,7 +159,6 @@ fn open_document_locked_inner(
     };
     let meta = state.fs.metadata(&resolved).ok();
     let mtime = meta.and_then(|m| m.modified);
-    let file_identity = meta.and_then(|m| crate::state::FileIdentity::from_metadata(&m));
     let lang_found = language_for(&state.registry, &resolved, &text);
     let language_name = lang_found.as_ref().map(|(_, n)| n.clone());
     let syntax_language_id = lang_found.as_ref().map(|(id, _)| *id);
@@ -178,7 +177,8 @@ fn open_document_locked_inner(
     state.next_open_seq = state.next_open_seq.saturating_add(1);
     let shadow = ShadowDoc::with_config(doc_id, &text, doc_config)
         .unwrap_or_else(|_| ShadowDoc::new(doc_id, &text));
-    let file_state = DocFileState::from_disk(resolved.clone(), hash_bytes(&raw), mtime);
+    let mut file_state = DocFileState::from_disk(resolved.clone(), hash_bytes(&raw), mtime);
+    file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
     let entry = DocEntry {
         handle,
         doc_id,
@@ -199,19 +199,15 @@ fn open_document_locked_inner(
         last_code_actions_rev: None,
         last_code_actions_consumed: Vec::new(),
         last_code_actions_path: None,
-        file_identity,
         binary,
         tab_state: TabState::default(),
         backup: None,
-        held_backups: std::collections::HashSet::new(),
-        held_backup_contents: std::collections::HashSet::new(),
-        held_backup_source_removal: false,
+        move_prompt: crate::state::MovePrompt::None,
         read_only: state.readonly_paths.contains(&resolved),
         large_file_mode,
         large_file_features: opts.allow_large_file,
         force_writable: opts.force_writable,
         size_read_only,
-        deleted_batch: None,
     };
     state.docs.insert(handle, entry);
     if large_file_mode != LargeFileMode::Normal {
@@ -347,7 +343,6 @@ fn open_document_shared_locked(
         None
     };
     let mtime = meta.and_then(|m| m.modified);
-    let file_identity = meta.and_then(|m| crate::state::FileIdentity::from_metadata(&m));
     let lang_found = language_for(&state.registry, &resolved, &text);
     let language_name = lang_found.as_ref().map(|(_, n)| n.clone());
     let syntax_language_id = lang_found.as_ref().map(|(id, _)| *id);
@@ -378,7 +373,8 @@ fn open_document_shared_locked(
     let open_seq = state.next_open_seq;
     state.next_open_seq = state.next_open_seq.saturating_add(1);
     let disk_hash = hash_bytes(&raw);
-    let file_state = DocFileState::from_disk(resolved.clone(), disk_hash, mtime);
+    let mut file_state = DocFileState::from_disk(resolved.clone(), disk_hash, mtime);
+    file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
     let disk_differs = existed && {
         let disk_text = if binary {
             String::from_utf8_lossy(&raw).into_owned()
@@ -408,22 +404,23 @@ fn open_document_shared_locked(
         last_code_actions_rev: None,
         last_code_actions_consumed: Vec::new(),
         last_code_actions_path: None,
-        file_identity,
         binary,
         tab_state: TabState::default(),
         backup: None,
-        held_backups: std::collections::HashSet::new(),
-        held_backup_contents: std::collections::HashSet::new(),
-        held_backup_source_removal: false,
+        move_prompt: crate::state::MovePrompt::None,
         read_only: state.readonly_paths.contains(&resolved),
         large_file_mode,
         large_file_features: opts.allow_large_file,
         force_writable: opts.force_writable,
         size_read_only,
-        deleted_batch: None,
     };
     if disk_differs {
-        crate::state::external_write_without_reload(&mut entry, disk_hash, mtime);
+        crate::state::external_write_without_reload(
+            &mut entry,
+            disk_hash,
+            Some(u64::try_from(raw.len()).unwrap_or(u64::MAX)),
+            mtime,
+        );
     }
     state.docs.insert(handle, entry);
     if disk_differs {
@@ -538,7 +535,7 @@ pub(crate) fn save_locked(
             .get_mut(&doc)
             .ok_or_else(|| not_found("document"))?;
         let report = entry.file_state.save(state.fs.as_ref(), &bytes)?;
-        entry.clear_held_backups();
+        entry.move_prompt = crate::state::MovePrompt::None;
         let marked = entry.doc.mark_saved_current(rev);
         if allow_lossy {
             // The consented U+FFFD bytes are now validly encoded
@@ -557,10 +554,6 @@ pub(crate) fn save_locked(
     if shared_was_pending && !marked {
         crate::shared::drain_shared_doc_locked(state, doc);
     }
-    // W20-L4: the atomic save replaced the inode at this
-    // path; re-snapshot identity so a later unpaired rename
-    // of the saved file still pairs by identity.
-    crate::state::refresh_file_identity(state, doc);
     if is_dirty {
         let backups = BackupManager::new(state.paths.backups_dir());
         let _ = backups.mark_saved(&path, now_secs);
@@ -680,6 +673,10 @@ fn document_info(e: &DocEntry) -> DocumentInfo {
         tab_state: e.tab_state.clone(),
         read_only: e.is_read_only(),
         large_file_mode: e.large_file_mode,
+        move_candidates: match &e.move_prompt {
+            crate::state::MovePrompt::Offered(candidates) => candidates.clone(),
+            _ => Vec::new(),
+        },
     }
 }
 
@@ -764,7 +761,6 @@ impl App {
                 index_is_placeholder: false,
                 last_status: None,
                 pending_fs_events: std::collections::VecDeque::new(),
-                pending_fs_batch: None,
                 session_last_write: None,
                 session_dirty: false,
                 window_layout: state
@@ -906,7 +902,7 @@ impl App {
                         // DeletedOnDisk from its stale snapshot
                         // path, and that banner stuck even after
                         // the buffered rename re-pathed the doc.
-                        let mut buffered: Vec<(Option<u64>, scode_workspace::FsEvent)> = Vec::new();
+                        let mut buffered: Vec<scode_workspace::FsEvent> = Vec::new();
                         let mut buffered_rescan = false;
                         {
                             let mut drained: Vec<Vec<scode_workspace::FsEvent>> = Vec::new();
@@ -928,9 +924,7 @@ impl App {
                                 }
                             }
                             for events in drained {
-                                st.fs_batch_seq = st.fs_batch_seq.saturating_add(1);
-                                let seq = st.fs_batch_seq;
-                                buffered.extend(events.into_iter().map(|ev| (Some(seq), ev)));
+                                buffered.extend(events);
                             }
                         }
                         // W16-L3: reconcile open docs against disk
@@ -950,17 +944,17 @@ impl App {
                         // belt-and-braces for writes in the
                         // spawn-to-watch gap.
                         let mut reconcile_events: Vec<crate::types::AppEvent> = Vec::new();
-                        for (batch, ev) in &buffered {
+                        for ev in &buffered {
                             crate::poll::process_fs_event(
                                 &mut st,
                                 handle,
                                 ev.kind,
                                 &ev.path,
                                 ev.old_path.as_deref(),
-                                *batch,
                                 &mut reconcile_events,
                             );
                         }
+                        crate::poll::surface_missing_docs(&mut st, handle, &mut reconcile_events);
                         if buffered_rescan {
                             reconcile_events.push(crate::types::AppEvent::RescanNeeded {
                                 project: handle,
@@ -979,7 +973,6 @@ impl App {
                                 handle,
                                 FsEventKind::Modified,
                                 path,
-                                None,
                                 None,
                                 &mut reconcile_events,
                             );
@@ -1731,10 +1724,10 @@ impl App {
                 // sentinel recreated at the old location.
                 entry.clear_code_actions();
                 entry.backup = None;
+                entry.move_prompt = crate::state::MovePrompt::None;
             }
             crate::state::refresh_readonly_path(&mut state, &old_path);
             crate::state::refresh_readonly_path(&mut state, &new_path);
-            crate::state::refresh_file_identity(&mut state, doc);
             if !doc_notified && let Some(client) = &client {
                 let _ = client.close_document(doc_id);
                 if let Some(lang) = lang {
@@ -2090,7 +2083,9 @@ impl App {
                 let mut state = self.state.lock();
                 let entry = doc_locked(&mut state, doc)?;
                 entry.file_state.keep_mine();
-                entry.clear_held_backups();
+                if entry.file_state.deleted {
+                    entry.move_prompt = crate::state::MovePrompt::Dismissed;
+                }
                 Ok(doc)
             }
             ConflictResolution::Reload => self.reload_document(doc),

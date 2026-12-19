@@ -1,0 +1,30 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 87 and seed 7711850411918707159 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 3492468] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-19 08:02:52)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-19 08:02:52.
+Progress(18) at 2026-12-19 08:02:55: 1,030,084 states generated (1,030,084 s/min), 121,380 distinct states found (121,380 ds/min), 9,983 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 8.6E-9
+  based on the actual fingerprints:  val = 8.5E-11
+1273333 states generated, 139668 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 26.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 04s at (2026-12-19 08:02:56)
+exit 0

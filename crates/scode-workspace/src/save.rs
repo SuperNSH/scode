@@ -70,6 +70,9 @@ pub struct DocFileState {
     /// [`crate::fs::hash_bytes`] of the content when last
     /// read/saved/observed (0 = never observed).
     pub disk_hash: u64,
+    /// Length in bytes of the content when last read/saved/observed;
+    /// `None` when that observation recorded no length.
+    pub disk_len: Option<u64>,
 }
 
 impl DocFileState {
@@ -90,6 +93,7 @@ impl DocFileState {
             deleted: false,
             disk_mtime: None,
             disk_hash: 0,
+            disk_len: None,
         }
     }
 
@@ -162,6 +166,7 @@ impl DocFileState {
         self.base_rev = self.disk_rev;
         self.disk_hash = report.hash;
         self.disk_mtime = report.modified;
+        self.disk_len = Some(report.bytes_written);
         self.conflict = false;
         self.consented = false;
         self.deleted = false;
@@ -198,6 +203,18 @@ impl DocFileState {
         self.external_write();
         self.disk_hash = disk_hash;
         self.disk_mtime = disk_mtime;
+    }
+
+    /// [`Self::external_write_observed`] with the observed content
+    /// length recorded next to the hash.
+    pub fn external_write_observed_with_len(
+        &mut self,
+        disk_hash: u64,
+        disk_len: Option<u64>,
+        disk_mtime: Option<SystemTime>,
+    ) {
+        self.external_write_observed(disk_hash, disk_mtime);
+        self.disk_len = disk_len;
     }
 
     /// Observes the file deleted on disk (watcher Remove). Dirty

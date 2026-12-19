@@ -161,16 +161,12 @@ pub struct Metadata {
     /// Unix permission bits (`mode & 0o7777`), when available.
     pub mode: Option<u32>,
     /// Device containing the file (unix st_dev); None where the
-    /// platform does not expose it. Part of the file identity
-    /// used by scode-app rename pairing (W20-L4): a rename
-    /// preserves (dev, ino, created); a delete+create does not
-    /// (birth time differs even when the inode is reused).
+    /// platform does not expose it.
     pub dev: Option<u64>,
     /// Inode number (unix st_ino); None where unavailable.
     pub ino: Option<u64>,
     /// Birth (creation) time where the filesystem provides it
-    /// (statx btime on Linux); preserved across renames, new
-    /// for a recreated file even if its inode was reused.
+    /// (statx btime on Linux).
     pub created: Option<SystemTime>,
 }
 

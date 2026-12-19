@@ -1,0 +1,11 @@
+INFO w62-diag-rename-remove a=a.txt only=Some("a.txt") batches=["RescanNeeded"]
+INFO w62-diag-rename-remove-recreate only=Some("a.txt") batches=["Batch([FsEvent { kind: Created, path: \"/home/thragg/cache/tmp/w55-w62-diag-rename-remove-recreate-3573698-1797667262237190870/w/a.txt\", old_path: None }])"]
+INFO w62-diag-chain-remove only=Some("a.txt") batches=["RescanNeeded"]
+INFO w62-diag-old-recreate only=Some("b.txt") batches=["Batch([FsEvent { kind: Renamed, path: \"/home/thragg/cache/tmp/w55-w62-diag-old-recreate-3573698-1797667265593789721/w/b.txt\", old_path: Some(\"/home/thragg/cache/tmp/w55-w62-diag-old-recreate-3573698-1797667265593789721/w/a.txt\") }])"]
+INFO w62-diag-atomic-extra-candidate only=Some("a.txt") batches=["RescanNeeded"]
+INFO w62-diag-rename-remove-create-sibling only=Some("a.txt") batches=["RescanNeeded"]
+INFO w62-diag-remove-create-sibling only=Some("a.txt") batches=["Batch([FsEvent { kind: Removed, path: \"/home/thragg/cache/tmp/w55-w62-diag-remove-create-sibling-3573698-1797667270630826573/w/a.txt\", old_path: None }])"]
+INFO w62-diag-rename-back only=Some("a.txt") batches=["Batch([FsEvent { kind: Modified, path: \"/home/thragg/cache/tmp/w55-w62-diag-rename-back-3573698-1797667272308627281/w/a.txt\", old_path: None }])"]
+INFO w62-diag-chain-write only=Some("c.txt") batches=["Batch([FsEvent { kind: Renamed, path: \"/home/thragg/cache/tmp/w55-w62-diag-chain-write-3573698-1797667273986282954/w/c.txt\", old_path: Some(\"/home/thragg/cache/tmp/w55-w62-diag-chain-write-3573698-1797667273986282954/w/a.txt\") }, FsEvent { kind: Modified, path: \"/home/thragg/cache/tmp/w55-w62-diag-chain-write-3573698-1797667273986282954/w/c.txt\", old_path: None }])"]
+FAILURES 0 [] (15 s)
+exit 0

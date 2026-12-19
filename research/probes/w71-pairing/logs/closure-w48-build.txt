@@ -1,0 +1,17 @@
+[08:14:39] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w48-review-app/probe/Cargo.toml
+     Locking 4 packages to highest compatible versions
+      Adding tree-sitter-go v0.25.0
+      Adding tree-sitter-md v0.5.4
+      Adding tree-sitter-python v0.25.0
+      Adding tree-sitter-typescript v0.23.2
+   Compiling w48-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w48-review-app/probe)
+    Finished `release` profile [optimized] target(s) in 1m 17s
+[08:15:57] exit 0
+[08:37:01] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w48-review-app/probe/Cargo.toml
+   Compiling w48-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w48-review-app/probe)
+    Finished `release` profile [optimized] target(s) in 1m 21s
+[08:38:22] exit 0
+[08:54:21] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/closure/w48-review-app/probe/Cargo.toml
+   Compiling w48-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/closure/w48-review-app/probe)
+    Finished `release` profile [optimized] target(s) in 1m 19s
+[08:55:40] exit 0

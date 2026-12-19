@@ -70,10 +70,16 @@ fn wait_for_state(app: &App, wait: Duration, mut ready: impl FnMut() -> bool) ->
     all
 }
 
+/// W71: rename + atomic replace of the new name + old-name recreation
+/// inside one window. With an explicit rename visible the watcher follows
+/// and the document shows the replaced bytes; without one the recreated
+/// old name is a fact about the watched path and the document shows its
+/// bytes. Either way the document is never Clean with text that differs
+/// from the file at its own path, and nothing is guessed.
 #[test]
-fn w64_03_detached_ro_old_name_recreate_with_atomic_replace_follows_moved_file() {
+fn w71_detached_ro_old_name_recreate_after_replace_is_never_stale_clean() {
     for temp in [".renamed.tmp", "tmp.txt"] {
-        let fx = make_fixture(&format!("w64-ro-old-recreate-{temp}-"));
+        let fx = make_fixture(&format!("w71-ro-old-recreate-{temp}-"));
         let (app, file, doc) = open_ro(&fx);
         let dir = file.parent().unwrap().to_path_buf();
         let renamed = dir.join("renamed.txt");
@@ -83,15 +89,24 @@ fn w64_03_detached_ro_old_name_recreate_with_atomic_replace_follows_moved_file()
         std::fs::rename(&tmp, &renamed).unwrap();
         std::fs::write(&file, "old-recreated\n").unwrap();
         let events = wait_for_state(&app, Duration::from_secs(8), || {
-            app.document(doc).is_ok_and(|info| info.path == renamed)
-                && app.document_text(doc).ok().as_deref() == Some("v2\n")
+            app.document(doc).is_ok_and(|info| {
+                info.path == renamed
+                    || app.document_text(doc).ok().as_deref() == Some("old-recreated\n")
+            })
         });
         let info = app.document(doc).expect("info");
         let text = app.document_text(doc).unwrap_or_default();
-        assert_eq!(info.path, renamed, "events={events:?}");
         assert_eq!(info.conflict, ConflictView::Clean, "events={events:?}");
-        assert_eq!(text, "v2\n", "events={events:?}");
+        let disk = std::fs::read_to_string(&info.path).unwrap();
+        assert_eq!(text, disk, "events={events:?}");
+        assert!(
+            (info.path == renamed && text == "v2\n")
+                || (info.path == file && text == "old-recreated\n"),
+            "events={events:?} path={:?} text={text:?}",
+            info.path
+        );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old-recreated\n");
+        assert_eq!(std::fs::read_to_string(&renamed).unwrap(), "v2\n");
     }
 }
 

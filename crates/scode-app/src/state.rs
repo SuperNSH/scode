@@ -4,8 +4,8 @@
 //! owns the buffer and undo (030 section 4, 040 section 9).
 
 use crate::types::{
-    AppEvent, DocHandle, LargeFileMode, LspConsentInfo, ProjectHandle, RecentProject,
-    RecipeFileStatus, SearchHandle, Settings, TabState,
+    AppEvent, DocHandle, LargeFileMode, LspConsentInfo, MoveCandidate, ProjectHandle,
+    RecentProject, RecipeFileStatus, SearchHandle, Settings, TabState,
 };
 use scode_doc::ShadowDoc;
 use scode_index::{EngineId, FileIndex, WatchHandle};
@@ -18,7 +18,7 @@ use scode_proto::{
 };
 use scode_syntax::{Document, Registry};
 use scode_workspace::{
-    Decoded, DocFileState, EffectiveSettings, Encoding, Eol, FileSystem, Metadata, SettingsLayers,
+    Decoded, DocFileState, EffectiveSettings, Encoding, Eol, FileSystem, SettingsLayers,
     StoragePaths, TrustStore, Watcher,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -70,62 +70,16 @@ impl EncodingInfo {
     }
 }
 
-/// Snapshot of a file's on-disk identity (W20-L4). The
-/// debouncer emits no file-id (its FileIdMap is internal),
-/// so the app carries this snapshot itself: workspace
-/// Metadata (dev/ino/birth) captured whenever the doc's
-/// path content is observed. A rename preserves all three
-/// fields; a delete+create does not (birth differs even
-/// where the inode number is immediately reused). Fields
-/// are compared only where both sides know them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FileIdentity {
-    pub dev: Option<u64>,
-    pub ino: Option<u64>,
-    pub created: Option<std::time::SystemTime>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ContentIdentity {
-    pub hash: u64,
-    pub len: u64,
-}
-
-impl ContentIdentity {
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
-        Self {
-            hash: scode_workspace::hash_bytes(bytes),
-            len: bytes.len() as u64,
-        }
-    }
-}
-
-impl FileIdentity {
-    pub(crate) fn from_metadata(m: &Metadata) -> Option<Self> {
-        if m.dev.is_none() && m.ino.is_none() && m.created.is_none() {
-            return None;
-        }
-        Some(Self {
-            dev: m.dev,
-            ino: m.ino,
-            created: m.created,
-        })
-    }
-
-    /// True unless both sides know a field and it differs
-    /// (provably a different file). Unknown fields never
-    /// veto pairing; see poll.rs for the exact trade-off.
-    pub(crate) fn compatible(&self, other: &Self) -> bool {
-        fn field_eq<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
-            match (a, b) {
-                (Some(x), Some(y)) => x == y,
-                _ => true,
-            }
-        }
-        field_eq(self.dev, other.dev)
-            && field_eq(self.ino, other.ino)
-            && field_eq(self.created, other.created)
-    }
+/// State of the "File moved to …?" prompt offered for a document whose
+/// file vanished without an explicit rename (W71).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MovePrompt {
+    /// The document's file is present; nothing is offered.
+    None,
+    /// The document is `DeletedOnDisk` and these candidates were offered.
+    Offered(Vec<MoveCandidate>),
+    /// The user chose Keep; the same removal is not offered again.
+    Dismissed,
 }
 
 pub(crate) fn refresh_readonly_path(state: &mut AppState, path: &Path) {
@@ -139,33 +93,17 @@ pub(crate) fn refresh_readonly_path(state: &mut AppState, path: &Path) {
 pub(crate) fn external_write_without_reload(
     entry: &mut DocEntry,
     disk_hash: u64,
+    disk_len: Option<u64>,
     mtime: Option<std::time::SystemTime>,
 ) {
     entry.file_state.disk_rev = entry.file_state.disk_rev.saturating_add(1);
     entry.file_state.disk_hash = disk_hash;
+    entry.file_state.disk_len = disk_len;
     entry.file_state.disk_mtime = mtime;
     entry.file_state.conflict = true;
     entry.file_state.consented = false;
 }
 
-/// Identity currently observable at `path`, if the fs reports any.
-pub(crate) fn identity_at(fs: &dyn FileSystem, path: &std::path::Path) -> Option<FileIdentity> {
-    fs.metadata(path)
-        .ok()
-        .and_then(|m| FileIdentity::from_metadata(&m))
-}
-
-/// Re-snapshot a doc's file identity at its current path
-/// (no-op when the fs reports none or the doc is gone).
-pub(crate) fn refresh_file_identity(state: &mut AppState, doc: crate::types::DocHandle) {
-    let path = state.docs.get(&doc).map(|e| e.path.clone());
-    if let Some(path) = path
-        && let Some(id) = identity_at(state.fs.as_ref(), &path)
-        && let Some(entry) = state.docs.get_mut(&doc)
-    {
-        entry.file_identity = Some(id);
-    }
-}
 /// The sink side of a shared document, mutex-wrapped because
 /// `DocumentSink::edit` takes `&mut self`.
 pub type SharedSink = Arc<std::sync::Mutex<dyn DocumentSink + Send>>;
@@ -626,12 +564,6 @@ pub(crate) struct DocEntry {
     /// store-after-repath race); cleared with the offer on
     /// revoke and on every re-path (watcher and api).
     pub last_code_actions_path: Option<PathBuf>,
-    /// W20-L4: snapshot of the file identity (dev/ino/birth)
-    /// last observed for this doc's path (open/save/reload/
-    /// repath/external-write). Unpaired-rename pairing
-    /// refuses a destination whose identity provably differs.
-    /// `None` = never observed / unsupported fs.
-    pub file_identity: Option<FileIdentity>,
     /// Binary-guard verdict at open (F-34).
     pub binary: bool,
     /// Persisted per-tab UI state for this document.
@@ -639,21 +571,14 @@ pub(crate) struct DocEntry {
     /// Backup file currently offered for this document
     /// (`BackupOffered`), when any.
     pub backup: Option<PathBuf>,
-    /// Backup destinations this document is held away from
-    /// (W62-02): recorded on a backup-shaped rename hold and
-    /// cleared on source reappearance, reopen/reload, or
-    /// explicit conflict resolution. Later events sourced
-    /// from or targeting these paths never re-pair the doc.
-    pub held_backups: HashSet<PathBuf>,
-    pub held_backup_contents: HashSet<ContentIdentity>,
-    pub held_backup_source_removal: bool,
+    /// Move-candidate prompt state for an unexplained removal (W71).
+    pub move_prompt: MovePrompt,
     /// Opened read-only; saves refuse `E_PERMISSION`.
     pub read_only: bool,
     pub large_file_mode: LargeFileMode,
     pub large_file_features: bool,
     pub force_writable: bool,
     pub size_read_only: bool,
-    pub deleted_batch: Option<u64>,
 }
 
 impl DocEntry {
@@ -681,12 +606,6 @@ impl DocEntry {
         self.last_code_actions_rev = None;
         self.last_code_actions_consumed.clear();
         self.last_code_actions_path = None;
-    }
-
-    pub(crate) fn clear_held_backups(&mut self) {
-        self.held_backups.clear();
-        self.held_backup_contents.clear();
-        self.held_backup_source_removal = false;
     }
 }
 
@@ -721,7 +640,6 @@ pub(crate) struct ProjectState {
     /// bounds work per call and defers the remainder here
     /// instead of holding the lock through a whole batch).
     pub pending_fs_events: std::collections::VecDeque<scode_workspace::FsEvent>,
-    pub pending_fs_batch: Option<u64>,
     pub session_last_write: Option<std::time::Instant>,
     pub session_dirty: bool,
     pub window_layout: Option<String>,
@@ -780,7 +698,6 @@ pub(crate) struct AppState {
     pub next_doc_id: u32,
     pub next_request: u64,
     pub next_open_seq: u64,
-    pub fs_batch_seq: u64,
     pub request_timeout: std::time::Duration,
     pub recents: Vec<RecentProject>,
     pub ext_projects: HashMap<PathBuf, ProjectExt>,
