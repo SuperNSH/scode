@@ -26,12 +26,19 @@
 //!   before highlighting -- the same split as NSH's
 //!   `EditorHighlighter::{edited, highlight}` contract
 //!   (references/nsh/crates/nsh-base/src/editor/highlighter.rs).
-//! - Incremental equals full is a testable invariant: after any
-//!   sequence of edits applied through `edited()` + `reparse()`,
-//!   the tree s-expression and the full-document token vector
-//!   equal those of a fresh document on the same text (proven by
-//!   proptest in scode-languages, including the revision-gap case
-//!   of several edited() calls before one reparse).
+//! - The incremental oracle: pending edits always seed the
+//!   parse from the previous tree, even when it has errors, in a
+//!   single parser pass (the editor-standard tree-sitter path).
+//!   From an error-free previous tree the result has an error
+//!   exactly when a fresh parse would and equals a fresh parse
+//!   when error-free (s-expression, node kinds and byte ranges).
+//!   From an error tree the result equals a fresh parse whenever
+//!   it is error-free; an error result may regroup nodes
+//!   differently from a fresh parse and may stay an error for
+//!   text a fresh parse accepts (stale error). Every node range
+//!   lies within the text. Proven by proptests in scode-languages,
+//!   including the revision-gap case of several edited() calls
+//!   before one reparse.
 //! - Public fallible operations return `ScodeResult` with stable
 //!   codes; no public input panics (ranges are clamped or
 //!   validated, arithmetic is checked at document boundaries).
@@ -45,7 +52,7 @@ pub mod pack;
 /// The 8 expressible token kinds and highlight batches.
 pub mod token;
 
-pub use document::{ChangedRanges, Document, input_edit};
+pub use document::{ChangedRanges, Document, SyntaxNode, input_edit};
 pub use engine::{HighlightEngine, MAX_IDLE, MAX_PER_DOC_CACHE_BYTES, MAX_TOTAL_CACHE_BYTES};
 pub use pack::{LanguageId, Pack, PackAspect, PackSpec, PackWarning, Registry, language_from_fn};
 pub use token::{EditorToken, TokenBatch, TokenKind, token_kind_for_capture};

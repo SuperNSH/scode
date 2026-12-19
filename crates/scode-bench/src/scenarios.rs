@@ -19,10 +19,10 @@
 
 use crate::alloc_tracker::{AllocDelta, AllocGuard};
 use crate::fixtures::{
-    REPLAY_CASES, REPLAY_MIB, REPLAY_TAB_COUNT, REPLAY_TAB_WIDTH, SplitMix64, TraceStep,
-    find_fixture_text, floor_char_boundary, generate_sorted_positions, generate_typing_trace,
-    replay_fixture_bytes, replay_fixture_name, replay_rows, replay_tab_fixture_bytes,
-    replay_tab_name, rust_lines, sha256_hex, single_line_json, sized_code, utf16le_bytes,
+    REPLAY_CASES, REPLAY_MIB, REPLAY_TAB_COUNT, REPLAY_TAB_WIDTH, TraceStep, find_fixture_text,
+    floor_char_boundary, generate_sorted_positions, generate_typing_trace, replay_fixture_bytes,
+    replay_fixture_name, replay_rows, replay_tab_fixture_bytes, replay_tab_name, rust_lines,
+    sha256_hex, single_line_json, sized_code, utf16le_bytes,
 };
 use crate::stats::{BenchRecord, BuildInfo};
 use scode_doc::{DiffScratch, Rope, ShadowDoc, apply_byte_edits_to_string, diff_ropes};
@@ -49,6 +49,9 @@ pub const ALL_SCENARIOS: &[&str] = &[
     "syntax_first_highlight_cold",
     "syntax_initial_highlight_1k",
     "syntax_reparse_1char_1k",
+    "syntax_typing_error_doc_1k",
+    "syntax_typing_error_doc_10k",
+    "syntax_typing_error_doc_50k",
     "index_100k_warm",
     "quick_open_100k",
     "workspace_save_1mb",
@@ -757,18 +760,47 @@ fn syntax_highlight_record(text: &str, scale: &ScenarioScale) -> Result<BenchRec
     ))
 }
 
+fn comment_insert_positions(text: &str) -> Vec<u32> {
+    let mut positions = Vec::new();
+    let mut line_start = 0usize;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches('\n').trim_end_matches('\r');
+        if content.trim_start().starts_with("//")
+            && let Some(offset) = content.find("//")
+        {
+            let body_start = line_start + offset + 2;
+            let line_end = line_start + content.len();
+            let raw = body_start + (line_end.saturating_sub(body_start)) / 2;
+            let pos = floor_char_boundary(text, raw);
+            if let Ok(pos) = u32::try_from(pos) {
+                positions.push(pos);
+            }
+        }
+        line_start += line.len();
+    }
+    positions
+}
+
 fn syntax_reparse_record(text: &str, scale: &ScenarioScale) -> Result<BenchRecord, String> {
     let scenario = "syntax_reparse_1char_1k";
     let (registry, rust) = syntax_registry()?;
-    let mut rng = SplitMix64::new(42);
+    let positions = comment_insert_positions(text);
+    if positions.is_empty() {
+        return Err(format!("{scenario}: fixture has no comment lines"));
+    }
     let warmup = scale.reparse_edits.min(16);
+    let mut cursor = 0usize;
     let measured = measure_prepared(
         warmup,
         scale.reparse_edits,
         || {
-            let pos = floor_char_boundary(text, rng.next_usize(text.len().max(1)));
+            let pos = positions[cursor % positions.len()] as usize;
+            cursor += 1;
             let doc = Document::open(&registry, rust, text)
                 .map_err(|e| format!("{scenario}: open failed: {e}"))?;
+            if doc.has_error() {
+                return Err(format!("{scenario}: fixture must parse clean"));
+            }
             let mut new_text = text.to_string();
             new_text.insert(pos, 'x');
             let at = u32::try_from(pos)
@@ -782,20 +814,109 @@ fn syntax_reparse_record(text: &str, scale: &ScenarioScale) -> Result<BenchRecor
             let changed = doc
                 .reparse(&new_text)
                 .map_err(|e| format!("{scenario}: reparse failed: {e}"))?;
+            if doc.has_error() {
+                return Err(format!("{scenario}: sample edit must stay error-free"));
+            }
             std::hint::black_box(changed.len());
             Ok(())
         },
     )?;
     let fixture = format!("rust-lines-{}", text.lines().count());
     let ops = measured.samples_ns.len();
-    Ok(make_record(
+    let mut record = make_record(
         scenario,
         "reparse_ms",
         &fixture,
         &measured.samples_ns,
         &measured.alloc,
         ops,
-    ))
+    );
+    record.method = format!(
+        "fresh Document opened on rust_lines({}) per sample; 1-char insert 'x' inside a comment line (error-free result; {} comment positions rotated), edited()+reparse(&str); warmup untimed, {ops} timed samples; PRD 050 §8 <= 8 ms p95; load recorded",
+        text.lines().count(),
+        positions.len()
+    );
+    Ok(record)
+}
+
+fn typing_error_fixture(line_count: usize) -> String {
+    let mut out = String::with_capacity(line_count.saturating_mul(40));
+    out.push_str("// ");
+    for _ in 0..512 {
+        out.push('c');
+    }
+    out.push('\n');
+    let mut lines = 1usize;
+    let funcs = line_count.saturating_sub(1) / 20;
+    for f in 0..funcs {
+        out.push_str(&format!("fn function_{f}() -> i64 {{\n"));
+        for i in 0..17 {
+            out.push_str(&format!("    let value_{f}_{i} = {i} + {f};\n"));
+        }
+        out.push_str("    value_last\n}\n");
+        lines += 20;
+    }
+    while lines < line_count {
+        out.push_str("// pad\n");
+        lines += 1;
+    }
+    out.push('"');
+    out
+}
+
+fn syntax_typing_error_record(
+    scenario: &str,
+    lines: usize,
+    bound_ms: f64,
+    scale: &ScenarioScale,
+) -> Result<BenchRecord, String> {
+    let (registry, rust) = syntax_registry()?;
+    let broken = typing_error_fixture(lines);
+    let mut doc = Document::open(&registry, rust, &broken)
+        .map_err(|e| format!("{scenario}: open failed: {e}"))?;
+    if !doc.has_error() {
+        return Err(format!("{scenario}: fixture must start with an error tree"));
+    }
+    let pos = 8usize;
+    let warmup = scale.reparse_edits.min(16);
+    let mut current = broken;
+    let mut samples_ns = Vec::with_capacity(scale.reparse_edits);
+    let mut alloc = AllocDelta::default();
+    for step in 0..warmup + scale.reparse_edits {
+        let at = u32::try_from(pos)
+            .map_err(|_| format!("{scenario}: edit position {pos} exceeds u32"))?;
+        let edit = input_edit(&current, ByteRange { start: at, end: at }, "x")
+            .map_err(|e| format!("{scenario}: input_edit failed: {e}"))?;
+        current.insert(pos, 'x');
+        let run = |doc: &mut Document| -> Result<(), String> {
+            doc.edited(std::slice::from_ref(&edit));
+            let changed = doc
+                .reparse(&current)
+                .map_err(|e| format!("{scenario}: reparse failed: {e}"))?;
+            std::hint::black_box(changed.len());
+            Ok(())
+        };
+        if step < warmup {
+            run(&mut doc)?;
+        } else {
+            let (result, elapsed_ns, delta) = timed_segment(|| run(&mut doc));
+            result?;
+            samples_ns.push(elapsed_ns);
+            add_alloc_delta(&mut alloc, delta);
+        }
+        if !doc.has_error() {
+            return Err(format!(
+                "{scenario}: sequential edit left an error-free tree at step {step}"
+            ));
+        }
+    }
+    let fixture = format!("rust-typed-functions-{lines}-unterminated-string");
+    let ops = samples_ns.len();
+    let mut record = make_record(scenario, "reparse_ms", &fixture, &samples_ns, &alloc, ops);
+    record.method = format!(
+        "single Document on {lines}-line fixture (leading comment line, plain functions, one unterminated string at EOF: a local error, tree-sitter reuse intact; conflict-heavy Rust text costs more clean and error alike, see research/notes/w70-syntax.md); {ops} timed sequential single-char inserts 'x' inside the leading comment line at byte {pos}, warmup untimed ({warmup} inserts), edited()+reparse(&str); p50 per keystroke budget <= {bound_ms:.0} ms; load recorded"
+    );
+    Ok(record)
 }
 
 fn syntax_register_record(scale: &ScenarioScale) -> Result<BenchRecord, String> {
@@ -2202,6 +2323,24 @@ pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord
             let text = rust_lines(scale.syntax_lines);
             Ok(vec![syntax_reparse_record(&text, scale)?])
         }
+        "syntax_typing_error_doc_1k" => Ok(vec![syntax_typing_error_record(
+            name,
+            scale.syntax_lines,
+            2.0,
+            scale,
+        )?]),
+        "syntax_typing_error_doc_10k" => Ok(vec![syntax_typing_error_record(
+            name,
+            scale.syntax_lines.saturating_mul(10),
+            3.0,
+            scale,
+        )?]),
+        "syntax_typing_error_doc_50k" => Ok(vec![syntax_typing_error_record(
+            name,
+            scale.syntax_lines.saturating_mul(50),
+            5.0,
+            scale,
+        )?]),
         "syntax_register_pack" => Ok(vec![syntax_register_record(scale)?]),
         "syntax_first_highlight_cold" => {
             let text = rust_lines(13);
@@ -2282,7 +2421,7 @@ mod tests {
         let records = run_scenarios(ALL_SCENARIOS, &scale).expect("tiny scenarios run");
         assert_eq!(
             records.len(),
-            23 + typing_replay_record_count(&scale) + typing_replay_shared_record_count(&scale)
+            26 + typing_replay_record_count(&scale) + typing_replay_shared_record_count(&scale)
         );
         for record in &records {
             assert_eq!(record.schema, 1, "{record:?}");
@@ -2381,6 +2520,35 @@ mod tests {
         assert!(records[1].fixture.contains("64-lines"));
         assert!(records[3].fixture.contains("64-files-dir"));
         assert!(records[4].fixture.contains("64-files-dir"));
+    }
+
+    #[test]
+    fn w70_typing_error_rows_tiny_shapes() {
+        let scale = ScenarioScale::tiny();
+        let names = [
+            "syntax_reparse_1char_1k",
+            "syntax_typing_error_doc_1k",
+            "syntax_typing_error_doc_10k",
+            "syntax_typing_error_doc_50k",
+        ];
+        let records = run_scenarios(&names, &scale).expect("tiny w70 scenarios run");
+        assert_eq!(records.len(), names.len());
+        for (record, name) in records.iter().zip(names) {
+            assert_eq!(record.scenario, name);
+            assert_eq!(record.metric, "reparse_ms");
+            assert_eq!(record.samples.len(), scale.reparse_edits, "{record:?}");
+            assert_eq!(record.unit, "ms");
+            assert!(record.samples.iter().all(|v| v.is_finite() && *v >= 0.0));
+            assert!(record.method.contains("warmup untimed"), "{record:?}");
+        }
+        assert!(records[0].fixture.contains("rust-lines-24"));
+        for record in &records[1..] {
+            assert!(record.fixture.contains("unterminated-string"), "{record:?}");
+            assert!(record.method.contains("p50 per keystroke"), "{record:?}");
+        }
+        assert!(records[1].fixture.contains("rust-typed-functions-24-"));
+        assert!(records[2].fixture.contains("rust-typed-functions-240-"));
+        assert!(records[3].fixture.contains("rust-typed-functions-1200-"));
     }
 
     #[test]

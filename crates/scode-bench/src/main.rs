@@ -60,7 +60,10 @@ Scenarios:
   apply_local_echo_reconcile 1,000 apply_local + echo observe pairs
   snapshot_10mb              snapshot() cost/memory at 10 MiB
   syntax_initial_highlight_1k  open+highlight on rust_lines(1k)
-  syntax_reparse_1char_1k    1-char edit+reparse per edit (320 edits)
+  syntax_reparse_1char_1k    1-char error-free comment edit+reparse (320 edits)
+  syntax_typing_error_doc_1k sequential 1-char inserts on an error doc (1k lines)
+  syntax_typing_error_doc_10k same fixture at 10k lines
+  syntax_typing_error_doc_50k same fixture at 50k lines
   syntax_register_pack       compile+register the builtin rust pack
   syntax_first_highlight_cold  one-time lazy highlights compile on first highlight
   index_100k_warm            second open of the cached 100k-file tree
@@ -498,7 +501,7 @@ fn self_test_scenarios() -> Result<(), String> {
     }
     check(
         records.len()
-            == 23
+            == 26
                 + scenarios::typing_replay_record_count(&tiny)
                 + scenarios::typing_replay_shared_record_count(&tiny),
         "tiny scenario record count",

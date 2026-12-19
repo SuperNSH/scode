@@ -10,9 +10,26 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator};
 
-/// Byte ranges changed by a reparse (tree-sitter changed ranges,
-/// in document order).
+/// Byte ranges changed by a reparse: the bytes of the recorded
+/// edits in the new text plus tree-sitter's structural changed
+/// ranges between the edited previous tree and the new tree,
+/// merged and in document order. They describe differences from
+/// the previous tree only; every range stays inside the document.
 pub type ChangedRanges = Vec<ByteRange>;
+
+/// One node of a parsed tree, as reported by
+/// [`Document::syntax_nodes`] for incremental-parse oracles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxNode {
+    /// Node kind name.
+    pub kind: String,
+    /// Node byte range in the current document.
+    pub range: ByteRange,
+    /// True for an ERROR node.
+    pub is_error: bool,
+    /// True for a MISSING insertion node.
+    pub is_missing: bool,
+}
 
 /// `E_NOT_FOUND` for an unregistered language id (cold).
 #[cold]
@@ -837,12 +854,14 @@ fn normalize_fold_ranges(ranges: Vec<ByteRange>, source: &[u8]) -> Vec<ByteRange
 /// from. There is deliberately no scode-doc dependency: the
 /// caller supplies the current text to [`Document::reparse`].
 ///
-/// Ownership: the snapshot is an `Arc<str>` copied from the
-/// caller's text at open/reparse (the tree must outlive the
-/// caller's buffer handle). Line endings are the caller's
-/// responsibility: NSH normalises to LF on input
-/// (references/nsh/crates/nsh-base/src/editor/buffer.rs lines
-/// 1-9), and scode-syntax never rewrites byte offsets.
+/// Ownership: the snapshot is an `Arc<str>`. [`Document::open`]
+/// and [`Document::reparse`] build one from `&str`; callers that
+/// already own a shared handle (`TextSnapshot` / `Arc<str>` from
+/// ADR-0013) use [`Document::open_shared`] /
+/// [`Document::reparse_shared`] to avoid a full-text copy. Line
+/// endings are the caller's responsibility: NSH normalises to LF
+/// on input (references/nsh/crates/nsh-base/src/editor/buffer.rs
+/// lines 1-9), and scode-syntax never rewrites byte offsets.
 pub struct Document {
     /// Interned pack id this document was opened with.
     language_id: LanguageId,
@@ -881,6 +900,18 @@ impl Document {
     /// example an ABI version outside tree-sitter's supported
     /// range) is `E_PARSE`.
     pub fn open(registry: &Registry, language_id: LanguageId, text: &str) -> ScodeResult<Self> {
+        Self::open_shared(registry, language_id, Arc::from(text))
+    }
+
+    /// Opens and parses a document from an owned shared text handle.
+    /// Identical to [`Document::open`] except the supplied
+    /// `Arc<str>` becomes the document snapshot directly, with no
+    /// full-text copy or re-creation.
+    pub fn open_shared(
+        registry: &Registry,
+        language_id: LanguageId,
+        text: Arc<str>,
+    ) -> ScodeResult<Self> {
         let pack = registry
             .pack_arc(language_id)
             .ok_or_else(|| not_found_err(language_id))?;
@@ -889,16 +920,18 @@ impl Document {
         parser
             .set_language(&pack.grammar)
             .map_err(|e| language_err(&pack.id, &e))?;
-        let tree = parser.parse(text, None).ok_or_else(parse_failed_err)?;
+        let tree = parser
+            .parse(text.as_ref(), None)
+            .ok_or_else(parse_failed_err)?;
         Ok(Self {
             language_id,
             pack,
             parser,
             tree: Some(tree),
-            source: Arc::from(text),
+            source: text,
             len_bytes,
             pending_edits: Vec::new(),
-            pending_len: text.len(),
+            pending_len: len_bytes as usize,
             brackets_cache: RefCell::new(None),
             gate_cache: RefCell::new(None),
             revision: Revision::ZERO,
@@ -950,17 +983,32 @@ impl Document {
     /// cannot be detected here -- that precondition is the caller
     /// contract, stated loudly rather than checked silently.
     ///
-    /// W13 F2: a seeded incremental parse that lands on an error
-    /// root is redone as a fresh parse, so incremental equals
-    /// fresh even when an edit introduces the error (an inserted
-    /// unterminated comment, say): Tree::edit adds no nodes, so
-    /// such an edit left the pre-parse tree error-free and the
-    /// seeded ERROR recovery diverged from fresh even though
-    /// tokens/folds/brackets agreed. The redo costs a second
-    /// parse only on error results (part of the same reparse
-    /// for parse_count purposes); if the redo itself fails,
-    /// the seeded tree is kept.
+    /// W70 tree oracle: one parser pass per reparse, seeded from
+    /// the previous tree whether or not it has an error. From an
+    /// error-free previous tree the result has an error exactly
+    /// when a fresh parse of the same text would, and equals a
+    /// fresh parse when error-free. From an error tree the result
+    /// equals a fresh parse whenever it is error-free; while it has
+    /// an error it may regroup nodes differently from a fresh parse
+    /// (tree-sitter reuses unchanged non-fragile subtrees of error
+    /// trees) and a fresh parse of the same text may be error-free
+    /// (a stale error; measured 2 in 1.28 M error-state reparses),
+    /// which clears on the next edit inside the stale node or on
+    /// reopen. Every node range lies within the text. The changed
+    /// ranges cover the edited bytes and never leave the text; after
+    /// an error-state edit the new tree can differ from a fresh
+    /// parse outside them.
     pub fn reparse(&mut self, text: &str) -> ScodeResult<ChangedRanges> {
+        self.reparse_impl(Arc::from(text), true)
+    }
+
+    /// Reparses like [`Document::reparse`] from an owned shared text
+    /// handle, storing the supplied `Arc<str>` directly as the new
+    /// snapshot with no full-text copy or re-creation when the
+    /// caller already owns the shared handle (ADR-0013). The
+    /// pending-edit check, seeding, tree invariants and revision
+    /// bump are identical to `reparse`.
+    pub fn reparse_shared(&mut self, text: Arc<str>) -> ScodeResult<ChangedRanges> {
         self.reparse_impl(text, true)
     }
 
@@ -969,13 +1017,13 @@ impl Document {
     /// resulting tree, revision and parse count are identical;
     /// only the returned ranges are omitted.
     pub fn reparse_skip_changed_ranges(&mut self, text: &str) -> ScodeResult<()> {
-        self.reparse_impl(text, false)?;
+        self.reparse_impl(Arc::from(text), false)?;
         Ok(())
     }
 
     fn reparse_impl(
         &mut self,
-        text: &str,
+        text: Arc<str>,
         want_changed_ranges: bool,
     ) -> ScodeResult<ChangedRanges> {
         let len_bytes = u32::try_from(text.len()).map_err(|_| too_large_err(text.len()))?;
@@ -984,56 +1032,31 @@ impl Document {
         }
         let use_old_tree = !self.pending_edits.is_empty();
         let old_tree = self.tree.take();
-        // W8 (fuzz-found): tree-sitter can reuse ERROR/MISSING
-        // subtrees from an error-recovery tree and thereby produce
-        // a different tree than a fresh parse of the same text --
-        // proven by a minimal replay in which even a fresh previous
-        // tree plus one correct edit diverged from fresh. Seeding
-        // from an error tree is therefore skipped: an error tree
-        // reparse is a fresh parse (single parse), while clean
-        // text keeps the single incremental parse.
-        // W13 F2: that guard covers an error tree before the
-        // edit, but an edit that introduces the error (e.g. an
-        // inserted unterminated block comment) leaves the
-        // edited pre-parse tree error-free, seeds cleanly, and
-        // its ERROR recovery can still diverge from fresh
-        // (measured: 214/20,000 random Rust multi-edits, sexp
-        // only). So a seeded parse landing on an error root is
-        // redone fresh below; clean seeded results keep the
-        // single incremental parse.
-        let seed_old_tree =
-            use_old_tree && old_tree.as_ref().is_none_or(|t| !t.root_node().has_error());
-        let mut parsed = self.parser.parse(
-            text,
-            if seed_old_tree {
+        let parsed = self.parser.parse(
+            text.as_ref(),
+            if use_old_tree {
                 old_tree.as_ref()
             } else {
                 None
             },
         );
-        if seed_old_tree
-            && let Some(seeded) = parsed.as_ref()
-            && seeded.root_node().has_error()
-            && let Some(fresh) = self.parser.parse(text, None)
-        {
-            parsed = Some(fresh);
-        }
         let Some(new_tree) = parsed else {
             self.tree = old_tree;
             return Err(parse_failed_err());
         };
         let changed: ChangedRanges = if !want_changed_ranges {
             Vec::new()
-        } else if use_old_tree {
-            old_tree
-                .as_ref()
-                .map(|old| {
-                    old.changed_ranges(&new_tree)
-                        .map(|r| byte_range_of(r.start_byte, r.end_byte))
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else if text != self.source.as_ref() {
+        } else if let Some(old) = old_tree.as_ref().filter(|_| use_old_tree) {
+            let mut ranges = edited_ranges(&self.pending_edits);
+            ranges.extend(
+                old.changed_ranges(&new_tree)
+                    .map(|r| byte_range_of(r.start_byte, r.end_byte)),
+            );
+            merge_ranges(ranges)
+                .iter()
+                .map(|range| clamp_changed_range(*range, len_bytes))
+                .collect()
+        } else if text.as_ref() != self.source.as_ref() {
             vec![ByteRange {
                 start: 0,
                 end: len_bytes,
@@ -1041,10 +1064,11 @@ impl Document {
         } else {
             Vec::new()
         };
+        let text_len = text.len();
         self.tree = Some(new_tree);
-        self.source = Arc::from(text);
+        self.source = text;
         self.len_bytes = len_bytes;
-        self.pending_len = text.len();
+        self.pending_len = text_len;
         *self.brackets_cache.borrow_mut() = None;
         *self.gate_cache.borrow_mut() = None;
         self.pending_edits.clear();
@@ -1667,10 +1691,9 @@ impl Document {
     }
 
     /// Successful parses performed for this document (open plus
-    /// reparses). Diagnostic counter; `edited` never changes it,
-    /// which is how tests prove edited() does no parse work.
-    /// An internal fresh redo of a seeded error parse (W13 F2)
-    /// is part of that reparse and does not add to the count.
+    /// one per successful reparse). Diagnostic counter; `edited`
+    /// never changes it, which is how tests prove edited() does no
+    /// parse work.
     #[must_use]
     #[inline]
     pub const fn parse_count(&self) -> u64 {
@@ -1678,10 +1701,9 @@ impl Document {
     }
 
     /// Whether the current tree's root contains an ERROR or
-    /// MISSING node. W14: app-layer callers that feed `edited()`
-    /// use this to fall back to a fresh open on error trees,
-    /// where tree-sitter error recovery from a seeded tree can
-    /// diverge from a fresh parse (see `reparse` docs).
+    /// MISSING node. After incremental reparses from an error tree
+    /// this can stay true for text a fresh parse accepts; see
+    /// [`Document::reparse`].
     #[must_use]
     #[inline]
     pub fn has_error(&self) -> bool {
@@ -1721,6 +1743,87 @@ impl Document {
             .as_ref()
             .map(|t| byte_range_of(t.root_node().start_byte(), t.root_node().end_byte()))
     }
+
+    /// Pre-order snapshot of every node in the current tree,
+    /// including anonymous tokens and ERROR/MISSING flags
+    /// (diagnostic; used by the incremental-parse equivalence
+    /// oracles). Empty when no tree is present.
+    #[must_use]
+    pub fn syntax_nodes(&self) -> Vec<SyntaxNode> {
+        let Some(tree) = self.tree.as_ref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            out.push(SyntaxNode {
+                kind: node.kind().to_string(),
+                range: byte_range_of(node.start_byte(), node.end_byte()),
+                is_error: node.is_error(),
+                is_missing: node.is_missing(),
+            });
+            for index in (0..node.child_count()).rev() {
+                if let Some(child) = node.child(index) {
+                    stack.push(child);
+                }
+            }
+        }
+        out
+    }
+}
+
+fn clamp_changed_range(range: ByteRange, len: u32) -> ByteRange {
+    let start = range.start.min(len);
+    let end = range.end.min(len).max(start);
+    ByteRange { start, end }
+}
+
+fn merge_ranges(mut ranges: Vec<ByteRange>) -> Vec<ByteRange> {
+    ranges.sort_unstable_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<ByteRange> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+            continue;
+        }
+        merged.push(range);
+    }
+    merged
+}
+
+fn final_u32(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+fn remap_point(point: u64, start: u64, old_end: u64, new_end: u64) -> u64 {
+    if point <= start {
+        point
+    } else if point >= old_end {
+        point + new_end - old_end
+    } else {
+        start
+    }
+}
+
+fn edited_ranges(edits: &[InputEdit]) -> ChangedRanges {
+    edits
+        .iter()
+        .enumerate()
+        .map(|(index, edit)| {
+            let mut start = edit.start_byte as u64;
+            let mut end = edit.new_end_byte as u64;
+            for later in &edits[index + 1..] {
+                let later_start = later.start_byte as u64;
+                let later_old_end = later.old_end_byte as u64;
+                let later_new_end = later.new_end_byte as u64;
+                start = remap_point(start, later_start, later_old_end, later_new_end);
+                end = remap_point(end, later_start, later_old_end, later_new_end);
+            }
+            ByteRange::from_unordered(final_u32(start), final_u32(end))
+        })
+        .collect()
 }
 
 /// Length of the document after applying `edit` at `len`, or None
@@ -1782,6 +1885,37 @@ mod tests {
             new_end_position: Point { row: 0, column: 0 },
         };
         assert_eq!(sequential_len(10, &bogus), None);
+    }
+
+    #[test]
+    fn edited_ranges_follow_later_edits_and_merge() {
+        let first = input_edit("fn a() {}", ByteRange { start: 3, end: 3 }, "xy").unwrap();
+        let before_second = "fn xya() {}";
+        let second = input_edit(before_second, ByteRange { start: 0, end: 0 }, "z").unwrap();
+        assert_eq!(
+            edited_ranges(&[first, second]),
+            vec![
+                ByteRange { start: 4, end: 6 },
+                ByteRange { start: 0, end: 1 },
+            ]
+        );
+        let cut = input_edit(before_second, ByteRange { start: 4, end: 6 }, "").unwrap();
+        assert_eq!(
+            merge_ranges(edited_ranges(&[first, cut])),
+            vec![ByteRange { start: 3, end: 4 }]
+        );
+        assert_eq!(
+            merge_ranges(vec![
+                ByteRange { start: 10, end: 12 },
+                ByteRange { start: 0, end: 3 },
+                ByteRange { start: 3, end: 4 },
+                ByteRange { start: 12, end: 14 },
+            ]),
+            vec![
+                ByteRange { start: 0, end: 4 },
+                ByteRange { start: 10, end: 14 },
+            ]
+        );
     }
 
     #[test]

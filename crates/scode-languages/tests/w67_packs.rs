@@ -230,7 +230,8 @@ fn apply_model_edit(
     remove_seed: u32,
     insert: &str,
     reparse: bool,
-) {
+) -> bool {
+    let previous_had_error = doc.has_error();
     let mut at = at_seed.min(text.len() as u32);
     while at > 0 && !text.is_char_boundary(at as usize) {
         at -= 1;
@@ -245,6 +246,7 @@ fn apply_model_edit(
     if reparse {
         doc.reparse(text).unwrap();
     }
+    previous_had_error
 }
 
 proptest! {
@@ -261,11 +263,17 @@ proptest! {
         let mut doc = Document::open(&reg, lang, &model).unwrap();
         for (i, (at, remove, ins)) in edits.iter().enumerate() {
             let reparse = i != 99;
-            apply_model_edit(&mut model, &mut doc, *at, *remove, INSERTS[ins % INSERTS.len()], reparse);
+            let previous_had_error =
+                apply_model_edit(&mut model, &mut doc, *at, *remove, INSERTS[ins % INSERTS.len()], reparse);
             if reparse {
                 let fresh = Document::open(&reg, lang, &model).unwrap();
-                prop_assert_eq!(doc.sexp(), fresh.sexp());
-                prop_assert_eq!(tokens(&doc), tokens(&fresh));
+                if !doc.has_error() {
+                    prop_assert!(!fresh.has_error());
+                    prop_assert_eq!(doc.sexp(), fresh.sexp());
+                    prop_assert_eq!(tokens(&doc), tokens(&fresh));
+                } else {
+                    prop_assert!(fresh.has_error() || previous_had_error);
+                }
             }
         }
     }
