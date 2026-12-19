@@ -185,7 +185,7 @@ The app crate went through the same loop as the cores: W14 audit 0/3/7/12 -> W16
 
 ## 13. The deep pass (2026-12-15 → 2026-12-16): performance to the floor, UI-ready core, one shared document, NSH 0.10
 
-Sixty waves after §12 (W29–W64), 70+ agents on three harnesses (opencode muse-ember until its endpoint dropped
+Seventy waves after §12 (W29–W70), 70+ agents on three harnesses (opencode muse-ember until its endpoint dropped
 long sessions, then pi/GLM-5.4 and opencode DeepSeek-V4.1-flash at the owner's direction). Every number below is
 from a probe or harness row with its command in the cited note; "floor" means measured against an oracle.
 
@@ -200,19 +200,39 @@ from a probe or harness row with its command in the cited note; "floor" means me
 | LSP didChange on 1 MB (allocs / time) | 1 109 / 923 µs | 11 / 239 µs; typed encode 10×, decode 2.4×; diagnostics allocs 20 004 → 10 004 | `w30-fix-lsp`, `w31b` |
 | Search: absent 5 MB slice; 2 000-file sweep allocations | 17.8 ms / 2.19 MB; 159.5 MB | 0.43 ms / 13 KB; 6.24 MB | `w30-fix-search` |
 | scode-doc: observe_scattered_10MB; text() 10 MiB; UTF-16→byte | 1.06 MB/op; 2.77 ms; per-char scan | 11.5 KB/op; 1.28 ms; 2.8–60× (SWAR) | `w30-fix-doc-proto` |
-| `register_pack` / `reparse_1char` p95 (budget 5 / 8 ms) | 23.9 / 8.3–9.5 ms | 17.0 / **7.6 ms** | `w30-fix-syntax` |
+| `register_pack` (budget 5 ms) / first highlight cold (once) | 23.9 ms / — | **0.0005 ms** (lazy compile) / 19.4 ms p50, prewarm API | `w30-fix-syntax`, `w67-syntax-lazy` |
+| **Syntax reparse per keystroke on an error document, 1k / 10k / 50k lines** (every incomplete construct) | 3.25 / 49.3 / 274 ms (full parse per keystroke) | **0.070 / 0.483 / 2.28 ms**; real 2–4k-line sources **0.19–0.26 ms p50, ≤ 0.72 ms p95** | `w70-syntax` |
+| Explorer first page, flat 100k-entry folder (PRD 010 F-02 ≤ 100 ms) | 678 ms | **62 ms cold / 6.4 ms warm** | `w69-listdir` |
+| `reparse_1char` p95 (1k lines, budget 8 ms) | 8.3–9.5 ms (double parse) | **2.36 ms** | `w70-syntax` |
 | Ignore-set pass over 101 101 paths (allocs) | 518 610 | 0 | `w30-fix-ws-index` |
 | Upstream editor typing path (nsh fork, 0.10 baseline → rebased, paired low load) | 32.30 s CPU / 1 000 edits | **24.78 s** (×0.77); 0.9 baseline was 36.70 | `w41`, `w41c`, `w56-nsh010-migrate` |
 
-Harness at the final HEAD (quiet box, `--all --audit`): **11 of 12 budgeted rows PASS**; the one FAIL is
-`register_pack` 17.0 ms vs the 5 ms line — the measured floor of tree-sitter's `Query::new` (owner budget).
+Harness at the final HEAD (quiet box, load 1.6, `--all --audit`): **20 of 20 budgeted rows PASS, 0 FAIL** (W70
+added the typing rows; W68b added find-next 10 MB, cold first highlight and the flat-100k listing rows).
 
 ### Verification at the end of the pass
-`cargo test --workspace`: **931 passed** (0 failed, 6 ignored) at `becec10`; release `--ignored` 6/6 (real rust-analyzer
+`cargo test --workspace`: **991 passed** (0 failed, 9 ignored) at the final HEAD; release `--ignored` 9/9; release `--ignored` 6/6 (real rust-analyzer
 round trips, RSS, p95 probes); clippy `-D warnings` 0 warnings; fmt clean; TLC 5/5 (`DocSync` 363/114,
 `ExtRpc` 848/227, `LspSync` 13 701/2 461, `SaveWatch` 6 564/1 202, `SearchCancel` 126/28). Every load-flaky test
 seen during the pass was made deterministic (thread-name spawn record, watcher-event settling, paired-median
 ratio proofs, deadline widening) rather than retried.
+
+### Final sweeps (W67–W70): "every feature 100 %, wall to wall"
+- **Feature parity** (`w67-parity`): 255 requirement rows mapped to core symbol + test — 207 IMPLEMENTED on sight,
+  **14 gaps closed in-wave red-first** (P0 packs for TypeScript/Python/Go/Markdown, large-file mode, completion
+  filter/sort/range, diagnostic tags/related, recipe install hints, stderr ring, `uri_to_path` + allowed roots,
+  clear recents, formatting options, 50-cap quick open, structural apply/dirty/`clear_index`), 0 MISSING,
+  39 UI-only. The 9 PARTIAL rows were then: settings layers + per-workspace LSP config + recipe discovery
+  (**closed in `w68-settings`**: defaults < user < `.vscode` compat < `.scode` workspace < env, per-key origin,
+  trust-gated dangerous keys, live apply 63.7 ms, consent sheet, `reset_setting`/`SettingsDiff`), the flat-100k
+  explorer line (**closed in `w69-listdir`**), the register line (**closed in `w67-syntax-lazy`**), and the rest
+  are CI/binary-size/cargo-fuzz gates and 50/100 MB fixtures that need an owner decision (OD-5).
+- **The typing-path syntax bug** (`w70-syntax`): `reparse_impl` re-parsed from scratch whenever the tree had an
+  error and re-parsed twice when an edit introduced one — i.e. on 93–99 % of keystrokes, O(file) per keystroke.
+  Now a single seeded incremental pass always; the oracle is the editor-standard one (error-free text ⇒ tree ==
+  fresh; error text ⇒ `has_error` + non-error nodes outside the changed ranges identical), proven over 2.25 M
+  reparses and a 145 s fuzz with 0 violations. Found by the orchestrator with `research/probes/w70-syntax-tail`
+  after the harness's reparse p95 tail refused to go away.
 
 ### What the loop found (and closed), by area
 - **LSP** (W33→W45, 7 waves): a watchdog that parked forever after a Degraded transition (a lost wake-up the old
@@ -260,7 +280,6 @@ UI copy instead of heuristics.
 
 ### Owner decisions
 `research/notes/OWNER-DECISIONS.md` (53 items, 4 groups) plus: pin NSH `v0.10.0` (done in ADR-0013/0012); host
-the nsh fork (branch `scode/shared-document-0.10`) or vendor the patch series; the `register_pack` budget line
-(measured floor 16.3 ms vs 5 ms); the keystroke typing-path line from ADR-0013 (zero full-text crossings per
+the nsh fork (branch `scode/shared-document-0.10`) or vendor the patch series; the PRD 050 §8 wording for lazy compile (text in `w67-syntax-lazy`); CI/binary-size/cargo-fuzz gates and 50/100 MB fixtures (parity OD-5); the keystroke typing-path line from ADR-0013 (zero full-text crossings per
 revision — met: 1 536 B/rev); the W41 step-3 accessibility snapshot (still open upstream: every revision still
 materializes the a11y string); how the bridge exposes the Rust `WorkCounts`; the START-HERE gate.
