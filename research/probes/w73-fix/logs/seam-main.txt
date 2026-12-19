@@ -1,0 +1,8 @@
+seam rebuilt from /home/thragg/nsh/scode-wt-w73-fix/crates/scode-app/src at f1ed6fe
+Files /home/thragg/nsh/scode-wt-w73-fix/crates/scode-app/src/lib.rs and /home/thragg/nsh/scode-wt-w73-fix/research/probes/w73-fix/seam/src/lib.rs differ
+Only in /home/thragg/nsh/scode-wt-w73-fix/research/probes/w73-fix/seam/src: w55_seam.rs
+660a661,663
+> 
+> #[doc(hidden)]
+> pub mod w55_seam;
+watch seam rebuilt from /home/thragg/nsh/scode-wt-w73-fix/crates/scode-workspace/src/watch.rs

@@ -177,7 +177,12 @@ fn open_document_locked_inner(
     state.next_open_seq = state.next_open_seq.saturating_add(1);
     let shadow = ShadowDoc::with_config(doc_id, &text, doc_config)
         .unwrap_or_else(|_| ShadowDoc::new(doc_id, &text));
-    let mut file_state = DocFileState::from_disk(resolved.clone(), hash_bytes(&raw), mtime);
+    let mut file_state = DocFileState::from_disk_with_edges(
+        resolved.clone(),
+        hash_bytes(&raw),
+        scode_workspace::edge_hashes(&raw),
+        mtime,
+    );
     file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
     let entry = DocEntry {
         handle,
@@ -373,7 +378,12 @@ fn open_document_shared_locked(
     let open_seq = state.next_open_seq;
     state.next_open_seq = state.next_open_seq.saturating_add(1);
     let disk_hash = hash_bytes(&raw);
-    let mut file_state = DocFileState::from_disk(resolved.clone(), disk_hash, mtime);
+    let mut file_state = DocFileState::from_disk_with_edges(
+        resolved.clone(),
+        disk_hash,
+        scode_workspace::edge_hashes(&raw),
+        mtime,
+    );
     file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
     let disk_differs = existed && {
         let disk_text = if binary {
@@ -419,6 +429,7 @@ fn open_document_shared_locked(
             &mut entry,
             disk_hash,
             Some(u64::try_from(raw.len()).unwrap_or(u64::MAX)),
+            scode_workspace::edge_hashes(&raw),
             mtime,
         );
     }
@@ -769,6 +780,9 @@ impl App {
                     .and_then(|ext| ext.window_layout.clone()),
                 detached: false,
                 detached_file: None,
+                move_scan_revision: None,
+                move_scan_at: None,
+                move_scans: 0,
             };
             state.projects.insert(handle, proj);
             state.active_project = Some(handle);
@@ -944,16 +958,12 @@ impl App {
                         // belt-and-braces for writes in the
                         // spawn-to-watch gap.
                         let mut reconcile_events: Vec<crate::types::AppEvent> = Vec::new();
-                        for ev in &buffered {
-                            crate::poll::process_fs_event(
-                                &mut st,
-                                handle,
-                                ev.kind,
-                                &ev.path,
-                                ev.old_path.as_deref(),
-                                &mut reconcile_events,
-                            );
-                        }
+                        crate::poll::process_fs_batch(
+                            &mut st,
+                            handle,
+                            &buffered,
+                            &mut reconcile_events,
+                        );
                         crate::poll::surface_missing_docs(&mut st, handle, &mut reconcile_events);
                         if buffered_rescan {
                             reconcile_events.push(crate::types::AppEvent::RescanNeeded {
@@ -961,22 +971,23 @@ impl App {
                                 root: root_c2.clone(),
                             });
                         }
-                        let replay_paths: Vec<PathBuf> = st
+                        let replay: Vec<scode_workspace::FsEvent> = st
                             .docs
                             .values()
                             .filter(|d| d.project == handle)
-                            .map(|d| d.path.clone())
+                            .map(|d| scode_workspace::FsEvent {
+                                kind: FsEventKind::Modified,
+                                path: d.path.clone(),
+                                old_path: None,
+                                cookie: None,
+                            })
                             .collect();
-                        for path in &replay_paths {
-                            crate::poll::process_fs_event(
-                                &mut st,
-                                handle,
-                                FsEventKind::Modified,
-                                path,
-                                None,
-                                &mut reconcile_events,
-                            );
-                        }
+                        crate::poll::process_fs_batch(
+                            &mut st,
+                            handle,
+                            &replay,
+                            &mut reconcile_events,
+                        );
                         st.events.extend(reconcile_events);
                         hub.notify_poll();
                     }

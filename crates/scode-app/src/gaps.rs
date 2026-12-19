@@ -448,8 +448,12 @@ impl App {
                 .ok_or_else(|| not_found("document"))?;
             let old_path = entry.path.clone();
             entry.path = target.clone();
-            let mut file_state =
-                DocFileState::from_disk(target.clone(), report.hash, report.modified);
+            let mut file_state = DocFileState::from_disk_with_edges(
+                target.clone(),
+                report.hash,
+                scode_workspace::edge_hashes(&bytes),
+                report.modified,
+            );
             file_state.disk_len = Some(report.bytes_written);
             entry.file_state = file_state;
             let marked = entry.doc.mark_saved_current(rev);
@@ -583,9 +587,12 @@ impl App {
             entry.encoding.dominant_eol = dominant_eol;
             entry.encoding.guessed_label = guessed_label;
             entry.binary = binary;
-            entry
-                .file_state
-                .external_write_observed_with_len(hash, Some(disk_len), mtime);
+            entry.file_state.external_write_observed_with_identity(
+                hash,
+                Some(disk_len),
+                scode_workspace::edge_hashes(&bytes),
+                mtime,
+            );
             entry.move_prompt = crate::state::MovePrompt::None;
             entry.doc.mark_saved_current(delta.to);
             delta
@@ -772,9 +779,12 @@ impl App {
             entry.encoding = EncodingInfo::from_decoded(&decoded);
             entry.binary = binary;
             entry.backup = None;
-            entry
-                .file_state
-                .external_write_observed_with_len(hash, Some(disk_len), mtime);
+            entry.file_state.external_write_observed_with_identity(
+                hash,
+                Some(disk_len),
+                scode_workspace::edge_hashes(&backup_bytes),
+                mtime,
+            );
             entry.move_prompt = crate::state::MovePrompt::None;
             entry.doc.mark_saved_current(delta.to);
             delta

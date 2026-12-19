@@ -3887,18 +3887,13 @@ fn w24_m1_offer_cleared_on_external_rename_regression() {
     };
     assert_eq!(actions.len(), 2, "{actions:?}");
     std::fs::rename(&old_path, &new_path).expect("external rename");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let _ = app.poll_events(Duration::from_millis(50));
-        if app.document(doc).expect("info").path == new_path {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "setup: external rename never re-pathed the doc (path {:?})",
-            app.document(doc).expect("info").path
-        );
-    }
+    // W73 R-12(a): when the installer's reconciliation finds the file
+    // missing before the debouncer delivers the rename, the already-
+    // DeletedOnDisk document is not re-pathed by that event (spec
+    // `ExplicitRename` requires `diskPath[docPath]`); the moved file is
+    // offered and followed explicitly. Either way the re-path clears the
+    // offer under test.
+    follow_offered_move(&app, doc, &new_path, "W24-M1 external rename");
     std::fs::write(&old_path, "SENTINEL\n").expect("sentinel at old path");
     let applied = app.apply_code_action(doc, 0);
     assert!(
@@ -4054,8 +4049,12 @@ fn w24_l2_identical_recreate_emits_conflict_event_regression() {
 /// Removed(sub)] into [Removed(other), Removed(sub)], so the
 /// app pairing never fired, save was refused, and
 /// KeepMine+save would recreate a stray at the old path.
-/// Post-fix the doc re-paths, shows Clean, and save writes
-/// the new path.
+/// W73 R-04: the watcher's unpaired-overwrite synthesis (which
+/// turned this shape back into a rename) is gone — a deletion is
+/// never rewritten into a rename — so the shape is surfaced
+/// (`DeletedOnDisk` + candidates) and the move is followed
+/// explicitly; the followed doc shows Clean and save writes the
+/// new path without resurrecting the old one.
 #[test]
 fn w26_m1_folder_rename_onto_existing_empty_dir_repaths_regression() {
     let (app, fx) = make_fixture("w26-m1-", &[("seed.txt", "seed\n")], "default");
@@ -4079,20 +4078,7 @@ fn w26_m1_folder_rename_onto_existing_empty_dir_repaths_regression() {
     std::fs::rename(fx.root.join("other"), fx.root.join("sub"))
         .expect("rename onto existing empty dir");
     let new_path = fx.root.join("sub/moved1.txt");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let _ = app.poll_events(Duration::from_millis(50));
-        let info = app.document(doc).expect("info");
-        if info.path == new_path {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "W26-M1 regression: folder rename onto existing empty dir stranded doc at {:?} conflict={:?}",
-            info.path,
-            info.conflict
-        );
-    }
+    follow_offered_move(&app, doc, &new_path, "W26-M1");
     assert_eq!(
         app.document(doc).expect("info").conflict,
         scode_workspace::ConflictView::Clean,

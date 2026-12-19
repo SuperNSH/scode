@@ -61,6 +61,11 @@ ignore = "=0.4.35"
 # --- file index (scode-index) ---
 fff-search = { version = "=0.12.0", default-features = false, features = ["ripgrep"] }
 
+# --- text identity (scode-app) ---
+# NFC normalisation of file-name components before the backup-shape
+# comparison (W73 R-05): NFD/NFC spellings of one name must compare equal.
+unicode-normalization = "=0.1.26"
+
 # --- workspace I/O (scode-workspace) ---
 # notify must be a single copy across the graph: fff-search 0.12.0 and its fork
 # fff-notify-debouncer-full 0.9.4 are written against the 9.0.0-rc API (WatchedPath)

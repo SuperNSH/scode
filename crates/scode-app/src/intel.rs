@@ -1683,6 +1683,9 @@ impl App {
                         window_layout: None,
                         detached: true,
                         detached_file: Some(resolved.clone()),
+                        move_scan_revision: None,
+                        move_scan_at: None,
+                        move_scans: 0,
                     },
                 );
                 (handle, Some(resolved.clone()))
@@ -1741,6 +1744,7 @@ impl App {
                                     kind,
                                     path: file.clone(),
                                     old_path: None,
+                                    cookie: None,
                                 });
                             }
                         }

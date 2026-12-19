@@ -1,0 +1,4 @@
+[14:38:38] start: cargo clippy --workspace --all-targets --offline -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.00s
+[14:38:39] exit 0
+
