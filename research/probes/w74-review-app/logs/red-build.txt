@@ -1,0 +1,251 @@
+[16:08:04] start: cargo build --release --offline --features w71 --manifest-path /home/thragg/cache/w74-review-app-base/research/probes/w74-review-app/probe/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-workspace)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/cache/w74-review-app-base/research/probes/w74-review-app/seam)
+warning: unused imports: `ErrorCode` and `ScodeError`
+ --> /home/thragg/cache/w74-review-app-base/research/probes/w74-review-app/seam/src/w74_seam.rs:2:19
+  |
+2 | use scode_proto::{ErrorCode, ScodeError, ScodeResult};
+  |                   ^^^^^^^^^  ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning (run `cargo fix --lib -p scode-app-seam` to apply 1 suggestion)
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/cache/w74-review-app-base/research/probes/w74-review-app/probe)
+warning: unused imports: `CreateKind` and `RemoveKind`
+ --> src/w74.rs:4:21
+  |
+4 | use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+  |                     ^^^^^^^^^^              ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `TextEdit`
+  --> src/main.rs:34:19
+   |
+34 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+
+warning: unused variable: `fake`
+   --> src/w54.rs:430:14
+    |
+430 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:447:13
+    |
+447 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:480:14
+    |
+480 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:496:14
+    |
+496 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:510:14
+    |
+510 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:657:10
+    |
+657 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:754:10
+    |
+754 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:756:10
+    |
+756 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `p`
+    --> src/w60.rs:1203:19
+     |
+1203 |     let (fx, app, p, docs) = settled_docs("w60-dir-real-watcher", &files, &[false]);
+     |                   ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:341:10
+    |
+341 |     let (fx, src, backup, app, _p, doc) = hold_file_setup("w64-hold-reload-fail", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:364:10
+    |
+364 |     let (fx, src, backup, app, p, doc) = hold_file_setup("w64-hold-reopen", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:402:10
+    |
+402 |     let (fx, src, backup, app, _p, doc) = hold_file_setup("w64-hold-reload-resolve", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `backup`
+   --> src/w64.rs:472:19
+    |
+472 |     let (fx, src, backup, app, p, doc) = hold_file_setup("w64-genuine-dir", false);
+    |                   ^^^^^^ help: if this is intentional, prefix it with an underscore: `_backup`
+
+warning: unused variable: `has_write`
+   --> src/w66.rs:563:13
+    |
+563 |         let has_write = match &ev {
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_write`
+
+warning: unused variable: `fx`
+   --> src/w71.rs:427:14
+    |
+427 |         let (fx, src, app, _p, doc) = quick_doc("w71-reconcile-vanished", "a.txt", false);
+    |              ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `d`
+   --> src/w72.rs:343:13
+    |
+343 |         let d = drain(&app, 1500);
+    |             ^ help: if this is intentional, prefix it with an underscore: `_d`
+
+warning: unused variable: `p`
+   --> src/w72.rs:367:35
+    |
+367 |         let Quick { fx, src, app, p, doc } = q;
+    |                                   ^ help: try ignoring the field: `p: _`
+
+warning: unused variable: `p`
+   --> src/w72.rs:386:35
+    |
+386 |         let Quick { fx, src, app, p, doc } = q;
+    |                                   ^ help: try ignoring the field: `p: _`
+
+warning: value assigned to `detail` is never read
+   --> src/w72.rs:671:26
+    |
+671 |         let mut detail = String::new();
+    |                          ^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+685 |             detail = format!("seam={} | ", evs(std::slice::from_ref(&ev)));
+    |             ------ `detail` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `root`
+   --> src/w72.rs:864:13
+    |
+864 |         let root = fx.root.clone();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_root`
+
+warning: unused variable: `doc`
+    --> src/w72.rs:1060:13
+     |
+1060 |         let doc = app.open_document(p, &src).expect("open");
+     |             ^^^ help: if this is intentional, prefix it with an underscore: `_doc`
+
+warning: unused variable: `doc`
+   --> src/w73.rs:489:13
+    |
+489 |         let doc = app.open_document(p, &src).expect("open");
+    |             ^^^ help: if this is intentional, prefix it with an underscore: `_doc`
+
+warning: unused variable: `out`
+   --> src/w74.rs:630:13
+    |
+630 |         let out = seam::inject_batch(&o.app, o.p, &[renamed(&from, &to)]);
+    |             ^^^ help: if this is intentional, prefix it with an underscore: `_out`
+
+warning: struct `CaseBad` is never constructed
+   --> src/w60.rs:136:8
+    |
+136 | struct CaseBad(String);
+    |        ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `modified` is never used
+   --> src/w72.rs:151:4
+    |
+151 | fn modified(paths: &[&Path]) -> DebouncedEvent {
+    |    ^^^^^^^^
+
+warning: field `dirty` is never read
+  --> src/w73.rs:17:5
+   |
+14 | struct Snap {
+   |        ---- field in this struct
+...
+17 |     dirty: bool,
+   |     ^^^^^
+   |
+   = note: `Snap` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `fx` is never read
+  --> src/w73.rs:84:5
+   |
+83 | struct Open {
+   |        ---- field in this struct
+84 |     fx: Fx,
+   |     ^^
+
+warning: function `real_events` is never used
+   --> src/w73.rs:116:4
+    |
+116 | fn real_events(events: &[RealWatchEvent]) -> String {
+    |    ^^^^^^^^^^^
+
+warning: function `coalesce` is never used
+   --> src/watch_seam.rs:859:8
+    |
+859 | pub fn coalesce(raw: &[FsEvent]) -> Vec<FsEvent> {
+    |        ^^^^^^^^
+
+warning: methods `root`, `set_only`, `retarget`, `ignore`, `add_path`, and `recv_timeout` are never used
+    --> src/watch_seam.rs:1126:12
+     |
+1053 | impl Watcher {
+     | ------------ methods in this implementation
+...
+1126 |     pub fn root(&self) -> &Path {
+     |            ^^^^
+...
+1139 |     pub fn set_only(&mut self, path: impl AsRef<Path>) {
+     |            ^^^^^^^^
+...
+1148 |     pub fn retarget(&mut self, from: &Path, to: &Path) -> ScodeResult<()> {
+     |            ^^^^^^^^
+...
+1178 |     pub fn ignore(&self) -> &IgnoreSet {
+     |            ^^^^^^
+...
+1185 |     pub fn add_path(&mut self, path: impl AsRef<Path>) -> ScodeResult<()> {
+     |            ^^^^^^^^
+...
+1397 |     pub fn recv_timeout(&mut self, wait: Duration) -> ScodeResult<Option<WatchEvent>> {
+     |            ^^^^^^^^^^^^
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 32 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 24 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 47s
+[16:09:51] exit 0

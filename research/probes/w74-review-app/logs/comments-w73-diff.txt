@@ -1,0 +1,256 @@
+## crates/scode-app/src/gaps.rs: {'doc_pub': 0, 'doc_private': 0, 'plain': 0, 'why': 0}
+## crates/scode-app/src/intel.rs: {'doc_pub': 0, 'doc_private': 0, 'plain': 0, 'why': 0}
+crates/scode-app/src/poll.rs:27: /// Wall-clock budget of one bounded move scan.
+crates/scode-app/src/poll.rs:76: /// Whether `path` has a component the watcher never reports (its default
+crates/scode-app/src/poll.rs:77: /// ignore set: `.git`, `node_modules`, `target`, ...). The project watcher
+crates/scode-app/src/poll.rs:78: /// is created without user excludes, so this is exactly what it skips.
+crates/scode-app/src/poll.rs:96: /// One file-name component in the comparison form of the backup
+crates/scode-app/src/poll.rs:97: /// predicate (W73 R-05): NFC-normalized (an NFD spelling of the same
+crates/scode-app/src/poll.rs:98: /// name compares equal) and case-folded (`F.TXT~` is `f.txt~`).
+crates/scode-app/src/poll.rs:103: /// Whether the (normalized) component `dest` is a backup of the
+crates/scode-app/src/poll.rs:104: /// (normalized) component `source`: vim/emacs/kate backup, swap and lock
+crates/scode-app/src/poll.rs:105: /// shapes, numbered and timestamped variants, relative to the source name.
+crates/scode-app/src/poll.rs:106: /// An unrelated name is never a backup of `source`, and neither is
+crates/scode-app/src/poll.rs:107: /// `source` itself.
+crates/scode-app/src/poll.rs:175: /// (W58-02, reaffirmed W71 and W73 R-05): vim/emacs backup-rename saves
+crates/scode-app/src/poll.rs:176: /// must stay on the real file, in the same directory and across
+crates/scode-app/src/poll.rs:177: /// directories alike (vim `backupdir=.backup`); the trade-off is that a
+crates/scode-app/src/poll.rs:178: /// user who deliberately renames a file or directory to a backup of its
+crates/scode-app/src/poll.rs:179: /// own name (`x.orig`, `x~`, `#x#`, `~x`, ...) sees `DeletedOnDisk` at the
+crates/scode-app/src/poll.rs:180: /// old path and must reopen the moved file, while an unrelated name
+crates/scode-app/src/poll.rs:181: /// (`~notes.md` for `f.txt`) is a legitimate destination and is followed.
+crates/scode-app/src/poll.rs:182: /// A destination is backup-shaped when any of its components below the
+crates/scode-app/src/poll.rs:183: /// project root (the basename included, at every depth) is a backup of
+crates/scode-app/src/poll.rs:184: /// any component of the source below the root; a component the source
+crates/scode-app/src/poll.rs:185: /// already carries is not a backup of it.
+crates/scode-app/src/poll.rs:204: /// hash, the recorded length and the recorded head/tail edges when the
+crates/scode-app/src/poll.rs:205: /// app observed them.
+crates/scode-app/src/poll.rs:253: /// What reading one candidate file produced.
+crates/scode-app/src/poll.rs:255: /// The full-content hash; the edges matched a key (or a key records
+crates/scode-app/src/poll.rs:256: /// no edges), so the caller compares it against every key.
+crates/scode-app/src/poll.rs:258: /// The content matches no key.
+crates/scode-app/src/poll.rs:260: /// The deadline passed while reading: the scan stops.
+crates/scode-app/src/poll.rs:264: /// Reads a same-length candidate (W73 R-07c): the head edge first (the
+crates/scode-app/src/poll.rs:265: /// whole file when it is not longer than the edge), then the tail edge,
+crates/scode-app/src/poll.rs:266: /// and only when both edges match a key — or a key records no edges —
+crates/scode-app/src/poll.rs:267: /// the whole content in 1 MiB chunks with the deadline checked between
+crates/scode-app/src/poll.rs:268: /// chunks, hashed incrementally.
+crates/scode-app/src/poll.rs:348: /// comes first. A file is read only when its size can match a key, and
+crates/scode-app/src/poll.rs:349: /// then head and tail edges before the whole content. Symlinks and the
+crates/scode-app/src/poll.rs:350: /// watcher's default ignored names are skipped; unreadable directories are
+crates/scode-app/src/poll.rs:351: /// skipped. Never panics.
+crates/scode-app/src/poll.rs:460: /// One document's part of a candidate scan request: snapshotted under the
+crates/scode-app/src/poll.rs:461: /// state lock so the scan itself can run without it (W73 R-07b).
+crates/scode-app/src/poll.rs:469: /// A project's open-document state as a bounded scan needs it, taken
+crates/scode-app/src/poll.rs:470: /// under the state lock.
+crates/scode-app/src/poll.rs:499: /// The bounded candidate scan for `docs` of one project: per document,
+crates/scode-app/src/poll.rs:500: /// the paths under the project root that carry its last known disk
+crates/scode-app/src/poll.rs:501: /// content, excluding its own path, paths open as other documents and
+crates/scode-app/src/poll.rs:502: /// backup-shaped destinations. One shared walk for every document.
+crates/scode-app/src/poll.rs:548: /// What one bounded scan found, per document.
+crates/scode-app/src/poll.rs:564: /// Notes a completed scan on the project (W73 R-07d: the revision it
+crates/scode-app/src/poll.rs:565: /// covered, when it ran, how many ran).
+crates/scode-app/src/poll.rs:574: /// How a batch came to name a document.
+crates/scode-app/src/poll.rs:577: /// The batch asked to re-observe the document (Created/Modified at
+crates/scode-app/src/poll.rs:578: /// its path, a rename onto it, the backup hold with the source
+crates/scode-app/src/poll.rs:579: /// rewritten): a file still missing afterwards is a document whose
+crates/scode-app/src/poll.rs:580: /// file was expected back and is not — rescan-surfaced even when its
+crates/scode-app/src/poll.rs:581: /// removal was already offered.
+crates/scode-app/src/poll.rs:583: /// The batch reported the document's file gone (Removed, a refused
+crates/scode-app/src/poll.rs:584: /// rename destination): a duplicate of a removal already offered emits
+crates/scode-app/src/poll.rs:585: /// no second rescan.
+crates/scode-app/src/poll.rs:589: /// One document the batch-end step re-observes, snapshotted under the lock.
+crates/scode-app/src/poll.rs:596: /// The prompt was `None` when planned: a missing file is a first offer.
+crates/scode-app/src/poll.rs:598: /// An offer was live when planned: a missing file re-offers on change.
+crates/scode-app/src/poll.rs:600: /// The removal was a backup hold when planned: the next event naming
+crates/scode-app/src/poll.rs:601: /// the path makes it a plain removal (rescan, re-offer on change).
+crates/scode-app/src/poll.rs:605: /// The batch-end work of one project (W73 R-01..R-03, R-07): planned under
+crates/scode-app/src/poll.rs:606: /// the state lock, resolved (content reads and one shared candidate scan)
+crates/scode-app/src/poll.rs:607: /// without it, applied under it again.
+crates/scode-app/src/poll.rs:670: /// Reads every touched document's path and runs one shared candidate
+crates/scode-app/src/poll.rs:671: /// scan for the documents that need one: no state lock held.
+crates/scode-app/src/poll.rs:721: /// A resolved batch end, waiting to be applied under the state lock.
+crates/scode-app/src/poll.rs:734: /// Whether a prompt changed: a first offer, a changed re-offer, or a
+crates/scode-app/src/poll.rs:735: /// newly surfaced removal.
+crates/scode-app/src/poll.rs:867: /// dirty one. The file is demonstrably present, so no deletion state and
+crates/scode-app/src/poll.rs:868: /// no move prompt survive a successful read (W73 R-10).
+crates/scode-app/src/poll.rs:954: /// Inline (state lock held) form of the batch end for documents whose
+crates/scode-app/src/poll.rs:955: /// file an event or a sweep found gone with no explicit rename explaining
+crates/scode-app/src/poll.rs:956: /// it (W71 P-1): `DeletedOnDisk` + `Conflict`, one first `MoveCandidates`
+crates/scode-app/src/poll.rs:957: /// offer per removal from one shared bounded scan, a re-offer only when a
+crates/scode-app/src/poll.rs:958: /// live offer's list changed, `RescanNeeded` for every first offer. A
+crates/scode-app/src/poll.rs:959: /// dismissed prompt stays dismissed. Nothing is ever re-pathed here.
+crates/scode-app/src/poll.rs:960: /// Returns whether a prompt changed.
+crates/scode-app/src/poll.rs:982: /// Re-observe one document at `path` right away (the single-file watcher's
+crates/scode-app/src/poll.rs:983: /// rescan path): reload, conflict, or an unexplained removal.
+crates/scode-app/src/poll.rs:1082: /// State carried across the events of one coalesced watcher batch of a
+crates/scode-app/src/poll.rs:1083: /// project (W73 R-01..R-03): documents are selected for a rename by
+crates/scode-app/src/poll.rs:1084: /// their path when the batch started, re-pathed at most once per batch,
+crates/scode-app/src/poll.rs:1085: /// and every document the batch names is re-observed once, at batch end,
+crates/scode-app/src/poll.rs:1086: /// against the final disk state — an intermediate observation within the
+crates/scode-app/src/poll.rs:1087: /// batch never surfaces.
+crates/scode-app/src/poll.rs:1155: // Rename: re-path every open doc at/under the old location
+crates/scode-app/src/poll.rs:1156: // (W15 H3: folder renames observed via the watcher were
+crates/scode-app/src/poll.rs:1157: // previously exact-match only, leaving descendants stale),
+crates/scode-app/src/poll.rs:1158: // selected by path at the start of the batch (W73 R-02).
+crates/scode-app/src/poll.rs:1170: // The project root itself was renamed away (W53-06):
+crates/scode-app/src/poll.rs:1171: // every document keeps its in-root path and is re-observed;
+crates/scode-app/src/poll.rs:1172: // the project demands a rescan whatever became of them.
+crates/scode-app/src/poll.rs:1210: // The documented hold: the document stays on its
+crates/scode-app/src/poll.rs:1211: // path; the source is re-observed when it was
+crates/scode-app/src/poll.rs:1212: // rewritten (vim/emacs write the new file at once),
+crates/scode-app/src/poll.rs:1213: // otherwise it is `DeletedOnDisk`, explained — no
+crates/scode-app/src/poll.rs:1214: // prompt, and no duplicate removal turns it into a
+crates/scode-app/src/poll.rs:1215: // first offer (W73 R-10).
+crates/scode-app/src/poll.rs:1240: // Refused (W73 R-06): outside the root or under an
+crates/scode-app/src/poll.rs:1241: // ignored component is never a re-path target; the
+crates/scode-app/src/poll.rs:1242: // document's file left, so it is surfaced at batch
+crates/scode-app/src/poll.rs:1243: // end as an unexplained removal.
+crates/scode-app/src/poll.rs:1255: // W73 R-12(a): the source was absent, so a rename of
+crates/scode-app/src/poll.rs:1256: // the document's own path is not the document's
+crates/scode-app/src/poll.rs:1257: // rename (a new file took the path and left); the
+crates/scode-app/src/poll.rs:1258: // destination is surfaced as a candidate when the
+crates/scode-app/src/poll.rs:1259: // removal is live or held. A renamed ancestor folder
+crates/scode-app/src/poll.rs:1260: // still carries its deleted documents along.
+crates/scode-app/src/poll.rs:1273: // W73 R-01: every other document at or under the destination
+crates/scode-app/src/poll.rs:1274: // had its file replaced by the moved one: re-observed once.
+crates/scode-app/src/poll.rs:1308: // W20-M1: a folder removed on disk arrives as a
+crates/scode-app/src/poll.rs:1309: // single Removed(dir) with no per-file events; every
+crates/scode-app/src/poll.rs:1310: // open document at/under it is re-observed and the ones
+crates/scode-app/src/poll.rs:1311: // whose file is gone are surfaced exactly like an exact
+crates/scode-app/src/poll.rs:1312: // Removed. A path with no open descendants keeps the
+crates/scode-app/src/poll.rs:1313: // plain FileChanged.
+crates/scode-app/src/poll.rs:1331: /// The batch-end step, planned under the lock: optionally sweeps for
+crates/scode-app/src/poll.rs:1332: /// documents whose file is gone while the app believes it present.
+crates/scode-app/src/poll.rs:1378: /// A deleted document whose removal is explained by a backup hold: the
+crates/scode-app/src/poll.rs:1379: /// next event naming its path turns the hold into a plain removal.
+crates/scode-app/src/poll.rs:1384: /// Re-offers a deleted document from `list` (W73 R-10/R-12): a hold
+crates/scode-app/src/poll.rs:1385: /// becomes a plain, live offer (emitting the list only when a candidate
+crates/scode-app/src/poll.rs:1386: /// appeared, never an empty first offer); a live offer re-emits only
+crates/scode-app/src/poll.rs:1387: /// when its list changed.
+crates/scode-app/src/poll.rs:1413: /// Processes the events of one coalesced watcher batch of `project` and
+crates/scode-app/src/poll.rs:1414: /// finishes the batch inline (state lock held throughout): the form used
+crates/scode-app/src/poll.rs:1415: /// by the installer's buffered events and by single-event callers.
+crates/scode-app/src/poll.rs:1440: /// Processes one watcher event as a batch of its own (no sweep): the
+crates/scode-app/src/poll.rs:1441: /// single-event form the tests use.
+crates/scode-app/src/poll.rs:1640: // Per-project sources. The state lock is taken per project
+crates/scode-app/src/poll.rs:1641: // and released around a batch's content reads and candidate
+crates/scode-app/src/poll.rs:1642: // scan (W73 R-07b): those never run under it.
+crates/scode-app/src/poll.rs:1652: // Index readiness + watch batches.
+crates/scode-app/src/poll.rs:1686: // W15 L1: emit BOTH events when a slow
+crates/scode-app/src/poll.rs:1687: // poller first observes a completed
+crates/scode-app/src/poll.rs:1688: // scan (pre-fix `else if` coalesced the
+crates/scode-app/src/poll.rs:1689: // pair into a single complete=true and
+crates/scode-app/src/poll.rs:1690: // the partial was never delivered).
+crates/scode-app/src/poll.rs:1725: // Watcher batch (non-blocking poll), bounded
+crates/scode-app/src/poll.rs:1726: // per call (W15 L9): at most
+crates/scode-app/src/poll.rs:1727: // `MAX_FS_EVENTS_PER_POLL` events are
+crates/scode-app/src/poll.rs:1728: // processed per project per poll_events
+crates/scode-app/src/poll.rs:1729: // call; the remainder stays queued in
+crates/scode-app/src/poll.rs:1730: // `pending_fs_events` for the next call
+crates/scode-app/src/poll.rs:1731: // instead of holding the lock (and blowing
+crates/scode-app/src/poll.rs:1732: // the caller's timeout) for a whole batch.
+crates/scode-app/src/poll.rs:1804: // Diagnostics + LSP status diffs.
+crates/scode-app/src/poll.rs:1832: // W15 L9: check the generation
+crates/scode-app/src/poll.rs:1833: // FIRST; only clone the diagnostics
+crates/scode-app/src/poll.rs:1834: // snapshot when it actually moved
+crates/scode-app/src/poll.rs:1835: // (the 3ms poll loop previously
+crates/scode-app/src/poll.rs:1836: // re-cloned every doc's diagnostics
+crates/scode-app/src/poll.rs:1837: // on every iteration).
+crates/scode-app/src/poll.rs:1845: // W14 task 2: emit on every arrival
+crates/scode-app/src/poll.rs:1846: // (generation moved), dedup only the
+crates/scode-app/src/poll.rs:1847: // `changed` flag (snapshot compare).
+crates/scode-app/src/poll.rs:3959: /// W73 R-05 re-decided W60-01: the basename rule applies across
+crates/scode-app/src/poll.rs:3960: /// directories too (vim `backupdir`), so `cd/a.txt -> other/a.txt~` is
+crates/scode-app/src/poll.rs:3961: /// the documented hold, not a follow.
+## crates/scode-app/src/poll.rs: {'doc_pub': 23, 'doc_private': 105, 'plain': 58, 'why': 0}
+## crates/scode-app/src/project.rs: {'doc_pub': 0, 'doc_private': 0, 'plain': 0, 'why': 0}
+crates/scode-app/src/state.rs:83: /// `DeletedOnDisk` because an explicit rename to a backup-shaped
+crates/scode-app/src/state.rs:84: /// destination explains the removal (W73 R-10): no prompt, no first
+crates/scode-app/src/state.rs:85: /// offer on a duplicate removal; the next removal or rename event
+crates/scode-app/src/state.rs:86: /// that names the path makes it a plain, live (re-offered) removal.
+## crates/scode-app/src/state.rs: {'doc_pub': 4, 'doc_private': 4, 'plain': 0, 'why': 0}
+crates/scode-workspace/src/fs.rs:29: /// Incremental FNV-1a 64-bit: [`hash_bytes`] fed chunk by chunk, so a
+crates/scode-workspace/src/fs.rs:30: /// reader can stop between chunks.
+crates/scode-workspace/src/fs.rs:35: /// The FNV-1a 64 offset basis.
+crates/scode-workspace/src/fs.rs:49: /// The hash of everything written so far.
+crates/scode-workspace/src/fs.rs:71: /// Head and tail identity of `bytes`: [`hash_bytes`] of the first and of
+crates/scode-workspace/src/fs.rs:72: /// the last [`IDENTITY_EDGE_BYTES`] bytes, both of the whole content
+crates/scode-workspace/src/fs.rs:73: /// when it is not longer than that.
+crates/scode-workspace/src/fs.rs:255: /// Reads at most `len` bytes of `path` starting at `offset` (fewer
+crates/scode-workspace/src/fs.rs:256: /// when the file ends first, empty past the end). The default reads
+crates/scode-workspace/src/fs.rs:257: /// `offset + len` bytes through [`Self::read`] and slices (foreign
+crates/scode-workspace/src/fs.rs:258: /// implementations); [`LocalFs`] seeks and reads only the range.
+## crates/scode-workspace/src/fs.rs: {'doc_pub': 3, 'doc_private': 11, 'plain': 0, 'why': 0}
+## crates/scode-workspace/src/lib.rs: {'doc_pub': 0, 'doc_private': 0, 'plain': 0, 'why': 0}
+crates/scode-workspace/src/save.rs:105: /// State for a file just read from disk with `disk_hash`/`mtime`
+crates/scode-workspace/src/save.rs:106: /// (head/tail identity unknown).
+crates/scode-workspace/src/save.rs:120: /// [`Self::from_disk`] with the head/tail identity of the same bytes
+crates/scode-workspace/src/save.rs:121: /// ([`crate::fs::edge_hashes`]).
+## crates/scode-workspace/src/save.rs: {'doc_pub': 9, 'doc_private': 4, 'plain': 0, 'why': 0}
+crates/scode-workspace/src/watch.rs:116: /// The same event carrying the kernel rename `cookie`.
+crates/scode-workspace/src/watch.rs:602: /// Whether two `Renamed` events carrying these cookies moved two
+crates/scode-workspace/src/watch.rs:603: /// different files: distinct kernel cookies are one `rename(2)` each.
+crates/scode-workspace/src/watch.rs:800: // A swap: the file at `old` left by this
+crates/scode-workspace/src/watch.rs:801: // rename; nothing there was destroyed.
+crates/scode-workspace/src/watch.rs:819: // Two kernel cookies (W73 R-04): two
+crates/scode-workspace/src/watch.rs:820: // files swapped places, not one file
+crates/scode-workspace/src/watch.rs:821: // moved back; both renames stand.
+crates/scode-workspace/src/watch.rs:1063: /// Tree revision: advances by one on every emission this watcher
+crates/scode-workspace/src/watch.rs:1064: /// delivers (a batch of any size or a rescan demand). A consumer that
+crates/scode-workspace/src/watch.rs:1065: /// re-scans the tree can skip the scan while the revision is the one
+crates/scode-workspace/src/watch.rs:1066: /// it last scanned (W73 R-07d).
+crates/scode-workspace/src/watch.rs:1108: // W73 R-08: the new parent is watched first; the old one is
+crates/scode-workspace/src/watch.rs:1109: // released only once that succeeded, so a refusal leaves the
+crates/scode-workspace/src/watch.rs:1110: // previous watch (and `only`) untouched.
+crates/scode-workspace/src/watch.rs:1346: /// Applies the ignore set to one translated event (W73 R-06): a
+crates/scode-workspace/src/watch.rs:1347: /// `Renamed` whose destination is ignored is reported as the
+crates/scode-workspace/src/watch.rs:1348: /// `Removed(source)` it means for the watched tree, one whose source is
+crates/scode-workspace/src/watch.rs:1349: /// ignored as the `Created(destination)`; a rename between two ignored
+crates/scode-workspace/src/watch.rs:1350: /// paths is dropped like every other ignored event. Without this a move
+crates/scode-workspace/src/watch.rs:1351: /// into `node_modules/` or `.git/` vanished whole and the document at
+crates/scode-workspace/src/watch.rs:1352: /// the source never learned that its file left.
+crates/scode-workspace/src/watch.rs:1413: /// unpaired rename-to becomes Created, except that an unpaired
+crates/scode-workspace/src/watch.rs:1414: /// from/to pair of one emission is joined into `Renamed` only by the
+crates/scode-workspace/src/watch.rs:1415: /// kernel rename cookie (the backend's tracker, `notify::Event::tracker`:
+crates/scode-workspace/src/watch.rs:1416: /// inotify sets one per `rename(2)`), falling back to a single-candidate
+crates/scode-workspace/src/watch.rs:1417: /// pairing when no cookie exists at all — exactly one unpaired from and
+crates/scode-workspace/src/watch.rs:1418: /// one unpaired to in the whole emission, every tracker `None` (backends
+crates/scode-workspace/src/watch.rs:1419: /// without cookies; the inotify `MOVE_SELF` from carries none). Any
+crates/scode-workspace/src/watch.rs:1420: /// other unpaired shape is left as facts: a deletion is never rewritten
+crates/scode-workspace/src/watch.rs:1421: /// into a rename (W73 R-04).
+crates/scode-workspace/src/watch.rs:1523: /// The kernel rename cookie of a backend event, if the backend set one.
+crates/scode-workspace/src/watch.rs:1530: /// Joins the unpaired rename-from/to halves of one emission into
+crates/scode-workspace/src/watch.rs:1531: /// `Renamed` events by kernel cookie (see [`translate`]); the halves
+crates/scode-workspace/src/watch.rs:1532: /// that stay unpaired become `Removed`/`Created` at their own position.
+crates/scode-workspace/src/watch.rs:2532: /// W73 R-04: `From(src) + Remove(dest)` with dest present and src
+crates/scode-workspace/src/watch.rs:2533: /// absent at delivery is never rewritten into a rename. Pre-fix the
+crates/scode-workspace/src/watch.rs:2534: /// unpaired-overwrite synthesis did (`rm a b; recreate b` moved the
+crates/scode-workspace/src/watch.rs:2535: /// a document onto b); now the facts stand: two removals.
+crates/scode-workspace/src/watch.rs:2580: /// W73: unchanged by the deletion of the synthesis.
+crates/scode-workspace/src/watch.rs:2682: /// W73 R-04: unpaired rename halves are joined only by the kernel
+crates/scode-workspace/src/watch.rs:2683: /// cookie (one `rename(2)` each), or by the documented single-candidate
+crates/scode-workspace/src/watch.rs:2684: /// fallback when no backend set any cookie.
+crates/scode-workspace/src/watch.rs:2746: /// W73 R-04: two renames with distinct kernel cookies are two files
+crates/scode-workspace/src/watch.rs:2747: /// (a swap through a temp), never a rename-back; without cookies the
+crates/scode-workspace/src/watch.rs:2748: /// W9 M1b rename-back collapse is unchanged.
+crates/scode-workspace/src/watch.rs:2804: /// W73 R-06: a paired rename into an ignored component is the
+crates/scode-workspace/src/watch.rs:2805: /// departure of the source; one out of an ignored component is the
+crates/scode-workspace/src/watch.rs:2806: /// arrival at the destination; nothing is dropped whole.
+crates/scode-workspace/src/watch.rs:2852: /// W73 R-08: a single-file watch whose new parent cannot be watched
+crates/scode-workspace/src/watch.rs:2853: /// (no read permission) keeps its old watch and its `only`.
+## crates/scode-workspace/src/watch.rs: {'doc_pub': 4, 'doc_private': 43, 'plain': 8, 'why': 0}
+crates/scode-app/tests/app.rs:3890: // W73 R-12(a): when the installer's reconciliation finds the file
+crates/scode-app/tests/app.rs:3891: // missing before the debouncer delivers the rename, the already-
+crates/scode-app/tests/app.rs:3892: // DeletedOnDisk document is not re-pathed by that event (spec
+crates/scode-app/tests/app.rs:3893: // `ExplicitRename` requires `diskPath[docPath]`); the moved file is
+crates/scode-app/tests/app.rs:3894: // offered and followed explicitly. Either way the re-path clears the
+crates/scode-app/tests/app.rs:3895: // offer under test.
+crates/scode-app/tests/app.rs:4052: /// W73 R-04: the watcher's unpaired-overwrite synthesis (which
+crates/scode-app/tests/app.rs:4053: /// turned this shape back into a rename) is gone — a deletion is
+crates/scode-app/tests/app.rs:4054: /// never rewritten into a rename — so the shape is surfaced
+crates/scode-app/tests/app.rs:4055: /// (`DeletedOnDisk` + candidates) and the move is followed
+crates/scode-app/tests/app.rs:4056: /// explicitly; the followed doc shows Clean and save writes the
+crates/scode-app/tests/app.rs:4057: /// new path without resurrecting the old one.
+## crates/scode-app/tests/app.rs: {'doc_pub': 0, 'doc_private': 6, 'plain': 6, 'why': 0}
+## TOTAL: {'doc_pub': 43, 'doc_private': 173, 'plain': 72, 'why': 0}
