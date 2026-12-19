@@ -80,10 +80,6 @@ pub(crate) enum MovePrompt {
     Offered(Vec<MoveCandidate>),
     /// The user chose Keep; the same removal is not offered again.
     Dismissed,
-    /// `DeletedOnDisk` because an explicit rename to a backup-shaped
-    /// destination explains the removal (W73 R-10): no prompt, no first
-    /// offer on a duplicate removal; the next removal or rename event
-    /// that names the path makes it a plain, live (re-offered) removal.
     Held,
 }
 

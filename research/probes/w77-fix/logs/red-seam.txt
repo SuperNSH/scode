@@ -1,0 +1,20 @@
+seam rebuilt from /home/thragg/cache/w77-fix-base/crates/scode-app/src at bdd55d9
+Files /home/thragg/cache/w77-fix-base/crates/scode-app/src/lib.rs and /home/thragg/cache/w77-fix-base/research/probes/w77-fix/seam/src/lib.rs differ
+Only in /home/thragg/cache/w77-fix-base/research/probes/w77-fix/seam/src: w55_seam.rs
+Only in /home/thragg/cache/w77-fix-base/research/probes/w77-fix/seam/src: w74_seam.rs
+Only in /home/thragg/cache/w77-fix-base/research/probes/w77-fix/seam/src: w75_seam.rs
+Only in /home/thragg/cache/w77-fix-base/research/probes/w77-fix/seam/src: w76_seam.rs
+Only in /home/thragg/cache/w77-fix-base/research/probes/w77-fix/seam/src: w77_seam.rs
+660a661,671
+> 
+> #[doc(hidden)]
+> pub mod w55_seam;
+> #[doc(hidden)]
+> pub mod w74_seam;
+> #[doc(hidden)]
+> pub mod w75_seam;
+> #[doc(hidden)]
+> pub mod w76_seam;
+> #[doc(hidden)]
+> pub mod w77_seam;
+watch seam rebuilt from /home/thragg/cache/w77-fix-base/crates/scode-workspace/src/watch.rs

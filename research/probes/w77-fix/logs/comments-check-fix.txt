@@ -1,0 +1,2 @@
+listed=245 gone=225 pub_exported=20 remaining=0
+exit 0

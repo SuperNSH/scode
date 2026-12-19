@@ -1,0 +1,3 @@
+Preparing worktree (detached HEAD bdd55d9)
+HEAD is now at bdd55d9 docs(briefs): W77 close W76-01..08
+worktree removed

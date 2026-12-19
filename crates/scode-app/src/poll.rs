@@ -24,7 +24,6 @@ use unicode_normalization::UnicodeNormalization;
 pub(crate) const MOVE_SCAN_MAX_ENTRIES: usize = 2_000;
 /// Levels below the project root descended at most, per bounded move scan.
 pub(crate) const MOVE_SCAN_MAX_DEPTH: usize = 4;
-/// Wall-clock budget of one bounded move scan.
 pub(crate) const MOVE_SCAN_BUDGET: Duration = Duration::from_millis(50);
 
 /// The three bounds of a bounded move scan (W71 P-2): whichever comes first.
@@ -41,6 +40,9 @@ pub(crate) const MOVE_SCAN_BOUNDS: MoveScanBounds = MoveScanBounds {
     depth: MOVE_SCAN_MAX_DEPTH,
     budget: MOVE_SCAN_BUDGET,
 };
+
+const BARE_JETBRAINS_BACKUP_COMPONENTS: [&str; 4] =
+    [".jb_old", ".jb_tmp", "___jb_old___", "___jb_tmp___"];
 
 fn doc_info_conflict(entry: &DocEntry) -> ConflictView {
     entry.file_state.conflict()
@@ -182,16 +184,28 @@ fn backup_destination(root: &Path, source: &Path, dest: &Path) -> bool {
             return false;
         };
         let name = normalized_component(name);
-        !source_names.contains(&name)
-            && source_names
-                .iter()
-                .any(|source_name| backup_name_matches(source_name, &name))
+        if source_names.contains(&name) {
+            return false;
+        }
+        if BARE_JETBRAINS_BACKUP_COMPONENTS.contains(&name.as_str()) {
+            return true;
+        }
+        source_names
+            .iter()
+            .any(|source_name| backup_name_matches(source_name, &name))
+            || emacs_backup_directory_component(&source_names, &name)
     })
 }
 
-/// Content identity of a document's last known disk bytes: the recorded
-/// hash, the recorded length and the recorded head/tail edges when the
-/// app observed them.
+// why: Emacs `backup-directory-alist` names a backup after the file's whole path with `!` for every `/` (`!home!u!p!f.txt~`), so that component does not start with the source name.
+fn emacs_backup_directory_component(source_names: &[String], name: &str) -> bool {
+    name.rsplit_once('!').is_some_and(|(_, tail)| {
+        source_names
+            .iter()
+            .any(|source_name| backup_name_matches(source_name, tail))
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ContentKey {
     pub hash: u64,
@@ -319,15 +333,6 @@ fn read_candidate(
     }
 }
 
-/// Lists every regular file under `root` whose content identity equals
-/// one of `keys`: the directories in `prefer` (the documents' own, where a
-/// same-directory rename lands) are visited first, then breadth-first from
-/// the root, at most `max_depth` levels below the root, at most
-/// `max_entries` directory entries and `budget` of wall time, whichever
-/// comes first. A file is read only when its size can match a key, and
-/// then head and tail edges before the whole content. Symlinks and the
-/// watcher's default ignored names are skipped; unreadable directories are
-/// skipped. Never panics.
 pub(crate) fn scan_move_candidates(
     fs: &dyn FileSystem,
     root: &Path,
@@ -436,8 +441,6 @@ fn sort_move_candidates(candidates: &mut [MoveCandidate]) {
     });
 }
 
-/// One document's part of a candidate scan request: snapshotted under the
-/// state lock so the scan itself can run without it (W73 R-07b).
 #[derive(Clone, Debug)]
 pub(crate) struct ScanDoc {
     pub doc: DocHandle,
@@ -656,21 +659,22 @@ impl FsBatchWork {
                 Err(_) => missing.push(doc),
             }
         }
-        let scan_set: Vec<ScanDoc> = self
-            .reoffer
-            .iter()
-            .cloned()
-            .chain(
-                missing
-                    .iter()
-                    .filter(|doc| doc.first || doc.live || doc.held)
-                    .map(|doc| ScanDoc {
-                        doc: doc.doc,
-                        path: doc.path.clone(),
-                        key: doc.key,
-                    }),
-            )
-            .collect();
+        let mut scan_set: Vec<ScanDoc> = Vec::new();
+        let mut scanned: HashSet<DocHandle> = HashSet::new();
+        for doc in self.reoffer.iter().cloned().chain(
+            missing
+                .iter()
+                .filter(|doc| doc.first || doc.live || doc.held)
+                .map(|doc| ScanDoc {
+                    doc: doc.doc,
+                    path: doc.path.clone(),
+                    key: doc.key,
+                }),
+        ) {
+            if scanned.insert(doc.doc) {
+                scan_set.push(doc);
+            }
+        }
         let scan = scan_docs(self.fs.as_ref(), &self.snapshot, &scan_set);
         FsBatchResolved {
             snapshot: self.snapshot,
@@ -759,6 +763,7 @@ impl FsBatchResolved {
                 observe_disk_bytes(state, doc.doc, &doc.path, bytes, out);
                 continue;
             }
+            crate::shared::drain_shared_doc_locked(state, doc.doc);
             let Some(entry) = state.docs.get_mut(&doc.doc) else {
                 continue;
             };
@@ -849,24 +854,30 @@ fn observe_disk_bytes(
     let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let edges = edge_hashes(&bytes);
     let mtime = state.fs.metadata(path).ok().and_then(|m| m.modified);
+    {
+        let Some(entry) = state.docs.get_mut(&doc) else {
+            return;
+        };
+        if hash == entry.file_state.disk_hash {
+            if !entry.file_state.deleted {
+                if entry.move_prompt != MovePrompt::None {
+                    entry.move_prompt = MovePrompt::None;
+                }
+                return;
+            }
+            entry.file_state.deleted = false;
+            entry.file_state.disk_mtime = mtime;
+            entry.file_state.conflict = entry.file_state.disk_rev != entry.file_state.base_rev;
+            entry.move_prompt = MovePrompt::None;
+            let view = doc_info_conflict(entry);
+            out.push(AppEvent::Conflict { doc, view });
+            return;
+        }
+    }
+    crate::shared::drain_shared_doc_locked(state, doc);
     let Some(entry) = state.docs.get_mut(&doc) else {
         return;
     };
-    if hash == entry.file_state.disk_hash {
-        if !entry.file_state.deleted {
-            if entry.move_prompt != MovePrompt::None {
-                entry.move_prompt = MovePrompt::None;
-            }
-            return;
-        }
-        entry.file_state.deleted = false;
-        entry.file_state.disk_mtime = mtime;
-        entry.file_state.conflict = entry.file_state.disk_rev != entry.file_state.base_rev;
-        entry.move_prompt = MovePrompt::None;
-        let view = doc_info_conflict(entry);
-        out.push(AppEvent::Conflict { doc, view });
-        return;
-    }
     if entry.doc.is_dirty() {
         entry
             .file_state
@@ -1092,6 +1103,16 @@ impl FsBatch {
         }
     }
 
+    fn touches(&self, doc: DocHandle) -> bool {
+        self.touched_set.contains(&doc)
+            || self.repathed.contains(&doc)
+            || self.reoffer.contains(&doc)
+    }
+
+    fn in_progress(state: &AppState, project: ProjectHandle) -> Option<&Self> {
+        state.projects.get(&project)?.fs_batch.as_ref()
+    }
+
     fn docs_at_or_under(state: &AppState, project: ProjectHandle, path: &Path) -> Vec<DocHandle> {
         let mut docs: Vec<(PathBuf, DocHandle)> = state
             .docs
@@ -1233,6 +1254,12 @@ impl FsBatch {
         let path_c = to;
         let selected = self.rename_candidates(state, &old_c);
         if selected.is_empty() {
+            if announce {
+                out.push(AppEvent::FileChanged {
+                    project,
+                    path: path_c.clone(),
+                });
+            }
             return false;
         }
         let mut repathed_here = 0usize;
@@ -1299,7 +1326,7 @@ impl FsBatch {
                 self.touch(doc, Touch::Observe);
             }
         }
-        if repathed_here == 0 && announce {
+        if repathed_here == 0 {
             out.push(AppEvent::FileChanged {
                 project,
                 path: path_c.clone(),
@@ -1458,6 +1485,7 @@ pub(crate) fn surface_missing_docs(
     project: ProjectHandle,
     out: &mut Vec<AppEvent>,
 ) {
+    let batch = FsBatch::in_progress(state, project);
     let missing: Vec<DocHandle> = state
         .docs
         .values()
@@ -1465,6 +1493,7 @@ pub(crate) fn surface_missing_docs(
             entry.project == project
                 && !entry.file_state.deleted
                 && state.fs.metadata(&entry.path).is_err()
+                && !batch.is_some_and(|batch| batch.touches(entry.handle))
         })
         .map(|entry| entry.handle)
         .collect();
@@ -2041,7 +2070,11 @@ impl App {
                     let mut heal = Vec::new();
                     let mut missing = Vec::new();
                     let mut offered = Vec::new();
-                    for entry in state.docs.values().filter(|entry| entry.project == project) {
+                    let batch = FsBatch::in_progress(&state, project);
+                    for entry in state.docs.values().filter(|entry| {
+                        entry.project == project
+                            && !batch.is_some_and(|batch| batch.touches(entry.handle))
+                    }) {
                         if entry.file_state.deleted {
                             if state.fs.metadata(&entry.path).is_ok() {
                                 heal.push(entry.handle);
@@ -5718,5 +5751,752 @@ mod w75_tests {
             (f.clone(), ConflictView::Clean, "V2\n".to_string()),
             "deleting the old file names no open document: {out:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod w77_tests {
+    use super::*;
+    use crate::types::ConflictResolution;
+    use crate::{App, OpenOpts, SharedSink};
+    use scode_proto::{DocId, DocumentSource, ErrorCode};
+    use scode_workspace::{
+        BoundedDirListing, DirEntry, FileBytes, Metadata, WriteOptions, WriteReport,
+    };
+    use std::sync::Arc;
+    use std::sync::Mutex as StdMutex;
+
+    type Action = Box<dyn FnOnce() + Send>;
+
+    struct ActionOnReadFs {
+        inner: Arc<dyn FileSystem>,
+        actions: Arc<StdMutex<Vec<(PathBuf, Action)>>>,
+    }
+
+    impl FileSystem for ActionOnReadFs {
+        fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes> {
+            let action = self
+                .actions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .extract_if(.., |(queued, _)| queued == path)
+                .next()
+                .map(|(_, action)| action);
+            let result = self.inner.read(path, max);
+            if let Some(action) = action {
+                action();
+            }
+            result
+        }
+        fn read_range(&self, path: &Path, offset: u64, len: usize) -> ScodeResult<Vec<u8>> {
+            self.inner.read_range(path, offset, len)
+        }
+        fn write_atomic(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+            opts: WriteOptions,
+        ) -> ScodeResult<WriteReport> {
+            self.inner.write_atomic(path, bytes, opts)
+        }
+        fn metadata(&self, path: &Path) -> ScodeResult<Metadata> {
+            self.inner.metadata(path)
+        }
+        fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>> {
+            self.inner.read_dir(path)
+        }
+        fn read_dir_bounded(
+            &self,
+            path: &Path,
+            max_entries: usize,
+        ) -> ScodeResult<BoundedDirListing> {
+            self.inner.read_dir_bounded(path, max_entries)
+        }
+        fn create_dir_all(&self, path: &Path) -> ScodeResult<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> ScodeResult<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove(&self, path: &Path, trash: bool) -> ScodeResult<()> {
+            self.inner.remove(path, trash)
+        }
+    }
+
+    fn fixture(files: &[(&str, &str)]) -> (App, PathBuf, PathBuf, ProjectHandle) {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let base = root.parent().unwrap().to_path_buf();
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        let _ = app.poll_events(Duration::from_millis(200));
+        app.state
+            .lock()
+            .projects
+            .get_mut(&project)
+            .unwrap()
+            .watcher
+            .take();
+        (app, root, base, project)
+    }
+
+    fn open_shared(
+        app: &App,
+        project: ProjectHandle,
+        path: &Path,
+        doc_id: u32,
+        text: &str,
+    ) -> (DocHandle, crate::testing::ShadowFakeDocument) {
+        let fake = crate::testing::ShadowFakeDocument::new(DocId::new(doc_id), text);
+        let source: Arc<dyn DocumentSource> = Arc::new(fake.clone());
+        let sink: SharedSink = Arc::new(StdMutex::new(fake.clone()));
+        let doc = app
+            .open_document_shared(project, path, &OpenOpts::default(), source, sink)
+            .expect("open shared");
+        (doc, fake)
+    }
+
+    fn install_action_on_read(app: &App) -> Arc<StdMutex<Vec<(PathBuf, Action)>>> {
+        let actions = Arc::new(StdMutex::new(Vec::new()));
+        let mut state = app.state.lock();
+        let inner = state.fs.clone();
+        state.fs = Arc::new(ActionOnReadFs {
+            inner,
+            actions: actions.clone(),
+        });
+        actions
+    }
+
+    fn on_read(actions: &Arc<StdMutex<Vec<(PathBuf, Action)>>>, path: &Path, action: Action) {
+        actions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((path.to_path_buf(), action));
+    }
+
+    fn open(app: &App, project: ProjectHandle, path: &Path, edit: Option<&str>) -> DocHandle {
+        let doc = app.open_document(project, path).expect("open doc");
+        if let Some(text) = edit {
+            app.document_edited(doc, text).unwrap();
+        }
+        doc
+    }
+
+    fn queue(
+        app: &App,
+        project: ProjectHandle,
+        events: &[(FsEventKind, PathBuf, Option<PathBuf>)],
+    ) {
+        let mut state = app.state.lock();
+        let proj = state.projects.get_mut(&project).unwrap();
+        for (kind, path, old) in events {
+            proj.pending_fs_events.push_back(FsEvent {
+                kind: *kind,
+                path: path.clone(),
+                old_path: old.clone(),
+                cookie: None,
+            });
+        }
+    }
+
+    fn pending(app: &App, project: ProjectHandle) -> usize {
+        app.state
+            .lock()
+            .projects
+            .get(&project)
+            .map_or(0, |p| p.pending_fs_events.len())
+    }
+
+    fn inject(
+        app: &App,
+        project: ProjectHandle,
+        events: &[(FsEventKind, PathBuf, Option<PathBuf>)],
+    ) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_batch(&mut state, project, &to_fs_events(events), &mut out);
+        out
+    }
+
+    fn to_fs_events(events: &[(FsEventKind, PathBuf, Option<PathBuf>)]) -> Vec<FsEvent> {
+        events
+            .iter()
+            .map(|(kind, path, old)| FsEvent {
+                kind: *kind,
+                path: path.clone(),
+                old_path: old.clone(),
+                cookie: None,
+            })
+            .collect()
+    }
+
+    fn poll_all(app: &App, project: ProjectHandle) -> (Vec<AppEvent>, usize) {
+        let mut out = Vec::new();
+        let mut polls = 0;
+        while pending(app, project) > 0 {
+            polls += 1;
+            out.extend(app.poll_events(Duration::from_millis(20)));
+        }
+        (out, polls)
+    }
+
+    fn renamed(from: &Path, to: &Path) -> (FsEventKind, PathBuf, Option<PathBuf>) {
+        (
+            FsEventKind::Renamed,
+            to.to_path_buf(),
+            Some(from.to_path_buf()),
+        )
+    }
+
+    fn modified(path: &Path) -> (FsEventKind, PathBuf, Option<PathBuf>) {
+        (FsEventKind::Modified, path.to_path_buf(), None)
+    }
+
+    fn removed(path: &Path) -> (FsEventKind, PathBuf, Option<PathBuf>) {
+        (FsEventKind::Removed, path.to_path_buf(), None)
+    }
+
+    fn created(path: &Path) -> (FsEventKind, PathBuf, Option<PathBuf>) {
+        (FsEventKind::Created, path.to_path_buf(), None)
+    }
+
+    fn views(out: &[AppEvent], doc: DocHandle) -> Vec<ConflictView> {
+        out.iter()
+            .filter_map(|e| match e {
+                AppEvent::Conflict { doc: d, view } if *d == doc => Some(*view),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn offers(out: &[AppEvent], doc: DocHandle) -> Vec<Vec<String>> {
+        out.iter()
+            .filter_map(|e| match e {
+                AppEvent::MoveCandidates { doc: d, candidates } if *d == doc => Some(
+                    candidates
+                        .iter()
+                        .map(|c| {
+                            c.path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn file_changed(out: &[AppEvent]) -> Vec<PathBuf> {
+        out.iter()
+            .filter_map(|e| match e {
+                AppEvent::FileChanged { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn file_state_of(app: &App, doc: DocHandle) -> scode_workspace::DocFileState {
+        app.state.lock().docs.get(&doc).unwrap().file_state.clone()
+    }
+
+    fn state_of(app: &App, doc: DocHandle) -> (PathBuf, ConflictView, String) {
+        let info = app.document(doc).expect("info");
+        (
+            info.path.clone(),
+            info.conflict,
+            app.document_text(doc).unwrap_or_default(),
+        )
+    }
+
+    fn queued_events(app: &App) -> usize {
+        app.state.lock().events.len()
+    }
+
+    fn keystroke_on_read(app: &App, path: &Path, fake: &crate::testing::ShadowFakeDocument) {
+        let actions = install_action_on_read(app);
+        let fake = fake.clone();
+        on_read(
+            &actions,
+            path,
+            Box::new(move || {
+                let at = u32::try_from(fake.text().encode_utf16().count()).unwrap();
+                fake.insert_utf16(at, "X")
+                    .expect("keystroke inside the window");
+            }),
+        );
+    }
+
+    #[test]
+    fn w77_shared_keystroke_inside_the_window_makes_the_file_state_dirty_and_conflicting() {
+        let (app, root, _base, project) = fixture(&[("a.txt", "OLD\n"), ("b.txt", "B\n")]);
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        let _other = open(&app, project, &b, None);
+        let (doc, fake) = open_shared(&app, project, &a, 7701, "OLD\n");
+        std::fs::write(&a, "EXT\n").unwrap();
+        keystroke_on_read(&app, &b, &fake);
+        queue(&app, project, &[modified(&a), modified(&b)]);
+        let out = app.poll_events(Duration::from_millis(20));
+        let fs = file_state_of(&app, doc);
+        assert_eq!(
+            (fs.mirror_rev, fs.saved_rev),
+            (1, 0),
+            "the keystroke is drained before the branch: {fs:?} {out:?}"
+        );
+        assert!(
+            fs.conflict && !fs.consented && !fs.deleted,
+            "file_state agrees with Conflict(ChangedOnDisk): {fs:?} {out:?}"
+        );
+        assert_eq!(views(&out, doc), vec![ConflictView::ChangedOnDisk]);
+        assert_eq!(
+            app.document(doc).unwrap().conflict,
+            ConflictView::ChangedOnDisk
+        );
+        let refused = app.save_document(doc).map_err(|e| e.code);
+        assert_eq!(refused, Err(ErrorCode::Conflict), "save without KeepMine");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "EXT\n");
+        app.resolve_conflict(doc, ConflictResolution::KeepMine)
+            .expect("keep mine");
+        app.save_document(doc).expect("consented save");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "OLD\nX");
+    }
+
+    #[test]
+    fn w77_shared_keystroke_inside_the_window_then_a_removal_keeps_the_dirty_deletion_conflict() {
+        let (app, root, _base, project) = fixture(&[("a.txt", "OLD\n"), ("b.txt", "B\n")]);
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        let _other = open(&app, project, &b, None);
+        let (doc, fake) = open_shared(&app, project, &a, 7702, "OLD\n");
+        std::fs::remove_file(&a).unwrap();
+        keystroke_on_read(&app, &b, &fake);
+        queue(&app, project, &[removed(&a), modified(&b)]);
+        let out = app.poll_events(Duration::from_millis(20));
+        let fs = file_state_of(&app, doc);
+        assert_eq!(
+            (fs.mirror_rev, fs.saved_rev),
+            (1, 0),
+            "the keystroke is drained before the removal is recorded: {fs:?} {out:?}"
+        );
+        assert!(
+            fs.deleted && fs.conflict && !fs.consented,
+            "a dirty deletion carries its conflict: {fs:?} {out:?}"
+        );
+        assert_eq!(views(&out, doc), vec![ConflictView::DeletedOnDisk]);
+        assert_eq!(
+            app.save_document(doc).map_err(|e| e.code),
+            Err(ErrorCode::Conflict)
+        );
+        app.resolve_conflict(doc, ConflictResolution::KeepMine)
+            .expect("keep mine");
+        app.save_document(doc).expect("consented save");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "OLD\nX");
+    }
+
+    #[test]
+    fn w77_every_doc_less_rename_announces_its_destination_once() {
+        let (app, root, _base, project) =
+            fixture(&[("u.txt", "U\n"), ("d/v.txt", "V\n"), ("d/w.txt", "W\n")]);
+        let (d, e, v, z) = (
+            root.join("d"),
+            root.join("e"),
+            root.join("d/v.txt"),
+            root.join("d/z.txt"),
+        );
+        let doc = open(&app, project, &root.join("u.txt"), None);
+        std::fs::rename(&v, &z).unwrap();
+        std::fs::rename(&d, &e).unwrap();
+        let out = inject(&app, project, &[renamed(&v, &z), renamed(&d, &e)]);
+        let announced = file_changed(&out);
+        assert_eq!(
+            announced.iter().filter(|p| *p == &z).count(),
+            1,
+            "a file rename naming no document announces its destination: {out:?}"
+        );
+        assert_eq!(
+            announced.iter().filter(|p| *p == &e).count(),
+            1,
+            "a folder rename naming no document announces its destination: {out:?}"
+        );
+        assert!(
+            announced.iter().all(|p| p != &v && p != &d),
+            "no source path is announced: {out:?}"
+        );
+        assert_eq!(app.document(doc).unwrap().conflict, ConflictView::Clean);
+    }
+
+    #[test]
+    fn w77_doc_less_renames_that_never_carry_announce_once_across_the_fixpoint() {
+        let (app, root, _base, project) = fixture(&[("a.txt", "A\n"), ("u.txt", "U\n")]);
+        let (a, u, v, w) = (
+            root.join("a.txt"),
+            root.join("u.txt"),
+            root.join("v.txt"),
+            root.join("w.txt"),
+        );
+        let doc = open(&app, project, &a, None);
+        std::fs::rename(&u, &v).unwrap();
+        std::fs::rename(&v, &u).unwrap();
+        std::fs::rename(&u, &w).unwrap();
+        let out = inject(
+            &app,
+            project,
+            &[renamed(&u, &v), renamed(&v, &u), renamed(&u, &w)],
+        );
+        let announced = file_changed(&out);
+        assert_eq!(
+            announced,
+            vec![v.clone(), u.clone(), w.clone()],
+            "each destination is announced once, whatever the fixpoint retries: {out:?}"
+        );
+        assert_eq!(app.document(doc).unwrap().path, a);
+        assert_eq!(app.document(doc).unwrap().conflict, ConflictView::Clean);
+    }
+
+    #[test]
+    fn w77_real_watcher_rename_of_an_unopened_file_announces_its_new_path() {
+        let (app, root, _project) = super::w26_tests::w26_fixture();
+        let (from, to) = (root.join("d/v.txt"), root.join("d/z.txt"));
+        std::fs::create_dir_all(root.join("d")).unwrap();
+        std::fs::write(&from, "V\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let _ = app.poll_events(Duration::from_millis(20));
+        }
+        std::fs::rename(&from, &to).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut seen = false;
+        while Instant::now() < deadline && !seen {
+            seen = app
+                .poll_events(Duration::from_millis(50))
+                .iter()
+                .any(|e| matches!(e, AppEvent::FileChanged { path, .. } if *path == to));
+        }
+        assert!(
+            seen,
+            "the real watcher's rename of an unopened file announces FileChanged({})",
+            to.display()
+        );
+    }
+
+    fn between_chunks_fixture(
+        label: &str,
+    ) -> (
+        App,
+        ProjectHandle,
+        DocHandle,
+        DocHandle,
+        PathBuf,
+        PathBuf,
+        PathBuf,
+    ) {
+        let (app, root, base, project) = fixture(&[("d/f.txt", "F\n"), ("g.txt", "G\n")]);
+        let doc = open(&app, project, &root.join("d/f.txt"), None);
+        let g = open(&app, project, &root.join("g.txt"), None);
+        let (d, e, x) = (root.join("d"), root.join("e"), root.join("x.txt"));
+        let gone = base.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::rename(&d, &e).unwrap();
+        std::fs::rename(e.join("f.txt"), &x).unwrap();
+        std::fs::rename(root.join("g.txt"), gone.join("g.txt")).unwrap();
+        let mut events: Vec<(FsEventKind, PathBuf, Option<PathBuf>)> = Vec::new();
+        for i in 0..254 {
+            let filler = root.join(format!("{label}{i:03}.txt"));
+            std::fs::write(&filler, "n\n").unwrap();
+            events.push(created(&filler));
+        }
+        events.push(removed(&root.join("g.txt")));
+        events.push(renamed(&d, &e));
+        events.push(renamed(&e.join("f.txt"), &x));
+        assert_eq!(events.len(), 257);
+        queue(&app, project, &events);
+        assert_eq!(pending(&app, project), 257);
+        let _ = app.poll_events(Duration::from_millis(20));
+        assert_eq!(pending(&app, project), 1, "one event waits for chunk 2");
+        assert_eq!(
+            state_of(&app, doc),
+            (e.join("f.txt"), ConflictView::Clean, "F\n".into())
+        );
+        (app, project, doc, g, e, x, root.join("g.txt"))
+    }
+
+    #[test]
+    fn w77_reconcile_between_the_chunks_of_a_257_event_batch_changes_nothing_the_batch_touches() {
+        let (app, project, doc, g, e, x, g_path) = between_chunks_fixture("w77rc");
+        let changed = app.reconcile_moves().expect("reconcile between chunks");
+        assert_eq!(
+            (changed, queued_events(&app)),
+            (0, 0),
+            "the reconcile emits nothing while the batch is in progress"
+        );
+        assert_eq!(
+            state_of(&app, doc),
+            (e.join("f.txt"), ConflictView::Clean, "F\n".into())
+        );
+        assert_eq!(app.document(g).unwrap().conflict, ConflictView::Clean);
+        let (out, polls) = poll_all(&app, project);
+        assert_eq!(polls, 1);
+        assert_eq!(
+            state_of(&app, doc),
+            (x.clone(), ConflictView::Clean, "F\n".to_string()),
+            "chunk 2 carries the chain document to its final file: {out:?}"
+        );
+        assert!(offers(&out, doc).is_empty(), "{out:?}");
+        assert_eq!(
+            app.document(g).unwrap().conflict,
+            ConflictView::DeletedOnDisk
+        );
+        assert!(!g_path.exists());
+    }
+
+    #[test]
+    fn w77_surface_missing_docs_between_the_chunks_of_a_257_event_batch_touches_nothing_the_batch_carries()
+     {
+        let (app, project, doc, g, e, x, _g_path) = between_chunks_fixture("w77sm");
+        let surfaced = {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            surface_missing_docs(&mut state, project, &mut out);
+            out
+        };
+        assert!(
+            surfaced.is_empty(),
+            "surface_missing_docs emits nothing while the batch is in progress: {surfaced:?}"
+        );
+        assert_eq!(
+            state_of(&app, doc),
+            (e.join("f.txt"), ConflictView::Clean, "F\n".into())
+        );
+        let (out, polls) = poll_all(&app, project);
+        assert_eq!(polls, 1);
+        assert_eq!(
+            state_of(&app, doc),
+            (x.clone(), ConflictView::Clean, "F\n".to_string()),
+            "chunk 2 carries the chain document to its final file: {out:?}"
+        );
+        assert_eq!(
+            app.document(g).unwrap().conflict,
+            ConflictView::DeletedOnDisk
+        );
+    }
+
+    #[test]
+    fn w77_a_deleted_document_both_touched_and_reoffered_by_one_batch_offers_each_candidate_once() {
+        let (app, root, _base, project) = fixture(&[("a.txt", "X\n"), ("b.txt", "B\n")]);
+        let (a, y, z, w) = (
+            root.join("a.txt"),
+            root.join("y.txt"),
+            root.join("z.txt"),
+            root.join("w.txt"),
+        );
+        let doc = open(&app, project, &a, None);
+        let _other = open(&app, project, &root.join("b.txt"), None);
+        std::fs::write(&y, "X\n").unwrap();
+        std::fs::write(&z, "X\n").unwrap();
+        std::fs::remove_file(&a).unwrap();
+        let first = inject(&app, project, &[removed(&a)]);
+        assert_eq!(
+            offers(&first, doc),
+            vec![vec!["y.txt".to_string(), "z.txt".to_string()]],
+            "fixture: the first offer {first:?}"
+        );
+        std::fs::write(&w, "X\n").unwrap();
+        let out = inject(&app, project, &[removed(&a), renamed(&a, &y)]);
+        assert_eq!(
+            offers(&out, doc),
+            vec![vec![
+                "w.txt".to_string(),
+                "y.txt".to_string(),
+                "z.txt".to_string()
+            ]],
+            "one scan, one offer, each candidate once: {out:?}"
+        );
+        assert_eq!(
+            app.document(doc).unwrap().conflict,
+            ConflictView::DeletedOnDisk
+        );
+    }
+
+    #[test]
+    fn w77_bare_jetbrains_backup_components_hold_the_document_on_the_real_file() {
+        let root = Path::new("/proj");
+        for dest in [
+            "/proj/.jb_old/f.txt",
+            "/proj/.jb_tmp/f.txt",
+            "/proj/___jb_old___/f.txt",
+            "/proj/___jb_tmp___/f.txt",
+            "/proj/x/.jb_old/f.txt",
+            "/proj/.jb_old",
+        ] {
+            assert!(
+                backup_destination(root, Path::new("/proj/f.txt"), Path::new(dest)),
+                "{dest} has a bare JetBrains backup component"
+            );
+        }
+        for dest in [
+            "/proj/.jb_oldd/f.txt",
+            "/proj/jb_old/f.txt",
+            "/proj/e/f.txt",
+        ] {
+            assert!(
+                !backup_destination(root, Path::new("/proj/f.txt"), Path::new(dest)),
+                "{dest} is not a bare JetBrains backup component"
+            );
+        }
+        for marker in [".jb_old", ".jb_tmp", "___jb_old___", "___jb_tmp___"] {
+            let (app, root, _base, project) = fixture(&[("f.txt", "V1\n"), ("b.txt", "B\n")]);
+            let f = root.join("f.txt");
+            let doc = open(&app, project, &f, None);
+            let _other = open(&app, project, &root.join("b.txt"), None);
+            let stale = root.join(marker).join("f.txt");
+            std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+            std::fs::rename(&f, &stale).unwrap();
+            std::fs::write(&f, "V2\n").unwrap();
+            let out = inject(&app, project, &[renamed(&f, &stale), modified(&f)]);
+            assert_eq!(
+                state_of(&app, doc),
+                (f.clone(), ConflictView::Clean, "V2\n".to_string()),
+                "safe write through {marker}/: {out:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&stale).unwrap(), "V1\n");
+        }
+        let (app, root, _base, project) = fixture(&[("f.txt", "V1\n"), ("b.txt", "B\n")]);
+        let f = root.join("f.txt");
+        let doc = open(&app, project, &f, None);
+        let _other = open(&app, project, &root.join("b.txt"), None);
+        let stale = root.join(".jb_old");
+        std::fs::rename(&f, &stale).unwrap();
+        std::fs::write(&f, "V2\n").unwrap();
+        let out = inject(&app, project, &[renamed(&f, &stale), modified(&f)]);
+        assert_eq!(
+            state_of(&app, doc),
+            (f.clone(), ConflictView::Clean, "V2\n".to_string()),
+            "a bare backup-shaped file destination is held: {out:?}"
+        );
+    }
+
+    #[test]
+    fn w77_emacs_backup_directory_files_are_never_move_candidates_and_follow_refuses_them() {
+        let root = Path::new("/proj");
+        let source = Path::new("/proj/f.txt");
+        for dest in [
+            "/proj/.cache/backups/!home!u!proj!f.txt~",
+            "/proj/.cache/backups/!home!u!proj!f.txt.~1~",
+            "/proj/.cache/backups/!f.txt~",
+            "/proj/backups/!!f.txt~",
+        ] {
+            assert!(
+                backup_destination(root, source, Path::new(dest)),
+                "{dest} is an Emacs backup-directory name of the source"
+            );
+        }
+        for dest in [
+            "/proj/moved.txt",
+            "/proj/!f.txt",
+            "/proj/sub/!g.txt~",
+            "/proj/f.txt.2024",
+        ] {
+            assert!(
+                !backup_destination(root, source, Path::new(dest)),
+                "{dest} is not a backup destination of the source"
+            );
+        }
+        let (app, root, _base, project) = fixture(&[("f.txt", "v1\n"), ("b.txt", "B\n")]);
+        let f = root.join("f.txt");
+        let doc = open(&app, project, &f, None);
+        let _other = open(&app, project, &root.join("b.txt"), None);
+        let dir = root.join(".cache/backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        let emacs = dir.join("!home!u!proj!f.txt~");
+        let numbered = dir.join("!home!u!proj!f.txt.~1~");
+        std::fs::write(&emacs, "v1\n").unwrap();
+        std::fs::write(&numbered, "v1\n").unwrap();
+        let moved = root.join("moved.txt");
+        std::fs::write(&moved, "v1\n").unwrap();
+        std::fs::remove_file(&f).unwrap();
+        let out = inject(&app, project, &[removed(&f)]);
+        assert_eq!(
+            offers(&out, doc),
+            vec![vec!["moved.txt".to_string()]],
+            "a backup is never a move candidate: {out:?}"
+        );
+        assert_eq!(
+            app.document(doc).unwrap().conflict,
+            ConflictView::DeletedOnDisk
+        );
+        let refused = app.follow_move(doc, &emacs).map_err(|e| e.code);
+        assert_eq!(refused, Err(ErrorCode::Parse), "follow refuses the backup");
+        assert_eq!(app.document(doc).unwrap().path, f);
+    }
+
+    #[test]
+    fn w77_keep_mine_on_a_deleted_dirty_document_survives_a_duplicate_removed_and_a_modified_event()
+    {
+        for duplicate in [false, true] {
+            let (app, root, _base, project) = fixture(&[("a.txt", "OLD\n"), ("b.txt", "B\n")]);
+            let a = root.join("a.txt");
+            let doc = open(&app, project, &a, Some("USER\n"));
+            let _other = open(&app, project, &root.join("b.txt"), None);
+            std::fs::remove_file(&a).unwrap();
+            let out = inject(&app, project, &[removed(&a)]);
+            assert_eq!(views(&out, doc), vec![ConflictView::DeletedOnDisk]);
+            app.resolve_conflict(doc, ConflictResolution::KeepMine)
+                .expect("keep mine");
+            assert_eq!(app.document(doc).unwrap().conflict, ConflictView::Clean);
+            let again = if duplicate { removed(&a) } else { modified(&a) };
+            let out = inject(&app, project, &[again]);
+            let fs = file_state_of(&app, doc);
+            assert!(
+                fs.consented && !fs.conflict && fs.deleted,
+                "the re-observed removal ({}) keeps the consent: {fs:?} {out:?}",
+                if duplicate {
+                    "duplicate Removed"
+                } else {
+                    "Modified"
+                }
+            );
+            assert_eq!(app.document(doc).unwrap().conflict, ConflictView::Clean);
+            app.save_document(doc).expect("the consented save");
+            assert_eq!(std::fs::read_to_string(&a).unwrap(), "USER\n");
+            assert_eq!(app.document(doc).unwrap().conflict, ConflictView::Clean);
+        }
+    }
+
+    #[test]
+    fn w77_keep_mine_on_a_deleted_dirty_document_survives_the_folder_rename_that_carries_it() {
+        let (app, root, _base, project) = fixture(&[("sub/a.txt", "OLD\n"), ("b.txt", "B\n")]);
+        let (sub, sub2) = (root.join("sub"), root.join("sub2"));
+        let a = sub.join("a.txt");
+        let doc = open(&app, project, &a, Some("USER\n"));
+        let _other = open(&app, project, &root.join("b.txt"), None);
+        std::fs::remove_file(&a).unwrap();
+        let out = inject(&app, project, &[removed(&a)]);
+        assert_eq!(views(&out, doc), vec![ConflictView::DeletedOnDisk]);
+        app.resolve_conflict(doc, ConflictResolution::KeepMine)
+            .expect("keep mine");
+        std::fs::rename(&sub, &sub2).unwrap();
+        let out = inject(&app, project, &[renamed(&sub, &sub2)]);
+        let fs = file_state_of(&app, doc);
+        assert!(
+            fs.consented && !fs.conflict && fs.deleted,
+            "the folder rename that carries the document keeps the consent: {fs:?} {out:?}"
+        );
+        assert_eq!(
+            state_of(&app, doc),
+            (
+                sub2.join("a.txt"),
+                ConflictView::Clean,
+                "USER\n".to_string()
+            )
+        );
+        app.save_document(doc).expect("the consented save");
+        assert_eq!(
+            std::fs::read_to_string(sub2.join("a.txt")).unwrap(),
+            "USER\n"
+        );
+        assert_eq!(app.document(doc).unwrap().conflict, ConflictView::Clean);
     }
 }
