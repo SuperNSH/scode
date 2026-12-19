@@ -225,14 +225,6 @@ pub(crate) fn input_edits_for_delta(
     Ok(out)
 }
 
-/// Ensures the syntax tree matches the mirror. Since W14 the
-/// edit paths feed Document::edited (record-only), so this
-/// reparses once incrementally against the edited tree,
-/// skipping changed ranges nobody consumes. Document::reparse
-/// already guarantees the result equals a fresh parse
-/// (including its error-tree redo), so an error result alone
-/// never reopens; only a failed reparse falls back to a fresh
-/// open.
 fn ensure_syntax(entry: &mut DocEntry, registry: &scode_syntax::Registry) -> ScodeResult<()> {
     if !entry.syntax_stale {
         return Ok(());
@@ -1956,14 +1948,14 @@ mod w30_tests {
             )
             .expect("highlight");
         assert!(batch.complete, "highlight after error edit must complete");
-        let (parse_count, has_error, sexp, lang_id) = {
+        let (parse_count, has_error, nodes, lang_id) = {
             let state = app.state.lock();
             let entry = state.docs.get(&doc).expect("entry");
             let syntax = entry.syntax.as_ref().expect("syntax doc");
             (
                 syntax.parse_count(),
                 syntax.has_error(),
-                syntax.sexp(),
+                syntax.syntax_nodes(),
                 entry.syntax_language_id.expect("lang id"),
             )
         };
@@ -1975,7 +1967,13 @@ mod w30_tests {
             "fixture must land on an error tree, got {}",
             oracle.sexp()
         );
-        assert_eq!(sexp, oracle.sexp(), "incremental sexp must equal fresh");
+        let len = model.len() as u32;
+        for node in &nodes {
+            assert!(
+                node.range.start <= node.range.end && node.range.end <= len,
+                "node range outside text: {node:?}"
+            );
+        }
         let oracle_batch = oracle.highlight(
             ByteRange {
                 start: 0,

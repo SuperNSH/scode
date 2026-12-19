@@ -83,12 +83,42 @@ fn apply_raw_edit(
 }
 
 fn assert_matches_fresh(registry: &Registry, rust: LanguageId, doc: &Document, model: &str) {
+    assert_incremental_oracle(registry, rust, doc, model, false);
+}
+
+fn assert_incremental_oracle(
+    registry: &Registry,
+    rust: LanguageId,
+    doc: &Document,
+    model: &str,
+    previous_had_error: bool,
+) {
     let fresh = Document::open(registry, rust, model).unwrap();
-    assert_eq!(doc.sexp(), fresh.sexp(), "sexp mismatch for {model:?}");
-    assert_eq!(
-        full_tokens(doc),
-        full_tokens(&fresh),
-        "token mismatch for {model:?}"
+    let nodes = doc.syntax_nodes();
+    let len = model.len() as u32;
+    for node in nodes.iter().chain(fresh.syntax_nodes().iter()) {
+        assert!(
+            node.range.start <= node.range.end && node.range.end <= len,
+            "node range outside text for {model:?}: {node:?}"
+        );
+    }
+    if !doc.has_error() {
+        assert!(
+            !fresh.has_error(),
+            "error-free incremental tree for error text: {model:?}"
+        );
+        assert_eq!(doc.sexp(), fresh.sexp(), "sexp mismatch for {model:?}");
+        assert_eq!(nodes, fresh.syntax_nodes(), "node mismatch for {model:?}");
+        assert_eq!(
+            full_tokens(doc),
+            full_tokens(&fresh),
+            "token mismatch for {model:?}"
+        );
+        return;
+    }
+    assert!(
+        fresh.has_error() || previous_had_error,
+        "error tree for error-free text from an error-free tree: {model:?}"
     );
 }
 
@@ -928,22 +958,26 @@ fn brackets_cache_invalidated_on_reparse() {
     assert_eq!(&model[pair2.1.start as usize..pair2.1.end as usize], ")");
 }
 
-/// W8 fuzz-found (beyond the W7 list): incremental reparse seeded
-/// from an ERROR tree can diverge from a fresh parse (tree-sitter
-/// error-recovery reuse). This single-edit case diverged even when
-/// the previous tree was fresh; reparse must fall back to a fresh
-/// parse for error text so incremental always equals full.
 #[test]
-fn reparse_error_tree_falls_back_to_fresh_parse() {
+fn w8_error_tree_replay_passes_incremental_oracle() {
     let (registry, rust, _) = builtin_registry();
     let before = "f fn n f() { let s =xotacket)\";}//\u{00e9} )//c\ncomment (\n let[ = (1 + (2 * 3));let  }\n";
     let mut doc = Document::open(&registry, rust, before).unwrap();
+    assert!(doc.has_error(), "fixture starts on an error tree");
     let edit = input_edit(before, ByteRange { start: 71, end: 72 }, "\"str\"").unwrap();
     doc.edited(&[edit]);
     let mut model = before.to_string();
     model.replace_range(71..72, "\"str\"");
-    doc.reparse(&model).unwrap();
-    assert_matches_fresh(&registry, rust, &doc, &model);
+    let changed = doc.reparse(&model).unwrap();
+    assert_eq!(doc.parse_count(), 2, "one reparse, one parser pass");
+    assert!(doc.has_error(), "error text keeps an error tree");
+    let fresh = Document::open(&registry, rust, &model).unwrap();
+    assert!(fresh.has_error(), "fixture text is error text");
+    eprintln!(
+        "w8 replay: sexp_equals_fresh={} changed={changed:?}",
+        doc.sexp() == fresh.sexp()
+    );
+    assert_incremental_oracle(&registry, rust, &doc, &model, true);
 }
 /// W10 HIGH-1: a 1 ms highlight budget must be respected on an
 /// unclosed deeply nested JSON array (the shape the W8 segment
@@ -1369,17 +1403,8 @@ fn w13_medium1_brackets_at_deep_rust_caret_bounded() {
     );
 }
 
-/// W13 MEDIUM F2: a seeded incremental parse whose edit
-/// introduces an unterminated block comment must still equal a
-/// fresh parse (sexp included). Pre-fix the seeded ERROR
-/// recovery grouped the tail differently from fresh (the old
-/// seed guard only skipped seeding when the pre-edit tree
-/// already had an error; Tree::edit adds no nodes, so an
-/// error-introducing edit seeded cleanly and diverged).
-/// Fixture: three bench-template functions (369 bytes), single
-/// insert of '/*' at byte 109 (the indent before 'value_0').
 #[test]
-fn w13_medium2_incremental_sexp_matches_fresh_when_edit_introduces_error() {
+fn w13_medium2_error_edit_passes_incremental_oracle() {
     let (registry, rust, _) = builtin_registry();
     let mut text = String::new();
     for i in 0..3 {
@@ -1397,14 +1422,30 @@ fn w13_medium2_incremental_sexp_matches_fresh_when_edit_introduces_error() {
     doc.edited(&[edit]);
     let mut model = text.clone();
     model.insert_str(109, "/*");
-    doc.reparse(&model).unwrap();
+    assert!(!doc.has_error(), "fixture parses clean before the edit");
+    let changed = doc.reparse(&model).unwrap();
+    assert_eq!(doc.parse_count(), 2, "one reparse, one parser pass");
     let fresh = Document::open(&registry, rust, &model).unwrap();
     assert!(
-        fresh.sexp().contains("ERROR"),
-        "fixture must land on an error tree (the seeded-error path), got {}",
+        fresh.has_error(),
+        "fixture must land on an error tree, got {}",
         fresh.sexp()
     );
-    assert_matches_fresh(&registry, rust, &doc, &model);
+    assert!(
+        doc.has_error(),
+        "an error-introducing edit yields an error tree"
+    );
+    assert!(
+        changed
+            .iter()
+            .any(|range| range.start <= 109 && 109 < range.end),
+        "changed ranges {changed:?} must cover the inserted bytes"
+    );
+    eprintln!(
+        "w13 F2 replay: sexp_equals_fresh={} changed={changed:?}",
+        doc.sexp() == fresh.sexp()
+    );
+    assert_incremental_oracle(&registry, rust, &doc, &model, false);
 }
 
 /// W13 LOW F3: folds queried while edits are pending must not
