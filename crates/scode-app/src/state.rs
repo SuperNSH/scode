@@ -647,6 +647,7 @@ pub(crate) struct ProjectState {
     /// bounds work per call and defers the remainder here
     /// instead of holding the lock through a whole batch).
     pub pending_fs_events: std::collections::VecDeque<scode_workspace::FsEvent>,
+    pub(crate) fs_batch: Option<crate::poll::FsBatch>,
     pub session_last_write: Option<std::time::Instant>,
     pub session_dirty: bool,
     pub window_layout: Option<String>,

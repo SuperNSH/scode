@@ -599,8 +599,6 @@ impl Coalescer {
     }
 }
 
-/// Whether two `Renamed` events carrying these cookies moved two
-/// different files: distinct kernel cookies are one `rename(2)` each.
 fn two_files(a: &Option<u64>, b: &Option<u64>) -> bool {
     matches!((a, b), (Some(x), Some(y)) if x != y)
 }
@@ -797,8 +795,6 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
                                     slot.old_path.clone().unwrap_or_else(|| slot.path.clone());
                                 let intermediate_destroyed =
                                     if src == dest && two_files(&slot.cookie, &event.cookie) {
-                                        // A swap: the file at `old` left by this
-                                        // rename; nothing there was destroyed.
                                         state.destroyed.remove(&old);
                                         false
                                     } else {
@@ -816,9 +812,6 @@ pub fn coalesce_with_limit(raw: &[FsEvent], max_batch: usize) -> CoalesceOutcome
                                     // never a self-rename (W9 M1b).
                                     state.replace(idx, FsEvent::modified(dest));
                                 } else if src == dest {
-                                    // Two kernel cookies (W73 R-04): two
-                                    // files swapped places, not one file
-                                    // moved back; both renames stand.
                                     state.push_event(event.clone());
                                 } else {
                                     state.repath(idx, dest);
@@ -1105,9 +1098,6 @@ impl Watcher {
         if let Some(parent) = to.parent()
             && parent != self.root.as_path()
         {
-            // W73 R-08: the new parent is watched first; the old one is
-            // released only once that succeeded, so a refusal leaves the
-            // previous watch (and `only`) untouched.
             self.debouncer
                 .watch(parent, RecursiveMode::NonRecursive)
                 .map_err(|e| notify_error("watch retarget", parent, &e))?;
@@ -1343,13 +1333,6 @@ impl Watcher {
     }
 }
 
-/// Applies the ignore set to one translated event (W73 R-06): a
-/// `Renamed` whose destination is ignored is reported as the
-/// `Removed(source)` it means for the watched tree, one whose source is
-/// ignored as the `Created(destination)`; a rename between two ignored
-/// paths is dropped like every other ignored event. Without this a move
-/// into `node_modules/` or `.git/` vanished whole and the document at
-/// the source never learned that its file left.
 fn departures_and_arrivals(event: FsEvent, ignore: &IgnoreSet) -> Option<FsEvent> {
     if event.kind != FsEventKind::Renamed {
         return (!ignore.is_ignored(&event.path)).then_some(event);
@@ -1408,17 +1391,7 @@ fn scan_created_dir(
     (found.into_iter().map(FsEvent::created).collect(), truncated)
 }
 
-/// Translates debounced backend events into our [`FsEvent`] stream
-/// before coalescing. Unpaired rename-from becomes Removed and
-/// unpaired rename-to becomes Created, except that an unpaired
-/// from/to pair of one emission is joined into `Renamed` only by the
-/// kernel rename cookie (the backend's tracker, `notify::Event::tracker`:
-/// inotify sets one per `rename(2)`), falling back to a single-candidate
-/// pairing when no cookie exists at all — exactly one unpaired from and
-/// one unpaired to in the whole emission, every tracker `None` (backends
-/// without cookies; the inotify `MOVE_SELF` from carries none). Any
-/// other unpaired shape is left as facts: a deletion is never rewritten
-/// into a rename (W73 R-04).
+// why: inotify reports one rename(2) as a MOVED_FROM/MOVED_TO pair joined only by the kernel cookie, which notify exposes as the event tracker; without a cookie the two halves are unrelated facts.
 fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
     // W19 (re-fuzz): notify-debouncer-full also emits duplicate
     // unpaired From events for the source of a paired Both
@@ -1520,16 +1493,12 @@ fn translate(events: &[notify_debouncer_full::DebouncedEvent]) -> Vec<FsEvent> {
     out.into_iter().map(|(_, event)| event).collect()
 }
 
-/// The kernel rename cookie of a backend event, if the backend set one.
 fn cookie_of(event: &notify::Event) -> Option<u64> {
     event.tracker().map(|tracker| tracker as u64)
 }
 
 type Positioned = (usize, FsEvent);
 
-/// Joins the unpaired rename-from/to halves of one emission into
-/// `Renamed` events by kernel cookie (see [`translate`]); the halves
-/// that stay unpaired become `Removed`/`Created` at their own position.
 fn pair_unpaired_renames(
     unpaired_from: &[(usize, PathBuf, Option<u64>)],
     unpaired_to: &[(usize, PathBuf, Option<u64>)],
@@ -1556,15 +1525,6 @@ fn pair_unpaired_renames(
                 paired.push((*from, *to));
             }
         }
-    }
-    if !unpaired_from.is_empty()
-        && !unpaired_to.is_empty()
-        && unpaired_from.iter().all(|(_, _, cookie)| cookie.is_none())
-        && unpaired_to.iter().all(|(_, _, cookie)| cookie.is_none())
-        && unpaired_from.len() == 1
-        && unpaired_to.len() == 1
-    {
-        paired.push((0, 0));
     }
     for (from, to) in paired {
         used_from.insert(from);
@@ -2529,10 +2489,6 @@ mod tests {
         assert_eq!(coalesce(&raw), vec![FsEvent::renamed(p("a"), p("b"))]);
     }
 
-    /// W73 R-04: `From(src) + Remove(dest)` with dest present and src
-    /// absent at delivery is never rewritten into a rename. Pre-fix the
-    /// unpaired-overwrite synthesis did (`rm a b; recreate b` moved the
-    /// a document onto b); now the facts stand: two removals.
     #[test]
     fn w73_convert_unpaired_from_plus_remove_is_never_synthesized_into_a_rename() {
         fn deb(kind: EventKind, path: &Path) -> notify_debouncer_full::DebouncedEvent {
@@ -2577,7 +2533,6 @@ mod tests {
     /// W26-M1 unpaired controls: dest absent keeps the removal
     /// pair; a later Created(dest) (delete-then-recreate) keeps
     /// the pair for coalesce (delete+create becomes Modified).
-    /// W73: unchanged by the deletion of the synthesis.
     #[test]
     fn w26_m1_convert_unpaired_overwrite_controls() {
         use notify::Event;
@@ -2679,9 +2634,6 @@ mod tests {
         )
     }
 
-    /// W73 R-04: unpaired rename halves are joined only by the kernel
-    /// cookie (one `rename(2)` each), or by the documented single-candidate
-    /// fallback when no backend set any cookie.
     #[test]
     fn w73_translate_pairs_unpaired_halves_by_kernel_cookie_only() {
         let both = |from: &str, to_: &str, cookie: Option<usize>| {
@@ -2703,8 +2655,8 @@ mod tests {
         );
         assert_eq!(
             translate(&[from("/w/a", None), to("/w/b", None)]),
-            vec![FsEvent::renamed(p("/w/a"), p("/w/b"))],
-            "no cookies anywhere and exactly one candidate each: the fallback pairs them"
+            vec![FsEvent::removed(p("/w/a")), FsEvent::created(p("/w/b"))],
+            "no cookies anywhere: two facts, never a rename (W75 R-03)"
         );
         assert_eq!(
             translate(&[from("/w/a", None), from("/w/c", None), to("/w/b", None)]),
@@ -2743,9 +2695,6 @@ mod tests {
         );
     }
 
-    /// W73 R-04: two renames with distinct kernel cookies are two files
-    /// (a swap through a temp), never a rename-back; without cookies the
-    /// W9 M1b rename-back collapse is unchanged.
     #[test]
     fn w73_coalesce_keeps_a_cookie_swap_and_still_collapses_a_rename_back() {
         let swap = vec![
@@ -2801,9 +2750,6 @@ mod tests {
         );
     }
 
-    /// W73 R-06: a paired rename into an ignored component is the
-    /// departure of the source; one out of an ignored component is the
-    /// arrival at the destination; nothing is dropped whole.
     #[test]
     fn w73_convert_reports_renames_across_the_ignore_boundary_as_facts() {
         let dir = TestDir::new("watch-w73-ignored-rename");
@@ -2849,8 +2795,6 @@ mod tests {
         assert_eq!(watcher.revision(), 3, "one revision per emission");
     }
 
-    /// W73 R-08: a single-file watch whose new parent cannot be watched
-    /// (no read permission) keeps its old watch and its `only`.
     #[test]
     fn w73_retarget_failure_keeps_the_old_watch() {
         let dir = TestDir::new("watch-w73-retarget-order");
