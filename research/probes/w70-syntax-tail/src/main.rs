@@ -286,27 +286,51 @@ fn regimes(edits: usize) {
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let edits: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(300);
-    let regimes_only = args.get(2).map(|s| s == "regimes").unwrap_or(false);
-    if !regimes_only {
-        for lines in [1_000usize, 10_000, 50_000] {
-            let clean = rust_lines(lines);
-            let mut broken = clean.clone();
-            // one unterminated string early in the file: the state a user is in while typing
-            let at = broken.find("input: &str").map(|p| p + 14).unwrap_or(0);
-            broken.insert(at, '"');
-            println!("== {lines} lines ({} KB)", clean.len() / 1024);
-            fresh_parse_cost(&clean, "  fresh parse clean");
-            typing(&clean, "  clean doc typing", edits, 42);
-            typing(
-                &broken,
-                "  error doc typing (one unterminated string)",
-                edits,
-                42,
-            );
-        }
+fn typing_file(text: &str, label: &str, edits: usize, seed: u64, insert_comment: bool) {
+    let (reg, rust) = registry();
+    let mut rng = Rng(seed);
+    let mut cur = text.to_string();
+    let mut doc = Document::open(&reg, rust, &cur).unwrap();
+    let mut v = Vec::new();
+    let mut parse_ns = Vec::new();
+    let mut n_err = 0usize;
+    for i in 0..edits {
+        // pick a position on a line boundary region: inside a line (identifier/comment), char boundary
+        let pos = (rng.next() % cur.len() as u64) as usize;
+        let b = cur.as_bytes();
+        let mut pos = pos; while !cur.is_char_boundary(pos) { pos += 1; }
+        let line_start = cur[..pos].rfind('\n').map(|p| p + 1).unwrap_or(0);
+        let line_end = cur[pos..].find('\n').map(|p| pos + p).unwrap_or(cur.len());
+        let ins = if insert_comment { "// x\n" } else { "x" };
+        let at = if insert_comment { line_start } else { pos.min(line_end) };
+        let was_err = doc.has_error();
+        cur.insert_str(at, ins);
+        let edit = input_edit(doc.source(), ByteRange { start: at as u32, end: at as u32 }, ins).unwrap();
+        doc.edited(std::slice::from_ref(&edit));
+        let t0 = Instant::now();
+        let changed = doc.reparse(&cur).unwrap();
+        let ns = t0.elapsed().as_nanos();
+        let _ = changed.len();
+        if doc.has_error() { n_err += 1; }
+        if !was_err { v.push(ns); }
+        // undo
+        let rm = input_edit(doc.source(), ByteRange { start: at as u32, end: (at + ins.len()) as u32 }, "").unwrap();
+        doc.edited(std::slice::from_ref(&rm));
+        cur.replace_range(at..at + ins.len(), "");
+        let t1 = Instant::now();
+        doc.reparse(&cur).unwrap();
+        parse_ns.push(t1.elapsed().as_nanos());
+        let _ = i;
     }
-    regimes(edits);
+    println!("{label}: lines={} KB={} edits={} result-error={} | p50={:.3} ms p95={:.3} ms max={:.3} ms | undo-reparse p50={:.3} ms", text.lines().count(), text.len()/1024, edits, n_err, if v.is_empty() { f64::NAN } else { pct(&mut v, 0.5) as f64 / 1e6 }, if v.len() < 20 { f64::NAN } else { pct(&mut v, 0.95) as f64 / 1e6 }, v.iter().copied().max().unwrap_or(0) as f64 / 1e6, pct(&mut parse_ns, 0.5) as f64 / 1e6);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode_comment = std::env::var("INS").map(|s| s == "comment").unwrap_or(false);
+    let edits: usize = std::env::var("EDITS").ok().and_then(|s| s.parse().ok()).unwrap_or(200);
+    for path in &args {
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("{path}: {e}"); std::process::exit(2); });
+        typing_file(&text, &format!("{} {:?}", path.rsplit('/').next().unwrap(), if mode_comment {"comment"} else {"char"}), edits, 7, mode_comment);
+    }
 }

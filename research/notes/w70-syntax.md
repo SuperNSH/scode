@@ -111,3 +111,28 @@ error alike through `Document::reparse` (8–16 / 65–81 ms parse alone, +4–7
 `changed_ranges` which the app skips). This is tree-sitter's fragile-node rule on the upstream
 grammar (reductions in conflict states, e.g. `match` arms with string literals) and predates W70;
 candidate follow-ups are a typing-path budget/async reparse in the app or upstream grammar work.
+
+## Orchestrator addendum — real-file check of the "conflict-heavy" residual (verified)
+
+The 21 / 117 ms residual is a property of the synthetic probe text (a `match`-with-strings line every 12 lines,
+833 copies at 10k), not of real code. `research/probes/w70-syntax-tail` (file mode: one random single-char insert
+per sample, undone each time, merged HEAD `7276a7a`, load < 2):
+
+| Real file | Lines / KB | p50 / p95 / max per keystroke | inserts leaving an error tree |
+|---|---|---|---|
+| `crates/scode-app/src/poll.rs` | 3,671 / 143 | **0.193 / 0.708 / 1.94 ms** | 31 % |
+| `crates/scode-syntax/src/document.rs` | 2,193 / 84 | 0.258 / 0.723 / 2.22 ms | 28 % |
+| `references/helix/helix-core/src/syntax.rs` | 1,420 / 46 | 0.116 / 0.593 / 4.71 ms | 32 % |
+| `references/nsh/.../editor/buffer.rs` | 1,508 / 49 | 0.152 / 0.569 / 2.10 ms | 35 % |
+| generated 33k–38k-line tables/bindings (`windows-0.58`, `glow`, `regress`) | 0.7–2.3 MB | 1.4–25 ms | 29–88 % |
+| generated 114k–134k-line static tables (`encoding_rs`, `brotli`) | 1.8–2.5 MB | 34–61 ms | 72 % |
+
+Comment-line inserts (always error-free): p95 0.17–0.45 ms on the normal files. The app reparses lazily inside
+the highlight job (`ensure_syntax`, `crates/scode-app/src/features.rs:228`), never on `document_edited`
+(PRD 050 §3), so the generated-file tail is off the input path. No further row; the owner residual is
+"generated files above ~30k lines reparse in 1–25 ms per highlight job", which is tree-sitter-native.
+
+Bridge-stage follow-up (recorded in `research/notes/W42-bridge-plan.md`): feed the rope to tree-sitter with
+`parse_with` chunks (PRD 050 §3) instead of any `&str`, so the shared design's highlight job creates no text
+per revision; the headless `Document::reparse(&str)` copies the text into its `Arc<str>` once per reparse
+(0.07 / 0.30 ms at 10k / 50k lines, W70 note).

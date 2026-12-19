@@ -117,3 +117,21 @@
 | 9 | Tests §6 (D1, smoke script, `.d.ts` contract, typing path, sync gate) | 7 (8 for its own rows) |
 
 hc send t5g 'w42-bridge-plan: DONE 81 67 exported as 22 sync/3 engine-op/42 blocking-Promise methods of one #[class] ScodeApp; DocumentSource over EditorDocument replaces the document_edited echo; poll(0) per frame + waitEvents; full CompletedResult tree, E_* codes via with_code'
+
+
+## Open items added by the deep pass (W67–W70)
+- **Syntax input from the rope, never a `&str`**: the highlighter must feed tree-sitter through
+  `Parser::parse_with` over `EditorText::rope()` chunks (PRD 050 §3; ADR-0013's zero-full-text line). The
+  headless `scode_syntax::Document::reparse(&str)` copies the text into an `Arc<str>` per reparse
+  (`reparse_shared` avoids it only when the caller already owns the handle). Add a chunked-input reparse to
+  `scode-syntax` when the bridge is written; budget: 0 full-text creations per revision.
+- **`edited()` stays record-only** (PRD 050 §3); the reparse runs in the highlight job — W70 made that reparse
+  O(edit) on error documents (0.19 ms p50 on a 3.7k-line real file), so the job's slice budget is not at risk
+  from the parser.
+- **NSH 0.10 reactive deltas** (PR #6257, #6307): handler batching means a sync export inside a handler sees the
+  batch's writes, but an async export issued mid-handler resolves after the batch — use `computed(async)` +
+  `<Loading>` for continuation, never await-and-touch-DOM in a handler.
+- **Settings layers** (W68): the UI's settings form binds to `EffectiveSettings` + `SettingOrigin` per key;
+  `reset_setting(key)` and the `SettingsDiff` event are the reset/chip primitives.
+- **Explorer** (W69): bind `list_dir_stream` (first page ≤ 100 ms cold / ≤ 20 ms warm on a flat 100k folder)
+  and concatenate batches; dropping the stream cancels.
