@@ -1,0 +1,14 @@
+listed=245 gone=212 pub_exported=20 pub_restricted=13 remaining=13
+NOT_REQUIRED crates/scode-app/src/poll.rs:27: [pub_restricted] /// Wall-clock budget of one bounded move scan.
+NOT_REQUIRED crates/scode-app/src/poll.rs:193: [pub_restricted] /// hash, the recorded length and the recorded head/tail edges when the
+NOT_REQUIRED crates/scode-app/src/poll.rs:194: [pub_restricted] /// app observed them.
+NOT_REQUIRED crates/scode-app/src/poll.rs:327: [pub_restricted] /// comes first. A file is read only when its size can match a key, and
+NOT_REQUIRED crates/scode-app/src/poll.rs:328: [pub_restricted] /// then head and tail edges before the whole content. Symlinks and the
+NOT_REQUIRED crates/scode-app/src/poll.rs:329: [pub_restricted] /// watcher's default ignored names are skipped; unreadable directories are
+NOT_REQUIRED crates/scode-app/src/poll.rs:330: [pub_restricted] /// skipped. Never panics.
+NOT_REQUIRED crates/scode-app/src/poll.rs:439: [pub_restricted] /// One document's part of a candidate scan request: snapshotted under the
+NOT_REQUIRED crates/scode-app/src/poll.rs:440: [pub_restricted] /// state lock so the scan itself can run without it (W73 R-07b).
+NOT_REQUIRED crates/scode-app/src/state.rs:83: [pub_restricted] /// `DeletedOnDisk` because an explicit rename to a backup-shaped
+NOT_REQUIRED crates/scode-app/src/state.rs:84: [pub_restricted] /// destination explains the removal (W73 R-10): no prompt, no first
+NOT_REQUIRED crates/scode-app/src/state.rs:85: [pub_restricted] /// offer on a duplicate removal; the next removal or rename event
+NOT_REQUIRED crates/scode-app/src/state.rs:86: [pub_restricted] /// that names the path makes it a plain, live (re-offered) removal.

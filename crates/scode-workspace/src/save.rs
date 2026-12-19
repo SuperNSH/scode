@@ -261,7 +261,14 @@ impl DocFileState {
     /// Observes the file deleted on disk (watcher Remove). Dirty
     /// buffers surface a conflict; either way [`Self::conflict`]
     /// reports `DeletedOnDisk`. (TLA `Deleted`, added W12 LOW-6.)
+    /// Idempotent: a document already deleted keeps its conflict and
+    /// its consent, so a duplicate removal, a folder rename that
+    /// carries it or a rescan never revokes a recorded KeepMine; the
+    /// banner is raised once per deletion (TLA `Deleted /\ ~deleted`).
     pub fn deleted_on_disk(&mut self) {
+        if self.deleted {
+            return;
+        }
         self.deleted = true;
         if self.is_dirty() {
             self.conflict = true;
@@ -576,8 +583,9 @@ mod tests {
             }
         }
         fn deleted_on_disk(&mut self) {
-            // TLA Deleted (W12 LOW-6): dirty buffers also gain a
-            // visible conflict and lose consent.
+            if self.deleted {
+                return;
+            }
             self.deleted = true;
             if self.dirty() {
                 self.conflict = true;
@@ -841,5 +849,46 @@ mod tests {
         state.disk_rev = 3; // disk moved, no conflict raised
         let err = state.assert_invariants().unwrap_err();
         assert!(err.message.contains("ConflictVisible"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod w77_tests {
+    use super::*;
+
+    #[test]
+    fn w77_deleted_on_disk_is_idempotent_and_keeps_a_recorded_keep_mine() {
+        let mut state = DocFileState::new("/x.txt");
+        state.type_edit();
+        state.deleted_on_disk();
+        assert_eq!(state.conflict(), ConflictView::DeletedOnDisk);
+        assert!(state.conflict && !state.consented && state.deleted);
+        state.keep_mine();
+        assert!(state.consented && !state.conflict && state.deleted);
+        state.deleted_on_disk();
+        assert!(
+            state.consented && !state.conflict && state.deleted,
+            "a re-observed removal revoked the KeepMine: {state:?}"
+        );
+        assert_eq!(state.conflict(), ConflictView::Clean);
+        state.assert_invariants().unwrap();
+        state.reload();
+        assert!(!state.deleted && !state.consented);
+        state.deleted_on_disk();
+        assert!(
+            state.deleted && !state.consented,
+            "a new removal after a reload needs a new consent: {state:?}"
+        );
+    }
+
+    #[test]
+    fn w77_a_clean_deletion_repeated_leaves_the_conflict_and_consent_untouched() {
+        let mut state = DocFileState::new("/x.txt");
+        state.deleted_on_disk();
+        state.keep_mine();
+        assert!(state.consented && !state.conflict && state.deleted);
+        state.deleted_on_disk();
+        assert!(state.consented && !state.conflict && state.deleted);
+        assert_eq!(state.conflict(), ConflictView::Clean);
     }
 }

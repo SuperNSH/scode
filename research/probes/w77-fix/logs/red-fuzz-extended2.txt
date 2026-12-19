@@ -1,0 +1,35 @@
+[22:12:56] start: /home/thragg/cache/w77-fix-red-target/release/w55-fuzz 20261215 14 34 30
+trial 30 violations=0 follows=0
+trial 31 violations=0 follows=0
+trial 32 violations=0 follows=0
+trial 33 violations=0 follows=0
+trial 34 violations=0 follows=0
+trial 35 violations=0 follows=0
+VIOLATION folder_rename conflict doc DocHandle(2) left=DeletedOnDisk right=Clean dirty=true deleted=true changed=false consented=true
+VIOLATION save conflict doc DocHandle(2) left=DeletedOnDisk right=Clean dirty=true deleted=true changed=false consented=true
+VIOLATION ext_delete conflict doc DocHandle(2) left=DeletedOnDisk right=Clean dirty=true deleted=true changed=false consented=true
+trial 36 violations=3 follows=0
+trial 37 violations=0 follows=0
+trial 38 violations=0 follows=0
+VIOLATION folder_rename conflict doc DocHandle(2) left=DeletedOnDisk right=Clean dirty=true deleted=true changed=false consented=true
+VIOLATION reload conflict doc DocHandle(2) left=DeletedOnDisk right=Clean dirty=true deleted=true changed=false consented=true
+trial 39 violations=2 follows=0
+trial 40 violations=0 follows=0
+trial 41 violations=0 follows=0
+trial 42 violations=0 follows=0
+trial 43 violations=0 follows=0
+FUZZDONE seed=20261215 trials=14 ops=476 violations=5 elapsed_s=136.3
+COUNT edit=39
+COUNT save=36
+COUNT ext_write_same=42
+COUNT ext_write_changed=44
+COUNT ext_delete=33
+COUNT ext_recreate=48
+COUNT ext_rename_file=26
+COUNT api_rename_file=33
+COUNT folder_rename=54
+COUNT keep_mine=46
+COUNT reload=37
+COUNT edit2=38
+COUNT follow_move=0
+[22:15:13] exit 1
