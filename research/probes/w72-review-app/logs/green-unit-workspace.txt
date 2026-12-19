@@ -1,0 +1,16 @@
+[10:45:40] start: cargo test --offline -p scode-workspace --lib w71_
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running unittests src/lib.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-workspace/c9409a0d1389f795/out/scode_workspace-c9409a0d1389f795)
+
+running 7 tests
+test watch::tests::w71_single_file_never_retargets_without_an_explicit_rename ... ok
+test watch::tests::w71_single_file_chain_ending_in_removal_stays_on_the_watched_path ... ok
+test watch::tests::w71_single_file_old_name_recreate_without_rename_event_reports_the_watched_path ... ok
+test watch::tests::w71_single_file_rename_reports_pre_rename_writes_and_in_batch_replaces ... ok
+test watch::tests::w71_single_file_retarget_moves_the_watch_to_the_new_parent ... ok
+test watch::tests::w71_single_file_old_name_recreate_after_replace_reports_the_watched_path_only ... ok
+test watch::tests::w71_single_file_rename_and_atomic_replace_in_one_window_is_a_rescan_not_a_guess ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 130 filtered out; finished in 3.36s
+
+[10:45:43] exit 0

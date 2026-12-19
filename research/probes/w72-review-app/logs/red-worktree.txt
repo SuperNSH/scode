@@ -1,0 +1,12 @@
+Preparing worktree (detached HEAD d531a34)
+HEAD is now at d531a34 docs(briefs): W71 external-rename handling explicit-only (closes W66 residuals by construction)
+base=d531a34d35424379e5b32b76c4341fbb709f89fa (docs(briefs): W71 external-rename handling explicit-only (closes W66 residuals by construction))
+17:    crate::poll::process_fs_event(&mut state, project, kind, path, old, None, &mut out);
+Traceback (most recent call last):
+  File "/home/thragg/nsh/scode/research/probes/w72-review-app/transplant.py", line 50, in <module>
+    helpers = [fn_text(hmod, n) for n in helper_names]
+               ~~~~~~~^^^^^^^^^
+  File "/home/thragg/nsh/scode/research/probes/w72-review-app/transplant.py", line 15, in fn_text
+    assert m, name
+           ^
+AssertionError: inject_batch
