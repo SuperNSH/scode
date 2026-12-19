@@ -73,9 +73,6 @@ fn path_within(path: &Path, ancestor: &Path) -> bool {
     path == ancestor || path.starts_with(ancestor)
 }
 
-/// Whether `path` has a component the watcher never reports (its default
-/// ignore set: `.git`, `node_modules`, `target`, ...). The project watcher
-/// is created without user excludes, so this is exactly what it skips.
 fn default_ignored(path: &Path) -> bool {
     IgnoreSet::new(&[]).is_ignored(path)
 }
@@ -93,18 +90,10 @@ fn is_timestamp_suffix(text: &str) -> bool {
         && text.bytes().filter(|b| b.is_ascii_digit()).count() >= 6
 }
 
-/// One file-name component in the comparison form of the backup
-/// predicate (W73 R-05): NFC-normalized (an NFD spelling of the same
-/// name compares equal) and case-folded (`F.TXT~` is `f.txt~`).
 fn normalized_component(name: &str) -> String {
     name.nfc().flat_map(char::to_lowercase).collect()
 }
 
-/// Whether the (normalized) component `dest` is a backup of the
-/// (normalized) component `source`: vim/emacs/kate backup, swap and lock
-/// shapes, numbered and timestamped variants, relative to the source name.
-/// An unrelated name is never a backup of `source`, and neither is
-/// `source` itself.
 fn backup_name_matches(source: &str, dest: &str) -> bool {
     if source.is_empty() || dest.is_empty() || source == dest {
         return false;
@@ -118,6 +107,19 @@ fn backup_name_matches(source: &str, dest: &str) -> bool {
         return true;
     }
     if dest == format!("~{source}") {
+        return true;
+    }
+    if ["___jb_old___", "___jb_tmp___"]
+        .iter()
+        .any(|marker| dest == format!("{source}{marker}"))
+    {
+        return true;
+    }
+    // why: JetBrains IDEs save by renaming the file to <name>___jb_old___ and the new file from <name>___jb_tmp___ (directories .jb_old*/.jb_tmp*), so following either parks the document on the stale copy.
+    if [".jb_old", ".jb_tmp"].iter().any(|marker| {
+        dest.strip_prefix(marker)
+            .is_some_and(|rest| rest == source || rest.strip_prefix("___") == Some(source))
+    }) {
         return true;
     }
     let Some(rest) = dest.strip_prefix(source) else {
@@ -170,19 +172,6 @@ fn relative_components<'a>(root: &Path, path: &'a Path) -> impl Iterator<Item = 
 }
 
 // why: Emacs backup-by-copying:nil and Vim backupcopy=auto save by renaming the original to a backup and writing a new file at the original name.
-/// A destination with a backup-shaped path component is never a re-path
-/// target, in any watcher emission shape or batch timing. Owner decision
-/// (W58-02, reaffirmed W71 and W73 R-05): vim/emacs backup-rename saves
-/// must stay on the real file, in the same directory and across
-/// directories alike (vim `backupdir=.backup`); the trade-off is that a
-/// user who deliberately renames a file or directory to a backup of its
-/// own name (`x.orig`, `x~`, `#x#`, `~x`, ...) sees `DeletedOnDisk` at the
-/// old path and must reopen the moved file, while an unrelated name
-/// (`~notes.md` for `f.txt`) is a legitimate destination and is followed.
-/// A destination is backup-shaped when any of its components below the
-/// project root (the basename included, at every depth) is a backup of
-/// any component of the source below the root; a component the source
-/// already carries is not a backup of it.
 fn backup_destination(root: &Path, source: &Path, dest: &Path) -> bool {
     let source_names: Vec<String> = relative_components(root, source)
         .filter_map(|component| component.to_str())
@@ -250,22 +239,12 @@ pub(crate) struct MoveScan {
     pub depth_limited: bool,
 }
 
-/// What reading one candidate file produced.
 enum CandidateRead {
-    /// The full-content hash; the edges matched a key (or a key records
-    /// no edges), so the caller compares it against every key.
     Hash(u64),
-    /// The content matches no key.
     Different,
-    /// The deadline passed while reading: the scan stops.
     Expired,
 }
 
-/// Reads a same-length candidate (W73 R-07c): the head edge first (the
-/// whole file when it is not longer than the edge), then the tail edge,
-/// and only when both edges match a key — or a key records no edges —
-/// the whole content in 1 MiB chunks with the deadline checked between
-/// chunks, hashed incrementally.
 fn read_candidate(
     fs: &dyn FileSystem,
     path: &Path,
@@ -466,8 +445,6 @@ pub(crate) struct ScanDoc {
     pub key: ContentKey,
 }
 
-/// A project's open-document state as a bounded scan needs it, taken
-/// under the state lock.
 #[derive(Clone, Debug)]
 struct ScanSnapshot {
     project: ProjectHandle,
@@ -496,10 +473,6 @@ impl ScanSnapshot {
     }
 }
 
-/// The bounded candidate scan for `docs` of one project: per document,
-/// the paths under the project root that carry its last known disk
-/// content, excluding its own path, paths open as other documents and
-/// backup-shaped destinations. One shared walk for every document.
 fn scan_docs(fs: &dyn FileSystem, snapshot: &ScanSnapshot, docs: &[ScanDoc]) -> ScanResult {
     if docs.is_empty() {
         return ScanResult::default();
@@ -545,7 +518,6 @@ fn scan_docs(fs: &dyn FileSystem, snapshot: &ScanSnapshot, docs: &[ScanDoc]) -> 
     }
 }
 
-/// What one bounded scan found, per document.
 #[derive(Debug, Default)]
 struct ScanResult {
     candidates: Vec<(DocHandle, Vec<MoveCandidate>)>,
@@ -561,8 +533,6 @@ impl ScanResult {
     }
 }
 
-/// Notes a completed scan on the project (W73 R-07d: the revision it
-/// covered, when it ran, how many ran).
 fn record_scan(state: &mut AppState, project: ProjectHandle, revision: Option<u64>) {
     if let Some(proj) = state.projects.get_mut(&project) {
         proj.move_scans = proj.move_scans.saturating_add(1);
@@ -571,40 +541,49 @@ fn record_scan(state: &mut AppState, project: ProjectHandle, revision: Option<u6
     }
 }
 
-/// How a batch came to name a document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Touch {
-    /// The batch asked to re-observe the document (Created/Modified at
-    /// its path, a rename onto it, the backup hold with the source
-    /// rewritten): a file still missing afterwards is a document whose
-    /// file was expected back and is not — rescan-surfaced even when its
-    /// removal was already offered.
     Observe,
-    /// The batch reported the document's file gone (Removed, a refused
-    /// rename destination): a duplicate of a removal already offered emits
-    /// no second rescan.
     Remove,
 }
 
-/// One document the batch-end step re-observes, snapshotted under the lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocStamp {
+    path: PathBuf,
+    mirror_rev: u64,
+    saved_rev: u64,
+    disk_rev: u64,
+    disk_hash: u64,
+    deleted: bool,
+    consented: bool,
+}
+
+impl DocStamp {
+    fn of_entry(entry: &DocEntry) -> Self {
+        Self {
+            path: entry.path.clone(),
+            mirror_rev: entry.file_state.mirror_rev,
+            saved_rev: entry.file_state.saved_rev,
+            disk_rev: entry.file_state.disk_rev,
+            disk_hash: entry.file_state.disk_hash,
+            deleted: entry.file_state.deleted,
+            consented: entry.file_state.consented,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct TouchedDoc {
     doc: DocHandle,
     path: PathBuf,
+    stamp: DocStamp,
     key: ContentKey,
     touch: Touch,
-    /// The prompt was `None` when planned: a missing file is a first offer.
     first: bool,
-    /// An offer was live when planned: a missing file re-offers on change.
     live: bool,
-    /// The removal was a backup hold when planned: the next event naming
-    /// the path makes it a plain removal (rescan, re-offer on change).
     held: bool,
 }
 
-/// The batch-end work of one project (W73 R-01..R-03, R-07): planned under
-/// the state lock, resolved (content reads and one shared candidate scan)
-/// without it, applied under it again.
 pub(crate) struct FsBatchWork {
     snapshot: ScanSnapshot,
     fs: std::sync::Arc<dyn FileSystem>,
@@ -634,6 +613,7 @@ impl FsBatchWork {
                 Some(TouchedDoc {
                     doc: *doc,
                     path: entry.path.clone(),
+                    stamp: DocStamp::of_entry(entry),
                     key: ContentKey::of_entry(entry),
                     touch: *touch,
                     first: matches!(entry.move_prompt, MovePrompt::None),
@@ -667,26 +647,13 @@ impl FsBatchWork {
         })
     }
 
-    /// Reads every touched document's path and runs one shared candidate
-    /// scan for the documents that need one: no state lock held.
     fn resolve(self) -> FsBatchResolved {
-        let mut present: Vec<(DocHandle, PathBuf, Vec<u8>)> = Vec::new();
+        let mut present: Vec<(TouchedDoc, Vec<u8>)> = Vec::new();
         let mut missing: Vec<TouchedDoc> = Vec::new();
-        for doc in &self.touched {
+        for doc in self.touched {
             match self.fs.read(&doc.path, crate::project::MAX_DOC_BYTES) {
-                Ok(bytes) => present.push((doc.doc, doc.path.clone(), bytes.as_slice().to_vec())),
-                Err(e) => {
-                    if std::env::var_os("W73_DEBUG_WATCH").is_some() {
-                        eprintln!(
-                            "READFAIL doc={:?} path={:?} err={:?} meta={:?}",
-                            doc.doc,
-                            doc.path,
-                            e.code,
-                            self.fs.metadata(&doc.path).is_ok()
-                        );
-                    }
-                    missing.push(doc.clone());
-                }
+                Ok(bytes) => present.push((doc, bytes.as_slice().to_vec())),
+                Err(_) => missing.push(doc),
             }
         }
         let scan_set: Vec<ScanDoc> = self
@@ -718,10 +685,9 @@ impl FsBatchWork {
     }
 }
 
-/// A resolved batch end, waiting to be applied under the state lock.
 pub(crate) struct FsBatchResolved {
     snapshot: ScanSnapshot,
-    present: Vec<(DocHandle, PathBuf, Vec<u8>)>,
+    present: Vec<(TouchedDoc, Vec<u8>)>,
     missing: Vec<TouchedDoc>,
     reoffer: Vec<ScanDoc>,
     removed_events: Vec<(PathBuf, Vec<DocHandle>)>,
@@ -731,25 +697,33 @@ pub(crate) struct FsBatchResolved {
 }
 
 impl FsBatchResolved {
-    /// Whether a prompt changed: a first offer, a changed re-offer, or a
-    /// newly surfaced removal.
     fn apply(mut self, state: &mut AppState, out: &mut Vec<AppEvent>) -> usize {
         let project = self.snapshot.project;
         let root = self.snapshot.root.clone();
         let mut changed = 0usize;
         let mut present_docs: HashSet<DocHandle> = HashSet::new();
-        for (doc, path, bytes) in std::mem::take(&mut self.present) {
-            if std::env::var_os("W73_DEBUG_WATCH").is_some() {
-                eprintln!("PRESENT doc={doc:?} path={path:?}");
-            }
-            let Some(entry) = state.docs.get(&doc) else {
+        let mut missing = std::mem::take(&mut self.missing);
+        for (doc, bytes) in std::mem::take(&mut self.present) {
+            let current = state
+                .docs
+                .get(&doc.doc)
+                .filter(|entry| entry.path == doc.path)
+                .map(DocStamp::of_entry);
+            let Some(current) = current else {
                 continue;
             };
-            if entry.path != path {
-                continue;
+            let bytes = if current == doc.stamp {
+                Some(bytes)
+            } else {
+                read_doc_bytes(state, &doc.path)
+            };
+            match bytes {
+                Some(bytes) => {
+                    present_docs.insert(doc.doc);
+                    observe_disk_bytes(state, doc.doc, &doc.path, bytes, out);
+                }
+                None => missing.push(doc),
             }
-            present_docs.insert(doc);
-            observe_disk_bytes(state, doc, &path, bytes, out);
         }
         for (path, docs) in std::mem::take(&mut self.removed_events) {
             let all_present = docs.iter().all(|doc| {
@@ -769,35 +743,38 @@ impl FsBatchResolved {
             record_scan(state, project, self.snapshot.revision);
         }
         let rescan_root = root.clone();
-        for doc in std::mem::take(&mut self.missing) {
+        for doc in missing {
+            let current = state
+                .docs
+                .get(&doc.doc)
+                .filter(|entry| entry.path == doc.path)
+                .map(|entry| (DocStamp::of_entry(entry), ContentKey::of_entry(entry)));
+            let Some((current, key)) = current else {
+                continue;
+            };
+            let key_current = key == doc.key;
+            if current != doc.stamp
+                && let Some(bytes) = read_doc_bytes(state, &doc.path)
+            {
+                observe_disk_bytes(state, doc.doc, &doc.path, bytes, out);
+                continue;
+            }
             let Some(entry) = state.docs.get_mut(&doc.doc) else {
                 continue;
             };
-            if entry.path != doc.path {
-                continue;
-            }
-            if std::env::var_os("W73_DEBUG_WATCH").is_some() {
-                eprintln!(
-                    "MISSING doc={:?} path={:?} touch={:?} first={} held={}",
-                    doc.doc,
-                    doc.path,
-                    doc.touch,
-                    matches!(entry.move_prompt, MovePrompt::None),
-                    matches!(entry.move_prompt, MovePrompt::Held)
-                );
-            }
             mark_deleted_on_disk(entry);
             let first = matches!(entry.move_prompt, MovePrompt::None);
             let held = matches!(entry.move_prompt, MovePrompt::Held);
             let live = live_offer(entry);
             let view = doc_info_conflict(entry);
             out.push(AppEvent::Conflict { doc: doc.doc, view });
+            let list = if key_current {
+                self.scan.list(doc.doc)
+            } else {
+                None
+            };
             if first {
-                let candidates = self
-                    .scan
-                    .list(doc.doc)
-                    .map(<[MoveCandidate]>::to_vec)
-                    .unwrap_or_default();
+                let candidates = list.map(<[MoveCandidate]>::to_vec).unwrap_or_default();
                 entry.move_prompt = MovePrompt::Offered(candidates.clone());
                 out.push(AppEvent::MoveCandidates {
                     doc: doc.doc,
@@ -810,13 +787,8 @@ impl FsBatchResolved {
                 });
             } else if held || live {
                 let observe = doc.touch == Touch::Observe;
-                reoffer(
-                    entry,
-                    self.scan.list(doc.doc),
-                    &mut |event| out.push(event),
-                    &mut changed,
-                );
-                if held || (live && observe) {
+                reoffer(entry, list, &mut |event| out.push(event), &mut changed);
+                if held || (live && observe) || !key_current {
                     out.push(AppEvent::RescanNeeded {
                         project,
                         root: rescan_root.clone(),
@@ -831,6 +803,7 @@ impl FsBatchResolved {
             if !entry.file_state.deleted
                 || entry.path != doc.path
                 || entry.file_state.consented
+                || ContentKey::of_entry(entry) != doc.key
                 || matches!(entry.move_prompt, MovePrompt::None | MovePrompt::Dismissed)
             {
                 continue;
@@ -850,7 +823,11 @@ impl FsBatchResolved {
             }
         }
         for (doc, old_path, new_path) in std::mem::take(&mut self.tails) {
-            if state.docs.contains_key(&doc) {
+            if state
+                .docs
+                .get(&doc)
+                .is_some_and(|entry| entry.path == new_path)
+            {
                 repath_doc_tail(state, project, doc, &old_path, &new_path, out);
             }
         }
@@ -861,11 +838,6 @@ impl FsBatchResolved {
     }
 }
 
-/// Observe the bytes just read at a document's path: an equal hash is the
-/// app's own write echo (or clears a stale `DeletedOnDisk`), a changed
-/// hash reloads a clean document and surfaces `ChangedOnDisk` for a
-/// dirty one. The file is demonstrably present, so no deletion state and
-/// no move prompt survive a successful read (W73 R-10).
 fn observe_disk_bytes(
     state: &mut AppState,
     doc: DocHandle,
@@ -951,13 +923,6 @@ fn observe_disk_bytes(
     }
 }
 
-/// Inline (state lock held) form of the batch end for documents whose
-/// file an event or a sweep found gone with no explicit rename explaining
-/// it (W71 P-1): `DeletedOnDisk` + `Conflict`, one first `MoveCandidates`
-/// offer per removal from one shared bounded scan, a re-offer only when a
-/// live offer's list changed, `RescanNeeded` for every first offer. A
-/// dismissed prompt stays dismissed. Nothing is ever re-pathed here.
-/// Returns whether a prompt changed.
 fn unexplained_removals(
     state: &mut AppState,
     project: ProjectHandle,
@@ -979,8 +944,6 @@ fn unexplained_removals(
     changed > 0
 }
 
-/// Re-observe one document at `path` right away (the single-file watcher's
-/// rescan path): reload, conflict, or an unexplained removal.
 fn doc_content_observed(
     state: &mut AppState,
     project: ProjectHandle,
@@ -1000,9 +963,6 @@ fn doc_content_observed(
     observe_disk_bytes(state, doc, path_c, bytes, out);
 }
 
-/// Re-path bookkeeping shared by explicit renames and `follow_move`:
-/// set the new path, keep a single-file watcher on it, move the detached
-/// marker and the read-only flag. The caller observes the destination.
 fn repath_doc_state(
     state: &mut AppState,
     project: ProjectHandle,
@@ -1034,8 +994,6 @@ fn repath_doc_state(
     crate::state::refresh_readonly_path(state, new_doc_path);
 }
 
-/// Notify LSP of a re-path (rename notification or didClose/didOpen
-/// fallback) and emit `FileChanged` for the new path.
 fn repath_doc_tail(
     state: &mut AppState,
     project: ProjectHandle,
@@ -1079,16 +1037,19 @@ fn repath_doc_tail(
     });
 }
 
-/// State carried across the events of one coalesced watcher batch of a
-/// project (W73 R-01..R-03): documents are selected for a rename by
-/// their path when the batch started, re-pathed at most once per batch,
-/// and every document the batch names is re-observed once, at batch end,
-/// against the final disk state — an intermediate observation within the
-/// batch never surfaces.
-struct FsBatch {
+#[derive(Clone, Debug)]
+struct BatchRename {
+    from: PathBuf,
+    to: PathBuf,
+    pending: bool,
+}
+
+pub(crate) struct FsBatch {
     project: ProjectHandle,
     snapshot: Vec<(DocHandle, PathBuf)>,
     repathed: HashSet<DocHandle>,
+    carried: HashMap<DocHandle, PathBuf>,
+    renames: Vec<BatchRename>,
     touched: Vec<(DocHandle, Touch)>,
     touched_set: HashSet<DocHandle>,
     reoffer: Vec<DocHandle>,
@@ -1108,6 +1069,8 @@ impl FsBatch {
                 .map(|entry| (entry.handle, entry.path.clone()))
                 .collect(),
             repathed: HashSet::new(),
+            carried: HashMap::new(),
+            renames: Vec::new(),
             touched: Vec::new(),
             touched_set: HashSet::new(),
             reoffer: Vec::new(),
@@ -1152,10 +1115,6 @@ impl FsBatch {
     ) {
         let project = self.project;
         let path_c = canon(path);
-        // Rename: re-path every open doc at/under the old location
-        // (W15 H3: folder renames observed via the watcher were
-        // previously exact-match only, leaving descendants stale),
-        // selected by path at the start of the batch (W73 R-02).
         if kind == FsEventKind::Renamed {
             let Some(old) = old_path else {
                 out.push(AppEvent::FileChanged {
@@ -1164,124 +1123,14 @@ impl FsBatch {
                 });
                 return;
             };
-            let old_c = canon(old);
-            let root = project_root(state, project);
-            if root == old_c || root.starts_with(&old_c) {
-                // The project root itself was renamed away (W53-06):
-                // every document keeps its in-root path and is re-observed;
-                // the project demands a rescan whatever became of them.
-                let docs: Vec<DocHandle> = state
-                    .docs
-                    .values()
-                    .filter(|entry| entry.project == project)
-                    .map(|entry| entry.handle)
-                    .collect();
-                for doc in docs {
-                    self.touch(doc, Touch::Remove);
-                }
-                out.push(AppEvent::RescanNeeded {
-                    project,
-                    root: root.clone(),
-                });
-                return;
-            }
-            let mut repathed_here = 0usize;
-            for (doc, pre_path) in self.snapshot.clone() {
-                if !(pre_path == old_c || pre_path.starts_with(&old_c))
-                    || self.repathed.contains(&doc)
-                {
-                    continue;
-                }
-                let Some(entry) = state.docs.get(&doc) else {
-                    continue;
-                };
-                if entry.path != pre_path {
-                    continue;
-                }
-                let suffix = pre_path.strip_prefix(&old_c).unwrap_or(Path::new(""));
-                let new_path = if suffix.as_os_str().is_empty() {
-                    path_c.clone()
-                } else {
-                    path_c.join(suffix)
-                };
-                if backup_destination(&root, &old_c, &path_c)
-                    || backup_destination(&root, &pre_path, &new_path)
-                {
-                    // The documented hold: the document stays on its
-                    // path; the source is re-observed when it was
-                    // rewritten (vim/emacs write the new file at once),
-                    // otherwise it is `DeletedOnDisk`, explained — no
-                    // prompt, and no duplicate removal turns it into a
-                    // first offer (W73 R-10).
-                    let source_present = state.fs.metadata(&pre_path).is_ok();
-                    if source_present {
-                        self.touch(doc, Touch::Observe);
-                    } else if let Some(e) = state.docs.get_mut(&doc) {
-                        let was_deleted = e.file_state.deleted;
-                        mark_deleted_on_disk(e);
-                        if !was_deleted && matches!(e.move_prompt, MovePrompt::None) {
-                            e.move_prompt = MovePrompt::Held;
-                        }
-                        let view = doc_info_conflict(e);
-                        out.push(AppEvent::Conflict { doc, view });
-                    }
-                    if let Some(proj) = state.projects.get_mut(&project)
-                        && let Some(watcher) = proj.watcher.as_mut()
-                        && watcher
-                            .only()
-                            .is_some_and(|only| only != pre_path.as_path())
-                    {
-                        watcher.set_only(&pre_path);
-                    }
-                    repathed_here += 1;
-                    continue;
-                }
-                if !path_within(&new_path, &root) || default_ignored(&new_path) {
-                    // Refused (W73 R-06): outside the root or under an
-                    // ignored component is never a re-path target; the
-                    // document's file left, so it is surfaced at batch
-                    // end as an unexplained removal.
-                    self.repathed.insert(doc);
-                    self.touch(doc, Touch::Remove);
-                    continue;
-                }
-                if std::env::var_os("W73_DEBUG_WATCH").is_some() {
-                    eprintln!(
-                        "CANDIDATE doc={doc:?} pre={pre_path:?} new={new_path:?} deleted={} prompt={:?} conflict={}",
-                        entry.file_state.deleted, entry.move_prompt, entry.file_state.conflict
-                    );
-                }
-                if entry.file_state.deleted && pre_path == old_c {
-                    // W73 R-12(a): the source was absent, so a rename of
-                    // the document's own path is not the document's
-                    // rename (a new file took the path and left); the
-                    // destination is surfaced as a candidate when the
-                    // removal is live or held. A renamed ancestor folder
-                    // still carries its deleted documents along.
-                    if live_offer(entry) || held(entry) {
-                        self.reoffer.push(doc);
-                    }
-                    continue;
-                }
-                repath_doc_state(state, project, doc, &pre_path, &new_path);
-                self.repathed.insert(doc);
-                self.repathed_any = true;
-                self.touch(doc, Touch::Observe);
-                self.tails.push((doc, pre_path, new_path));
-                repathed_here += 1;
-            }
-            // W73 R-01: every other document at or under the destination
-            // had its file replaced by the moved one: re-observed once.
-            for doc in Self::docs_at_or_under(state, project, &path_c) {
-                if !self.repathed.contains(&doc) {
-                    self.touch(doc, Touch::Observe);
-                }
-            }
-            if repathed_here == 0 {
-                out.push(AppEvent::FileChanged {
-                    project,
-                    path: path_c.clone(),
-                });
+            self.renames.push(BatchRename {
+                from: canon(old),
+                to: path_c,
+                pending: true,
+            });
+            let index = self.renames.len() - 1;
+            if self.apply_rename(state, index, true, out) {
+                self.renames[index].pending = false;
             }
             return;
         }
@@ -1305,12 +1154,6 @@ impl FsBatch {
                 self.removed_events.push((path_c, vec![doc]));
             }
             (FsEventKind::Removed, None) => {
-                // W20-M1: a folder removed on disk arrives as a
-                // single Removed(dir) with no per-file events; every
-                // open document at/under it is re-observed and the ones
-                // whose file is gone are surfaced exactly like an exact
-                // Removed. A path with no open descendants keeps the
-                // plain FileChanged.
                 let descendants = Self::docs_at_or_under(state, project, &path_c);
                 if descendants.is_empty() {
                     out.push(AppEvent::FileChanged {
@@ -1328,8 +1171,168 @@ impl FsBatch {
         }
     }
 
-    /// The batch-end step, planned under the lock: optionally sweeps for
-    /// documents whose file is gone while the app believes it present.
+    fn rename_candidates(&self, state: &AppState, from: &Path) -> Vec<(DocHandle, PathBuf)> {
+        let mut selected: Vec<(DocHandle, PathBuf)> = Vec::new();
+        for (doc, pre_path) in &self.snapshot {
+            if self.repathed.contains(doc) || !(pre_path == from || pre_path.starts_with(from)) {
+                continue;
+            }
+            if let Some(entry) = state.docs.get(doc)
+                && entry.path == *pre_path
+            {
+                selected.push((*doc, pre_path.clone()));
+            }
+        }
+        for entry in state
+            .docs
+            .values()
+            .filter(|entry| entry.project == self.project && self.repathed.contains(&entry.handle))
+        {
+            let carried_on = self.carried.get(&entry.handle);
+            let Some(carried_on) = carried_on else {
+                continue;
+            };
+            if entry.path.starts_with(from) && from.starts_with(carried_on) && from != carried_on {
+                selected.push((entry.handle, entry.path.clone()));
+            }
+        }
+        selected.sort_by(|a, b| a.1.cmp(&b.1));
+        selected
+    }
+
+    fn apply_rename(
+        &mut self,
+        state: &mut AppState,
+        index: usize,
+        announce: bool,
+        out: &mut Vec<AppEvent>,
+    ) -> bool {
+        let project = self.project;
+        let BatchRename {
+            from: old_c, to, ..
+        } = self.renames[index].clone();
+        let root = project_root(state, project);
+        if root == old_c || root.starts_with(&old_c) {
+            if announce {
+                let docs: Vec<DocHandle> = state
+                    .docs
+                    .values()
+                    .filter(|entry| entry.project == project)
+                    .map(|entry| entry.handle)
+                    .collect();
+                for doc in docs {
+                    self.touch(doc, Touch::Remove);
+                }
+                out.push(AppEvent::RescanNeeded {
+                    project,
+                    root: root.clone(),
+                });
+            }
+            return true;
+        }
+        let path_c = to;
+        let selected = self.rename_candidates(state, &old_c);
+        if selected.is_empty() {
+            return false;
+        }
+        let mut repathed_here = 0usize;
+        for (doc, pre_path) in selected {
+            let Some(entry) = state.docs.get(&doc) else {
+                continue;
+            };
+            if entry.path != pre_path {
+                continue;
+            }
+            let suffix = pre_path.strip_prefix(&old_c).unwrap_or(Path::new(""));
+            let new_path = if suffix.as_os_str().is_empty() {
+                path_c.clone()
+            } else {
+                path_c.join(suffix)
+            };
+            if backup_destination(&root, &old_c, &path_c)
+                || backup_destination(&root, &pre_path, &new_path)
+            {
+                let source_present = state.fs.metadata(&pre_path).is_ok();
+                if source_present {
+                    self.touch(doc, Touch::Observe);
+                } else if let Some(e) = state.docs.get_mut(&doc) {
+                    let was_deleted = e.file_state.deleted;
+                    mark_deleted_on_disk(e);
+                    if !was_deleted && matches!(e.move_prompt, MovePrompt::None) {
+                        e.move_prompt = MovePrompt::Held;
+                    }
+                    let view = doc_info_conflict(e);
+                    out.push(AppEvent::Conflict { doc, view });
+                }
+                if let Some(proj) = state.projects.get_mut(&project)
+                    && let Some(watcher) = proj.watcher.as_mut()
+                    && watcher
+                        .only()
+                        .is_some_and(|only| only != pre_path.as_path())
+                {
+                    watcher.set_only(&pre_path);
+                }
+                repathed_here += 1;
+                continue;
+            }
+            if !path_within(&new_path, &root) || default_ignored(&new_path) {
+                self.repathed.insert(doc);
+                self.touch(doc, Touch::Remove);
+                continue;
+            }
+            if entry.file_state.deleted && pre_path == old_c {
+                if live_offer(entry) || held(entry) {
+                    self.reoffer.push(doc);
+                }
+                continue;
+            }
+            repath_doc_state(state, project, doc, &pre_path, &new_path);
+            self.repathed.insert(doc);
+            self.carried.insert(doc, path_c.clone());
+            self.repathed_any = true;
+            self.touch(doc, Touch::Observe);
+            self.tails.push((doc, pre_path, new_path));
+            repathed_here += 1;
+        }
+        for doc in Self::docs_at_or_under(state, project, &path_c) {
+            if !self.repathed.contains(&doc) {
+                self.touch(doc, Touch::Observe);
+            }
+        }
+        if repathed_here == 0 && announce {
+            out.push(AppEvent::FileChanged {
+                project,
+                path: path_c.clone(),
+            });
+        }
+        true
+    }
+
+    fn settle_renames(&mut self, state: &mut AppState, out: &mut Vec<AppEvent>) {
+        for _ in 0..self.renames.len() {
+            let pending: Vec<usize> = self
+                .renames
+                .iter()
+                .enumerate()
+                .filter(|(_, rename)| rename.pending)
+                .map(|(index, _)| index)
+                .collect();
+            if pending.is_empty() {
+                return;
+            }
+            let mut fired = false;
+            for index in pending {
+                if self.apply_rename(state, index, false, out) {
+                    self.renames[index].pending = false;
+                    fired = true;
+                }
+            }
+            if !fired {
+                return;
+            }
+        }
+    }
+
     fn plan(self, state: &mut AppState, sweep: bool) -> Option<FsBatchWork> {
         let mut batch = self;
         if sweep {
@@ -1375,16 +1378,10 @@ fn live_offer(entry: &DocEntry) -> bool {
     matches!(&entry.move_prompt, MovePrompt::Offered(_)) && !entry.file_state.consented
 }
 
-/// A deleted document whose removal is explained by a backup hold: the
-/// next event naming its path turns the hold into a plain removal.
 fn held(entry: &DocEntry) -> bool {
     matches!(entry.move_prompt, MovePrompt::Held)
 }
 
-/// Re-offers a deleted document from `list` (W73 R-10/R-12): a hold
-/// becomes a plain, live offer (emitting the list only when a candidate
-/// appeared, never an empty first offer); a live offer re-emits only
-/// when its list changed.
 fn reoffer(
     entry: &mut DocEntry,
     list: Option<&[MoveCandidate]>,
@@ -1410,9 +1407,6 @@ fn reoffer(
     }
 }
 
-/// Processes the events of one coalesced watcher batch of `project` and
-/// finishes the batch inline (state lock held throughout): the form used
-/// by the installer's buffered events and by single-event callers.
 pub(crate) fn process_fs_batch(
     state: &mut AppState,
     project: ProjectHandle,
@@ -1432,13 +1426,12 @@ pub(crate) fn process_fs_batch(
             out,
         );
     }
+    batch.settle_renames(state, out);
     if let Some(work) = batch.plan(state, false) {
         work.resolve().apply(state, out);
     }
 }
 
-/// Processes one watcher event as a batch of its own (no sweep): the
-/// single-event form the tests use.
 #[cfg(test)]
 pub(crate) fn process_fs_event(
     state: &mut AppState,
@@ -1450,6 +1443,7 @@ pub(crate) fn process_fs_event(
 ) {
     let mut batch = FsBatch::new(state, project);
     batch.process(state, kind, path, old_path, out);
+    batch.settle_renames(state, out);
     if let Some(work) = batch.plan(state, false) {
         work.resolve().apply(state, out);
     }
@@ -1637,9 +1631,6 @@ impl App {
                 }
                 state.projects.keys().copied().collect()
             };
-            // Per-project sources. The state lock is taken per project
-            // and released around a batch's content reads and candidate
-            // scan (W73 R-07b): those never run under it.
             for handle in project_handles {
                 let mut state = self.state.lock();
                 if state.projects.get(&handle).is_some_and(|p| {
@@ -1649,7 +1640,6 @@ impl App {
                 }) {
                     crate::write_session_locked(&mut state, handle);
                 }
-                // Index readiness + watch batches.
                 let (stats_opt, watch_batch) = {
                     let proj = state.projects.get(&handle);
                     let stats = proj.and_then(|p| p.index.as_ref().map(|i| i.stats()));
@@ -1683,11 +1673,6 @@ impl App {
                         .get(&handle)
                         .map(|p| p.engine)
                         .unwrap_or(scode_index::EngineId::Ignore);
-                    // W15 L1: emit BOTH events when a slow
-                    // poller first observes a completed
-                    // scan (pre-fix `else if` coalesced the
-                    // pair into a single complete=true and
-                    // the partial was never delivered).
                     if emit_partial {
                         out.push(AppEvent::IndexReady {
                             project: handle,
@@ -1722,14 +1707,6 @@ impl App {
                         }
                     }
                 }
-                // Watcher batch (non-blocking poll), bounded
-                // per call (W15 L9): at most
-                // `MAX_FS_EVENTS_PER_POLL` events are
-                // processed per project per poll_events
-                // call; the remainder stays queued in
-                // `pending_fs_events` for the next call
-                // instead of holding the lock (and blowing
-                // the caller's timeout) for a whole batch.
                 const MAX_FS_EVENTS_PER_POLL: usize = 256;
                 if state
                     .projects
@@ -1778,7 +1755,11 @@ impl App {
                     events.push(ev);
                 }
                 if !events.is_empty() {
-                    let mut batch = FsBatch::new(&state, handle);
+                    let mut batch = state
+                        .projects
+                        .get_mut(&handle)
+                        .and_then(|p| p.fs_batch.take())
+                        .unwrap_or_else(|| FsBatch::new(&state, handle));
                     for event in &events {
                         batch.process(
                             &mut state,
@@ -1788,20 +1769,22 @@ impl App {
                             &mut out,
                         );
                     }
-                    if std::env::var_os("W73_DEBUG_WATCH").is_some() {
-                        eprintln!(
-                            "PLAN events={events:?} touched={:?} removed={:?}",
-                            batch.touched, batch.removed_events
-                        );
-                    }
-                    if let Some(work) = batch.plan(&mut state, true) {
-                        drop(state);
-                        let resolved = work.resolve();
-                        state = self.state.lock();
-                        resolved.apply(&mut state, &mut out);
+                    batch.settle_renames(&mut state, &mut out);
+                    let drained = state
+                        .projects
+                        .get(&handle)
+                        .is_none_or(|p| p.pending_fs_events.is_empty());
+                    if drained {
+                        if let Some(work) = batch.plan(&mut state, true) {
+                            drop(state);
+                            let resolved = work.resolve();
+                            state = self.state.lock();
+                            resolved.apply(&mut state, &mut out);
+                        }
+                    } else if let Some(proj) = state.projects.get_mut(&handle) {
+                        proj.fs_batch = Some(batch);
                     }
                 }
-                // Diagnostics + LSP status diffs.
                 let client = state.live_client(handle);
                 if let Some(client) = &client {
                     let status = client.status();
@@ -1829,12 +1812,6 @@ impl App {
                             let e = state.docs.get(&doc).expect("doc present");
                             scode_lsp::features::path_to_file_uri(&e.path)
                         };
-                        // W15 L9: check the generation
-                        // FIRST; only clone the diagnostics
-                        // snapshot when it actually moved
-                        // (the 3ms poll loop previously
-                        // re-cloned every doc's diagnostics
-                        // on every iteration).
                         let generation = client.diagnostics_generation(&uri);
                         let known_generation =
                             state.docs.get(&doc).map(|e| e.last_diagnostics_generation);
@@ -1842,9 +1819,6 @@ impl App {
                             continue;
                         }
                         let diags = client.diagnostics(&uri);
-                        // W14 task 2: emit on every arrival
-                        // (generation moved), dedup only the
-                        // `changed` flag (snapshot compare).
                         let mut emit: Option<bool> = None;
                         if let Some(e) = state.docs.get_mut(&doc) {
                             let changed = e.last_diagnostics != diags;
@@ -3956,9 +3930,6 @@ mod w60_tests {
         }
     }
 
-    /// W73 R-05 re-decided W60-01: the basename rule applies across
-    /// directories too (vim `backupdir`), so `cd/a.txt -> other/a.txt~` is
-    /// the documented hold, not a follow.
     #[test]
     fn w73_cross_directory_backup_shaped_basename_is_held() {
         let (app, root, project) = fixture("cross-dir-hold");
@@ -5187,5 +5158,565 @@ mod w71_tests {
             "the re-pointed single-file watcher must see writes in the new directory"
         );
         assert_eq!(app.document_text(ro).unwrap_or_default(), "v3\n");
+    }
+}
+
+#[cfg(test)]
+mod w75_tests {
+    use super::*;
+    use crate::App;
+    use crate::types::ConflictResolution;
+    use scode_workspace::{
+        BoundedDirListing, DirEntry, FileBytes, Metadata, WriteOptions, WriteReport,
+    };
+    use std::sync::Mutex as StdMutex;
+
+    type QueuedSave = (PathBuf, DocHandle);
+
+    struct SaveOnReadFs {
+        inner: std::sync::Arc<dyn FileSystem>,
+        state: std::sync::Arc<parking_lot::Mutex<AppState>>,
+        saves: std::sync::Arc<StdMutex<Vec<QueuedSave>>>,
+    }
+
+    impl FileSystem for SaveOnReadFs {
+        fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes> {
+            let result = self.inner.read(path, max);
+            let doc = {
+                let mut queue = self.saves.lock().unwrap_or_else(|p| p.into_inner());
+                queue
+                    .iter()
+                    .position(|(queued, _)| queued == path)
+                    .map(|at| queue.remove(at).1)
+            };
+            if let Some(doc) = doc {
+                let mut state = self
+                    .state
+                    .try_lock()
+                    .expect("the batch content read runs outside the state lock");
+                crate::project::save_locked(&mut state, doc, false)
+                    .expect("save inside the window");
+            }
+            result
+        }
+        fn write_atomic(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+            opts: WriteOptions,
+        ) -> ScodeResult<WriteReport> {
+            self.inner.write_atomic(path, bytes, opts)
+        }
+        fn metadata(&self, path: &Path) -> ScodeResult<Metadata> {
+            self.inner.metadata(path)
+        }
+        fn read_dir(&self, path: &Path) -> ScodeResult<Vec<DirEntry>> {
+            self.inner.read_dir(path)
+        }
+        fn read_dir_bounded(
+            &self,
+            path: &Path,
+            max_entries: usize,
+        ) -> ScodeResult<BoundedDirListing> {
+            self.inner.read_dir_bounded(path, max_entries)
+        }
+        fn create_dir_all(&self, path: &Path) -> ScodeResult<()> {
+            self.inner.create_dir_all(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> ScodeResult<()> {
+            self.inner.rename(from, to)
+        }
+        fn remove(&self, path: &Path, trash: bool) -> ScodeResult<()> {
+            self.inner.remove(path, trash)
+        }
+    }
+
+    fn fixture(files: &[(&str, &str)]) -> (App, PathBuf, ProjectHandle) {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        let _ = app.poll_events(Duration::from_millis(200));
+        app.state
+            .lock()
+            .projects
+            .get_mut(&project)
+            .unwrap()
+            .watcher
+            .take();
+        (app, root, project)
+    }
+
+    fn install_save_on_read(app: &App) -> std::sync::Arc<StdMutex<Vec<QueuedSave>>> {
+        let saves = std::sync::Arc::new(StdMutex::new(Vec::new()));
+        let mut state = app.state.lock();
+        let inner = state.fs.clone();
+        state.fs = std::sync::Arc::new(SaveOnReadFs {
+            inner,
+            state: app.state.clone(),
+            saves: saves.clone(),
+        });
+        saves
+    }
+
+    fn queue_save(saves: &StdMutex<Vec<QueuedSave>>, path: &Path, doc: DocHandle) {
+        saves
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((path.to_path_buf(), doc));
+    }
+
+    fn queue(
+        app: &App,
+        project: ProjectHandle,
+        events: &[(FsEventKind, PathBuf, Option<PathBuf>)],
+    ) {
+        let mut state = app.state.lock();
+        let proj = state.projects.get_mut(&project).unwrap();
+        for (kind, path, old) in events {
+            proj.pending_fs_events.push_back(FsEvent {
+                kind: *kind,
+                path: path.clone(),
+                old_path: old.clone(),
+                cookie: None,
+            });
+        }
+    }
+
+    fn poll_all(app: &App, project: ProjectHandle) -> (Vec<AppEvent>, usize) {
+        let mut out = Vec::new();
+        let mut polls = 0;
+        while app
+            .state
+            .lock()
+            .projects
+            .get(&project)
+            .is_some_and(|p| !p.pending_fs_events.is_empty())
+        {
+            polls += 1;
+            out.extend(app.poll_events(Duration::from_millis(20)));
+        }
+        (out, polls)
+    }
+
+    fn renamed(from: &Path, to: &Path) -> (FsEventKind, PathBuf, Option<PathBuf>) {
+        (
+            FsEventKind::Renamed,
+            to.to_path_buf(),
+            Some(from.to_path_buf()),
+        )
+    }
+
+    fn modified(path: &Path) -> (FsEventKind, PathBuf, Option<PathBuf>) {
+        (FsEventKind::Modified, path.to_path_buf(), None)
+    }
+
+    fn removed(path: &Path) -> (FsEventKind, PathBuf, Option<PathBuf>) {
+        (FsEventKind::Removed, path.to_path_buf(), None)
+    }
+
+    fn created(path: &Path) -> (FsEventKind, PathBuf, Option<PathBuf>) {
+        (FsEventKind::Created, path.to_path_buf(), None)
+    }
+
+    fn inject(
+        app: &App,
+        project: ProjectHandle,
+        events: &[(FsEventKind, PathBuf, Option<PathBuf>)],
+    ) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_batch(&mut state, project, &to_fs_events(events), &mut out);
+        out
+    }
+
+    fn to_fs_events(events: &[(FsEventKind, PathBuf, Option<PathBuf>)]) -> Vec<FsEvent> {
+        events
+            .iter()
+            .map(|(kind, path, old)| FsEvent {
+                kind: *kind,
+                path: path.clone(),
+                old_path: old.clone(),
+                cookie: None,
+            })
+            .collect()
+    }
+
+    fn reloads(out: &[AppEvent], doc: DocHandle) -> usize {
+        out.iter()
+            .filter(|e| matches!(e, AppEvent::DocumentReloaded { doc: d, .. } if *d == doc))
+            .count()
+    }
+
+    fn views(out: &[AppEvent], doc: DocHandle) -> Vec<ConflictView> {
+        out.iter()
+            .filter_map(|e| match e {
+                AppEvent::Conflict { doc: d, view } if *d == doc => Some(*view),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn state_of(app: &App, doc: DocHandle) -> (PathBuf, ConflictView, bool, String) {
+        let info = app.document(doc).expect("info");
+        (
+            info.path.clone(),
+            info.conflict,
+            info.dirty,
+            app.document_text(doc).unwrap_or_default(),
+        )
+    }
+
+    fn disk_hash_of(app: &App, doc: DocHandle) -> u64 {
+        app.state
+            .lock()
+            .docs
+            .get(&doc)
+            .unwrap()
+            .file_state
+            .disk_hash
+    }
+
+    fn open(app: &App, project: ProjectHandle, path: &Path, edit: Option<&str>) -> DocHandle {
+        let doc = app.open_document(project, path).expect("open doc");
+        if let Some(text) = edit {
+            app.document_edited(doc, text).unwrap();
+        }
+        doc
+    }
+
+    fn deleted_and_kept(app: &App, project: ProjectHandle, doc: DocHandle, path: &Path) {
+        std::fs::remove_file(path).unwrap();
+        let out = inject(app, project, &[removed(path)]);
+        assert_eq!(
+            views(&out, doc),
+            vec![ConflictView::DeletedOnDisk],
+            "fixture: the removal is observed: {out:?}"
+        );
+        app.resolve_conflict(doc, ConflictResolution::KeepMine)
+            .expect("keep mine");
+        let entry = app.state.lock().docs.get(&doc).unwrap().file_state.clone();
+        assert!(
+            entry.deleted && entry.consented && !entry.conflict,
+            "fixture: {entry:?}"
+        );
+    }
+
+    #[test]
+    fn w75_batch_read_before_a_save_never_reverts_the_saved_text() {
+        let (app, root, project) = fixture(&[("a.txt", "OLD\n")]);
+        let a = root.join("a.txt");
+        let doc = open(&app, project, &a, Some("USER\n"));
+        std::fs::write(&a, "EXT\n").unwrap();
+        let saves = install_save_on_read(&app);
+        queue_save(&saves, &a, doc);
+        queue(&app, project, &[modified(&a)]);
+        let out = app.poll_events(Duration::from_millis(20));
+        let (path, view, dirty, text) = state_of(&app, doc);
+        let echo = super::w26_tests::drain_events(&app);
+        assert_eq!(
+            (path.clone(), view, dirty, text.clone()),
+            (a.clone(), ConflictView::Clean, false, "USER\n".to_string()),
+            "the buffer keeps the saved text: {out:?} {echo:?}"
+        );
+        assert_eq!(text, std::fs::read_to_string(&a).unwrap());
+        assert_eq!(
+            disk_hash_of(&app, doc),
+            hash_bytes(b"USER\n"),
+            "disk_hash is the saved one"
+        );
+        assert_eq!(
+            reloads(&out, doc) + reloads(&echo, doc),
+            0,
+            "no reload with the stale bytes: {out:?} {echo:?}"
+        );
+    }
+
+    #[test]
+    fn w75_same_bytes_save_inside_the_batch_window_is_not_reverted() {
+        let (app, root, project) = fixture(&[("a.txt", "OLD\n")]);
+        let a = root.join("a.txt");
+        let doc = open(&app, project, &a, Some("USER\n"));
+        app.document_edited(doc, "OLD\n").unwrap();
+        std::fs::write(&a, "EXT\n").unwrap();
+        let before = disk_hash_of(&app, doc);
+        let saves = install_save_on_read(&app);
+        queue_save(&saves, &a, doc);
+        queue(&app, project, &[modified(&a)]);
+        let out = app.poll_events(Duration::from_millis(20));
+        let (path, view, dirty, text) = state_of(&app, doc);
+        let echo = super::w26_tests::drain_events(&app);
+        assert_eq!(
+            (path, view, dirty, text.clone()),
+            (a.clone(), ConflictView::Clean, false, "OLD\n".to_string()),
+            "a save writing the previous bytes still wins over the stale read: {out:?} {echo:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "OLD\n");
+        assert_eq!(disk_hash_of(&app, doc), before);
+        assert_eq!(reloads(&out, doc) + reloads(&echo, doc), 0);
+    }
+
+    #[test]
+    fn w75_removal_observed_before_a_consented_save_does_not_re_delete_the_document() {
+        let (app, root, project) = fixture(&[("a.txt", "OLD\n"), ("b.txt", "B\n")]);
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        let doc = open(&app, project, &a, Some("USER\n"));
+        let other = open(&app, project, &b, None);
+        deleted_and_kept(&app, project, doc, &a);
+        let saves = install_save_on_read(&app);
+        queue_save(&saves, &b, doc);
+        queue(&app, project, &[removed(&a), modified(&b)]);
+        let out = app.poll_events(Duration::from_millis(20));
+        let (path, view, dirty, text) = state_of(&app, doc);
+        let entry = app.state.lock().docs.get(&doc).unwrap().file_state.clone();
+        assert_eq!(
+            (path, view, dirty, text.clone()),
+            (a.clone(), ConflictView::Clean, false, "USER\n".to_string()),
+            "the saved document is present, not deleted: {out:?}"
+        );
+        assert!(!entry.deleted, "{entry:?}");
+        assert_eq!(
+            views(&out, doc),
+            Vec::<ConflictView>::new(),
+            "no DeletedOnDisk for a document whose save landed inside the window: {out:?}"
+        );
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, AppEvent::MoveCandidates { doc: d, .. } if *d == doc)),
+            "{out:?}"
+        );
+        assert_eq!(app.document(other).unwrap().conflict, ConflictView::Clean);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "USER\n");
+    }
+
+    #[test]
+    fn w75_reconcile_heal_read_before_a_save_never_shows_the_stale_bytes() {
+        let (app, root, project) = fixture(&[("a.txt", "OLD\n")]);
+        let a = root.join("a.txt");
+        let doc = open(&app, project, &a, Some("USER\n"));
+        deleted_and_kept(&app, project, doc, &a);
+        std::fs::write(&a, "EXT\n").unwrap();
+        let saves = install_save_on_read(&app);
+        queue_save(&saves, &a, doc);
+        app.reconcile_moves().expect("reconcile");
+        let (path, view, dirty, text) = state_of(&app, doc);
+        let out = super::w26_tests::drain_events(&app);
+        assert_eq!(
+            (path, view, dirty, text.clone()),
+            (a.clone(), ConflictView::Clean, false, "USER\n".to_string()),
+            "the heal keeps the saved text: {out:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "USER\n");
+        assert_eq!(disk_hash_of(&app, doc), hash_bytes(b"USER\n"));
+        assert_eq!(reloads(&out, doc), 0, "{out:?}");
+        assert_ne!(
+            views(&out, doc).first(),
+            Some(&ConflictView::ChangedOnDisk),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn w75_swap_straddling_the_poll_chunk_boundary_keeps_each_document_on_its_file() {
+        let (app, root, project) = fixture(&[("a.txt", "A\n"), ("b.txt", "B\n")]);
+        let (a, b, t) = (root.join("a.txt"), root.join("b.txt"), root.join("t"));
+        let da = open(&app, project, &a, None);
+        let db = open(&app, project, &b, None);
+        std::fs::rename(&a, &t).unwrap();
+        std::fs::rename(&b, &a).unwrap();
+        std::fs::rename(&t, &b).unwrap();
+        let mut events: Vec<(FsEventKind, PathBuf, Option<PathBuf>)> = Vec::new();
+        for i in 0..255 {
+            let filler = root.join(format!("n{i:03}.txt"));
+            std::fs::write(&filler, "n\n").unwrap();
+            events.push(created(&filler));
+        }
+        events.push(renamed(&a, &b));
+        events.push(renamed(&b, &a));
+        queue(&app, project, &events);
+        let (out, polls) = poll_all(&app, project);
+        let (pa, va, _, ta) = state_of(&app, da);
+        let (pb, vb, _, tb) = state_of(&app, db);
+        assert_eq!(polls, 2, "257 events span two poll chunks");
+        assert_eq!(
+            (pa, va, ta),
+            (b.clone(), ConflictView::Clean, "A\n".to_string()),
+            "document A stays on its own file: {out:?}"
+        );
+        assert_eq!(
+            (pb, vb, tb),
+            (a.clone(), ConflictView::Clean, "B\n".to_string()),
+            "document B stays on its own file: {out:?}"
+        );
+    }
+
+    #[test]
+    fn w75_folder_then_file_rename_in_one_batch_lands_the_document_on_its_final_file() {
+        for coalesced in [false, true] {
+            let (app, root, project) = fixture(&[("d/f.txt", "F\n")]);
+            let (d, e, x) = (root.join("d"), root.join("e"), root.join("x.txt"));
+            let doc = open(&app, project, &d.join("f.txt"), None);
+            std::fs::rename(&d, &e).unwrap();
+            std::fs::rename(e.join("f.txt"), &x).unwrap();
+            let raw = to_fs_events(&[renamed(&d, &e), renamed(&e.join("f.txt"), &x)]);
+            let events = if coalesced {
+                scode_workspace::coalesce(&raw)
+            } else {
+                raw
+            };
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            process_fs_batch(&mut state, project, &events, &mut out);
+            drop(state);
+            let (path, view, _, text) = state_of(&app, doc);
+            assert_eq!(
+                (path, view, text),
+                (x.clone(), ConflictView::Clean, "F\n".to_string()),
+                "coalesced = {coalesced}: the second rename continues the chain: {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn w75_folder_then_subfolder_rename_chain_in_one_batch_lands_the_document_on_its_final_file() {
+        let (app, root, project) = fixture(&[("d/sub/f.txt", "F\n")]);
+        let (d, e, g) = (root.join("d"), root.join("e"), root.join("g"));
+        let doc = open(&app, project, &d.join("sub/f.txt"), None);
+        std::fs::rename(&d, &e).unwrap();
+        std::fs::rename(e.join("sub"), &g).unwrap();
+        let out = inject(
+            &app,
+            project,
+            &[renamed(&d, &e), renamed(&e.join("sub"), &g)],
+        );
+        let (path, view, _, text) = state_of(&app, doc);
+        assert_eq!(
+            (path, view, text),
+            (g.join("f.txt"), ConflictView::Clean, "F\n".to_string()),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn w75_out_of_order_folder_then_file_renames_are_settled_at_batch_end() {
+        let (app, root, project) = fixture(&[("d/f.txt", "F\n")]);
+        let (d, e, x) = (root.join("d"), root.join("e"), root.join("x.txt"));
+        let doc = open(&app, project, &d.join("f.txt"), None);
+        std::fs::rename(&d, &e).unwrap();
+        std::fs::rename(e.join("f.txt"), &x).unwrap();
+        let out = inject(
+            &app,
+            project,
+            &[renamed(&e.join("f.txt"), &x), renamed(&d, &e)],
+        );
+        let (path, view, _, text) = state_of(&app, doc);
+        assert_eq!(
+            (path, view, text),
+            (x.clone(), ConflictView::Clean, "F\n".to_string()),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn w75_swap_with_one_document_open_keeps_it_on_its_own_file() {
+        let (app, root, project) = fixture(&[("a.txt", "A\n"), ("b.txt", "B\n")]);
+        let (a, b, t) = (root.join("a.txt"), root.join("b.txt"), root.join("t"));
+        let doc = open(&app, project, &a, None);
+        std::fs::rename(&a, &t).unwrap();
+        std::fs::rename(&b, &a).unwrap();
+        std::fs::rename(&t, &b).unwrap();
+        let events = vec![
+            FsEvent::renamed(&a, &b).with_cookie(Some(1)),
+            FsEvent::renamed(&b, &a).with_cookie(Some(2)),
+        ];
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_batch(&mut state, project, &events, &mut out);
+        drop(state);
+        let (path, view, _, text) = state_of(&app, doc);
+        assert_eq!(
+            (path, view, text),
+            (b.clone(), ConflictView::Clean, "A\n".to_string()),
+            "the second rename of the swap is not a chain of the first: {out:?}"
+        );
+    }
+
+    #[test]
+    fn w75_backup_predicate_holds_jetbrains_safe_write_names() {
+        for dest in [
+            "f.txt___jb_old___",
+            "f.txt___jb_tmp___",
+            ".jb_old___f.txt",
+            ".jb_tmp___f.txt",
+            ".jb_oldf.txt",
+            ".jb_tmpf.txt",
+        ] {
+            assert!(
+                backup_name_matches("f.txt", dest),
+                "{dest} is a JetBrains safe-write name of f.txt"
+            );
+        }
+        for (source, dest) in [
+            ("f.txt", "f.txt___jb_other___"),
+            ("f.txt", "g.txt___jb_old___"),
+            ("f.txt", "f.txt___jb_old___x"),
+            ("f.txt", "x.jb_old___f.txt"),
+            ("f.txt", "f.txt"),
+        ] {
+            assert!(
+                !backup_name_matches(source, dest),
+                "{dest} is not a safe-write name of {source}"
+            );
+        }
+        let root = Path::new("/proj");
+        assert!(backup_destination(
+            root,
+            Path::new("/proj/d/f.txt"),
+            Path::new("/proj/d___jb_old___/f.txt")
+        ));
+        assert!(backup_destination(
+            root,
+            Path::new("/proj/d/f.txt"),
+            Path::new("/proj/.jb_old___d/f.txt")
+        ));
+    }
+
+    #[test]
+    fn w75_jetbrains_safe_write_keeps_the_document_on_the_real_file() {
+        let (app, root, project) = fixture(&[("d/f.txt", "V1\n")]);
+        let f = root.join("d/f.txt");
+        let (old, tmp) = (
+            root.join("d/f.txt___jb_old___"),
+            root.join("d/f.txt___jb_tmp___"),
+        );
+        let doc = open(&app, project, &f, None);
+        std::fs::rename(&f, &old).unwrap();
+        std::fs::write(&tmp, "V2\n").unwrap();
+        std::fs::rename(&tmp, &f).unwrap();
+        let out = inject(
+            &app,
+            project,
+            &[
+                renamed(&f, &old),
+                renamed(&root.join("d/f.txt___jb_tmp___"), &f),
+            ],
+        );
+        let (path, view, _, text) = state_of(&app, doc);
+        assert_eq!(
+            (path, view, text),
+            (f.clone(), ConflictView::Clean, "V2\n".to_string()),
+            "the document follows the replacement at its own path: {out:?}"
+        );
+        assert_eq!(reloads(&out, doc), 1, "{out:?}");
+        std::fs::remove_file(&old).unwrap();
+        let out = inject(&app, project, &[removed(&old)]);
+        let (path, view, _, text) = state_of(&app, doc);
+        assert_eq!(
+            (path, view, text),
+            (f.clone(), ConflictView::Clean, "V2\n".to_string()),
+            "deleting the old file names no open document: {out:?}"
+        );
     }
 }

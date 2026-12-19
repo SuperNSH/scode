@@ -772,6 +772,7 @@ impl App {
                 index_is_placeholder: false,
                 last_status: None,
                 pending_fs_events: std::collections::VecDeque::new(),
+                fs_batch: None,
                 session_last_write: None,
                 session_dirty: false,
                 window_layout: state
