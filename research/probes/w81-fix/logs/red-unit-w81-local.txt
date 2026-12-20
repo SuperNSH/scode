@@ -1,0 +1,121 @@
+[05:37:42] start: cargo test --offline -p scode-app --lib w81_tests -- --test-threads=1
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-search)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-app)
+error[E0603]: module `w26_tests` is private
+    --> crates/scode-app/src/project.rs:2214:49
+     |
+2214 |         let (app, root, project) = crate::poll::w26_tests::w26_fixture();
+     |                                                 ^^^^^^^^^  ----------- function `w26_fixture` is not publicly re-exported
+     |                                                 |
+     |                                                 private module
+     |
+note: the module `w26_tests` is defined here
+    --> crates/scode-app/src/poll.rs:2591:1
+     |
+2591 | mod w26_tests {
+     | ^^^^^^^^^^^^^
+
+error[E0521]: borrowed data escapes outside of function
+    --> crates/scode-app/src/project.rs:2588:9
+     |
+2582 |           content: Option<&str>,
+     |           -------         - let's call the lifetime of this reference `'1`
+     |           |
+     |           `content` is only valid in the function body
+...
+2588 | /         std::thread::spawn(move || {
+2589 | |             assert!(
+2590 | |                 wait_for_record(&record, "method=willRenameFiles", Duration::from_secs(10)),
+2591 | |                 "the mock never saw willRenameFiles"
+...    |
+2601 | |             });
+2602 | |         });
+     | |          ^
+     | |          |
+     | |__________`content` escapes the function body here
+     |            argument requires that `'1` must outlive `'static`
+     |
+note: `'static` lifetime requirement from `std::thread::spawn` introduced here
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/thread/functions.rs:128:15
+     |
+ 125 | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
+...
+ 128 |     F: Send + 'static,
+     |               ^^^^^^^ lifetime requirement introduced here
+ 129 |     T: Send + 'static,
+     |               ^^^^^^^ lifetime requirement introduced here
+
+Some errors have detailed explanations: E0521, E0603.
+For more information about an error, try `rustc --explain E0521`.
+error: could not compile `scode-app` (lib test) due to 2 previous errors
+[05:37:52] exit 101
+[05:38:54] start: cargo test --offline -p scode-app --lib w81_tests -- --test-threads=1
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.78s
+     Running unittests src/lib.rs (/home/thragg/cache/w81-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 6 tests
+test project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries ... FAILED
+test project::w81_tests::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries ... FAILED
+test project::w81_tests::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window ... FAILED
+test project::w81_tests::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window ... FAILED
+test project::w81_tests::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window ... FAILED
+test project::w81_tests::w81_rename_file_with_a_slow_willrename_and_nothing_opened_at_the_target_completes ... ok
+
+failures:
+
+---- project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries stdout ----
+
+thread 'project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries' (2089914) panicked at crates/scode-app/src/project.rs:2515:13:
+assertion `left == right` failed: held=false: W80-02: rename_file reset the prompt of the deleted document it carried
+  left: "none"
+ right: "offered([copy.txt])"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- project::w81_tests::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries stdout ----
+
+thread 'project::w81_tests::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries' (2089954) panicked at crates/scode-app/src/project.rs:2416:13:
+assertion `left == right` failed: keepmine: W80-02: rename_file reset the answered prompt of the deleted document it carried
+  left: "none"
+ right: "dismissed"
+
+---- project::w81_tests::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window stdout ----
+
+thread 'project::w81_tests::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window' (2089991) panicked at crates/scode-app/src/project.rs:2650:9:
+assertion `left == right` failed: lib.rs: W80-03: a document opened at the rename target inside the willRenameFiles window must refuse the rename: Err((Io, "rename /home/thragg/cache/tmp/w81-folder-2089913-1797741541355241509/proj/sub: Directory not empty (os error 39) (os error 39)"))
+  left: Some(Io)
+ right: Some(Conflict)
+
+---- project::w81_tests::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window stdout ----
+
+thread 'project::w81_tests::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window' (2090031) panicked at crates/scode-app/src/project.rs:2650:9:
+assertion `left == right` failed: lib.rs: W80-03: a document opened at the rename target inside the willRenameFiles window must refuse the rename: Ok(RenameReport { from: Some("/home/thragg/cache/tmp/w81-window-2089913-1797741542879352559/proj/main.rs"), to: Some("/home/thragg/cache/tmp/w81-window-2089913-1797741542879352559/proj/lib.rs"), files_edited: [], open_edits: [], edits_applied: 0, will_rename_ops: 0, did_rename_notified: false })
+  left: None
+ right: Some(Conflict)
+
+---- project::w81_tests::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window stdout ----
+
+thread 'project::w81_tests::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window' (2090071) panicked at crates/scode-app/src/project.rs:2650:9:
+assertion `left == right` failed: lib.rs: W80-03: a document opened at the rename target inside the willRenameFiles window must refuse the rename: Ok(RenameReport { from: Some("/home/thragg/cache/tmp/w81-plan-2089913-1797741544408300360/proj/main.rs"), to: Some("/home/thragg/cache/tmp/w81-plan-2089913-1797741544408300360/proj/lib.rs"), files_edited: [], open_edits: [(DocHandle(1), [TextEdit { start_utf16: 0, end_utf16: 0, new_text: "renamed-edit\n" }]), (DocHandle(2), [TextEdit { start_utf16: 0, end_utf16: 0, new_text: "sibling-edit\n" }])], edits_applied: 2, will_rename_ops: 2, did_rename_notified: false })
+  left: None
+ right: Some(Conflict)
+
+
+failures:
+    project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries
+    project::w81_tests::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries
+    project::w81_tests::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window
+    project::w81_tests::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window
+    project::w81_tests::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window
+
+test result: FAILED. 1 passed; 5 failed; 0 ignored; 0 measured; 114 filtered out; finished in 6.24s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[05:39:07] exit 101

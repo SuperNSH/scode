@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD 79ffb6c)
+HEAD is now at 79ffb6c docs: W79b note/probes + W81 brief (W80-02/03)
+base=79ffb6c (79ffb6cf041b6a9b18e87c2c8f9d1d1c4316fb6e) (docs: W79b note/probes + W81 brief (W80-02/03))
+worktree removed 05:43:59

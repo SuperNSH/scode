@@ -455,6 +455,11 @@ pub fn maybe_run_mock_server() {
             }
             "workspace/willRenameFiles" => {
                 record_line(&record, "frame method=willRenameFiles");
+                if let Ok(ms) = std::env::var("SCODE_MOCK_WILLRENAME_MS")
+                    && let Ok(ms) = ms.parse::<u64>()
+                {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
                 if script == "will_rename_edit" || script == "will_rename_bad" {
                     // W14 task 5: pre-rename workspace edit. The
                     // "bad" script targets an out-of-bounds range

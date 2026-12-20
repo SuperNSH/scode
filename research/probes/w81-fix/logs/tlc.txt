@@ -1,0 +1,171 @@
+== ./DocSync.cfg
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 50 and seed -5985075685028276315 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 2115284] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode-wt-w81-fix/research/probes/w81-fix/tla/DocSync.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module DocSync
+Starting... (2026-12-20 05:56:21)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 05:56:21.
+Progress(9) at 2026-12-20 05:56:21: 363 states generated, 114 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 114 total distinct states at (2026-12-20 05:56:21)
+Finished checking temporal properties in 00s at 2026-12-20 05:56:21
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.5E-15
+363 states generated, 114 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-12-20 05:56:21)
+[05:56:22] exit 0 (DocSync.cfg)
+== ./ExtRpc.cfg
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 102 and seed -2823740592937101327 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 2115321] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode-wt-w81-fix/research/probes/w81-fix/tla/ExtRpc.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module ExtRpc
+Starting... (2026-12-20 05:56:22)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 05:56:22.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 7.6E-15
+848 states generated, 227 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 11.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 7 and the 95th percentile is 3).
+Finished in 00s at (2026-12-20 05:56:22)
+[05:56:22] exit 0 (ExtRpc.cfg)
+== ./LspSync.cfg
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 119 and seed 3568647737393157612 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 2115357] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode-wt-w81-fix/research/probes/w81-fix/tla/LspSync.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module LspSync
+Starting... (2026-12-20 05:56:23)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 05:56:23.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.5E-12
+13701 states generated, 2461 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 18.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 3).
+Finished in 00s at (2026-12-20 05:56:23)
+[05:56:23] exit 0 (LspSync.cfg)
+== ./SaveWatch.cfg
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 26 and seed 7882584400240391382 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 2115393] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode-wt-w81-fix/research/probes/w81-fix/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Starting... (2026-12-20 05:56:24)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 05:56:24.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.5E-13
+6564 states generated, 1202 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 13.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 3).
+Finished in 00s at (2026-12-20 05:56:24)
+[05:56:24] exit 0 (SaveWatch.cfg)
+== ./SaveWatchMoves.cfg
+== ./SearchCancel.cfg
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 86 and seed -7028017263227220216 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 2115430] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode-wt-w81-fix/research/probes/w81-fix/tla/SearchCancel.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SearchCancel
+Starting... (2026-12-20 05:56:24)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 05:56:25.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.5E-16
+126 states generated, 28 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 10.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 3).
+Finished in 00s at (2026-12-20 05:56:25)
+[05:56:25] exit 0 (SearchCancel.cfg)
+== SaveWatchMoves (amendment)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 33 and seed 1816720972566896383 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 2115465] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode-wt-w81-fix/research/probes/w81-fix/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode-wt-w81-fix/research/probes/w81-fix/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 05:56:25)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 05:56:26.
+Progress(15) at 2026-12-20 05:56:29: 879,590 states generated (879,590 s/min), 105,644 distinct states found (105,644 ds/min), 17,767 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.2E-8
+  based on the actual fingerprints:  val = 1.4E-9
+1531903 states generated, 157820 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 24.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+Finished in 05s at (2026-12-20 05:56:30)
+[05:56:31] exit 0 (SaveWatchMoves.cfg)
