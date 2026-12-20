@@ -1,0 +1,9 @@
+binary=/home/thragg/cache/w82-review-app-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353 (2026-12-20 09:02:50.784816377 +0100)
+pinned file sha256[0..16]=1e4575dbddbb3c15 lines=7
+run 1: PASS rc=0 took=70s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 121 filtered out; finished in 69.63s 
+run 2: PASS rc=0 took=72s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 121 filtered out; finished in 72.06s 
+run 3: PASS rc=0 took=71s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 121 filtered out; finished in 71.55s 
+run 4: PASS rc=0 took=77s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 121 filtered out; finished in 76.56s 
+run 5: PASS rc=0 took=82s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 121 filtered out; finished in 81.71s 
+pinned file after sha256[0..16]=1e4575dbddbb3c15 lines=7
+TOTAL runs=5 pass=5 fail=0

@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD 504ed9e)
+HEAD is now at 504ed9e docs: W81 note/probes + W82 final confirmation audit brief
+head=504ed9e (504ed9eb9af9b6ab85180e5ea4e4ae2dce7737bd)
+head worktree removed 09:53:20

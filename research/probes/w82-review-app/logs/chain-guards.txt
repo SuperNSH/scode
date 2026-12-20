@@ -1,0 +1,6 @@
+[09:01:24] guards
+[09:09:03] guards exit 0 -> proptest x5
+[09:09:03] proptest exit 2 -> fuzz
+synced -> /home/thragg/cache/w82-review-app-head/research/probes/w82-review-app (504ed9e)
+[09:21:15] fuzz exit 0 -> ignored
+[09:21:37] ignored exit 0 -> done

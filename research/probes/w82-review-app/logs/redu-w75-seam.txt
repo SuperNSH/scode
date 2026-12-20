@@ -1,0 +1,10 @@
+seam rebuilt from /home/thragg/cache/w82-review-app-base/crates/scode-app/src at 301fd58
+Files /home/thragg/cache/w82-review-app-base/crates/scode-app/src/lib.rs and /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/seam/src/lib.rs differ
+Only in /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/seam/src: w55_seam.rs
+Only in /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/seam/src: w74_seam.rs
+Only in /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/seam/src: w75_seam.rs
+Only in /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/seam/src: w76_seam.rs
+Only in /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/seam/src: w77_seam.rs
+Only in /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/seam/src: w78_seam.rs
+Only in /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/seam/src: w79_seam.rs
+watch seam rebuilt from /home/thragg/cache/w82-review-app-base/crates/scode-workspace/src/watch.rs

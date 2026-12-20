@@ -1,0 +1,18 @@
+[09:40:10] start: cargo test --offline -p scode-app --lib w79b_transplant --manifest-path /home/thragg/cache/w82-review-app-base/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w82-review-app-base/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w82-review-app-base/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w82-review-app-base/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w82-review-app-base/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w82-review-app-base/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w82-review-app-base/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w82-review-app-base/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w82-review-app-base/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w82-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.91s
+     Running unittests src/lib.rs (/home/thragg/cache/w82-review-app-red-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 127 filtered out; finished in 0.00s
+
+[09:40:22] exit 0
