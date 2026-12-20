@@ -1,0 +1,11 @@
+[07:06:07] start: cargo test --offline -p scode-app --lib w81_perf -- --ignored --nocapture --test-threads=1
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.58s
+     Running unittests src/lib.rs (/home/thragg/cache/w81-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 1 test
+test project::w81_tests::w81_perf_rename_file_of_a_folder_with_500_open_documents ... rename_file of a folder carrying 500 open documents: 115.112906ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 121 filtered out; finished in 0.65s
+
+[07:06:08] exit 0

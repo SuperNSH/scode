@@ -691,6 +691,35 @@ fn document_info(e: &DocEntry) -> DocumentInfo {
     }
 }
 
+fn document_at_or_under(
+    state: &AppState,
+    project: ProjectHandle,
+    target: &Path,
+) -> Option<PathBuf> {
+    state
+        .docs
+        .values()
+        .find(|entry| entry.project == project && entry.path.starts_with(target))
+        .map(|entry| entry.path.clone())
+}
+
+fn open_document_refusal(blocking: &Path) -> ScodeError {
+    ScodeError::conflict(format!(
+        "{} is open in this project; close it before renaming onto it",
+        blocking.display()
+    ))
+}
+
+fn rollback_will_rename(
+    state: &mut AppState,
+    snapshot: Option<&crate::features::PlanSnapshot>,
+    report: &RenameReport,
+) {
+    if let Some(snapshot) = snapshot {
+        crate::features::rollback_plan_locked(state, snapshot, report, EditOrigin::Rename);
+    }
+}
+
 impl App {
     /// Opens a project: trust check, index, watcher, lazy LSP,
     /// session restore. Emits `SessionRestored` now and
@@ -1562,7 +1591,13 @@ impl App {
     /// Renames a file or folder inside the project: validates,
     /// asks the server (`willRenameFiles`) when supported,
     /// moves on disk, re-paths open documents, and notifies
-    /// (`didRenameFiles`, else didClose/didOpen fallback).
+    /// (`didRenameFiles`, else didClose/didOpen fallback). An open
+    /// document of the project at or under the target refuses the
+    /// rename with `E_CONFLICT`, naming it — before the server is
+    /// asked and, should one appear there during the server round
+    /// trip, again before anything moves (an applied plan is rolled
+    /// back). A document the rename carries keeps an answered move
+    /// prompt while its file stays deleted.
     pub fn rename_file(
         &self,
         p: ProjectHandle,
@@ -1572,28 +1607,10 @@ impl App {
         let root = project_root(&self.state.lock(), p)?;
         let from_resolved = resolve_inside(&root, from)?;
         let target = scode_workspace::validate_rename_target(&root, &from_resolved, to)?;
-        if let Some(blocking) = {
-            let state = self.state.lock();
-            state
-                .docs
-                .values()
-                .find(|entry| entry.project == p && entry.path.starts_with(&target))
-                .map(|entry| entry.path.clone())
-        } {
-            return Err(ScodeError::conflict(format!(
-                "{} is open in this project; close it before renaming onto it",
-                blocking.display()
-            )));
+        if let Some(blocking) = document_at_or_under(&self.state.lock(), p, &target) {
+            return Err(open_document_refusal(&blocking));
         }
-        // willRename: an unsupported/not-ready/timeout request
-        // falls back to a plain rename, but a returned plan that
-        // fails validation/application is a hard error (W14 task
-        // 5: silently losing server edits was the W13 gap). The
-        // applied report is surfaced on the returned RenameReport
-        // so the bridge receives open-document Editor edits.
-        let mut will_ops = 0usize;
-        let mut will_report = RenameReport::default();
-        let mut will_snapshot: Option<crate::features::PlanSnapshot> = None;
+        let mut plan: Option<scode_lsp::features::ApplyPlan> = None;
         {
             let state = self.state.lock();
             let client_lang: Option<(Arc<scode_lsp::client::Client>, String)> =
@@ -1625,58 +1642,47 @@ impl App {
                         .await
                     })
                 }));
-                will_ops = match result {
-                    Ok(Ok(Ok(Some(plan)))) => {
-                        // Apply pre-rename edits (e.g. import updates
-                        // in other files) before moving.
-                        let mut state2 = self.state.lock();
-                        // W18-L4: snapshot before applying so a
-                        // failed move can roll the plan back
-                        // instead of leaving edits applied
-                        // under a lost report.
-                        let snapshot = crate::features::snapshot_plan_locked(&state2, p, &plan);
-                        let rep = crate::features::apply_plan_locked(
-                            &mut state2,
-                            p,
-                            &plan,
-                            EditOrigin::Rename,
-                        )?;
-                        let applied = rep.edits_applied;
-                        will_report = rep;
-                        will_snapshot = Some(snapshot);
-                        applied
-                    }
+                match result {
+                    Ok(Ok(Ok(asked))) => plan = asked,
                     Ok(Ok(Err(e))) if e.code != ErrorCode::Unsupported => return Err(e),
-                    _ => 0,
-                };
+                    _ => {}
+                }
             }
         }
-        let moved_result = {
-            let state = self.state.lock();
-            scode_workspace::rename_checked(state.fs.as_ref(), &root, &from_resolved, &target)
-        };
-        let moved_to = match moved_result {
+        let mut state = self.state.lock();
+        let mut will_report = RenameReport::default();
+        let mut will_snapshot: Option<crate::features::PlanSnapshot> = None;
+        let mut will_ops = 0usize;
+        if let Some(plan) = &plan {
+            will_snapshot = Some(crate::features::snapshot_plan_locked(&state, p, plan));
+            will_report =
+                crate::features::apply_plan_locked(&mut state, p, plan, EditOrigin::Rename)?;
+            will_ops = will_report.edits_applied;
+        }
+        if let Some(blocking) = document_at_or_under(&state, p, &target) {
+            rollback_will_rename(&mut state, will_snapshot.as_ref(), &will_report);
+            return Err(open_document_refusal(&blocking));
+        }
+        let moved_to = match scode_workspace::rename_checked(
+            state.fs.as_ref(),
+            &root,
+            &from_resolved,
+            &target,
+        ) {
             Ok(moved_to) => moved_to,
             Err(e) => {
-                // W18-L4: the move failed after the willRename
-                // plan applied (e.g. the target was created
-                // externally during the willRename window).
-                // Roll the applied plan back before reporting
-                // the error; pre-fix the edits stayed applied
-                // to mirrors and closed files and the report
-                // was lost via `?`.
-                if let Some(snapshot) = &will_snapshot {
-                    let mut state = self.state.lock();
-                    crate::features::rollback_plan_locked(
-                        &mut state,
-                        snapshot,
-                        &will_report,
-                        EditOrigin::Rename,
-                    );
-                }
+                rollback_will_rename(&mut state, will_snapshot.as_ref(), &will_report);
                 return Err(e);
             }
         };
+        if let Some(blocking) = document_at_or_under(&state, p, &moved_to) {
+            let moved_back = state.fs.rename(&moved_to, &from_resolved);
+            rollback_will_rename(&mut state, will_snapshot.as_ref(), &will_report);
+            return match moved_back {
+                Ok(()) => Err(open_document_refusal(&blocking)),
+                Err(e) => Err(e),
+            };
+        }
         let mut report = RenameReport {
             from: Some(from_resolved.clone()),
             to: Some(moved_to.clone()),
@@ -1686,12 +1692,6 @@ impl App {
             edits_applied: will_report.edits_applied,
             ..RenameReport::default()
         };
-        // Re-path open docs + LSP notification. W15 H3:
-        // every descendant of a renamed folder is re-pathed
-        // (component-wise prefix), with a per-document LSP
-        // rename (or didClose/didOpen fallback). Pre-fix only
-        // an exact `path == from` doc was re-pathed.
-        let mut state = self.state.lock();
         let affected: Vec<(DocHandle, PathBuf, PathBuf)> = state
             .docs
             .values()
@@ -1700,7 +1700,7 @@ impl App {
             })
             .map(|d| {
                 let suffix = d.path.strip_prefix(&from_resolved).unwrap_or(Path::new(""));
-                // NB: `join("")` would append a trailing `/`.
+                // why: `Path::join("")` appends a trailing `/`, so the renamed path itself takes the target as is.
                 let new_path = if suffix.as_os_str().is_empty() {
                     moved_to.clone()
                 } else {
@@ -1714,8 +1714,6 @@ impl App {
         if affected.is_empty()
             && let Some(client) = &client
         {
-            // Folder/file with no open docs: still send the
-            // workspace-level notification.
             let old_uri = path_to_file_uri(&from_resolved);
             let new_uri = path_to_file_uri(&moved_to);
             notified = client.did_rename_files(&old_uri, &new_uri).unwrap_or(false);
@@ -1743,13 +1741,11 @@ impl App {
             if let Some(entry) = state.docs.get_mut(&doc) {
                 entry.path = new_path.clone();
                 entry.file_state.path = new_path.clone();
-                // W24-M1: stored code-action offers name the
-                // old path; clear them on every api re-path
-                // (mirroring revoke) so apply cannot edit a
-                // sentinel recreated at the old location.
                 entry.clear_code_actions();
                 entry.backup = None;
-                entry.move_prompt = crate::state::MovePrompt::None;
+                if !entry.file_state.deleted {
+                    entry.move_prompt = crate::state::MovePrompt::None;
+                }
             }
             crate::state::refresh_readonly_path(&mut state, &old_path);
             crate::state::refresh_readonly_path(&mut state, &new_path);
@@ -2151,5 +2147,850 @@ impl App {
         crate::shared::drain_shared_doc_locked(&mut state, doc);
         let _ = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod w81_tests {
+    use super::*;
+    use crate::AppConfig;
+    use crate::state::MovePrompt;
+    use scode_lsp::mock_server::{mock_args, mock_exe, read_record, wait_for_record};
+    use scode_lsp::router::{Recipe, Recipes};
+    use scode_workspace::FsEvent;
+    use std::collections::HashSet;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    type Ev = (FsEventKind, PathBuf, Option<PathBuf>);
+
+    fn renamed(from: &Path, to: &Path) -> Ev {
+        (
+            FsEventKind::Renamed,
+            to.to_path_buf(),
+            Some(from.to_path_buf()),
+        )
+    }
+
+    fn removed(path: &Path) -> Ev {
+        (FsEventKind::Removed, path.to_path_buf(), None)
+    }
+
+    fn inject(app: &App, project: ProjectHandle, events: &[Ev]) -> Vec<AppEvent> {
+        let batch: Vec<FsEvent> = events
+            .iter()
+            .map(|(kind, path, old)| FsEvent {
+                kind: *kind,
+                path: path.clone(),
+                old_path: old.clone(),
+                cookie: None,
+            })
+            .collect();
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        crate::poll::process_fs_batch(&mut state, project, &batch, &mut out);
+        out
+    }
+
+    fn tmp_base() -> PathBuf {
+        std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("cache/tmp"))
+    }
+
+    fn write(root: &Path, rel: &str, text: &str) -> PathBuf {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn scratch_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = tmp_base().join(format!("w81-{label}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fixture(files: &[(&str, &str)]) -> (App, PathBuf, ProjectHandle) {
+        let dir = scratch_dir("fx");
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let app = App::new(AppConfig::with_storage_root(dir.join("storage"))).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open project");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app
+            .state
+            .lock()
+            .projects
+            .get(&project)
+            .is_none_or(|proj| proj.watcher.is_none())
+        {
+            let _ = app.poll_events(Duration::from_millis(5));
+            assert!(
+                Instant::now() < deadline,
+                "installer never installed the watcher"
+            );
+        }
+        for (rel, text) in files {
+            write(&root, rel, text);
+        }
+        let _ = app.poll_events(Duration::from_millis(20));
+        app.state
+            .lock()
+            .projects
+            .get_mut(&project)
+            .unwrap()
+            .watcher
+            .take();
+        (app, root, project)
+    }
+
+    fn open(app: &App, project: ProjectHandle, path: &Path, edit: Option<&str>) -> DocHandle {
+        let doc = app.open_document(project, path).expect("open doc");
+        if let Some(text) = edit {
+            app.document_edited(doc, text).unwrap();
+        }
+        doc
+    }
+
+    fn prompt(app: &App, doc: DocHandle) -> String {
+        let state = app.state.lock();
+        match &state.docs.get(&doc).unwrap().move_prompt {
+            MovePrompt::None => "none".to_string(),
+            MovePrompt::Dismissed => "dismissed".to_string(),
+            MovePrompt::Held => "held".to_string(),
+            MovePrompt::Offered(list) => format!(
+                "offered([{}])",
+                list.iter()
+                    .map(|c| {
+                        c.path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+
+    fn file_flags(app: &App, doc: DocHandle) -> (bool, bool) {
+        let state = app.state.lock();
+        let entry = state.docs.get(&doc).unwrap();
+        (entry.file_state.deleted, entry.file_state.consented)
+    }
+
+    fn offers(out: &[AppEvent], doc: DocHandle) -> Vec<Vec<String>> {
+        out.iter()
+            .filter_map(|e| match e {
+                AppEvent::MoveCandidates { doc: d, candidates } if *d == doc => Some(
+                    candidates
+                        .iter()
+                        .map(|c| {
+                            c.path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn rescans(out: &[AppEvent]) -> usize {
+        out.iter()
+            .filter(|e| matches!(e, AppEvent::RescanNeeded { .. }))
+            .count()
+    }
+
+    fn views(out: &[AppEvent], doc: DocHandle) -> Vec<ConflictView> {
+        out.iter()
+            .filter_map(|e| match e {
+                AppEvent::Conflict { doc: d, view } if *d == doc => Some(*view),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn docs_at(app: &App, project: ProjectHandle, path: &Path) -> Vec<DocHandle> {
+        let mut docs: Vec<DocHandle> = app
+            .state
+            .lock()
+            .docs
+            .values()
+            .filter(|entry| entry.project == project && entry.path == path)
+            .map(|entry| entry.handle)
+            .collect();
+        docs.sort_by_key(|handle| handle.as_u64());
+        docs
+    }
+
+    fn shared_path(app: &App, project: ProjectHandle) -> Option<PathBuf> {
+        let state = app.state.lock();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut shared: Vec<PathBuf> = state
+            .docs
+            .values()
+            .filter(|entry| entry.project == project && !seen.insert(entry.path.clone()))
+            .map(|entry| entry.path.clone())
+            .collect();
+        shared.sort();
+        shared.into_iter().next()
+    }
+
+    fn disk(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    fn expect(
+        app: &App,
+        doc: DocHandle,
+        path: &Path,
+        view: ConflictView,
+        text: &str,
+        dirty: bool,
+        what: &str,
+    ) {
+        let info = app.document(doc).expect("info");
+        assert_eq!(
+            (info.path.as_path(), info.conflict, info.dirty),
+            (path, view, dirty),
+            "{what}: {info:?}"
+        );
+        assert_eq!(app.document_text(doc).unwrap(), text, "{what}");
+    }
+
+    #[test]
+    fn w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries() {
+        for answer in ["keepmine", "dismiss"] {
+            let (app, root, project) = fixture(&[
+                ("sub/a.txt", "OLD\n"),
+                ("copy.txt", "OLD\n"),
+                ("b.txt", "B\n"),
+            ]);
+            let (sub, sub2, sub3) = (root.join("sub"), root.join("sub2"), root.join("sub3"));
+            let a = sub.join("a.txt");
+            let keepmine = answer == "keepmine";
+            let doc = open(&app, project, &a, keepmine.then_some("USER\n"));
+            let other = open(&app, project, &root.join("b.txt"), None);
+            std::fs::remove_file(&a).unwrap();
+            let first = inject(&app, project, &[removed(&a)]);
+            assert_eq!(offers(&first, doc), vec![vec!["copy.txt".to_string()]]);
+            let view = if keepmine {
+                app.resolve_conflict(doc, ConflictResolution::KeepMine)
+                    .expect("keep mine");
+                ConflictView::Clean
+            } else {
+                app.dismiss_move_candidates(doc).expect("dismiss");
+                ConflictView::DeletedOnDisk
+            };
+            assert_eq!(prompt(&app, doc), "dismissed", "{answer}: answered");
+            let text = if keepmine { "USER\n" } else { "OLD\n" };
+            let report = app
+                .rename_file(project, &sub, &sub2)
+                .expect("the folder rename");
+            assert_eq!(report.to.as_deref(), Some(sub2.as_path()), "{answer}");
+            expect(
+                &app,
+                doc,
+                &sub2.join("a.txt"),
+                view,
+                text,
+                keepmine,
+                &format!("{answer}: carried by rename_file"),
+            );
+            assert_eq!(
+                prompt(&app, doc),
+                "dismissed",
+                "{answer}: W80-02: rename_file reset the answered prompt of the deleted document it carried"
+            );
+            assert_eq!(file_flags(&app, doc), (true, keepmine), "{answer}");
+            let echo = inject(&app, project, &[renamed(&sub, &sub2)]);
+            assert_eq!(
+                offers(&echo, doc),
+                Vec::<Vec<String>>::new(),
+                "{answer}: the watcher's echo offers the answered removal again: {echo:?}"
+            );
+            assert_eq!(rescans(&echo), 0, "{answer}: {echo:?}");
+            assert!(
+                views(&echo, doc).iter().all(|v| *v == view),
+                "{answer}: {echo:?}"
+            );
+            assert_eq!(prompt(&app, doc), "dismissed", "{answer}: after the echo");
+            std::fs::rename(&sub2, &sub3).unwrap();
+            let carried = inject(&app, project, &[renamed(&sub2, &sub3)]);
+            expect(
+                &app,
+                doc,
+                &sub3.join("a.txt"),
+                view,
+                text,
+                keepmine,
+                &format!("{answer}: carried by a watcher folder rename"),
+            );
+            assert_eq!(
+                offers(&carried, doc),
+                Vec::<Vec<String>>::new(),
+                "{answer}: {carried:?}"
+            );
+            assert_eq!(rescans(&carried), 0, "{answer}: {carried:?}");
+            assert_eq!(prompt(&app, doc), "dismissed", "{answer}: after the carry");
+            assert_eq!(shared_path(&app, project), None, "{answer}");
+            let _ = other;
+            let save = app.save_document(doc).map(|r| r.path).map_err(|e| e.code);
+            if keepmine {
+                assert_eq!(save, Ok(sub3.join("a.txt")), "{answer}: the consent stands");
+                assert_eq!(disk(&sub3.join("a.txt")), "USER\n", "{answer}");
+            } else {
+                assert_eq!(save, Err(ErrorCode::Conflict), "{answer}");
+                assert!(!sub3.join("a.txt").exists(), "{answer}");
+            }
+            let _ = app.close_project(project, DirtyPolicy::Discard);
+        }
+    }
+
+    #[test]
+    fn w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries()
+     {
+        for held in [false, true] {
+            let files: Vec<(&str, &str)> = if held {
+                vec![
+                    ("sub/a.txt", "OLD\n"),
+                    ("sub/a.txt~", "OLD\n"),
+                    ("b.txt", "B\n"),
+                ]
+            } else {
+                vec![
+                    ("sub/a.txt", "OLD\n"),
+                    ("copy.txt", "OLD\n"),
+                    ("b.txt", "B\n"),
+                ]
+            };
+            let (app, root, project) = fixture(&files);
+            let (sub, sub2, sub3) = (root.join("sub"), root.join("sub2"), root.join("sub3"));
+            let a = sub.join("a.txt");
+            let doc = open(&app, project, &a, None);
+            let _other = open(&app, project, &root.join("b.txt"), None);
+            let first = if held {
+                let backup = sub.join("a.txt~");
+                std::fs::rename(&a, &backup).unwrap();
+                inject(&app, project, &[renamed(&a, &backup)])
+            } else {
+                std::fs::remove_file(&a).unwrap();
+                inject(&app, project, &[removed(&a)])
+            };
+            let before = if held {
+                assert_eq!(offers(&first, doc), Vec::<Vec<String>>::new());
+                "held"
+            } else {
+                assert_eq!(offers(&first, doc), vec![vec!["copy.txt".to_string()]]);
+                "offered([copy.txt])"
+            };
+            assert_eq!(prompt(&app, doc), before);
+            app.rename_file(project, &sub, &sub2)
+                .expect("the folder rename");
+            expect(
+                &app,
+                doc,
+                &sub2.join("a.txt"),
+                ConflictView::DeletedOnDisk,
+                "OLD\n",
+                false,
+                "carried by rename_file",
+            );
+            assert_eq!(
+                prompt(&app, doc),
+                before,
+                "held={held}: W80-02: rename_file reset the prompt of the deleted document it carried"
+            );
+            assert_eq!(file_flags(&app, doc), (true, false), "held={held}");
+            let echo = inject(&app, project, &[renamed(&sub, &sub2)]);
+            assert_eq!(
+                offers(&echo, doc),
+                Vec::<Vec<String>>::new(),
+                "held={held}: the watcher's echo offers again: {echo:?}"
+            );
+            assert_eq!(rescans(&echo), 1, "held={held}: {echo:?}");
+            let after_echo = if held { "offered([])" } else { before };
+            assert_eq!(prompt(&app, doc), after_echo, "held={held}: after the echo");
+            std::fs::rename(&sub2, &sub3).unwrap();
+            let carried = inject(&app, project, &[renamed(&sub2, &sub3)]);
+            expect(
+                &app,
+                doc,
+                &sub3.join("a.txt"),
+                ConflictView::DeletedOnDisk,
+                "OLD\n",
+                false,
+                "carried by a watcher folder rename",
+            );
+            assert_eq!(
+                offers(&carried, doc),
+                Vec::<Vec<String>>::new(),
+                "held={held}: {carried:?}"
+            );
+            assert_eq!(rescans(&carried), 1, "held={held}: {carried:?}");
+            assert_eq!(
+                prompt(&app, doc),
+                after_echo,
+                "held={held}: after the carry"
+            );
+            assert_eq!(shared_path(&app, project), None, "held={held}");
+            let _ = app.close_project(project, DirtyPolicy::Discard);
+        }
+    }
+
+    #[test]
+    fn w81_a_watcher_folder_rename_that_carries_a_live_offer_or_a_held_prompt_reobserves_it_with_one_rescan()
+     {
+        for held in [false, true] {
+            let files: Vec<(&str, &str)> = if held {
+                vec![
+                    ("sub/a.txt", "OLD\n"),
+                    ("sub/a.txt~", "OLD\n"),
+                    ("b.txt", "B\n"),
+                ]
+            } else {
+                vec![
+                    ("sub/a.txt", "OLD\n"),
+                    ("copy.txt", "OLD\n"),
+                    ("b.txt", "B\n"),
+                ]
+            };
+            let (app, root, project) = fixture(&files);
+            let (sub, sub2, sub3) = (root.join("sub"), root.join("sub2"), root.join("sub3"));
+            let a = sub.join("a.txt");
+            let doc = open(&app, project, &a, None);
+            let _other = open(&app, project, &root.join("b.txt"), None);
+            if held {
+                let backup = sub.join("a.txt~");
+                std::fs::rename(&a, &backup).unwrap();
+                inject(&app, project, &[renamed(&a, &backup)]);
+            } else {
+                std::fs::remove_file(&a).unwrap();
+                inject(&app, project, &[removed(&a)]);
+            }
+            let after_prompt = if held {
+                "offered([])"
+            } else {
+                "offered([copy.txt])"
+            };
+            std::fs::rename(&sub, &sub2).unwrap();
+            let out = inject(&app, project, &[renamed(&sub, &sub2)]);
+            assert_eq!(app.document(doc).unwrap().path, sub2.join("a.txt"));
+            assert_eq!(
+                offers(&out, doc),
+                Vec::<Vec<String>>::new(),
+                "held={held}: {out:?}"
+            );
+            assert_eq!(rescans(&out), 1, "held={held}: {out:?}");
+            assert_eq!(prompt(&app, doc), after_prompt, "held={held}");
+            std::fs::rename(&sub2, &sub3).unwrap();
+            let out = inject(&app, project, &[renamed(&sub2, &sub3)]);
+            assert_eq!(app.document(doc).unwrap().path, sub3.join("a.txt"));
+            assert_eq!(
+                offers(&out, doc),
+                Vec::<Vec<String>>::new(),
+                "held={held}: {out:?}"
+            );
+            assert_eq!(rescans(&out), 1, "held={held}: {out:?}");
+            assert_eq!(prompt(&app, doc), after_prompt, "held={held}");
+            let _ = app.close_project(project, DirtyPolicy::Discard);
+        }
+    }
+
+    struct Mock {
+        app: Arc<App>,
+        root: PathBuf,
+        record: PathBuf,
+    }
+
+    fn mock_fixture(label: &str, script: &str, dirs: &[&str], files: &[(&str, &str)]) -> Mock {
+        let dir = scratch_dir(label);
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&storage).unwrap();
+        for rel in dirs {
+            std::fs::create_dir_all(root.join(rel)).unwrap();
+        }
+        for (rel, text) in files {
+            write(&root, rel, text);
+        }
+        let record = dir.join("record.txt");
+        let mut recipe = Recipe::new("mock", &mock_exe().to_string_lossy(), &["rust"]);
+        recipe.args = mock_args();
+        recipe.env.insert("SCODE_MOCK_LSP".into(), script.into());
+        recipe.env.insert(
+            "SCODE_MOCK_RECORD".into(),
+            record.to_string_lossy().into_owned().into(),
+        );
+        recipe
+            .env
+            .insert("SCODE_MOCK_WILLRENAME_MS".into(), "1500".into());
+        let mut recipes = Recipes::empty();
+        recipes.upsert(recipe);
+        let app = Arc::new(
+            App::new(AppConfig::with_storage_root(storage).with_recipes(recipes)).expect("app"),
+        );
+        Mock { app, root, record }
+    }
+
+    fn wait_ready(app: &App, doc: DocHandle) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.diagnostics(doc).is_empty() {
+            assert!(Instant::now() < deadline, "diagnostics never arrived");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    struct Opened {
+        result: Result<DocHandle, ErrorCode>,
+        at: Instant,
+    }
+
+    fn open_inside_the_window(
+        app: &Arc<App>,
+        project: ProjectHandle,
+        record: &Path,
+        target: &Path,
+        content: Option<&'static str>,
+    ) -> mpsc::Receiver<Opened> {
+        let (tx, rx) = mpsc::channel();
+        let app = Arc::clone(app);
+        let record = record.to_path_buf();
+        let target = target.to_path_buf();
+        std::thread::spawn(move || {
+            assert!(
+                wait_for_record(&record, "method=willRenameFiles", Duration::from_secs(10)),
+                "the mock never saw willRenameFiles"
+            );
+            if let Some(content) = content {
+                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                std::fs::write(&target, content).unwrap();
+            }
+            let result = app.open_document(project, &target).map_err(|e| e.code);
+            let _ = tx.send(Opened {
+                result,
+                at: Instant::now(),
+            });
+        });
+        rx
+    }
+
+    fn refuse_name(
+        refused: &Result<RenameReport, (ErrorCode, String)>,
+        returned: Instant,
+        opened: &Opened,
+        name: &str,
+    ) -> DocHandle {
+        assert!(
+            opened.at < returned,
+            "{name}: the target was not opened inside the willRenameFiles window"
+        );
+        assert_eq!(
+            refused.as_ref().err().map(|(code, _)| *code),
+            Some(ErrorCode::Conflict),
+            "{name}: W80-03: a document opened at the rename target inside the willRenameFiles window must refuse the rename: {refused:?}"
+        );
+        assert!(
+            refused
+                .as_ref()
+                .err()
+                .is_some_and(|(_, message)| message.contains(name)),
+            "{name}: the refusal names the blocking document: {refused:?}"
+        );
+        opened.result.expect("the target opened")
+    }
+
+    fn nothing_moved(record: &Path) {
+        let record = read_record(record);
+        assert!(record.contains("method=willRenameFiles"), "{record}");
+        assert!(
+            !record.contains("method=didRenameFiles"),
+            "a refused rename notifies no server: {record}"
+        );
+    }
+
+    #[test]
+    fn w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window()
+     {
+        let m = mock_fixture(
+            "window",
+            "default",
+            &[],
+            &[("main.rs", "fn main() {}\n"), ("lib.rs", "fn lib() {}\n")],
+        );
+        let (main, lib) = (m.root.join("main.rs"), m.root.join("lib.rs"));
+        let project = m
+            .app
+            .open_project(&m.root, TrustDecision::Trusted)
+            .expect("open trusted");
+        let main_doc = m.app.open_document(project, &main).expect("open main");
+        wait_ready(&m.app, main_doc);
+        let opener = open_inside_the_window(&m.app, project, &m.record, &lib, None);
+        let started = Instant::now();
+        let refused = m
+            .app
+            .rename_file(project, &main, &lib)
+            .map_err(|e| (e.code, e.message.clone()));
+        let returned = Instant::now();
+        assert!(
+            returned.duration_since(started) >= Duration::from_millis(1400),
+            "the server round trip was not the slow one: {refused:?}"
+        );
+        let lib_doc = refuse_name(
+            &refused,
+            returned,
+            &opener.recv().expect("the opener reports"),
+            "lib.rs",
+        );
+        assert_eq!(
+            (disk(&main), disk(&lib)),
+            ("fn main() {}\n".to_string(), "fn lib() {}\n".to_string()),
+            "nothing moves on refusal"
+        );
+        nothing_moved(&m.record);
+        expect(
+            &m.app,
+            main_doc,
+            &main,
+            ConflictView::Clean,
+            "fn main() {}\n",
+            false,
+            "the source",
+        );
+        expect(
+            &m.app,
+            lib_doc,
+            &lib,
+            ConflictView::Clean,
+            "fn lib() {}\n",
+            false,
+            "the document opened inside the window",
+        );
+        assert_eq!(docs_at(&m.app, project, &main), vec![main_doc]);
+        assert_eq!(docs_at(&m.app, project, &lib), vec![lib_doc]);
+        assert_eq!(shared_path(&m.app, project), None);
+        let saved = m
+            .app
+            .save_document(lib_doc)
+            .map(|r| r.path)
+            .map_err(|e| e.code);
+        assert_eq!(saved, Ok(lib.clone()));
+        assert_eq!(
+            disk(&lib),
+            "fn lib() {}\n",
+            "no stale bytes over the moved file"
+        );
+        let _ = m.app.close_project(project, DirtyPolicy::Discard);
+    }
+
+    #[test]
+    fn w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window()
+     {
+        let m = mock_fixture(
+            "plan",
+            "will_rename_edit",
+            &[],
+            &[("main.rs", "fn main() {}\n"), ("lib.rs", "fn lib() {}\n")],
+        );
+        let (main, lib) = (m.root.join("main.rs"), m.root.join("lib.rs"));
+        let project = m
+            .app
+            .open_project(&m.root, TrustDecision::Trusted)
+            .expect("open trusted");
+        let main_doc = m.app.open_document(project, &main).expect("open main");
+        wait_ready(&m.app, main_doc);
+        let opener = open_inside_the_window(&m.app, project, &m.record, &lib, None);
+        let started = Instant::now();
+        let refused = m
+            .app
+            .rename_file(project, &main, &lib)
+            .map_err(|e| (e.code, e.message.clone()));
+        let returned = Instant::now();
+        assert!(
+            returned.duration_since(started) >= Duration::from_millis(1400),
+            "the server round trip was not the slow one: {refused:?}"
+        );
+        let lib_doc = refuse_name(
+            &refused,
+            returned,
+            &opener.recv().expect("the opener reports"),
+            "lib.rs",
+        );
+        assert_eq!(
+            (disk(&main), disk(&lib)),
+            ("fn main() {}\n".to_string(), "fn lib() {}\n".to_string()),
+            "nothing moves on refusal"
+        );
+        nothing_moved(&m.record);
+        expect(
+            &m.app,
+            main_doc,
+            &main,
+            ConflictView::Clean,
+            "fn main() {}\n",
+            false,
+            "the source mirror: the applied plan is rolled back",
+        );
+        expect(
+            &m.app,
+            lib_doc,
+            &lib,
+            ConflictView::Clean,
+            "fn lib() {}\n",
+            false,
+            "the document opened inside the window: the applied plan is rolled back",
+        );
+        assert_eq!(shared_path(&m.app, project), None);
+        let _ = m.app.close_project(project, DirtyPolicy::Discard);
+    }
+
+    #[test]
+    fn w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window()
+     {
+        let m = mock_fixture(
+            "folder",
+            "default",
+            &["sub2"],
+            &[("sub/main.rs", "fn main() {}\n")],
+        );
+        let (sub, sub2) = (m.root.join("sub"), m.root.join("sub2"));
+        let lib = sub2.join("lib.rs");
+        let project = m
+            .app
+            .open_project(&m.root, TrustDecision::Trusted)
+            .expect("open trusted");
+        let main_doc = m
+            .app
+            .open_document(project, &sub.join("main.rs"))
+            .expect("open main");
+        wait_ready(&m.app, main_doc);
+        let opener =
+            open_inside_the_window(&m.app, project, &m.record, &lib, Some("fn lib() {}\n"));
+        let refused = m
+            .app
+            .rename_file(project, &sub, &sub2)
+            .map_err(|e| (e.code, e.message.clone()));
+        let returned = Instant::now();
+        let lib_doc = refuse_name(
+            &refused,
+            returned,
+            &opener.recv().expect("the opener reports"),
+            "lib.rs",
+        );
+        assert!(sub.is_dir(), "the folder stays");
+        assert_eq!(
+            (disk(&sub.join("main.rs")), disk(&lib)),
+            ("fn main() {}\n".to_string(), "fn lib() {}\n".to_string()),
+            "nothing moves on refusal"
+        );
+        nothing_moved(&m.record);
+        expect(
+            &m.app,
+            main_doc,
+            &sub.join("main.rs"),
+            ConflictView::Clean,
+            "fn main() {}\n",
+            false,
+            "the source",
+        );
+        expect(
+            &m.app,
+            lib_doc,
+            &lib,
+            ConflictView::Clean,
+            "fn lib() {}\n",
+            false,
+            "the document opened under the target inside the window",
+        );
+        assert_eq!(shared_path(&m.app, project), None);
+        let _ = m.app.close_project(project, DirtyPolicy::Discard);
+    }
+
+    #[test]
+    #[ignore = "timing: cargo test -p scode-app --lib w81_perf -- --ignored --nocapture"]
+    fn w81_perf_rename_file_of_a_folder_with_500_open_documents() {
+        let names: Vec<String> = (0..500).map(|i| format!("{i:04}.txt")).collect();
+        let files: Vec<(String, &str)> = names
+            .iter()
+            .map(|name| (format!("sub/{name}"), "X\n"))
+            .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(rel, text)| (rel.as_str(), *text))
+            .collect();
+        let (app, root, project) = fixture(&files);
+        let (sub, sub2) = (root.join("sub"), root.join("sub2"));
+        let docs: Vec<DocHandle> = names
+            .iter()
+            .map(|name| open(&app, project, &sub.join(name), None))
+            .collect();
+        let started = Instant::now();
+        let report = app
+            .rename_file(project, &sub, &sub2)
+            .expect("the folder rename");
+        let took = started.elapsed();
+        println!("rename_file of a folder carrying 500 open documents: {took:?}");
+        assert_eq!(report.to.as_deref(), Some(sub2.as_path()));
+        assert!(
+            docs.iter()
+                .zip(&names)
+                .all(|(doc, name)| app.document(*doc).unwrap().path == sub2.join(name))
+        );
+        let _ = app.close_project(project, DirtyPolicy::Discard);
+    }
+
+    #[test]
+    fn w81_rename_file_with_a_slow_willrename_and_nothing_opened_at_the_target_completes() {
+        let m = mock_fixture(
+            "slow",
+            "default",
+            &[],
+            &[("main.rs", "fn main() {}\n"), ("lib.rs", "fn lib() {}\n")],
+        );
+        let (main, lib) = (m.root.join("main.rs"), m.root.join("lib.rs"));
+        let project = m
+            .app
+            .open_project(&m.root, TrustDecision::Trusted)
+            .expect("open trusted");
+        let main_doc = m.app.open_document(project, &main).expect("open main");
+        wait_ready(&m.app, main_doc);
+        let started = Instant::now();
+        let report = m
+            .app
+            .rename_file(project, &main, &lib)
+            .expect("the rename completes");
+        assert!(
+            started.elapsed() >= Duration::from_millis(1400),
+            "the server round trip was not the slow one"
+        );
+        assert_eq!(report.to.as_deref(), Some(lib.as_path()));
+        assert!(!main.exists());
+        assert_eq!(disk(&lib), "fn main() {}\n");
+        expect(
+            &m.app,
+            main_doc,
+            &lib,
+            ConflictView::Clean,
+            "fn main() {}\n",
+            false,
+            "the renamed document",
+        );
+        assert_eq!(docs_at(&m.app, project, &lib), vec![main_doc]);
+        assert_eq!(shared_path(&m.app, project), None);
+        assert!(read_record(&m.record).contains("method=didRenameFiles"));
+        let _ = m.app.close_project(project, DirtyPolicy::Discard);
     }
 }

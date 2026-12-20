@@ -1,0 +1,10 @@
+[05:41:09] start: cargo test --offline -p scode-app --lib w79_rename_file
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+     Running unittests src/lib.rs (/home/thragg/cache/w81-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 1 test
+test poll::w79_tests::w79_rename_file_onto_an_open_document_is_refused_before_anything_moves ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.06s
+
+[05:41:10] exit 0

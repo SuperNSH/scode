@@ -1,0 +1,16 @@
+[05:41:10] start: cargo clippy --offline -p scode-app -p scode-lsp --all-targets -- -D warnings
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-proto)
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-doc)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-syntax)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-index)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-languages)
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-workspace)
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-lsp)
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-search)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.35s
+[05:41:16] exit 0
+[05:44:12] start: cargo clippy --offline -p scode-app -p scode-lsp --all-targets -- -D warnings
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.53s
+[05:44:16] exit 0

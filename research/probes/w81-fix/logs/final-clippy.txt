@@ -1,0 +1,5 @@
+[06:44:58] start: cargo clippy --workspace --all-targets --offline -- -D warnings
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-app)
+    Checking scode-bench v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-bench)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.69s
+[06:45:04] exit 0
