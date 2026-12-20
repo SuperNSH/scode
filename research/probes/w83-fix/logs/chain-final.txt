@@ -1,0 +1,6 @@
+[12:29:01] workspace exit 0 -> clippy
+[12:29:01] clippy exit 0 -> fmt
+[12:29:03] fmt exit 0 -> workspace run 2
+[12:34:16] workspace2 exit 0 -> ignored
+[12:34:36] ignored exit 101 -> ignored release
+[12:34:54] ignored release exit 0 -> done

@@ -1,0 +1,10 @@
+PASS attack-w54-07-read-dir-bounded-empty-directory max0=(0, truncated=false) max5=(0, truncated=false)
+PASS attack-w54-07-read-dir-bounded-bound-is-exact-n-pairs-n-plus-one-truncates exact=(7, truncated=false) cut=(4, truncated=true) zero=(0, truncated=true) over=(7, truncated=false) full=7
+PASS control-w54-07-read-dir-bounded-entries-are-a-distinct-prefix-of-the-directory-in-directory-order cut_names=["f1.txt", "f2.txt", "f3.txt", "link"] first_path=Some("/home/thragg/cache/tmp/w55-w55-readdir-3090893-1797762486518131860/d/f3.txt")
+PASS control-w54-07-read-dir-bounded-entry-kinds-symlink-directory-file link=Some((true, false, false)) subdir=Some((false, false, true)) file=Some((false, true, false))
+PASS control-w54-07-read-dir-bounded-missing-directory-is-not-found missing=Err(NotFound)
+PASS control-w54-07-default-read-dir-bounded-for-foreign-filesystems-agrees-with-the-bound exact=(7, truncated=false) cut=(4, truncated=true) cut_sorted=true cut_names=["f0.txt", "f1.txt", "f2.txt", "f3.txt"]
+PASS attack-w54-07-read-dir-bounded-100k-directory-stops-at-the-bound-within-the-10ms-budget created_in=2.711100473s bounded(1000)_x5=[694.52µs, 498.864µs, 484.873µs, 424.581µs, 429.419µs] max=694.52µs budget=10ms twenty_summed=9.754606ms read_dir_whole_len=100023 whole_time=250.660822ms
+INFO w54-07-read-dir-bounded-ordering unsorted_output=true (directory order, not sorted by path) bounded_mean=506.451µs
+FAILURES 0 [] (3 s)
+exit 0

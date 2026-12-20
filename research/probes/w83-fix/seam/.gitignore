@@ -1,0 +1,10 @@
+src/*
+!src/w55_seam.rs
+!src/w74_seam.rs
+!src/w75_seam.rs
+!src/w76_seam.rs
+!src/w77_seam.rs
+!src/w78_seam.rs
+!src/w79_seam.rs
+!src/w80_seam.rs
+!src/w82_seam.rs
