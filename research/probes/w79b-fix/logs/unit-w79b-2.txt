@@ -1,0 +1,17 @@
+[03:58:43] start: cargo test --offline -p scode-app --lib w79b -- --test-threads=1
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.50s
+     Running unittests src/lib.rs (/home/thragg/cache/w79b-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 7 tests
+test poll::w79b_tests::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head ... ok
+test poll::w79b_tests::w79b_a_chain_that_ends_free_flows_pass_by_pass ... ok
+test poll::w79b_tests::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_marks_the_other_deleted_in_place ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_marked_deleted_in_place ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_stays_deleted_in_place ... ok
+test poll::w79b_tests::w79b_a_swap_is_admitted_as_a_cycle_and_a_rename_depending_on_it_stays_blocked ... ok
+test poll::w79b_tests::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 107 filtered out; finished in 0.41s
+
+[03:58:50] exit 0

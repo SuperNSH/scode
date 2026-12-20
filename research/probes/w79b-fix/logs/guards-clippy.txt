@@ -1,0 +1,9 @@
+[04:14:47] start: cargo clippy --workspace --all-targets --offline -- -D warnings
+    Checking scode-bench v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-bench)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-languages)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-syntax)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-index)
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-doc)
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-proto)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.32s
+[04:14:51] exit 0

@@ -1,0 +1,14 @@
+[03:57:07] waiting: sibling_cargo=1 rustc=3 avail_gib=6
+[03:58:07] waiting: sibling_cargo=1 rustc=1 avail_gib=6
+[03:58:27] start: cargo check --offline -p scode-app --all-targets --tests
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-proto)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-syntax)
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-doc)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-index)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-languages)
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-workspace)
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-lsp)
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-search)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.95s
+[03:58:33] exit 0

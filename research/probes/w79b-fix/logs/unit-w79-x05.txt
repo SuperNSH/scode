@@ -1,0 +1,29 @@
+[04:51:42] start: cargo test --offline -p scode-app --lib w79 -- --test-threads=1
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running unittests src/lib.rs (/home/thragg/cache/w79b-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 20 tests
+test poll::w79_tests::w79_a_doc_less_rename_onto_a_clean_open_document_reloads_it ... ok
+test poll::w79_tests::w79_a_doc_less_rename_onto_a_dirty_open_document_surfaces_changed_on_disk ... ok
+test poll::w79_tests::w79_a_live_offer_carried_by_a_folder_rename_is_re_offered_only_on_change ... ok
+test poll::w79_tests::w79_a_promise_a_pending_rename_does_not_keep_ends_with_one_document_per_path ... ok
+test poll::w79_tests::w79_a_rename_onto_the_path_a_folder_rename_carried_a_document_to_is_not_re_pathed ... ok
+test poll::w79_tests::w79_a_swap_split_over_two_poll_chunks_with_both_documents_open_keeps_each_on_its_own_file ... ok
+test poll::w79_tests::w79_an_answered_removal_is_not_offered_again_by_the_folder_rename_that_carries_it ... ok
+test poll::w79_tests::w79_an_open_at_the_destination_between_two_chunks_holds_it_and_the_move_is_offered ... ok
+test poll::w79_tests::w79_random_rename_batches_keep_one_document_per_path ... ok
+test poll::w79_tests::w79_rename_file_onto_an_open_document_is_refused_before_anything_moves ... ok
+test poll::w79_tests::w79_rename_onto_a_dirty_open_document_refuses_the_follow_until_the_destination_is_saved ... ok
+test poll::w79_tests::w79_rename_onto_an_open_document_leaves_one_document_per_path_and_surfaces_the_source ... ok
+test poll::w79_tests::w79_swap_and_cycle_with_every_document_open_keep_each_document_on_its_own_file ... ok
+test poll::w79b_tests::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head ... ok
+test poll::w79b_tests::w79b_a_chain_that_ends_free_flows_pass_by_pass ... ok
+test poll::w79b_tests::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_marks_the_other_deleted_in_place ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_marked_deleted_in_place ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_stays_deleted_in_place ... ok
+test poll::w79b_tests::w79b_a_swap_is_admitted_as_a_cycle_and_a_rename_depending_on_it_stays_blocked ... ok
+test poll::w79b_tests::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 67.84s
+
+[04:52:50] exit 0
