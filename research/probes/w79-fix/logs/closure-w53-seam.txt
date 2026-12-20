@@ -1,0 +1,8 @@
+seam rebuilt from /home/thragg/nsh/scode-wt-w79-fix/crates/scode-app/src at c9168fb
+diff vs crates (expected: only lib.rs tail + new file):
+Files /home/thragg/nsh/scode-wt-w79-fix/crates/scode-app/src/lib.rs and /home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/closure/w53-review-app/seam/src/lib.rs differ
+Only in /home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/closure/w53-review-app/seam/src: w53_seam.rs
+660a661,663
+> 
+> #[doc(hidden)]
+> pub mod w53_seam;
