@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD 0a98c19)
+HEAD is now at 0a98c19 docs: W83 note/probes + W84 final confirmation audit brief
+head=0a98c19 (0a98c1905882b3e03e4683deeed7613ada9c246c)
+head worktree removed 15:41:23

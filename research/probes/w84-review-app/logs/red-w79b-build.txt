@@ -1,0 +1,32 @@
+[14:35:15] start: cargo build --release --offline --features w71 --manifest-path /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w84-review-app-base/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w84-review-app-base/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w84-review-app-base/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w84-review-app-base/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w84-review-app-base/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w84-review-app-base/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w84-review-app-base/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w84-review-app-base/crates/scode-workspace)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/seam)
+warning: unused import: `super::*`
+    --> /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/seam/src/poll.rs:7731:9
+     |
+7731 |     use super::*;
+     |         ^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0599]: no method named `blocked_cycle` found for struct `poll::FsBatch` in the current scope
+    --> /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/seam/src/poll.rs:7699:27
+     |
+1050 | pub(crate) struct FsBatch {
+     | ------------------------- method `blocked_cycle` not found for this struct
+...
+7699 |         let cycle = batch.blocked_cycle(state);
+     |                           ^^^^^^^^^^^^^ method not found in `poll::FsBatch`
+
+For more information about this error, try `rustc --explain E0599`.
+warning: `scode-app-seam` (lib) generated 1 warning
+error: could not compile `scode-app-seam` (lib) due to 1 previous error; 1 warning emitted
+warning: build failed, waiting for other jobs to finish...
+[14:35:32] exit 101

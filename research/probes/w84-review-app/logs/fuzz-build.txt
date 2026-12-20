@@ -1,0 +1,13 @@
+[13:24:37] start: cargo build --release --offline --manifest-path /home/thragg/cache/w84-review-app-head/research/probes/w84-review-app/fuzz/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w84-review-app-head/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w84-review-app-head/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w84-review-app-head/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w84-review-app-head/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w84-review-app-head/crates/scode-search)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w84-review-app-head/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w84-review-app-head/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w84-review-app-head/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w84-review-app-head/crates/scode-app)
+   Compiling w55-fuzz v0.1.0 (/home/thragg/cache/w84-review-app-head/research/probes/w84-review-app/fuzz)
+    Finished `release` profile [optimized] target(s) in 1m 38s
+[13:26:15] exit 0

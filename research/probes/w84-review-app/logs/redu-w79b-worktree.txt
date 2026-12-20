@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD 3f22b95)
+HEAD is now at 3f22b95 docs(review): W80 audit 0/0/1/2
+base=3f22b95 (3f22b95f8456a019de39273dfa8f84bbf3032e40) (docs(review): W80 audit 0/0/1/2)
+worktree removed 14:36:02

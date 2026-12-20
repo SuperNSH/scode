@@ -1,0 +1,33 @@
+[13:26:15] start: /home/thragg/cache/w84-review-app-target/release/w55-fuzz 20261215 17 34 0
+trial 0 violations=0 follows=0
+trial 1 violations=0 follows=0
+trial 2 violations=0 follows=0
+trial 3 violations=0 follows=0
+trial 4 violations=0 follows=0
+trial 5 violations=0 follows=0
+trial 6 violations=0 follows=0
+trial 7 violations=0 follows=0
+trial 8 violations=0 follows=0
+trial 9 violations=0 follows=0
+trial 10 violations=0 follows=0
+trial 11 violations=0 follows=0
+trial 12 violations=0 follows=0
+trial 13 violations=0 follows=0
+trial 14 violations=0 follows=0
+trial 15 violations=0 follows=0
+trial 16 violations=0 follows=0
+FUZZDONE seed=20261215 trials=17 ops=578 violations=0 elapsed_s=165.6
+COUNT edit=44
+COUNT save=44
+COUNT ext_write_same=68
+COUNT ext_write_changed=58
+COUNT ext_delete=45
+COUNT ext_recreate=44
+COUNT ext_rename_file=40
+COUNT api_rename_file=48
+COUNT folder_rename=42
+COUNT keep_mine=50
+COUNT reload=35
+COUNT edit2=60
+COUNT follow_move=0
+[13:29:01] exit 0
