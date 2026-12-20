@@ -1,0 +1,89 @@
+[16:53:38] start: cargo clippy --offline -p scode-app --all-targets -- -D warnings
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-proto)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-syntax)
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-doc)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-index)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-languages)
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-workspace)
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-lsp)
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-search)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+error: very complex type used. Consider factoring parts into `type` definitions
+    --> crates/scode-app/src/poll.rs:1142:6
+     |
+1142 | ) -> (Vec<usize>, HashMap<(PathBuf, PathBuf), (usize, usize)>) {
+     |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#type_complexity
+     = note: `-D clippy::type-complexity` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::type_complexity)]`
+
+error: could not compile `scode-app` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: this expression creates a reference which is immediately dereferenced by the compiler
+    --> crates/scode-app/src/poll.rs:9858:18
+     |
+9858 |             open(&app, project, &root.join("sub/f.txt")),
+     |                  ^^^^ help: change this to: `app`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_borrow
+     = note: `-D clippy::needless-borrow` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::needless_borrow)]`
+
+error: this expression creates a reference which is immediately dereferenced by the compiler
+    --> crates/scode-app/src/poll.rs:9859:18
+     |
+9859 |             open(&app, project, &root.join("sub/g.txt")),
+     |                  ^^^^ help: change this to: `app`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_borrow
+
+error: this expression creates a reference which is immediately dereferenced by the compiler
+    --> crates/scode-app/src/poll.rs:9860:18
+     |
+9860 |             open(&app, project, &root.join("other/f.txt")),
+     |                  ^^^^ help: change this to: `app`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_borrow
+
+error: this expression creates a reference which is immediately dereferenced by the compiler
+    --> crates/scode-app/src/poll.rs:9861:18
+     |
+9861 |             open(&app, project, &root.join("other/g.txt")),
+     |                  ^^^^ help: change this to: `app`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_borrow
+
+error: this let-binding has unit value
+     --> crates/scode-app/src/poll.rs:10124:9
+      |
+10124 |         let _ = app.close_document(project, d.y, DirtyPolicy::Discard).expect("discard closes it");
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#let_unit_value
+      = note: `-D clippy::let-unit-value` implied by `-D warnings`
+      = help: to override `-D warnings` add `#[allow(clippy::let_unit_value)]`
+help: omit the `let` binding
+      |
+10124 -         let _ = app.close_document(project, d.y, DirtyPolicy::Discard).expect("discard closes it");
+10124 +         app.close_document(project, d.y, DirtyPolicy::Discard).expect("discard closes it");
+      |
+
+error: could not compile `scode-app` (lib test) due to 6 previous errors
+[16:53:44] exit 101
+[16:54:11] start: cargo clippy --offline -p scode-app --all-targets -- -D warnings
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.40s
+[16:54:15] exit 0
+[18:29:03] start: cargo clippy --offline -p scode-app --all-targets -- -D warnings
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.85s
+[18:29:07] exit 0
+[19:03:31] start: cargo clippy --offline -p scode-app --all-targets -- -D warnings
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.15s
+[19:03:35] exit 0
+[20:40:06] start: cargo clippy --offline -p scode-app --all-targets -- -D warnings
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.64s
+[20:40:10] exit 0

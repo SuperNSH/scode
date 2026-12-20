@@ -1,0 +1,5 @@
+[19:50:37] start: cargo build --release --offline --manifest-path research/probes/w85-fix/fuzz/Cargo.toml
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+   Compiling w55-fuzz v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/research/probes/w85-fix/fuzz)
+    Finished `release` profile [optimized] target(s) in 1m 37s
+[19:52:14] exit 0

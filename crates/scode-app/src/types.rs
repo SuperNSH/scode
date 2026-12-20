@@ -332,6 +332,10 @@ pub struct DocumentInfo {
     /// the synchronous re-read of the last `MoveCandidates` event, for a
     /// UI that needs the prompt state outside the event stream (focus).
     pub move_candidates: Vec<MoveCandidate>,
+    /// The path a detached document had before it lost its file (W85);
+    /// `Some` for a pathless document (`path` is then empty, `dirty` is
+    /// reported whatever the editor's state), `None` for a filed document.
+    pub detached_origin: Option<PathBuf>,
 }
 
 /// Optional second-pass metadata for one explorer entry.
@@ -846,6 +850,22 @@ pub enum AppEvent {
         doc: DocHandle,
         /// Path the document had.
         path: PathBuf,
+    },
+    /// A document lost its file to another document of the project (W85):
+    /// two open documents of one project never share a path, so the loser of
+    /// a watcher batch's collision release whose own origin is occupied keeps
+    /// its text as a pathless document (`DocumentInfo.path` is empty,
+    /// `detached_origin` names `origin`, it reports `dirty`). Emitted once.
+    /// Nothing observes, carries, heals or re-offers it; a save refuses
+    /// `E_CONFLICT` until `App::save_as` gives it a path; closing it under
+    /// `DirtyPolicy::Prompt` refuses like any dirty document.
+    DocumentDetached {
+        /// Project the document belongs to.
+        project: ProjectHandle,
+        /// Detached document (handle unchanged).
+        doc: DocHandle,
+        /// Path the document had.
+        origin: PathBuf,
     },
 }
 

@@ -1,0 +1,176 @@
+[16:45:05] start: cargo test --offline -p scode-app --lib -- w85_tests w79b_tests w83_tests
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-search)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.25s
+     Running unittests src/lib.rs (/home/thragg/cache/w85-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 27 tests
+test poll::w79b_tests::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_detached ... ok
+test poll::w79b_tests::w79b_a_swap_is_admitted_as_a_cycle_and_a_rename_depending_on_it_stays_blocked ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached ... FAILED
+test poll::w79b_tests::w79b_a_chain_that_ends_free_flows_pass_by_pass ... ok
+test poll::w79b_tests::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_detaches_the_other ... ok
+test poll::w79b_tests::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head ... ok
+test poll::w79b_tests::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing ... ok
+test poll::w83_tests::w83_a_save_from_a_detached_loser_is_refused_and_leaves_the_keepers_file ... ok
+test poll::w83_tests::w83_reconcile_moves_leaves_a_detached_loser_detached_while_the_keeper_holds_the_path ... ok
+test poll::w83_tests::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice ... FAILED
+test poll::w85_tests::w85_a_detached_document_is_not_written_into_the_session ... ok
+test poll::w85_tests::w85_a_detached_document_gains_a_path_through_save_as_only ... ok
+test poll::w85_tests::w85_a_folder_moved_into_another_folder_then_the_outer_folder_renamed_lands_in_its_new_name ... ok
+test poll::w83_tests::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order ... ok
+test poll::w85_tests::w85_a_file_moved_into_a_folder_then_the_folder_renamed_lands_in_the_folders_new_name ... ok
+test poll::w85_tests::w85_a_loser_of_the_release_with_no_free_origin_is_detached_once_and_nothing_observes_it_afterwards ... ok
+test poll::w85_tests::w85_a_reversed_nested_batch_is_another_history_and_keeps_the_invariants ... ok
+test poll::w85_tests::w85_a_folder_swap_then_a_file_moved_out_of_the_swapped_folder_lands_on_its_own_document ... ok
+test poll::w85_tests::w85_nested_folder_renames_apply_in_batch_order_in_one_chunk ... ok
+test poll::w85_tests::w85_nothing_heals_reoffers_or_observes_a_detached_document ... ok
+test poll::w85_tests::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file ... ok
+test poll::w85_tests::w85_open_document_at_the_former_path_is_the_keeper_then_a_fresh_open_once_the_keeper_closes ... ok
+test poll::w85_tests::w85_rename_file_cannot_carry_a_detached_document_and_delete_file_leaves_it_alone ... ok
+test poll::w85_tests::w85_nested_folder_renames_apply_in_batch_order_over_two_poll_chunks ... ok
+test poll::w83_tests::w83_open_document_at_the_former_path_of_a_detached_loser_returns_the_live_keeper ... ok
+test poll::w83_tests::w83_follow_move_onto_the_former_path_of_a_detached_document_closes_the_keeper_and_leaves_it_detached ... ok
+test poll::w83_tests::w83_random_rename_batches_land_the_same_under_any_permutation ... FAILED
+
+failures:
+
+---- poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached stdout ----
+
+thread 'poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached' (87107) panicked at crates/scode-app/src/poll.rs:8663:9:
+assertion `left == right` failed: [DocumentDetached { project: ProjectHandle(1), doc: DocHandle(2), origin: "/home/thragg/cache/tmp/w26-poll-87102-1797781518799928380/proj/a.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-87102-1797781518799928380/proj/b.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-87102-1797781518799928380/proj/b.txt" }]
+  left: []
+ right: [[]]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w83_tests::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice stdout ----
+
+thread 'poll::w83_tests::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice' (87571) panicked at crates/scode-app/src/poll.rs:8982:9:
+assertion `left == right` failed: every rename of the batch is blocked
+  left: 4
+ right: 6
+
+---- poll::w83_tests::w83_random_rename_batches_land_the_same_under_any_permutation stdout ----
+proptest: Aborting shrinking after the PROPTEST_MAX_SHRINK_ITERS environment variable or ProptestConfig.max_shrink_iters iterations (set 256 to a large(r) value to shrink more; current configuration: 256 iterations)
+proptest: Saving this and future failures in /home/thragg/nsh/scode-wt-w85-fix/crates/scode-app/proptest-regressions/poll.txt
+proptest: If this test was run on a CI system, you may wish to add the following line to your copy of the file.
+cc fc3dc227bfd6b342ff26a6f1ed616de9ff15fc5545bb76b4c5414e5b02922cfb
+
+thread 'poll::w83_tests::w83_random_rename_batches_land_the_same_under_any_permutation' (87437) panicked at crates/scode-app/src/poll.rs:9241:13:
+Test failed: the shuffled order lands differently: open_mask=1011100 ops=[Swap(2, 5), Shift(0, 1), Rotate(2, 4, 5)] events=[(Renamed, "t1.txt", Some("c.txt")), (Renamed, "c.txt", Some("f.txt")), (Renamed, "f.txt", Some("t1.txt")), (Renamed, "b.txt", Some("a.txt")), (Renamed, "t2.txt", Some("c.txt")), (Renamed, "c.txt", Some("f.txt")), (Renamed, "f.txt", Some("e.txt")), (Renamed, "e.txt", Some("t2.txt"))] order=[("t1.txt", Some("c.txt")), ("c.txt", Some("f.txt")), ("f.txt", Some("t1.txt")), ("b.txt", Some("a.txt")), ("t2.txt", Some("c.txt")), ("c.txt", Some("f.txt")), ("f.txt", Some("e.txt")), ("e.txt", Some("t2.txt"))] placement={"c.txt": ("e.txt", false, Clean, "c5\n"), "d.txt": ("d.txt", false, Clean, "c3\n"), "e.txt": ("c.txt", false, Clean, "c2\n")} bad=[] out=["FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/c.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/f.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/b.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/c.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/e.txt\" }", "DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }", "DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/c.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/e.txt\" }"] | open_mask=1011100 ops=[Swap(2, 5), Shift(0, 1), Rotate(2, 4, 5)] events=[(Renamed, "t1.txt", Some("c.txt")), (Renamed, "c.txt", Some("f.txt")), (Renamed, "f.txt", Some("t1.txt")), (Renamed, "b.txt", Some("a.txt")), (Renamed, "t2.txt", Some("c.txt")), (Renamed, "c.txt", Some("f.txt")), (Renamed, "f.txt", Some("e.txt")), (Renamed, "e.txt", Some("t2.txt"))] order=[("c.txt", Some("f.txt")), ("f.txt", Some("e.txt")), ("e.txt", Some("t2.txt")), ("c.txt", Some("f.txt")), ("t1.txt", Some("c.txt")), ("f.txt", Some("t1.txt")), ("b.txt", Some("a.txt")), ("t2.txt", Some("c.txt"))] placement={"c.txt": ("c.txt", false, Clean, "c2\n"), "d.txt": ("d.txt", false, Clean, "c3\n"), "e.txt": ("e.txt", false, Clean, "c5\n")} bad=[] out=["FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/c.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/e.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/c.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/f.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/b.txt\" }", "DocumentReloaded { doc: DocHandle(9), rev: Revision(1) }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/c.txt\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-87102-1797781544406913050/proj/e.txt\" }"] at crates/scode-app/src/poll.rs:9203.
+minimal failing input: (
+    92,
+    [
+        Swap(
+            2,
+            5,
+        ),
+        Shift(
+            0,
+            1,
+        ),
+        Rotate(
+            2,
+            4,
+            5,
+        ),
+    ],
+    8469899140981500178,
+)
+	successes: 74
+	local rejects: 0
+	global rejects: 0
+
+
+
+failures:
+    poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached
+    poll::w83_tests::w83_random_rename_batches_land_the_same_under_any_permutation
+    poll::w83_tests::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice
+
+test result: FAILED. 24 passed; 3 failed; 0 ignored; 0 measured; 115 filtered out; finished in 25.91s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[16:45:44] exit 101
+[16:49:05] start: cargo test --offline -p scode-app --lib -- w85_tests w79b_tests w83_tests
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.75s
+     Running unittests src/lib.rs (/home/thragg/cache/w85-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 27 tests
+test poll::w79b_tests::w79b_a_swap_is_admitted_as_a_cycle_and_a_rename_depending_on_it_stays_blocked ... ok
+test poll::w79b_tests::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head ... ok
+test poll::w79b_tests::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_detaches_the_other ... ok
+test poll::w79b_tests::w79b_a_chain_that_ends_free_flows_pass_by_pass ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_detached ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached ... FAILED
+test poll::w79b_tests::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing ... ok
+test poll::w83_tests::w83_a_save_from_a_detached_loser_is_refused_and_leaves_the_keepers_file ... ok
+test poll::w83_tests::w83_reconcile_moves_leaves_a_detached_loser_detached_while_the_keeper_holds_the_path ... ok
+test poll::w83_tests::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice ... ok
+test poll::w85_tests::w85_a_detached_document_is_not_written_into_the_session ... ok
+test poll::w85_tests::w85_a_detached_document_gains_a_path_through_save_as_only ... ok
+test poll::w85_tests::w85_a_folder_moved_into_another_folder_then_the_outer_folder_renamed_lands_in_its_new_name ... ok
+test poll::w83_tests::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order ... ok
+test poll::w85_tests::w85_a_file_moved_into_a_folder_then_the_folder_renamed_lands_in_the_folders_new_name ... ok
+test poll::w85_tests::w85_a_loser_of_the_release_with_no_free_origin_is_detached_once_and_nothing_observes_it_afterwards ... ok
+test poll::w85_tests::w85_a_reversed_nested_batch_is_another_history_and_keeps_the_invariants ... ok
+test poll::w85_tests::w85_a_folder_swap_then_a_file_moved_out_of_the_swapped_folder_lands_on_its_own_document ... ok
+test poll::w85_tests::w85_nested_folder_renames_apply_in_batch_order_in_one_chunk ... ok
+test poll::w85_tests::w85_nothing_heals_reoffers_or_observes_a_detached_document ... ok
+test poll::w85_tests::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file ... ok
+test poll::w85_tests::w85_open_document_at_the_former_path_is_the_keeper_then_a_fresh_open_once_the_keeper_closes ... ok
+test poll::w85_tests::w85_rename_file_cannot_carry_a_detached_document_and_delete_file_leaves_it_alone ... ok
+test poll::w85_tests::w85_nested_folder_renames_apply_in_batch_order_over_two_poll_chunks ... ok
+test poll::w83_tests::w83_open_document_at_the_former_path_of_a_detached_loser_returns_the_live_keeper ... ok
+test poll::w83_tests::w83_follow_move_onto_the_former_path_of_a_detached_document_closes_the_keeper_and_leaves_it_detached ... ok
+test poll::w83_tests::w83_random_rename_batches_land_the_same_under_any_permutation ... ok
+
+failures:
+
+---- poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached stdout ----
+
+thread 'poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached' (101978) panicked at crates/scode-app/src/poll.rs:8677:9:
+assertion `left == right` failed: [DocumentDetached { project: ProjectHandle(1), doc: DocHandle(2), origin: "/home/thragg/cache/tmp/w26-poll-101973-1797781752544207157/proj/a.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-101973-1797781752544207157/proj/b.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-101973-1797781752544207157/proj/b.txt" }]
+  left: []
+ right: [[]]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached
+
+test result: FAILED. 26 passed; 1 failed; 0 ignored; 0 measured; 115 filtered out; finished in 25.09s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[16:49:37] exit 101
+[16:55:32] start: cargo test --offline -p scode-app --lib -- w85_tests
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.35s
+     Running unittests src/lib.rs (/home/thragg/cache/w85-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 13 tests
+test poll::w85_tests::w85_a_folder_moved_into_another_folder_then_the_outer_folder_renamed_lands_in_its_new_name ... ok
+test poll::w85_tests::w85_a_detached_document_is_not_written_into_the_session ... ok
+test poll::w85_tests::w85_a_detached_document_gains_a_path_through_save_as_only ... ok
+test poll::w85_tests::w85_a_loser_of_the_release_with_no_free_origin_is_detached_once_and_nothing_observes_it_afterwards ... ok
+test poll::w85_tests::w85_a_reversed_nested_batch_is_another_history_and_keeps_the_invariants ... ok
+test poll::w85_tests::w85_nested_folder_renames_apply_in_batch_order_in_one_chunk ... ok
+test poll::w85_tests::w85_nothing_heals_reoffers_or_observes_a_detached_document ... ok
+test poll::w85_tests::w85_open_document_at_the_former_path_is_the_keeper_then_a_fresh_open_once_the_keeper_closes ... ok
+test poll::w85_tests::w85_rename_file_cannot_carry_a_detached_document_and_delete_file_leaves_it_alone ... ok
+test poll::w85_tests::w85_a_file_moved_into_a_folder_then_the_folder_renamed_lands_in_the_folders_new_name ... ok
+test poll::w85_tests::w85_nested_folder_renames_apply_in_batch_order_over_two_poll_chunks ... ok
+test poll::w85_tests::w85_a_folder_swap_then_a_file_moved_out_of_the_swapped_folder_lands_on_its_own_document ... ok
+test poll::w85_tests::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 129 filtered out; finished in 0.60s
+
+[16:55:40] exit 0

@@ -1,0 +1,9 @@
+[19:08:42] head
+[19:36:58] head exit 0 -> tla
+[19:37:18] tla exit 0 -> guards
+[19:43:12] guards exit 0 -> proptests x5
+[19:50:37] proptests exit 0 -> fuzz
+[20:02:47] fuzz exit 0 -> ignored
+[20:22:19] ignored exit 0 -> comments
+[20:22:19] comments exit 0 -> workspace run 2
+[20:27:56] workspace2 exit 101 -> done

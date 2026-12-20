@@ -460,6 +460,7 @@ impl App {
             entry.clear_code_actions();
             entry.backup = None;
             entry.move_prompt = crate::state::MovePrompt::None;
+            entry.detached_origin = None;
             entry.binary = binary;
             (entry.language_name.clone(), entry.doc_id, old_path, marked)
         };
