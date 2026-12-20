@@ -1,0 +1,245 @@
+[03:23:44] start: cargo test --offline -p scode-app --lib w79_transplant --manifest-path /home/thragg/cache/w79b-fix-base/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w79b-fix-base/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w79b-fix-base/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w79b-fix-base/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w79b-fix-base/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w79b-fix-base/crates/scode-search)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w79b-fix-base/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w79b-fix-base/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w79b-fix-base/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w79b-fix-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.54s
+     Running unittests src/lib.rs (/home/thragg/cache/w79b-fix-red-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 13 tests
+test poll::w79_transplant::w79_a_doc_less_rename_onto_a_clean_open_document_reloads_it ... ok
+test poll::w79_transplant::w79_a_doc_less_rename_onto_a_dirty_open_document_surfaces_changed_on_disk ... ok
+test poll::w79_transplant::w79_a_promise_a_pending_rename_does_not_keep_ends_with_one_document_per_path ... ok
+test poll::w79_transplant::w79_a_rename_onto_the_path_a_folder_rename_carried_a_document_to_is_not_re_pathed ... ok
+test poll::w79_transplant::w79_a_swap_split_over_two_poll_chunks_with_both_documents_open_keeps_each_on_its_own_file ... ok
+test poll::w79_transplant::w79_a_live_offer_carried_by_a_folder_rename_is_re_offered_only_on_change ... ok
+test poll::w79_transplant::w79_rename_file_onto_an_open_document_is_refused_before_anything_moves ... ok
+test poll::w79_transplant::w79_an_answered_removal_is_not_offered_again_by_the_folder_rename_that_carries_it ... ok
+test poll::w79_transplant::w79_swap_and_cycle_with_every_document_open_keep_each_document_on_its_own_file ... ok
+test poll::w79_transplant::w79_an_open_at_the_destination_between_two_chunks_holds_it_and_the_move_is_offered ... ok
+test poll::w79_transplant::w79_rename_onto_a_dirty_open_document_refuses_the_follow_until_the_destination_is_saved ... ok
+test poll::w79_transplant::w79_rename_onto_an_open_document_leaves_one_document_per_path_and_surfaces_the_source ... ok
+test poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path ... FAILED
+
+failures:
+
+---- poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path stdout ----
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+proptest: Aborting shrinking after the PROPTEST_MAX_SHRINK_ITERS environment variable or ProptestConfig.max_shrink_iters iterations (set 256 to a large(r) value to shrink more; current configuration: 256 iterations)
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (690872) panicked at crates/scode-app/src/poll.rs:8668:13:
+Test failed: two documents of one project share a path after the batch.
+minimal failing input: (
+    60,
+    [
+        Rename(
+            5,
+            3,
+        ),
+        Rename(
+            4,
+            5,
+        ),
+        Rename(
+            5,
+            2,
+        ),
+    ],
+    false,
+    16995774381261906415,
+)
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+
+
+
+failures:
+    poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path
+
+test result: FAILED. 12 passed; 1 failed; 0 ignored; 0 measured; 114 filtered out; finished in 17.62s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[03:24:14] exit 101

@@ -1,0 +1,88 @@
+[03:17:01] waiting: sibling_cargo=1 rustc=1 avail_gib=5
+[03:17:11] start: cargo test --offline -p scode-app --lib w79 --no-run
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-app)
+error[E0433]: cannot find `ProptestConfig` in `test_runner`
+    --> crates/scode-app/src/poll.rs:7971:38
+     |
+7971 |             ..proptest::test_runner::ProptestConfig::default()
+     |                                      ^^^^^^^^^^^^^^ could not find `ProptestConfig` in `test_runner`
+
+error[E0422]: cannot find struct, variant or union type `ProptestConfig` in module `proptest::test_runner`
+    --> crates/scode-app/src/poll.rs:7967:49
+     |
+7967 |         let mut config = proptest::test_runner::ProptestConfig {
+     |                                                 ^^^^^^^^^^^^^^ not found in `proptest::test_runner`
+
+error[E0382]: borrow of moved value: `new_path`
+    --> crates/scode-app/src/poll.rs:1301:59
+     |
+1283 |             let new_path = if suffix.as_os_str().is_empty() {
+     |                 -------- move occurs because `new_path` has type `std::path::PathBuf`, which does not implement the `Copy` trait
+...
+1300 |                     new_path,
+     |                     -------- value moved here
+1301 |                     occupant: occupant_at(state, project, &new_path, doc),
+     |                                                           ^^^^^^^^^ value borrowed here after move
+     |
+     = note: borrow occurs due to deref coercion to `std::path::Path`
+note: deref defined here
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/path.rs:2094:5
+     |
+2094 |     type Target = Path;
+     |     ^^^^^^^^^^^
+help: consider cloning the value if the performance cost is acceptable
+     |
+1300 |                     new_path: new_path.clone(),
+     |                             ++++++++++++++++++
+
+error[E0382]: use of moved value: `root`
+    --> crates/scode-app/src/poll.rs:1515:37
+     |
+1508 |         for root in roots {
+     |             ---- move occurs because `root` has type `(usize, Carry)`, which does not implement the `Copy` trait
+...
+1513 |             let mut stack: Vec<((usize, Carry), usize)> = vec![(root, 0)];
+     |                                                                 ---- value moved here
+1514 |             let mut on_path: HashSet<(usize, DocHandle)> = HashSet::new();
+1515 |             on_path.insert((root.0, root.1.doc));
+     |                                     ^^^^^^^^^^ value used here after move
+     |
+help: consider cloning the value if the performance cost is acceptable
+     |
+1513 |             let mut stack: Vec<((usize, Carry), usize)> = vec![(root.clone(), 0)];
+     |                                                                     ++++++++
+
+error[E0382]: borrow of moved value: `a`
+    --> crates/scode-app/src/poll.rs:8415:14
+     |
+8375 |         let [a, b, c, d] = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|rel| root.join(rel));
+     |              - move occurs because `a` has type `std::path::PathBuf`, which does not implement the `Copy` trait
+...
+8399 |             (a, ConflictView::Clean, "A\n".to_string()),
+     |              - value moved here
+...
+8415 |             (a.clone(), ConflictView::DeletedOnDisk, "B\n".to_string()),
+     |              ^ value borrowed here after move
+     |
+help: consider cloning the value if the performance cost is acceptable
+     |
+8399 |             (a.clone(), ConflictView::Clean, "A\n".to_string()),
+     |               ++++++++
+
+Some errors have detailed explanations: E0382, E0422, E0433.
+For more information about an error, try `rustc --explain E0382`.
+error: could not compile `scode-app` (lib test) due to 5 previous errors
+[03:17:19] exit 101
+[03:18:26] start: cargo test --offline -p scode-app --lib w79 --no-run
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w79b-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.97s
+  Executable unittests src/lib.rs (/home/thragg/cache/w79b-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+[03:18:32] exit 0
