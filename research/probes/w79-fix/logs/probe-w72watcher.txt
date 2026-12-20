@@ -1,0 +1,10 @@
+PASS w72-retarget-failure-leaves-the-single-file-watch-intact followed=Err(Io) listed=[] after_refusal: reloaded=true view=Clean text="v2\n" disk="v2\n"
+PASS w72-retarget-wrong-from-is-refused-and-keeps-the-watch err=Err(NotFound) only=Some("a.txt")
+INFO w72-single-split-unpaired-rename emission=Batch(Removed:a.txt) only=Some("a.txt")
+INFO w72-single-recreate-plus-sibling emission=Batch(Modified:a.txt) only=Some("a.txt")
+INFO w72-single-vim-4913-backup-without-both emission=Batch(Modified:a.txt) only=Some("a.txt")
+INFO w72-single-to-only emission=Batch(Removed:a.txt) only=Some("a.txt")
+PASS w72-single-file-watcher-non-explicit-shapes-never-repoint bad=[]
+PASS w72-single-file-explicit-chain-repoints-to-the-final-destination only=Some("c.txt") emission=Batch(Renamed:c.txt)
+FAILURES 0 [] (3 s)
+exit 0

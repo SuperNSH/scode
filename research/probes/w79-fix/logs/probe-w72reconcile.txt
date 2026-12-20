@@ -1,0 +1,6 @@
+INFO w72-reconcile-thread-census threads=["w79-fix-probe"]
+PASS w72-reconcile-no-polling-thread-exists polling_threads=[] threads=["w79-fix-probe"]
+PASS w72-reconcile-focus-storm-changes-nothing-and-reoffers-nothing 50 calls total=216.911µs mean=4.338µs max=22.574µs changed=0 (2000 same-length entries read per call under the state lock)
+PASS w72-reconcile-twenty-removals-in-one-batch-stay-within-one-scan-budget poll(timeout=20ms) took=41.673851ms rescans=20 offers=20 (20 removals x 2000-entry scan)
+FAILURES 0 [] (1 s)
+exit 0

@@ -834,6 +834,19 @@ pub enum AppEvent {
         /// Candidate destinations, same directory first, possibly empty.
         candidates: Vec<MoveCandidate>,
     },
+    /// A document was closed as a side effect of another call (W79:
+    /// `App::follow_move` onto the path of a clean document closes it
+    /// first); the UI drops its tab for `doc`, whose handle is no longer
+    /// valid. Closures the caller asked for (`App::close_document`,
+    /// `delete_file`, `close_project`) are not reported.
+    DocumentClosed {
+        /// Project the document belonged to.
+        project: ProjectHandle,
+        /// Closed document.
+        doc: DocHandle,
+        /// Path the document had.
+        path: PathBuf,
+    },
 }
 
 /// One possible destination of a document whose file disappeared from
@@ -841,7 +854,9 @@ pub enum AppEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoveCandidate {
     /// Candidate path (under the project root, never backup-shaped
-    /// relative to the document, never another open document's path).
+    /// relative to the document; possibly another open document's path,
+    /// which `App::follow_move` closes when it is clean and refuses
+    /// when it is dirty).
     pub path: PathBuf,
     /// Whether the candidate lives in the document's last directory.
     pub is_dir_parent_same: bool,

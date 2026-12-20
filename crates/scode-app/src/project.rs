@@ -464,7 +464,7 @@ fn open_document_shared_locked(
     Ok(handle)
 }
 
-fn close_document_locked(
+pub(crate) fn close_document_locked(
     state: &mut AppState,
     doc: DocHandle,
     persist_after: bool,
@@ -1572,6 +1572,19 @@ impl App {
         let root = project_root(&self.state.lock(), p)?;
         let from_resolved = resolve_inside(&root, from)?;
         let target = scode_workspace::validate_rename_target(&root, &from_resolved, to)?;
+        if let Some(blocking) = {
+            let state = self.state.lock();
+            state
+                .docs
+                .values()
+                .find(|entry| entry.project == p && entry.path.starts_with(&target))
+                .map(|entry| entry.path.clone())
+        } {
+            return Err(ScodeError::conflict(format!(
+                "{} is open in this project; close it before renaming onto it",
+                blocking.display()
+            )));
+        }
         // willRename: an unsupported/not-ready/timeout request
         // falls back to a plain rename, but a returned plan that
         // fails validation/application is a hard error (W14 task
