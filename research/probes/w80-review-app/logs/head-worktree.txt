@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD d561dda)
+HEAD is now at d561dda docs(briefs): W79b one-doc-per-path look-ahead fixpoint (failing property case pinned)
+head=d561dda (d561dda6cf9d99ce79ad04a04a2c64ab598c3644)
+head worktree removed 04:03:11

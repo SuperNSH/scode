@@ -1,0 +1,29 @@
+seam rebuilt from /home/thragg/cache/w80-review-app-head/crates/scode-app/src at d561dda
+Files /home/thragg/cache/w80-review-app-head/crates/scode-app/src/lib.rs and /home/thragg/nsh/scode/research/probes/w80-review-app/seam/src/lib.rs differ
+Only in /home/thragg/nsh/scode/research/probes/w80-review-app/seam/src: w55_seam.rs
+Only in /home/thragg/nsh/scode/research/probes/w80-review-app/seam/src: w74_seam.rs
+Only in /home/thragg/nsh/scode/research/probes/w80-review-app/seam/src: w75_seam.rs
+Only in /home/thragg/nsh/scode/research/probes/w80-review-app/seam/src: w76_seam.rs
+Only in /home/thragg/nsh/scode/research/probes/w80-review-app/seam/src: w77_seam.rs
+Only in /home/thragg/nsh/scode/research/probes/w80-review-app/seam/src: w78_seam.rs
+Only in /home/thragg/nsh/scode/research/probes/w80-review-app/seam/src: w79_seam.rs
+Only in /home/thragg/nsh/scode/research/probes/w80-review-app/seam/src: w80_seam.rs
+660a661,677
+> 
+> #[doc(hidden)]
+> pub mod w55_seam;
+> #[doc(hidden)]
+> pub mod w74_seam;
+> #[doc(hidden)]
+> pub mod w75_seam;
+> #[doc(hidden)]
+> pub mod w76_seam;
+> #[doc(hidden)]
+> pub mod w77_seam;
+> #[doc(hidden)]
+> pub mod w78_seam;
+> #[doc(hidden)]
+> pub mod w79_seam;
+> #[doc(hidden)]
+> pub mod w80_seam;
+watch seam rebuilt from /home/thragg/cache/w80-review-app-head/crates/scode-workspace/src/watch.rs

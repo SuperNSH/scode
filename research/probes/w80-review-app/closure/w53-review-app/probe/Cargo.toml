@@ -1,0 +1,22 @@
+[package]
+name = "w53-review-app-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+scode-app = { path = "../../../../../../crates/scode-app" }
+scode-app-seam = { path = "../seam" }
+scode-lsp = { path = "../../../../../../crates/scode-lsp" }
+scode-proto = { path = "../../../../../../crates/scode-proto" }
+scode-search = { path = "../../../../../../crates/scode-search" }
+scode-syntax = { path = "../../../../../../crates/scode-syntax" }
+scode-workspace = { path = "../../../../../../crates/scode-workspace" }
+tokio = { version = "1", features = ["full"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

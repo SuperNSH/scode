@@ -1,0 +1,371 @@
+[03:57:05] start: cargo test --offline -p scode-app --lib w79_transplant --manifest-path /home/thragg/cache/w80-review-app-base/Cargo.toml
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.230
+   Compiling find-msvc-tools v0.1.18
+   Compiling shlex v2.0.1
+   Compiling cc v1.14.0
+   Compiling syn v3.0.10
+   Compiling libc v0.2.191
+   Compiling memchr v2.8.4
+   Compiling serde v1.0.230
+   Compiling cfg-if v1.0.5
+   Compiling tree-sitter-language v0.1.9
+   Compiling regex-syntax v0.8.12
+   Compiling aho-corasick v1.1.5
+   Compiling regex-automata v0.4.19
+   Compiling serde_derive v1.0.230
+   Compiling synstructure v0.14.0
+   Compiling bitflags v2.13.2
+   Compiling log v0.4.35
+   Compiling rustversion v1.0.23
+   Compiling zerofrom-derive v0.1.8
+   Compiling crossbeam-utils v0.8.23
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling smallvec v1.16.6
+   Compiling syn v2.0.119
+   Compiling stable_deref_trait v1.2.1
+   Compiling yoke v0.8.4
+   Compiling thiserror v2.0.21
+   Compiling scopeguard v1.2.0
+   Compiling thiserror-impl v2.0.21
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling zerovec v0.11.9
+   Compiling simdutf8 v0.1.5
+   Compiling siphasher v1.0.5
+   Compiling zmij v1.0.23
+   Compiling rustix v1.1.6
+   Compiling rand_core v0.6.4
+   Compiling phf_shared v0.11.3
+   Compiling rand v0.8.8
+   Compiling rand_core v0.10.1
+   Compiling once_cell v1.21.4
+   Compiling linux-raw-sys v0.12.1
+   Compiling phf_generator v0.11.3
+   Compiling same-file v1.0.6
+   Compiling serde_json v1.0.157
+   Compiling getrandom v0.4.4
+   Compiling inotify-sys v0.1.8
+   Compiling pin-project-lite v0.2.19
+   Compiling tracing-core v0.1.37
+   Compiling crossbeam-epoch v0.9.21
+   Compiling phf_macros v0.11.3
+   Compiling walkdir v2.5.1
+   Compiling tinystr v0.8.5
+   Compiling bstr v1.14.0
+   Compiling mio v1.2.6
+   Compiling tracing-attributes v0.1.32
+   Compiling itoa v1.0.19
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling crossbeam-deque v0.8.8
+   Compiling utf_types v1.0.0
+   Compiling icu_locale_core v2.4.0
+   Compiling utf8_iter v1.1.0
+   Compiling tracing v0.1.44
+   Compiling phf v0.11.3
+   Compiling potential_utf v0.1.6
+   Compiling zerotrie v0.2.5
+   Compiling encoding_rs v0.8.44
+   Compiling regex v1.13.2
+   Compiling ptr_meta_derive v0.3.2
+   Compiling icu_properties_data v2.4.0
+   Compiling cpufeatures v0.3.2
+   Compiling notify v9.0.0-rc.8
+   Compiling icu_normalizer_data v2.4.0
+   Compiling core_detect v1.0.0
+   Compiling ptr_meta v0.3.2
+   Compiling icu_provider v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling inotify v0.11.5
+   Compiling doxygen-rs v0.4.2
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w80-review-app-base/crates/scode-proto)
+   Compiling notify-types v2.3.1
+   Compiling tree-sitter v0.27.3
+   Compiling xxhash-rust v0.8.21
+   Compiling multiversion_no_op v1.0.0
+   Compiling lmdb-master-sys v0.2.6
+   Compiling rancor v0.1.3
+   Compiling constant_time_eq v0.6.2
+   Compiling bytecheck_derive v0.8.3
+   Compiling errno v0.3.15
+   Compiling file-id v0.2.3
+   Compiling parking_lot_core v0.9.12
+   Compiling zerocopy v0.8.66
+   Compiling lazy_static v1.5.1
+   Compiling autocfg v1.5.2
+   Compiling rayon-core v1.13.0
+   Compiling streaming-iterator v0.1.9
+   Compiling anstyle v1.0.15
+   Compiling rustc-hash v2.1.4
+   Compiling fastrand v2.5.0
+   Compiling version_check v0.9.5
+   Compiling tempfile v3.27.0
+   Compiling ahash v0.8.17
+   Compiling num-traits v0.2.19
+   Compiling bytecheck v0.8.3
+   Compiling sharded-slab v0.1.7
+   Compiling signal-hook-registry v1.4.9
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling globset v0.4.22
+   Compiling tracing-log v0.2.0
+   Compiling munge_macro v0.4.7
+   Compiling lock_api v0.5.0
+   Compiling crossbeam-queue v0.3.14
+   Compiling parking_lot_core v0.10.0
+   Compiling bincode v1.3.3
+   Compiling matchers v0.2.0
+   Compiling thread_local v1.1.10
+   Compiling tree-sitter-md v0.5.4
+   Compiling tree-sitter-python v0.25.0
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-go v0.25.0
+   Compiling tree-sitter-json v0.24.8
+   Compiling blake3 v1.8.9
+   Compiling time-core v0.1.9
+   Compiling foldhash v0.1.5
+   Compiling byteorder v1.5.1
+   Compiling bit-vec v0.10.2
+   Compiling heed v0.22.1
+   Compiling deranged v0.5.9
+   Compiling nu-ansi-term v0.50.3
+   Compiling num-conv v0.2.2
+   Compiling heed-traits v0.20.0
+   Compiling powerfmt v0.2.1
+   Compiling option-ext v0.2.0
+   Compiling heed-types v0.21.0
+   Compiling dirs-sys v0.4.1
+   Compiling tracing-subscriber v0.3.23
+   Compiling bit-set v0.11.1
+   Compiling time v0.3.55
+   Compiling hashbrown v0.15.5
+   Compiling parking_lot v0.13.0
+   Compiling munge v0.4.7
+   Compiling synchronoise v1.0.1
+   Compiling idna_adapter v1.2.2
+   Compiling ignore v0.4.35
+   Compiling rend v0.5.4
+   Compiling lock_api v0.4.14
+   Compiling crossbeam-channel v0.5.17
+   Compiling rkyv_derive v0.8.18
+   Compiling memmap2 v0.9.12
+   Compiling page_size v0.6.0
+   Compiling hashbrown v0.17.2
+   Compiling percent-encoding v2.3.2
+   Compiling symlink v0.1.0
+   Compiling fff-search v0.12.0
+   Compiling either v1.19.0
+   Compiling str_indices v0.4.4
+   Compiling arrayvec v0.7.9
+   Compiling rayon v1.12.0
+   Compiling ropey v1.6.1
+   Compiling rkyv v0.8.18
+   Compiling tracing-appender v0.2.5
+   Compiling form_urlencoded v1.2.3
+   Compiling parking_lot v0.12.5
+   Compiling idna v1.1.0
+   Compiling imara-diff v0.2.0
+   Compiling dirs v5.0.1
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling encoding_rs_io v0.1.8
+   Compiling terminal_size v0.4.4
+   Compiling fff-grep v0.12.0
+   Compiling grep-matcher v0.1.10
+   Compiling clap_lex v1.1.2
+   Compiling unicode-width v0.2.3
+   Compiling fff-query-parser v0.12.0
+   Compiling winnow v1.0.5
+   Compiling glidesort v0.1.2
+   Compiling pathdiff v0.2.3
+   Compiling neo_frizbee v0.13.3
+   Compiling arraydeque v0.5.1
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling granit-parser v3.1.0
+   Compiling annotate-snippets v0.12.18
+   Compiling clap_builder v4.6.10
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w80-review-app-base/crates/scode-doc)
+   Compiling url v2.5.9
+   Compiling ast-grep-core v0.51.4
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w80-review-app-base/crates/scode-syntax)
+   Compiling tokio-macros v2.7.2
+   Compiling serde_repr v0.1.21
+   Compiling wait-timeout v0.2.1
+   Compiling serde_spanned v1.1.3
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling nohash-hasher v0.2.0
+   Compiling base64 v0.23.1
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling bytes v1.12.2
+   Compiling fnv v1.0.7
+   Compiling bitflags v1.3.2
+   Compiling quick-error v1.2.3
+   Compiling rusty-fork v0.3.1
+   Compiling tokio v1.54.2
+   Compiling lsp-types v0.95.1
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w80-review-app-base/crates/scode-index)
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling serde-saphyr v3.1.0
+   Compiling ast-grep-language v0.51.4
+   Compiling clap v4.6.10
+   Compiling grep-regex v0.1.15
+   Compiling grep-searcher v0.1.18
+   Compiling chacha20 v0.10.2
+   Compiling chardetng v1.0.0
+   Compiling rand v0.10.5
+   Compiling rand_xorshift v0.5.0
+   Compiling divan-macros v0.1.21
+   Compiling condtype v1.3.0
+   Compiling tinyvec v1.13.3
+   Compiling unarray v0.1.4
+   Compiling regex-lite v0.1.9
+   Compiling unicode-normalization v0.1.26
+   Compiling divan v0.1.21
+   Compiling proptest v1.12.0
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w80-review-app-base/crates/scode-workspace)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w80-review-app-base/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w80-review-app-base/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w80-review-app-base/crates/scode-lsp)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w80-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 07s
+     Running unittests src/lib.rs (/home/thragg/cache/w80-review-app-red-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 13 tests
+test poll::w79_transplant::w79_a_doc_less_rename_onto_a_dirty_open_document_surfaces_changed_on_disk ... FAILED
+test poll::w79_transplant::w79_a_doc_less_rename_onto_a_clean_open_document_reloads_it ... FAILED
+test poll::w79_transplant::w79_a_promise_a_pending_rename_does_not_keep_ends_with_one_document_per_path ... FAILED
+test poll::w79_transplant::w79_a_rename_onto_the_path_a_folder_rename_carried_a_document_to_is_not_re_pathed ... FAILED
+test poll::w79_transplant::w79_a_live_offer_carried_by_a_folder_rename_is_re_offered_only_on_change ... FAILED
+test poll::w79_transplant::w79_an_answered_removal_is_not_offered_again_by_the_folder_rename_that_carries_it ... FAILED
+test poll::w79_transplant::w79_a_swap_split_over_two_poll_chunks_with_both_documents_open_keeps_each_on_its_own_file ... FAILED
+test poll::w79_transplant::w79_rename_file_onto_an_open_document_is_refused_before_anything_moves ... FAILED
+test poll::w79_transplant::w79_an_open_at_the_destination_between_two_chunks_holds_it_and_the_move_is_offered ... FAILED
+test poll::w79_transplant::w79_rename_onto_an_open_document_leaves_one_document_per_path_and_surfaces_the_source ... FAILED
+test poll::w79_transplant::w79_rename_onto_a_dirty_open_document_refuses_the_follow_until_the_destination_is_saved ... FAILED
+test poll::w79_transplant::w79_swap_and_cycle_with_every_document_open_keep_each_document_on_its_own_file ... ok
+test poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path ... FAILED
+
+failures:
+
+---- poll::w79_transplant::w79_a_doc_less_rename_onto_a_dirty_open_document_surfaces_changed_on_disk stdout ----
+
+thread 'poll::w79_transplant::w79_a_doc_less_rename_onto_a_dirty_open_document_surfaces_changed_on_disk' (1105232) panicked at crates/scode-app/src/poll.rs:6847:9:
+assertion `left == right` failed: a rename naming no document still re-observes the dirty document at its destination: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636873790/proj/c.txt" }]
+  left: Clean
+ right: ChangedOnDisk
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w79_transplant::w79_a_doc_less_rename_onto_a_clean_open_document_reloads_it stdout ----
+
+thread 'poll::w79_transplant::w79_a_doc_less_rename_onto_a_clean_open_document_reloads_it' (1105231) panicked at crates/scode-app/src/poll.rs:6863:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636792747/proj/c.txt" }]
+  left: ("/home/thragg/cache/tmp/w26-poll-1105230-1797735492636792747/proj/c.txt", Clean, "C\n", false)
+ right: ("/home/thragg/cache/tmp/w26-poll-1105230-1797735492636792747/proj/c.txt", Clean, "A\n", false)
+
+---- poll::w79_transplant::w79_a_promise_a_pending_rename_does_not_keep_ends_with_one_document_per_path stdout ----
+
+thread 'poll::w79_transplant::w79_a_promise_a_pending_rename_does_not_keep_ends_with_one_document_per_path' (1105234) panicked at crates/scode-app/src/poll.rs:7046:9:
+assertion `left == right` failed: [DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }, Conflict { doc: DocHandle(3), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(3), candidates: [] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636873810/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636873810/proj/a.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636873810/proj/b.txt" }]
+  left: Some("/home/thragg/cache/tmp/w26-poll-1105230-1797735492636873810/proj/b.txt")
+ right: None
+
+---- poll::w79_transplant::w79_a_rename_onto_the_path_a_folder_rename_carried_a_document_to_is_not_re_pathed stdout ----
+
+thread 'poll::w79_transplant::w79_a_rename_onto_the_path_a_folder_rename_carried_a_document_to_is_not_re_pathed' (1105235) panicked at crates/scode-app/src/poll.rs:6886:9:
+assertion `left == right` failed: [DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636909243/proj/e/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636909243/proj/e/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636909243/proj/e/g.txt" }]
+  left: Some("/home/thragg/cache/tmp/w26-poll-1105230-1797735492636909243/proj/e/g.txt")
+ right: None
+
+---- poll::w79_transplant::w79_a_live_offer_carried_by_a_folder_rename_is_re_offered_only_on_change stdout ----
+
+thread 'poll::w79_transplant::w79_a_live_offer_carried_by_a_folder_rename_is_re_offered_only_on_change' (1105233) panicked at crates/scode-app/src/poll.rs:7273:13:
+assertion `left == right` failed: changed=false: [Conflict { doc: DocHandle(1), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(1), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636817305/proj/copy.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636817305/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735492636817305/proj/sub2/a.txt" }]
+  left: [["copy.txt"]]
+ right: []
+
+---- poll::w79_transplant::w79_an_answered_removal_is_not_offered_again_by_the_folder_rename_that_carries_it stdout ----
+
+thread 'poll::w79_transplant::w79_an_answered_removal_is_not_offered_again_by_the_folder_rename_that_carries_it' (1105437) panicked at crates/scode-app/src/poll.rs:7187:13:
+assertion `left == right` failed: keepmine: an answered removal stays answered: [Conflict { doc: DocHandle(1), view: Clean }, MoveCandidates { doc: DocHandle(1), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735493038574036/proj/sub2/copy.txt", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-1105230-1797735493038574036/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735493038574036/proj/sub2/a.txt" }]
+  left: "Offered([MoveCandidate { path: \"/home/thragg/cache/tmp/w26-poll-1105230-1797735493038574036/proj/sub2/copy.txt\", is_dir_parent_same: true }])"
+ right: "Dismissed"
+
+---- poll::w79_transplant::w79_a_swap_split_over_two_poll_chunks_with_both_documents_open_keeps_each_on_its_own_file stdout ----
+
+thread 'poll::w79_transplant::w79_a_swap_split_over_two_poll_chunks_with_both_documents_open_keeps_each_on_its_own_file' (1105236) panicked at crates/scode-app/src/poll.rs:7015:9:
+assertion `left == right` failed: no transient collision between the chunks
+  left: Some("/home/thragg/cache/tmp/w26-poll-1105230-1797735492636965818/proj/b.txt")
+ right: None
+
+---- poll::w79_transplant::w79_rename_file_onto_an_open_document_is_refused_before_anything_moves stdout ----
+
+thread 'poll::w79_transplant::w79_rename_file_onto_an_open_document_is_refused_before_anything_moves' (1105520) panicked at crates/scode-app/src/poll.rs:7125:9:
+assertion `left == right` failed
+  left: None
+ right: Some(Conflict)
+
+---- poll::w79_transplant::w79_an_open_at_the_destination_between_two_chunks_holds_it_and_the_move_is_offered stdout ----
+
+thread 'poll::w79_transplant::w79_an_open_at_the_destination_between_two_chunks_holds_it_and_the_move_is_offered' (1105501) panicked at crates/scode-app/src/poll.rs:7089:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735493092619597/proj/x.txt" }]
+  left: Some("/home/thragg/cache/tmp/w26-poll-1105230-1797735493092619597/proj/x.txt")
+ right: None
+
+---- poll::w79_transplant::w79_rename_onto_an_open_document_leaves_one_document_per_path_and_surfaces_the_source stdout ----
+
+thread 'poll::w79_transplant::w79_rename_onto_an_open_document_leaves_one_document_per_path_and_surfaces_the_source' (1105542) panicked at crates/scode-app/src/poll.rs:6718:9:
+assertion `left == right` failed: one document per path: [DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735493112155808/proj/c.txt" }]
+  left: Some("/home/thragg/cache/tmp/w26-poll-1105230-1797735493112155808/proj/c.txt")
+ right: None
+
+---- poll::w79_transplant::w79_rename_onto_a_dirty_open_document_refuses_the_follow_until_the_destination_is_saved stdout ----
+
+thread 'poll::w79_transplant::w79_rename_onto_a_dirty_open_document_refuses_the_follow_until_the_destination_is_saved' (1105535) panicked at crates/scode-app/src/poll.rs:6778:9:
+assertion `left == right` failed: [Conflict { doc: DocHandle(2), view: ChangedOnDisk }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-1105230-1797735493110285495/proj/c.txt" }]
+  left: Some("/home/thragg/cache/tmp/w26-poll-1105230-1797735493110285495/proj/c.txt")
+ right: None
+
+---- poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path stdout ----
+proptest: Saving this and future failures in /home/thragg/cache/w80-review-app-base/crates/scode-app/proptest-regressions/poll.txt
+proptest: If this test was run on a CI system, you may wish to add the following line to your copy of the file. (You may need to create it.)
+cc 26baf9139c74e73817999c2036358bf5f63034f7a494a56eee154293fb843a7f
+
+thread 'poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path' (1105518) panicked at crates/scode-app/src/poll.rs:7378:5:
+Test failed: assertion failed: `(left == right)` 
+  left: `"c1\n"`, 
+ right: `"c2\n"`: a clean document shows the bytes at its path: open_mask=10 ops=[Rename(2, 1)] chunked=false lead=0 events=[(Renamed, "b.txt", Some("sub/d.txt"))] out=["FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-1105230-1797735504260629448/proj/b.txt\" }"] at crates/scode-app/src/poll.rs:7330.
+minimal failing input: open_mask = 2, ops = [
+    Rename(
+        2,
+        1,
+    ),
+], chunked = false, lead = 0
+	successes: 3
+	local rejects: 0
+	global rejects: 0
+
+
+
+failures:
+    poll::w79_transplant::w79_a_doc_less_rename_onto_a_clean_open_document_reloads_it
+    poll::w79_transplant::w79_a_doc_less_rename_onto_a_dirty_open_document_surfaces_changed_on_disk
+    poll::w79_transplant::w79_a_live_offer_carried_by_a_folder_rename_is_re_offered_only_on_change
+    poll::w79_transplant::w79_a_promise_a_pending_rename_does_not_keep_ends_with_one_document_per_path
+    poll::w79_transplant::w79_a_rename_onto_the_path_a_folder_rename_carried_a_document_to_is_not_re_pathed
+    poll::w79_transplant::w79_a_swap_split_over_two_poll_chunks_with_both_documents_open_keeps_each_on_its_own_file
+    poll::w79_transplant::w79_an_answered_removal_is_not_offered_again_by_the_folder_rename_that_carries_it
+    poll::w79_transplant::w79_an_open_at_the_destination_between_two_chunks_holds_it_and_the_move_is_offered
+    poll::w79_transplant::w79_random_rename_batches_keep_one_document_per_path
+    poll::w79_transplant::w79_rename_file_onto_an_open_document_is_refused_before_anything_moves
+    poll::w79_transplant::w79_rename_onto_a_dirty_open_document_refuses_the_follow_until_the_destination_is_saved
+    poll::w79_transplant::w79_rename_onto_an_open_document_leaves_one_document_per_path_and_surfaces_the_source
+
+test result: FAILED. 1 passed; 12 failed; 0 ignored; 0 measured; 94 filtered out; finished in 11.71s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[03:58:24] exit 101

@@ -1,0 +1,22 @@
+binary=/home/thragg/cache/w80-review-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353 (2026-12-20 03:34:48.536656916 +0100)
+run 1: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 16.45s 
+run 2: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 28.35s 
+run 3: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 19.90s 
+run 4: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 18.07s 
+run 5: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.25s 
+run 6: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 16.11s 
+run 7: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.71s 
+run 8: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.13s 
+run 9: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.09s 
+run 10: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.17s 
+run 11: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 16.93s 
+run 12: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 16.25s 
+run 13: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.47s 
+run 14: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.08s 
+run 15: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.45s 
+run 16: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.58s 
+run 17: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 16.90s 
+run 18: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 16.74s 
+run 19: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 16.24s 
+run 20: PASS rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 17.04s 
+TOTAL runs=20 pass=20 fail=0
