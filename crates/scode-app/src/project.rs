@@ -120,12 +120,8 @@ fn open_document_locked_inner(
 ) -> ScodeResult<DocHandle> {
     let root = project_root(state, project)?;
     let resolved = resolve_inside(&root, path)?;
-    if let Some(existing) = state
-        .docs
-        .values()
-        .find(|d| d.project == project && d.path == resolved)
-    {
-        return Ok(existing.handle);
+    if let Some(existing) = crate::poll::document_at(state, project, &resolved, None) {
+        return Ok(existing);
     }
     let raw = match prefetched {
         Some(bytes) => bytes,
@@ -253,12 +249,7 @@ fn open_document_shared_locked(
 ) -> ScodeResult<DocHandle> {
     let root = project_root(state, project)?;
     let resolved = resolve_inside(&root, path)?;
-    if let Some(existing_handle) = state
-        .docs
-        .values()
-        .find(|d| d.project == project && d.path == resolved)
-        .map(|d| d.handle)
-    {
+    if let Some(existing_handle) = crate::poll::document_at(state, project, &resolved, None) {
         let initial = source.snapshot();
         let entry = state
             .docs
@@ -507,6 +498,19 @@ pub(crate) fn save_locked(
         ));
     }
     let path = entry.path.clone();
+    let held_elsewhere = crate::poll::document_at(state, entry.project, &path, Some(doc))
+        .is_some_and(|other| {
+            state
+                .docs
+                .get(&other)
+                .is_some_and(|other| !other.file_state.deleted)
+        });
+    if held_elsewhere {
+        return Err(ScodeError::conflict(format!(
+            "{} is held by another open document of this project; close it before saving over its file",
+            path.display()
+        )));
+    }
     let snapshot = entry.doc.snapshot();
     let shared_was_pending = entry.doc.is_shared() && entry.doc.pending();
     let text = snapshot.text().to_string();

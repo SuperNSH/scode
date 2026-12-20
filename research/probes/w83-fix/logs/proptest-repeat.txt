@@ -1,0 +1,16 @@
+binary=/home/thragg/cache/w83-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353 (2026-12-20 11:28:52.099721637 +0100)
+pinned file sha256[0..16]=1e4575dbddbb3c15 lines=7
+w79_random_rename_batches_keep_one_document_per_path run 1: PASS rc=0 took=76s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 75.84s 
+w79_random_rename_batches_keep_one_document_per_path run 2: PASS rc=0 took=76s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 75.89s 
+w79_random_rename_batches_keep_one_document_per_path run 3: PASS rc=0 took=68s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 68.64s 
+w79_random_rename_batches_keep_one_document_per_path run 4: PASS rc=0 took=71s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 70.45s 
+w79_random_rename_batches_keep_one_document_per_path run 5: PASS rc=0 took=68s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 67.67s 
+w79_random_rename_batches_keep_one_document_per_path TOTAL runs=5 pass=5 fail=0
+w83_random_rename_batches_land_the_same_under_any_permutation run 1: PASS rc=0 took=23s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 23.49s 
+w83_random_rename_batches_land_the_same_under_any_permutation run 2: PASS rc=0 took=25s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 24.71s 
+w83_random_rename_batches_land_the_same_under_any_permutation run 3: PASS rc=0 took=24s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 23.90s 
+w83_random_rename_batches_land_the_same_under_any_permutation run 4: PASS rc=0 took=23s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 23.58s 
+w83_random_rename_batches_land_the_same_under_any_permutation run 5: PASS rc=0 took=25s test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 128 filtered out; finished in 24.56s 
+w83_random_rename_batches_land_the_same_under_any_permutation TOTAL runs=5 pass=5 fail=0
+pinned file after sha256[0..16]=1e4575dbddbb3c15 lines=7
+TOTAL pass=10 fail=0
