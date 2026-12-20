@@ -1512,7 +1512,7 @@ impl App {
             let mut dirty: Vec<(PathBuf, String)> = state
                 .docs
                 .values()
-                .filter(|d| d.project == project && d.doc.is_dirty())
+                .filter(|d| d.project == project && d.doc.is_dirty() && !d.is_detached())
                 .map(|d| (d.path.clone(), d.doc.text()))
                 .collect();
             dirty.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1676,6 +1676,8 @@ impl App {
                         index_partial_emitted: false,
                         index_complete_emitted: false,
                         index_is_placeholder: false,
+                        #[cfg(test)]
+                        installer_done: false,
                         last_status: None,
                         pending_fs_events: std::collections::VecDeque::new(),
                         fs_batch: None,

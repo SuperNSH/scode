@@ -1,0 +1,6 @@
+[18:57:27] start: cargo test --workspace --no-fail-fast --offline
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+   Compiling scode-bench v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-bench)
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-workspace)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-search)

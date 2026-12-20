@@ -320,7 +320,7 @@ impl App {
             let mut dirty: Vec<(PathBuf, String)> = state
                 .docs
                 .values()
-                .filter(|d| d.project == p && d.doc.is_dirty())
+                .filter(|d| d.project == p && d.doc.is_dirty() && !d.is_detached())
                 .map(|d| (d.path.clone(), d.doc.text()))
                 .collect();
             dirty.sort_by(|a, b| a.0.cmp(&b.0));
@@ -394,7 +394,7 @@ impl App {
             let mut dirty: Vec<(PathBuf, String)> = state
                 .docs
                 .values()
-                .filter(|d| d.project == p && d.doc.is_dirty())
+                .filter(|d| d.project == p && d.doc.is_dirty() && !d.is_detached())
                 .map(|d| (d.path.clone(), d.doc.text()))
                 .collect();
             dirty.sort_by(|a, b| a.0.cmp(&b.0));

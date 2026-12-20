@@ -84,7 +84,11 @@ pub(crate) enum MovePrompt {
 }
 
 pub(crate) fn refresh_readonly_path(state: &mut AppState, path: &Path) {
-    if state.docs.values().any(|d| d.path == path && d.read_only) {
+    if state
+        .docs
+        .values()
+        .any(|d| d.path == path && !d.is_detached() && d.read_only)
+    {
         state.readonly_paths.insert(path.to_path_buf());
     } else {
         state.readonly_paths.remove(path);
@@ -576,6 +580,7 @@ pub(crate) struct DocEntry {
     pub backup: Option<PathBuf>,
     /// Move-candidate prompt state for an unexplained removal (W71).
     pub move_prompt: MovePrompt,
+    pub detached_origin: Option<PathBuf>,
     /// Opened read-only; saves refuse `E_PERMISSION`.
     pub read_only: bool,
     pub large_file_mode: LargeFileMode,
@@ -587,6 +592,20 @@ pub(crate) struct DocEntry {
 impl DocEntry {
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only || self.size_read_only
+    }
+
+    pub(crate) fn is_detached(&self) -> bool {
+        self.detached_origin.is_some()
+    }
+
+    pub(crate) fn reported_path(&self) -> PathBuf {
+        self.detached_origin
+            .clone()
+            .unwrap_or_else(|| self.path.clone())
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.doc.is_dirty() || self.is_detached()
     }
 
     pub(crate) fn resync_text(&self, normalized: &str, dominant_eol: Eol) -> String {
@@ -638,6 +657,8 @@ pub(crate) struct ProjectState {
     pub index_partial_emitted: bool,
     pub index_complete_emitted: bool,
     pub index_is_placeholder: bool,
+    #[cfg(test)]
+    pub(crate) installer_done: bool,
     pub last_status: Option<Vec<ServerStatus>>,
     /// Watcher events not yet processed (W15 L9: `poll_events`
     /// bounds work per call and defers the remainder here

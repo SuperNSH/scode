@@ -1,0 +1,2 @@
+[19:43:11] start: cargo fmt --all -- --check
+[19:43:12] exit 0

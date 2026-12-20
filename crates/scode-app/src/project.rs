@@ -204,6 +204,7 @@ fn open_document_locked_inner(
         tab_state: TabState::default(),
         backup: None,
         move_prompt: crate::state::MovePrompt::None,
+        detached_origin: None,
         read_only: state.readonly_paths.contains(&resolved),
         large_file_mode,
         large_file_features: opts.allow_large_file,
@@ -409,6 +410,7 @@ fn open_document_shared_locked(
         tab_state: TabState::default(),
         backup: None,
         move_prompt: crate::state::MovePrompt::None,
+        detached_origin: None,
         read_only: state.readonly_paths.contains(&resolved),
         large_file_mode,
         large_file_features: opts.allow_large_file,
@@ -497,20 +499,14 @@ pub(crate) fn save_locked(
             format!("{} is read-only", entry.path.display()),
         ));
     }
-    let path = entry.path.clone();
-    let held_elsewhere = crate::poll::document_at(state, entry.project, &path, Some(doc))
-        .is_some_and(|other| {
-            state
-                .docs
-                .get(&other)
-                .is_some_and(|other| !other.file_state.deleted)
-        });
-    if held_elsewhere {
+    if entry.is_detached() {
+        let origin = entry.detached_origin.clone().unwrap_or_default();
         return Err(ScodeError::conflict(format!(
-            "{} is held by another open document of this project; close it before saving over its file",
-            path.display()
+            "{} was taken by another document; save the detached document under a new path",
+            origin.display()
         )));
     }
+    let path = entry.path.clone();
     let snapshot = entry.doc.snapshot();
     let shared_was_pending = entry.doc.is_shared() && entry.doc.pending();
     let text = snapshot.text().to_string();
@@ -641,7 +637,7 @@ pub(crate) fn apply_edits_locked(
 }
 
 fn is_dirty_entry(entry: &DocEntry) -> bool {
-    entry.doc.is_dirty()
+    entry.is_dirty()
 }
 
 fn retry_still_dirty_for_close_locked(
@@ -674,7 +670,7 @@ fn document_info(e: &DocEntry) -> DocumentInfo {
         project: e.project,
         path: e.path.clone(),
         revision: e.doc.revision(),
-        dirty: e.doc.is_dirty(),
+        dirty: e.is_dirty(),
         language: e.language_name.clone(),
         encoding: e.encoding.encoding,
         eol: e.encoding.dominant_eol,
@@ -692,6 +688,7 @@ fn document_info(e: &DocEntry) -> DocumentInfo {
             crate::state::MovePrompt::Offered(candidates) => candidates.clone(),
             _ => Vec::new(),
         },
+        detached_origin: e.detached_origin.clone(),
     }
 }
 
@@ -803,6 +800,8 @@ impl App {
                 index_partial_emitted: false,
                 index_complete_emitted: false,
                 index_is_placeholder: false,
+                #[cfg(test)]
+                installer_done: false,
                 last_status: None,
                 pending_fs_events: std::collections::VecDeque::new(),
                 fs_batch: None,
@@ -1040,6 +1039,13 @@ impl App {
                         hub.notify_poll();
                     }
                 }
+                #[cfg(test)]
+                {
+                    let mut st = state_arc.lock();
+                    if let Some(proj) = st.projects.get_mut(&handle) {
+                        proj.installer_done = true;
+                    }
+                }
             })
             .expect("spawn project installer thread");
         }
@@ -1217,7 +1223,7 @@ impl App {
                 .docs
                 .values()
                 .filter(|d| d.project == handle && is_dirty_entry(d))
-                .map(|d| (d.handle, d.path.clone()))
+                .map(|d| (d.handle, d.reported_path()))
                 .collect();
             if dirty == DirtyPolicy::Prompt && !dirty_docs.is_empty() {
                 return Ok(CloseReport {
@@ -1267,7 +1273,7 @@ impl App {
             let mut client_arc = None;
             for doc in doc_handles {
                 if let Some(entry) = state.docs.get(&doc) {
-                    closed_paths.push(entry.path.clone());
+                    closed_paths.push(entry.reported_path());
                 }
                 client_arc = state.projects.get(&handle).and_then(|p| p.client.clone());
                 let _ = close_document_locked(&mut state, doc, false);
@@ -2015,7 +2021,7 @@ impl App {
             let path = state
                 .docs
                 .get(&doc)
-                .map(|d| d.path.clone())
+                .map(DocEntry::reported_path)
                 .unwrap_or_default();
             match save_locked(&mut state, doc, false) {
                 Ok(rep) => {
@@ -2062,15 +2068,27 @@ impl App {
         // close, so a second-read failure (delete/change between
         // the reads) still lost the buffer.
         let mut state = self.state.lock();
-        let (project, path, opts, was_read_only) = {
+        let (project, path, opts, was_read_only, detached) = {
             let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             let opts = OpenOpts {
                 allow_binary: e.binary,
                 allow_large_file: e.large_file_features,
                 force_writable: e.force_writable,
             };
-            (e.project, e.path.clone(), opts, e.read_only)
+            (
+                e.project,
+                e.path.clone(),
+                opts,
+                e.read_only,
+                e.is_detached(),
+            )
         };
+        if detached {
+            return Err(ScodeError::new(
+                ErrorCode::NotFound,
+                "document has no file to reload from".to_string(),
+            ));
+        }
         let bytes = state.fs.read(&path, MAX_DOC_BYTES)?.as_slice().to_vec();
         if crate::gaps::is_binary_bytes(&bytes) && !opts.allow_binary {
             return Err(ScodeError::new(

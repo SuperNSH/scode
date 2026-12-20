@@ -909,6 +909,12 @@ impl App {
         let mut state = self.state.lock();
         crate::shared::drain_shared_doc_locked(&mut state, doc);
         let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+        if entry.is_detached() {
+            return Err(ScodeError::new(
+                ErrorCode::Unsupported,
+                "document has no file; language features need a saved path",
+            ));
+        }
         let proj = state
             .projects
             .get(&entry.project)

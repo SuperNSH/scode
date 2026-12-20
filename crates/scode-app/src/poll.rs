@@ -538,7 +538,6 @@ fn record_scan(state: &mut AppState, project: ProjectHandle, revision: Option<u6
 enum Touch {
     Observe,
     Remove,
-    Gone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -645,10 +644,6 @@ impl FsBatchWork {
         let mut present: Vec<(TouchedDoc, Vec<u8>)> = Vec::new();
         let mut missing: Vec<TouchedDoc> = Vec::new();
         for doc in self.touched {
-            if doc.touch == Touch::Gone {
-                missing.push(doc);
-                continue;
-            }
             match self.fs.read(&doc.path, crate::project::MAX_DOC_BYTES) {
                 Ok(bytes) => present.push((doc, bytes.as_slice().to_vec())),
                 Err(_) => missing.push(doc),
@@ -729,7 +724,7 @@ impl FsBatchResolved {
                 state
                     .docs
                     .get(doc)
-                    .is_none_or(|_| present_docs.contains(doc))
+                    .is_none_or(|entry| entry.is_detached() || present_docs.contains(doc))
             });
             if all_present {
                 out.push(AppEvent::FileChanged {
@@ -746,14 +741,13 @@ impl FsBatchResolved {
             let current = state
                 .docs
                 .get(&doc.doc)
-                .filter(|entry| entry.path == doc.path)
+                .filter(|entry| entry.path == doc.path && !entry.is_detached())
                 .map(|entry| (DocStamp::of_entry(entry), ContentKey::of_entry(entry)));
             let Some((current, key)) = current else {
                 continue;
             };
             let key_current = key == doc.key;
-            if doc.touch != Touch::Gone
-                && current != doc.stamp
+            if current != doc.stamp
                 && let Some(bytes) = read_doc_bytes(state, &doc.path)
             {
                 observe_disk_bytes(state, doc.doc, &doc.path, bytes, out);
@@ -1050,8 +1044,9 @@ fn repath_doc_tail(
 struct BatchRename {
     from: PathBuf,
     to: PathBuf,
+    group: usize,
     pending: bool,
-    deferred: bool,
+    blocked: bool,
     announced: bool,
 }
 
@@ -1099,45 +1094,80 @@ pub(crate) struct FsBatch {
     repathed_any: bool,
     chunk_renames: HashMap<(PathBuf, PathBuf), (PathBuf, PathBuf)>,
     contested: HashSet<(PathBuf, PathBuf)>,
+    group_at: HashMap<(PathBuf, PathBuf), (usize, usize)>,
+    chunk_base: usize,
+    chunk_seen: usize,
 }
 
-struct PathSet {
-    counts: HashMap<PathBuf, usize>,
-    ancestors: HashSet<PathBuf>,
+#[derive(Default)]
+struct Components {
+    parent: Vec<usize>,
 }
 
-impl PathSet {
-    fn of<'a>(paths: impl Iterator<Item = &'a Path>) -> Self {
-        let mut set = Self {
-            counts: HashMap::new(),
-            ancestors: HashSet::new(),
-        };
-        for path in paths {
-            *set.counts.entry(path.to_path_buf()).or_default() += 1;
-            set.ancestors
-                .extend(path.ancestors().skip(1).map(Path::to_path_buf));
+impl Components {
+    fn find(&mut self, mut item: usize) -> usize {
+        while self.parent[item] != item {
+            let grandparent = self.parent[self.parent[item]];
+            self.parent[item] = grandparent;
+            item = grandparent;
         }
-        set
+        item
     }
 
-    fn crosses(&self, path: &Path) -> bool {
-        self.counts.get(path).is_some_and(|count| *count > 1)
-            || path
-                .ancestors()
-                .skip(1)
-                .any(|ancestor| self.counts.contains_key(ancestor))
-            || self.ancestors.contains(path)
+    fn union(&mut self, a: usize, b: usize) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            self.parent[rb] = ra;
+        }
     }
 }
 
 fn contested_renames(renames: &[(PathBuf, PathBuf)]) -> HashSet<(PathBuf, PathBuf)> {
-    let froms = PathSet::of(renames.iter().map(|(from, _)| from.as_path()));
-    let tos = PathSet::of(renames.iter().map(|(_, to)| to.as_path()));
+    let mut named: HashMap<&Path, usize> = HashMap::new();
+    for (from, to) in renames {
+        *named.entry(from).or_default() += 1;
+        *named.entry(to).or_default() += 1;
+    }
     renames
         .iter()
-        .filter(|(from, to)| froms.crosses(from) || tos.crosses(to))
+        .filter(|(from, to)| {
+            named.get(from.as_path()).is_some_and(|count| *count > 1)
+                || named.get(to.as_path()).is_some_and(|count| *count > 1)
+        })
         .cloned()
         .collect()
+}
+
+fn contest_groups(renames: &[(PathBuf, PathBuf)]) -> HashMap<(PathBuf, PathBuf), (usize, usize)> {
+    let mut components = Components {
+        parent: (0..renames.len()).collect(),
+    };
+    let mut first_named: HashMap<&Path, usize> = HashMap::new();
+    for (index, (from, to)) in renames.iter().enumerate() {
+        for path in [from, to] {
+            match first_named.get(path.as_path()) {
+                Some(other) => components.union(index, *other),
+                None => {
+                    first_named.insert(path, index);
+                }
+            }
+        }
+    }
+    let mut span: Vec<(usize, usize)> = vec![(usize::MAX, 0); renames.len()];
+    for index in 0..renames.len() {
+        let root = components.find(index);
+        span[root].0 = span[root].0.min(index);
+        span[root].1 = span[root].1.max(index);
+    }
+    let last: HashMap<(PathBuf, PathBuf), (usize, usize)> = renames
+        .iter()
+        .enumerate()
+        .map(|(index, pair)| {
+            let root = components.find(index);
+            (pair.clone(), span[root])
+        })
+        .collect();
+    last
 }
 
 impl FsBatch {
@@ -1162,6 +1192,9 @@ impl FsBatch {
             repathed_any: false,
             chunk_renames: HashMap::new(),
             contested: HashSet::new(),
+            group_at: HashMap::new(),
+            chunk_base: 0,
+            chunk_seen: 0,
         }
     }
 
@@ -1181,6 +1214,9 @@ impl FsBatch {
             renames.push(canonical);
         }
         self.contested = contested_renames(&renames);
+        self.group_at = contest_groups(&renames);
+        self.chunk_base = self.renames.len();
+        self.chunk_seen = 0;
     }
 
     fn canonical_rename(&self, old: &Path, path: &Path) -> (PathBuf, PathBuf) {
@@ -1223,10 +1259,6 @@ impl FsBatch {
         self.touch_as(doc, Touch::Remove);
     }
 
-    fn touch_gone(&mut self, doc: DocHandle) {
-        self.touch_as(doc, Touch::Gone);
-    }
-
     fn touches(&self, doc: DocHandle) -> bool {
         self.touched_set.contains(&doc)
             || self.repathed.contains(&doc)
@@ -1242,7 +1274,9 @@ impl FsBatch {
             .docs
             .values()
             .filter(|entry| {
-                entry.project == project && (entry.path == path || entry.path.starts_with(path))
+                entry.project == project
+                    && !entry.is_detached()
+                    && (entry.path == path || entry.path.starts_with(path))
             })
             .map(|entry| (entry.path.clone(), entry.handle))
             .collect();
@@ -1268,21 +1302,35 @@ impl FsBatch {
                 return;
             };
             let (from, path_c) = self.canonical_rename(old, path);
+            self.admit_pending_chains(state, out);
             let index = self.renames.len();
             let deferred = self.contested.contains(&(from.clone(), path_c.clone()));
+            let span = self.group_at.get(&(from.clone(), path_c.clone())).copied();
+            let group = span.map_or(index, |(first, _)| self.chunk_base + first);
+            let position = self.chunk_seen;
+            self.chunk_seen += 1;
+            let group_settled =
+                span.is_some_and(|(first, last)| first < position && last == position);
             self.renames.push(BatchRename {
                 from,
                 to: path_c,
+                group,
                 pending: true,
-                deferred,
+                blocked: false,
                 announced: false,
             });
             if deferred && self.carries_a_document(state, index) {
+                if group_settled {
+                    self.settle_renames(state, out);
+                }
                 return;
             }
             self.renames[index].announced = true;
             if self.apply_rename(state, index, true, None, &[], out) {
                 self.renames[index].pending = false;
+            }
+            if group_settled {
+                self.settle_renames(state, out);
             }
             return;
         }
@@ -1332,6 +1380,7 @@ impl FsBatch {
             }
             if let Some(entry) = state.docs.get(doc)
                 && entry.path == *pre_path
+                && !entry.is_detached()
             {
                 selected.push((*doc, pre_path.clone()));
             }
@@ -1341,15 +1390,14 @@ impl FsBatch {
             .values()
             .filter(|entry| entry.project == self.project && self.repathed.contains(&entry.handle))
         {
-            let carried_on = self.carried.get(&entry.handle);
-            let Some(carried_on) = carried_on else {
+            let Some(carried_on) = self.carried.get(&entry.handle) else {
                 continue;
             };
-            if entry.path.starts_with(from) && from.starts_with(carried_on) && from != carried_on {
+            if entry.path.starts_with(from) && from != carried_on {
                 selected.push((entry.handle, entry.path.clone()));
             }
         }
-        selected.sort_by(|a, b| a.1.cmp(&b.1));
+        selected.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.as_u64().cmp(&b.0.as_u64())));
         selected
     }
 
@@ -1510,7 +1558,12 @@ impl FsBatch {
             }
         }
         for doc in Self::docs_at_or_under(state, project, &path_c) {
-            if !self.repathed.contains(&doc) {
+            if !self.repathed.contains(&doc)
+                && state
+                    .docs
+                    .get(&doc)
+                    .is_some_and(|entry| !entry.is_detached())
+            {
                 self.touch(doc, Touch::Observe);
             }
         }
@@ -1523,6 +1576,7 @@ impl FsBatch {
             }
             return false;
         }
+        self.renames[index].blocked = deferred || !blocked.is_empty();
         if deferred {
             return false;
         }
@@ -1552,16 +1606,27 @@ impl FsBatch {
 
     fn settle_order(&self, a: usize, b: usize) -> std::cmp::Ordering {
         let (x, y) = (&self.renames[a], &self.renames[b]);
-        x.deferred
-            .cmp(&y.deferred)
-            .then_with(|| {
-                if x.deferred {
-                    x.from.cmp(&y.from).then_with(|| x.to.cmp(&y.to))
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
+        x.group
+            .cmp(&y.group)
+            .then_with(|| x.from.cmp(&y.from))
+            .then_with(|| x.to.cmp(&y.to))
             .then(a.cmp(&b))
+    }
+
+    fn group_complete(&self, rename: &BatchRename) -> bool {
+        self.group_at
+            .get(&(rename.from.clone(), rename.to.clone()))
+            .is_none_or(|(_, last)| *last < self.chunk_seen)
+    }
+
+    fn admit_pending_chains(&mut self, state: &mut AppState, out: &mut Vec<AppEvent>) {
+        if self
+            .renames
+            .iter()
+            .any(|rename| rename.pending && rename.blocked && self.group_complete(rename))
+        {
+            while self.admit_cycle(state, out) {}
+        }
     }
 
     fn settle_renames(&mut self, state: &mut AppState, out: &mut Vec<AppEvent>) {
@@ -1571,7 +1636,7 @@ impl FsBatch {
                 .renames
                 .iter()
                 .enumerate()
-                .filter(|(_, rename)| rename.pending)
+                .filter(|(_, rename)| rename.pending && self.group_complete(rename))
                 .map(|(index, _)| index)
                 .collect();
             if pending.is_empty() {
@@ -1600,7 +1665,7 @@ impl FsBatch {
         let mut moves: HashMap<DocHandle, Vec<(usize, Carry)>> = HashMap::new();
         let mut roots: Vec<(usize, Carry)> = Vec::new();
         for (index, rename) in self.renames.iter().enumerate() {
-            if !rename.pending {
+            if !rename.pending || !self.group_complete(rename) {
                 continue;
             }
             for planned in self.plan_rename(state, index).into_iter().flatten() {
@@ -1617,9 +1682,9 @@ impl FsBatch {
             }
         }
         for carries in moves.values_mut() {
-            carries.sort_by(|a, b| carry_order(&a.1, &b.1).then(a.0.cmp(&b.0)));
+            carries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| carry_order(&a.1, &b.1)));
         }
-        roots.sort_by(|a, b| carry_order(&a.1, &b.1).then(a.0.cmp(&b.0)));
+        roots.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| carry_order(&a.1, &b.1)));
         let mut visited: HashSet<(usize, DocHandle)> = HashSet::new();
         for root in roots {
             if !visited.insert((root.0, root.1.doc)) {
@@ -1707,14 +1772,10 @@ impl FsBatch {
             };
             leaving.extend(docs.into_iter().filter(|doc| *doc != keeper));
         }
-        let mut stuck: Vec<DocHandle> = Vec::new();
         for doc in leaving {
             if !self.return_to_origin(state, doc, out) {
-                stuck.push(doc);
+                self.detach(state, doc, out);
             }
-        }
-        for doc in stuck {
-            self.mark_gone_in_place(state, doc);
         }
     }
 
@@ -1794,12 +1855,34 @@ impl FsBatch {
             })
     }
 
-    fn mark_gone_in_place(&mut self, state: &mut AppState, doc: DocHandle) {
+    fn detach(&mut self, state: &mut AppState, doc: DocHandle, out: &mut Vec<AppEvent>) {
         crate::shared::drain_shared_doc_locked(state, doc);
-        if let Some(entry) = state.docs.get_mut(&doc) {
-            mark_deleted_on_disk(entry);
+        let Some(entry) = state.docs.get_mut(&doc) else {
+            return;
+        };
+        let origin = std::mem::take(&mut entry.path);
+        entry.file_state.path = PathBuf::new();
+        entry.file_state.deleted = false;
+        entry.file_state.conflict = false;
+        entry.file_state.consented = false;
+        entry.move_prompt = MovePrompt::None;
+        entry.detached_origin = Some(origin.clone());
+        entry.clear_code_actions();
+        entry.backup = None;
+        let (doc_id, project) = (entry.doc_id, entry.project);
+        if let Some(client) = state.live_client(project) {
+            let _ = client.close_document(doc_id);
         }
-        self.touch_gone(doc);
+        self.touched.retain(|(touched, _)| *touched != doc);
+        self.touched_set.remove(&doc);
+        self.reoffer.retain(|touched| *touched != doc);
+        self.tails.retain(|(touched, _, _)| *touched != doc);
+        self.carried.remove(&doc);
+        out.push(AppEvent::DocumentDetached {
+            project,
+            doc,
+            origin,
+        });
     }
 
     fn plan(
@@ -1821,6 +1904,7 @@ impl FsBatch {
                 .filter(|entry| {
                     entry.project == batch.project
                         && !entry.file_state.deleted
+                        && !entry.is_detached()
                         && !batch.touched_set.contains(&entry.handle)
                         && state.fs.metadata(&entry.path).is_err()
                 })
@@ -1870,7 +1954,10 @@ pub(crate) fn document_at(
         .docs
         .values()
         .filter(|entry| {
-            entry.project == project && entry.path == path && Some(entry.handle) != skip
+            entry.project == project
+                && !entry.is_detached()
+                && entry.path == path
+                && Some(entry.handle) != skip
         })
         .min_by_key(|entry| (entry.file_state.deleted, entry.handle.as_u64()))
         .map(|entry| entry.handle)
@@ -1880,7 +1967,7 @@ fn holders(state: &AppState, project: ProjectHandle, path: &Path) -> Vec<DocHand
     let mut docs: Vec<DocHandle> = state
         .docs
         .values()
-        .filter(|entry| entry.project == project && entry.path == path)
+        .filter(|entry| entry.project == project && !entry.is_detached() && entry.path == path)
         .map(|entry| entry.handle)
         .collect();
     docs.sort_by_key(|handle| handle.as_u64());
@@ -1911,18 +1998,21 @@ fn occupant_at(
     state
         .docs
         .values()
-        .find(|entry| entry.project == project && entry.handle != skip && entry.path == path)
+        .filter(|entry| {
+            entry.project == project
+                && !entry.is_detached()
+                && entry.handle != skip
+                && entry.path == path
+        })
+        .min_by_key(|entry| (entry.file_state.deleted, entry.handle.as_u64()))
         .map(|entry| entry.handle)
 }
 
-// why: a document marked deleted in place by the batch-end release no longer holds its path; the document that keeps the path does.
 fn shared_document_paths(state: &AppState, project: ProjectHandle) -> Vec<PathBuf> {
     let mut counts: HashMap<PathBuf, usize> = HashMap::new();
-    for entry in state
-        .docs
-        .values()
-        .filter(|entry| entry.project == project && !entry.file_state.deleted)
-    {
+    for entry in state.docs.values().filter(|entry| {
+        entry.project == project && !entry.file_state.deleted && !entry.is_detached()
+    }) {
         *counts.entry(entry.path.clone()).or_default() += 1;
     }
     let mut shared: Vec<PathBuf> = counts
@@ -2057,6 +2147,7 @@ pub(crate) fn surface_missing_docs(
         .filter(|entry| {
             entry.project == project
                 && !entry.file_state.deleted
+                && !entry.is_detached()
                 && state.fs.metadata(&entry.path).is_err()
                 && !batch.is_some_and(|batch| batch.touches(entry.handle))
         })
@@ -2394,7 +2485,7 @@ impl App {
                     let docs: Vec<DocHandle> = state
                         .docs
                         .values()
-                        .filter(|d| d.project == handle)
+                        .filter(|d| d.project == handle && !d.is_detached())
                         .map(|d| d.handle)
                         .collect();
                     for doc in docs {
@@ -2652,18 +2743,11 @@ impl App {
                     let batch = FsBatch::in_progress(&state, project);
                     for entry in state.docs.values().filter(|entry| {
                         entry.project == project
+                            && !entry.is_detached()
                             && !batch.is_some_and(|batch| batch.touches(entry.handle))
                     }) {
                         if entry.file_state.deleted {
-                            let held =
-                                document_at(&state, project, &entry.path, Some(entry.handle))
-                                    .is_some_and(|other| {
-                                        state
-                                            .docs
-                                            .get(&other)
-                                            .is_some_and(|other| !other.file_state.deleted)
-                                    });
-                            if !held && state.fs.metadata(&entry.path).is_ok() {
+                            if state.fs.metadata(&entry.path).is_ok() {
                                 heal.push(entry.handle);
                             } else if live_offer(entry) {
                                 offered.push(entry.handle);
@@ -2778,7 +2862,7 @@ mod w26_tests {
             .lock()
             .projects
             .get(&project)
-            .is_none_or(|proj| proj.watcher.is_none())
+            .is_none_or(|proj| !proj.installer_done)
         {
             let _ = app.poll_events(Duration::from_millis(5));
             assert!(
@@ -7284,7 +7368,9 @@ mod w79_tests {
         let mut shared: Vec<PathBuf> = state
             .docs
             .values()
-            .filter(|entry| entry.project == project && !seen.insert(entry.path.clone()))
+            .filter(|entry| {
+                entry.project == project && !entry.is_detached() && !seen.insert(entry.path.clone())
+            })
             .map(|entry| entry.path.clone())
             .collect();
         shared.sort();
@@ -8471,7 +8557,7 @@ mod w79b_tests {
     }
 
     #[test]
-    fn w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_marks_the_other_deleted_in_place()
+    fn w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_detaches_the_other()
      {
         let (app, root, project) = fixture(&[("a.txt", "A\n"), ("c.txt", "C\n")]);
         let (a, c) = (root.join("a.txt"), root.join("c.txt"));
@@ -8481,18 +8567,28 @@ mod w79b_tests {
             carry_onto(batch, state, project, dc, &c, &a);
         });
         assert_eq!(shared_path(&app, project), None, "{out:?}");
-        assert_eq!(docs_at(&app, project, &a), vec![da, dc], "{out:?}");
+        assert_eq!(docs_at(&app, project, &a), vec![dc], "{out:?}");
         assert_eq!(
             state_of(&app, dc),
             (a.clone(), ConflictView::Clean, "C\n".to_string()),
             "the document whose file is at the path keeps it: {out:?}"
         );
-        assert_eq!(
-            state_of(&app, da),
-            (a.clone(), ConflictView::DeletedOnDisk, "A\n".to_string()),
-            "the other becomes deleted on disk in place: {out:?}"
+        let info = app.document(da).expect("the detached document stays open");
+        assert!(
+            info.path.as_os_str().is_empty()
+                && info.detached_origin.as_deref() == Some(a.as_path())
+                && info.dirty
+                && info.conflict == ConflictView::Clean,
+            "the other is detached with its former path: {info:?} {out:?}"
         );
-        assert_eq!(offers(&out, da), vec![Vec::<String>::new()], "{out:?}");
+        assert_eq!(app.document_text(da).unwrap(), "A\n");
+        let detached: Vec<AppEvent> = out
+            .iter()
+            .filter(|event| matches!(event, AppEvent::DocumentDetached { doc, .. } if *doc == da))
+            .cloned()
+            .collect();
+        assert_eq!(detached.len(), 1, "{out:?}");
+        assert!(offers(&out, da).is_empty(), "{out:?}");
         std::fs::write(&a, "C2\n").unwrap();
         let out = inject(&app, project, &[modified(&a)]);
         assert_eq!(
@@ -8500,10 +8596,11 @@ mod w79b_tests {
             (a.clone(), ConflictView::Clean, "C2\n".to_string()),
             "the holder re-observes the write: {out:?}"
         );
-        assert_eq!(
-            state_of(&app, da).1,
-            ConflictView::DeletedOnDisk,
-            "a write at the path does not resurrect the document marked deleted in place: {out:?}"
+        assert!(
+            out.iter().all(|event| {
+                !matches!(event, AppEvent::Conflict { doc, .. } | AppEvent::DocumentReloaded { doc, .. } | AppEvent::MoveCandidates { doc, .. } if *doc == da)
+            }),
+            "a write at the path does not observe the detached document: {out:?}"
         );
         assert_eq!(shared_path(&app, project), None, "{out:?}");
         assert_eq!(
@@ -8514,8 +8611,7 @@ mod w79b_tests {
     }
 
     #[test]
-    fn w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_stays_deleted_in_place()
-     {
+    fn w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached() {
         let (app, root, project) = fixture(&[
             ("a.txt", "A\n"),
             ("b.txt", "B\n"),
@@ -8536,7 +8632,7 @@ mod w79b_tests {
             carry_onto(batch, state, project, dc, &c, &b);
         });
         assert_eq!(shared_path(&app, project), None, "{out:?}");
-        assert_eq!(docs_at(&app, project, &a), vec![da, db], "{out:?}");
+        assert_eq!(docs_at(&app, project, &a), vec![da], "{out:?}");
         assert_eq!(docs_at(&app, project, &b), vec![dd], "{out:?}");
         assert_eq!(docs_at(&app, project, &c), vec![dc], "{out:?}");
         assert_eq!(
@@ -8560,16 +8656,21 @@ mod w79b_tests {
             "a loser whose origin is free returns there: {out:?}"
         );
         assert!(file_changed(&out).contains(&b), "{out:?}");
-        assert_eq!(
-            state_of(&app, db),
-            (a.clone(), ConflictView::DeletedOnDisk, "B\n".to_string()),
-            "a loser whose origin is held has nowhere to go: {out:?}"
+        let info = app.document(db).expect("the detached document stays open");
+        assert!(
+            info.path.as_os_str().is_empty()
+                && info.detached_origin.as_deref() == Some(a.as_path())
+                && app.document_text(db).unwrap() == "B\n",
+            "a loser whose origin is held is detached: {info:?} {out:?}"
         );
-        assert_eq!(offers(&out, db), vec![Vec::<String>::new()], "{out:?}");
+        assert!(
+            offers(&out, db).is_empty(),
+            "a detached document is offered nothing: {out:?}"
+        );
     }
 
     #[test]
-    fn w79b_a_loser_whose_origin_a_document_opened_later_holds_is_marked_deleted_in_place() {
+    fn w79b_a_loser_whose_origin_a_document_opened_later_holds_is_detached() {
         let (app, root, project) = fixture(&[("sub/e.txt", "c3\n"), ("sub/g.txt", "c5\n")]);
         let (e, g) = (root.join("sub/e.txt"), root.join("sub/g.txt"));
         let (de, dg) = (open(&app, project, &e), open(&app, project, &g));
@@ -8589,19 +8690,21 @@ mod w79b_tests {
             work.resolve().apply(&mut state, &mut out);
         }
         assert_eq!(shared_path(&app, project), None, "{out:?}");
-        assert_eq!(docs_at(&app, project, &e), vec![de, dg], "{out:?}");
+        assert_eq!(docs_at(&app, project, &e), vec![de], "{out:?}");
         assert_eq!(docs_at(&app, project, &g), vec![later], "{out:?}");
         assert_eq!(
             state_of(&app, de),
             (e.clone(), ConflictView::Clean, "c3\n".to_string()),
             "{out:?}"
         );
-        assert_eq!(
-            state_of(&app, dg),
-            (e, ConflictView::DeletedOnDisk, "c5\n".to_string()),
-            "{out:?}"
+        let info = app.document(dg).expect("the detached document stays open");
+        assert!(
+            info.path.as_os_str().is_empty()
+                && info.detached_origin.as_deref() == Some(e.as_path())
+                && app.document_text(dg).unwrap() == "c5\n",
+            "the loser is detached under the later arrival: {info:?} {out:?}"
         );
-        assert_eq!(offers(&out, dg), vec![Vec::<String>::new()], "{out:?}");
+        assert!(offers(&out, dg).is_empty(), "{out:?}");
         assert_eq!(
             state_of(&app, later),
             (g, ConflictView::Clean, "new\n".to_string()),
@@ -9178,7 +9281,7 @@ mod w83_tests {
         y: DocHandle,
     }
 
-    fn loser_in_place() -> (App, ProjectHandle, Loser) {
+    fn detached_loser() -> (App, ProjectHandle, Loser) {
         let (app, root, project) = fixture(&[("p.txt", "X\n"), ("o.txt", "Y\n"), ("k.txt", "W\n")]);
         let (p, o, k) = (root.join("p.txt"), root.join("o.txt"), root.join("k.txt"));
         let (x, y, w) = (
@@ -9191,16 +9294,14 @@ mod w83_tests {
             project,
             &[(y, o.clone(), p.clone()), (w, k.clone(), o.clone())],
         );
-        let loser = DocState {
-            path: p.clone(),
-            view: ConflictView::DeletedOnDisk,
-            text: "Y\n".to_string(),
-            deleted: true,
-        };
-        assert_eq!(
-            state_of(&app, y),
-            loser,
-            "fixture: the loser is marked deleted in place: {out:?}"
+        let info = app.document(y).expect("the loser stays open");
+        assert!(
+            info.path.as_os_str().is_empty()
+                && info.detached_origin.as_deref() == Some(p.as_path())
+                && info.dirty
+                && info.conflict == ConflictView::Clean
+                && app.document_text(y).unwrap() == "Y\n",
+            "fixture: the loser is detached: {info:?} {out:?}"
         );
         assert_eq!(
             live_at(&app, project, &p),
@@ -9210,65 +9311,58 @@ mod w83_tests {
         (app, project, Loser { root, p, x, y })
     }
 
+    fn detached_events(out: &[AppEvent], doc: DocHandle) -> usize {
+        out.iter()
+            .filter(|event| matches!(event, AppEvent::DocumentDetached { doc: d, .. } if *d == doc))
+            .count()
+    }
+
     #[test]
-    fn w83_reconcile_moves_leaves_a_loser_marked_deleted_in_place_deleted_while_the_keeper_holds_the_path()
-     {
-        let (app, project, loser) = loser_in_place();
-        let kept = DocState {
-            path: loser.p.clone(),
-            view: ConflictView::Clean,
-            text: "X\n".to_string(),
-            deleted: false,
-        };
-        let deleted = state_of(&app, loser.y);
+    fn w83_reconcile_moves_leaves_a_detached_loser_detached_while_the_keeper_holds_the_path() {
+        let (app, project, loser) = detached_loser();
+        let kept = state_of(&app, loser.x);
+        let detached = format!("{:?}", app.document(loser.y));
         let reconciled = app.reconcile_moves();
         assert!(
             reconciled.is_ok(),
             "reconcile_moves refuses: {reconciled:?}"
         );
-        assert_eq!(
-            state_of(&app, loser.y),
-            deleted,
-            "the UI's reconcile on the release's RescanNeeded healed the loser with the keeper's bytes"
-        );
+        assert_eq!(format!("{:?}", app.document(loser.y)), detached);
         assert_eq!(state_of(&app, loser.x), kept);
         assert_eq!(live_at(&app, project, &loser.p), 1);
-        assert_eq!(docs_at(&app, project, &loser.p), vec![loser.x, loser.y]);
+        assert_eq!(docs_at(&app, project, &loser.p), vec![loser.x]);
         assert_eq!(shared_path(&app, project), None);
         let _ = app.reconcile_moves();
         {
             let mut state = app.state.lock();
             let mut out = Vec::new();
             surface_missing_docs(&mut state, project, &mut out);
+            assert_eq!(detached_events(&out, loser.y), 0, "{out:?}");
         }
-        assert_eq!(state_of(&app, loser.y), deleted);
-        assert_eq!(state_of(&app, loser.x), kept);
+        assert_eq!(format!("{:?}", app.document(loser.y)), detached);
         std::fs::write(&loser.p, "X2\n").unwrap();
         let out = inject(&app, project, &[modified(&loser.p)]);
         assert_eq!(state_of(&app, loser.x).text, "X2\n", "{out:?}");
-        assert_eq!(state_of(&app, loser.y), deleted, "{out:?}");
+        assert_eq!(format!("{:?}", app.document(loser.y)), detached, "{out:?}");
         let _ = app.reconcile_moves();
-        assert_eq!(state_of(&app, loser.y), deleted);
+        assert_eq!(format!("{:?}", app.document(loser.y)), detached);
         assert_eq!(live_at(&app, project, &loser.p), 1);
         let _ = app.close_document(project, loser.x, crate::types::DirtyPolicy::Discard);
-        let _ = app.reconcile_moves();
-        assert_eq!(
-            state_of(&app, loser.y),
-            DocState {
-                path: loser.p.clone(),
-                view: ConflictView::Clean,
-                text: "X2\n".to_string(),
-                deleted: false,
-            },
-            "once no live document holds the path the loser observes the file there"
-        );
+        let reconciled = app.reconcile_moves();
+        assert!(reconciled.is_ok());
+        assert_eq!(format!("{:?}", app.document(loser.y)), detached);
+        assert_eq!(live_at(&app, project, &loser.p), 0);
+        let fresh = app.open_document(project, &loser.p).expect("a fresh open");
+        assert_ne!(fresh, loser.y, "the detached document is not re-attached");
+        assert_eq!(state_of(&app, fresh).text, "X2\n");
+        assert_eq!(state_of(&app, fresh).view, ConflictView::Clean);
     }
 
     #[test]
-    fn w83_open_document_at_the_path_of_a_loser_marked_deleted_in_place_returns_the_live_keeper() {
+    fn w83_open_document_at_the_former_path_of_a_detached_loser_returns_the_live_keeper() {
         let mut wrong = Vec::new();
         for i in 0..16 {
-            let (app, project, loser) = loser_in_place();
+            let (app, project, loser) = detached_loser();
             match app.open_document(project, &loser.p) {
                 Ok(doc) if doc == loser.x => {}
                 Ok(doc) => wrong.push(format!(
@@ -9287,9 +9381,8 @@ mod w83_tests {
     }
 
     #[test]
-    fn w83_a_consent_save_from_a_loser_marked_deleted_in_place_is_refused_and_leaves_the_keepers_file()
-     {
-        let (app, project, loser) = loser_in_place();
+    fn w83_a_save_from_a_detached_loser_is_refused_and_leaves_the_keepers_file() {
+        let (app, project, loser) = detached_loser();
         assert_eq!(
             app.save_document(loser.y).map_err(|e| e.code),
             Err(scode_proto::ErrorCode::Conflict)
@@ -9302,29 +9395,40 @@ mod w83_tests {
         assert_eq!(
             refused.as_ref().err().map(|(code, _)| *code),
             Some(scode_proto::ErrorCode::Conflict),
-            "a consented save from a loser marked deleted in place must not write over the keeper's file"
+            "a consented save from a detached document must not write over the keeper's file"
         );
         assert!(
             refused
                 .as_ref()
                 .err()
                 .is_some_and(|(_, message)| message.contains("p.txt")),
-            "the refusal names the path: {refused:?}"
+            "the refusal names the former path: {refused:?}"
         );
         assert_eq!(disk(&loser.p), "X\n");
         assert_eq!(state_of(&app, loser.x).text, "X\n");
         assert_eq!(state_of(&app, loser.x).view, ConflictView::Clean);
         assert_eq!(live_at(&app, project, &loser.p), 1);
         assert_eq!(shared_path(&app, project), None);
+        let saved = app.save_as(project, loser.y, &loser.root.join("saved.txt"), false);
+        assert!(saved.is_ok(), "{saved:?}");
+        let info = app.document(loser.y).unwrap();
+        assert!(
+            info.path == loser.root.join("saved.txt")
+                && info.detached_origin.is_none()
+                && !info.dirty,
+            "save_as gives the detached document its path back: {info:?}"
+        );
+        assert_eq!(disk(&loser.root.join("saved.txt")), "Y\n");
+        assert_eq!(disk(&loser.p), "X\n");
     }
 
     #[test]
-    fn w83_follow_move_onto_a_path_holding_a_loser_and_its_keeper_closes_the_keeper_and_leaves_the_loser_deleted()
+    fn w83_follow_move_onto_the_former_path_of_a_detached_document_closes_the_keeper_and_leaves_it_detached()
      {
         let mut wrong = Vec::new();
         for i in 0..16 {
-            let (app, project, loser) = loser_in_place();
-            let deleted = state_of(&app, loser.y);
+            let (app, project, loser) = detached_loser();
+            let detached = format!("{:?}", app.document(loser.y));
             let z_path = loser.root.join("z.txt");
             std::fs::write(&z_path, "Z\n").unwrap();
             let z = open(&app, project, &z_path);
@@ -9361,19 +9465,874 @@ mod w83_tests {
                     deleted: false,
                 },
             );
-            let loser_state = app
-                .document(loser.y)
-                .ok()
-                .map(|_| state_of(&app, loser.y))
-                .unwrap_or_else(|| deleted.clone());
-            if seen != want || loser_state != deleted {
-                wrong.push(format!("project {i}: {seen:?} loser {loser_state:?}"));
+            if seen != want || format!("{:?}", app.document(loser.y)) != detached {
+                wrong.push(format!(
+                    "project {i}: {seen:?} loser {:?}",
+                    app.document(loser.y)
+                ));
             }
             let _ = app.close_project(project, crate::types::DirtyPolicy::Discard);
         }
         assert!(
             wrong.is_empty(),
-            "follow_move onto a path holding a loser and its keeper: {wrong:?}"
+            "follow_move onto the former path of a detached document: {wrong:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod w85_tests {
+    use super::*;
+    use crate::types::DirtyPolicy;
+
+    fn fixture(files: &[(&str, &str)]) -> (App, PathBuf, ProjectHandle) {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        let _ = app.poll_events(Duration::from_millis(20));
+        app.state
+            .lock()
+            .projects
+            .get_mut(&project)
+            .unwrap()
+            .watcher
+            .take();
+        (app, root, project)
+    }
+
+    type Ev = (FsEventKind, PathBuf, Option<PathBuf>);
+
+    fn renamed(from: &Path, to: &Path) -> Ev {
+        (
+            FsEventKind::Renamed,
+            to.to_path_buf(),
+            Some(from.to_path_buf()),
+        )
+    }
+
+    fn modified(path: &Path) -> Ev {
+        (FsEventKind::Modified, path.to_path_buf(), None)
+    }
+
+    fn removed(path: &Path) -> Ev {
+        (FsEventKind::Removed, path.to_path_buf(), None)
+    }
+
+    fn created(path: &Path) -> Ev {
+        (FsEventKind::Created, path.to_path_buf(), None)
+    }
+
+    fn to_fs_events(events: &[Ev]) -> Vec<FsEvent> {
+        events
+            .iter()
+            .map(|(kind, path, old)| FsEvent {
+                kind: *kind,
+                path: path.clone(),
+                old_path: old.clone(),
+                cookie: None,
+            })
+            .collect()
+    }
+
+    fn inject(app: &App, project: ProjectHandle, events: &[Ev]) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_batch(&mut state, project, &to_fs_events(events), &mut out);
+        out
+    }
+
+    fn queue(app: &App, project: ProjectHandle, events: &[Ev]) {
+        let mut state = app.state.lock();
+        let proj = state.projects.get_mut(&project).unwrap();
+        for event in to_fs_events(events) {
+            proj.pending_fs_events.push_back(event);
+        }
+    }
+
+    fn pending(app: &App, project: ProjectHandle) -> usize {
+        app.state
+            .lock()
+            .projects
+            .get(&project)
+            .map_or(0, |p| p.pending_fs_events.len())
+    }
+
+    fn poll_all(app: &App, project: ProjectHandle) -> Vec<AppEvent> {
+        let mut out = Vec::new();
+        while pending(app, project) > 0 {
+            out.extend(app.poll_events(Duration::from_millis(20)));
+        }
+        out
+    }
+
+    fn open(app: &App, project: ProjectHandle, path: &Path) -> DocHandle {
+        app.open_document(project, path).expect("open doc")
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct DocState {
+        path: PathBuf,
+        view: ConflictView,
+        text: String,
+        deleted: bool,
+    }
+
+    fn state_of(app: &App, doc: DocHandle) -> DocState {
+        let info = app.document(doc).expect("info");
+        let deleted = app
+            .state
+            .lock()
+            .docs
+            .get(&doc)
+            .is_some_and(|entry| entry.file_state.deleted);
+        DocState {
+            path: info.path.clone(),
+            view: info.conflict,
+            text: app.document_text(doc).unwrap_or_default(),
+            deleted,
+        }
+    }
+
+    fn live_at(app: &App, project: ProjectHandle, path: &Path) -> usize {
+        app.state
+            .lock()
+            .docs
+            .values()
+            .filter(|entry| {
+                entry.project == project
+                    && !entry.path.as_os_str().is_empty()
+                    && entry.path == path
+                    && !entry.file_state.deleted
+            })
+            .count()
+    }
+
+    fn docs_at(app: &App, project: ProjectHandle, path: &Path) -> Vec<DocHandle> {
+        let mut docs: Vec<DocHandle> = app
+            .state
+            .lock()
+            .docs
+            .values()
+            .filter(|entry| {
+                entry.project == project && !entry.path.as_os_str().is_empty() && entry.path == path
+            })
+            .map(|entry| entry.handle)
+            .collect();
+        docs.sort_by_key(|handle| handle.as_u64());
+        docs
+    }
+
+    fn disk(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    fn violations(app: &App, project: ProjectHandle, docs: &[DocHandle]) -> Vec<String> {
+        let mut bad = Vec::new();
+        if let Some(path) = shared_document_path(&app.state.lock(), project) {
+            bad.push(format!("two live documents at {}", path.display()));
+        }
+        for doc in docs {
+            let s = state_of(app, *doc);
+            if s.path.exists() {
+                if !s.deleted && s.view == ConflictView::Clean && s.text != disk(&s.path) {
+                    bad.push(format!("a clean document differs from its file: {s:?}"));
+                }
+            } else if s.view != ConflictView::DeletedOnDisk {
+                bad.push(format!("a missing file is not surfaced: {s:?}"));
+            }
+        }
+        bad
+    }
+
+    fn offers(out: &[AppEvent], doc: DocHandle) -> Vec<Vec<String>> {
+        out.iter()
+            .filter_map(|e| match e {
+                AppEvent::MoveCandidates { doc: d, candidates } if *d == doc => Some(
+                    candidates
+                        .iter()
+                        .map(|c| c.path.display().to_string())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn detached_events(out: &[AppEvent], doc: DocHandle) -> Vec<String> {
+        out.iter()
+            .filter(|e| {
+                let text = format!("{e:?}");
+                text.starts_with("DocumentDetached") && text.contains(&format!("doc: {doc:?}"))
+            })
+            .map(|e| format!("{e:?}"))
+            .collect()
+    }
+
+    fn detached_from(info: &crate::types::DocumentInfo, origin: &Path) -> bool {
+        info.path.as_os_str().is_empty()
+            && info.dirty
+            && info.conflict == ConflictView::Clean
+            && format!("{info:?}")
+                .contains(&format!("detached_origin: Some(\"{}\")", origin.display()))
+    }
+
+    fn events_naming(out: &[AppEvent], doc: DocHandle) -> Vec<String> {
+        out.iter()
+            .filter(|e| format!("{e:?}").contains(&format!("doc: {doc:?}")))
+            .map(|e| format!("{e:?}").chars().take(60).collect())
+            .collect()
+    }
+
+    fn landed(app: &App, docs: &[(&DocHandle, &Path, &str)]) -> Vec<String> {
+        docs.iter()
+            .filter_map(|(doc, at, text)| {
+                let s = state_of(app, **doc);
+                (s.path != *at || s.deleted || s.view != ConflictView::Clean || s.text != *text)
+                    .then(|| format!("not on {}: {s:?}", at.display()))
+            })
+            .collect()
+    }
+
+    fn mv(root: &Path, from: &str, to: &str) -> Ev {
+        let (from, to) = (root.join(from), root.join(to));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(&from, &to).unwrap();
+        renamed(&from, &to)
+    }
+
+    fn chunked(
+        app: &App,
+        project: ProjectHandle,
+        root: &Path,
+        events: &[Ev],
+        lead: usize,
+        salt: usize,
+    ) -> Vec<AppEvent> {
+        let mut queued: Vec<Ev> = Vec::new();
+        for i in 0..256 - lead {
+            let path = root.join(format!("w85-fill-{salt}-{i:03}.txt"));
+            std::fs::write(&path, "n\n").unwrap();
+            queued.push(created(&path));
+        }
+        queued.extend(events.iter().take(lead).cloned());
+        while queued.len() < 256 + events.len() - lead {
+            let n = queued.len();
+            let path = root.join(format!("w85-tail-{salt}-{n:03}.txt"));
+            std::fs::write(&path, "n\n").unwrap();
+            queued.push(created(&path));
+        }
+        queued.extend(events.iter().skip(lead).cloned());
+        queue(app, project, &queued);
+        poll_all(app, project)
+    }
+
+    const NESTED: [(&str, &str); 2] = [("sub/inner/f.txt", "F\n"), ("sub/g.txt", "G\n")];
+
+    fn nested_ops(root: &Path) -> Vec<Ev> {
+        vec![mv(root, "sub/inner", "x"), mv(root, "sub", "sub2")]
+    }
+
+    fn nested_landing(app: &App, root: &Path, f: DocHandle, g: DocHandle) -> Vec<String> {
+        landed(
+            app,
+            &[
+                (&f, &root.join("x/f.txt"), "F\n"),
+                (&g, &root.join("sub2/g.txt"), "G\n"),
+            ],
+        )
+    }
+
+    #[test]
+    fn w85_nested_folder_renames_apply_in_batch_order_in_one_chunk() {
+        let (app, root, project) = fixture(&NESTED);
+        let (f, g) = (
+            open(&app, project, &root.join("sub/inner/f.txt")),
+            open(&app, project, &root.join("sub/g.txt")),
+        );
+        let events = nested_ops(&root);
+        let out = inject(&app, project, &events);
+        assert!(
+            nested_landing(&app, &root, f, g).is_empty(),
+            "{out:?} f={:?} g={:?}",
+            state_of(&app, f),
+            state_of(&app, g)
+        );
+        assert!(offers(&out, f).is_empty(), "{out:?}");
+        assert!(violations(&app, project, &[f, g]).is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn w85_nested_folder_renames_apply_in_batch_order_over_two_poll_chunks() {
+        for lead in 0..=2usize {
+            let (app, root, project) = fixture(&NESTED);
+            let (f, g) = (
+                open(&app, project, &root.join("sub/inner/f.txt")),
+                open(&app, project, &root.join("sub/g.txt")),
+            );
+            let events = nested_ops(&root);
+            let out = chunked(&app, project, &root, &events, lead, lead);
+            assert!(
+                nested_landing(&app, &root, f, g).is_empty(),
+                "split after {lead}: {out:?}"
+            );
+            assert!(
+                violations(&app, project, &[f, g]).is_empty(),
+                "split after {lead}: {out:?}"
+            );
+            let _ = app.close_project(project, DirtyPolicy::Discard);
+        }
+    }
+
+    #[test]
+    fn w85_a_reversed_nested_batch_is_another_history_and_keeps_the_invariants() {
+        let (app, root, project) = fixture(&NESTED);
+        let (f, g) = (
+            open(&app, project, &root.join("sub/inner/f.txt")),
+            open(&app, project, &root.join("sub/g.txt")),
+        );
+        let mut events = nested_ops(&root);
+        events.reverse();
+        let out = inject(&app, project, &events);
+        assert_eq!(
+            state_of(&app, f),
+            DocState {
+                path: root.join("sub2/inner/f.txt"),
+                view: ConflictView::DeletedOnDisk,
+                text: "F\n".to_string(),
+                deleted: true,
+            },
+            "the folder rename came first in this batch: {out:?}"
+        );
+        assert_eq!(
+            offers(&out, f),
+            vec![vec![root.join("x/f.txt").display().to_string()]],
+            "{out:?}"
+        );
+        assert!(
+            landed(&app, &[(&g, &root.join("sub2/g.txt"), "G\n")]).is_empty(),
+            "{out:?}"
+        );
+        assert!(violations(&app, project, &[f, g]).is_empty(), "{out:?}");
+    }
+
+    const INTO_FOLDER: [(&str, &str); 2] = [("f.txt", "F\n"), ("sub/g.txt", "G\n")];
+
+    #[test]
+    fn w85_a_file_moved_into_a_folder_then_the_folder_renamed_lands_in_the_folders_new_name() {
+        let ops = |root: &Path| vec![mv(root, "f.txt", "sub/h.txt"), mv(root, "sub", "sub2")];
+        let landing = |app: &App, root: &Path, f: DocHandle, g: DocHandle| {
+            landed(
+                app,
+                &[
+                    (&f, &root.join("sub2/h.txt"), "F\n"),
+                    (&g, &root.join("sub2/g.txt"), "G\n"),
+                ],
+            )
+        };
+        let (app, root, project) = fixture(&INTO_FOLDER);
+        let (f, g) = (
+            open(&app, project, &root.join("f.txt")),
+            open(&app, project, &root.join("sub/g.txt")),
+        );
+        let out = inject(&app, project, &ops(&root));
+        assert!(
+            landing(&app, &root, f, g).is_empty(),
+            "{out:?} f={:?} g={:?}",
+            state_of(&app, f),
+            state_of(&app, g)
+        );
+        assert!(offers(&out, f).is_empty(), "{out:?}");
+        assert!(violations(&app, project, &[f, g]).is_empty(), "{out:?}");
+        let _ = app.close_project(project, DirtyPolicy::Discard);
+        for lead in 0..=2usize {
+            let (app, root, project) = fixture(&INTO_FOLDER);
+            let (f, g) = (
+                open(&app, project, &root.join("f.txt")),
+                open(&app, project, &root.join("sub/g.txt")),
+            );
+            let out = chunked(&app, project, &root, &ops(&root), lead, 10 + lead);
+            assert!(
+                landing(&app, &root, f, g).is_empty(),
+                "split after {lead}: {out:?}"
+            );
+            let _ = app.close_project(project, DirtyPolicy::Discard);
+        }
+    }
+
+    #[test]
+    fn w85_a_folder_moved_into_another_folder_then_the_outer_folder_renamed_lands_in_its_new_name()
+    {
+        let (app, root, project) = fixture(&[
+            ("sub/f.txt", "F\n"),
+            ("sub/g.txt", "G\n"),
+            ("other/h.txt", "H\n"),
+        ]);
+        let (f, g, h) = (
+            open(&app, project, &root.join("sub/f.txt")),
+            open(&app, project, &root.join("sub/g.txt")),
+            open(&app, project, &root.join("other/h.txt")),
+        );
+        let events = vec![mv(&root, "sub", "other/inner"), mv(&root, "other", "sub2")];
+        let out = inject(&app, project, &events);
+        let bad = landed(
+            &app,
+            &[
+                (&f, &root.join("sub2/inner/f.txt"), "F\n"),
+                (&g, &root.join("sub2/inner/g.txt"), "G\n"),
+                (&h, &root.join("sub2/h.txt"), "H\n"),
+            ],
+        );
+        assert!(bad.is_empty(), "{bad:?} {out:?}");
+        assert!(violations(&app, project, &[f, g, h]).is_empty(), "{out:?}");
+    }
+
+    const FOLDER_SWAP: [(&str, &str); 4] = [
+        ("sub/f.txt", "F1\n"),
+        ("sub/g.txt", "G1\n"),
+        ("other/f.txt", "F2\n"),
+        ("other/g.txt", "G2\n"),
+    ];
+
+    fn swap_docs(
+        app: &App,
+        project: ProjectHandle,
+        root: &Path,
+    ) -> (DocHandle, DocHandle, DocHandle, DocHandle) {
+        (
+            open(app, project, &root.join("sub/f.txt")),
+            open(app, project, &root.join("sub/g.txt")),
+            open(app, project, &root.join("other/f.txt")),
+            open(app, project, &root.join("other/g.txt")),
+        )
+    }
+
+    fn inner_swap_landing(
+        app: &App,
+        root: &Path,
+        docs: &(DocHandle, DocHandle, DocHandle, DocHandle),
+    ) -> Vec<String> {
+        let (f1, g1, f2, g2) = docs;
+        landed(
+            app,
+            &[
+                (f1, &root.join("other/g.txt"), "F1\n"),
+                (g1, &root.join("other/f.txt"), "G1\n"),
+                (f2, &root.join("sub/f.txt"), "F2\n"),
+                (g2, &root.join("sub/g.txt"), "G2\n"),
+            ],
+        )
+    }
+
+    fn inner_swap_ops(root: &Path) -> Vec<Ev> {
+        std::fs::rename(root.join("sub/f.txt"), root.join("sub/t.txt")).unwrap();
+        std::fs::rename(root.join("sub/g.txt"), root.join("sub/f.txt")).unwrap();
+        std::fs::rename(root.join("sub/t.txt"), root.join("sub/g.txt")).unwrap();
+        std::fs::rename(root.join("sub"), root.join("T")).unwrap();
+        std::fs::rename(root.join("other"), root.join("sub")).unwrap();
+        std::fs::rename(root.join("T"), root.join("other")).unwrap();
+        vec![
+            renamed(&root.join("sub/f.txt"), &root.join("sub/g.txt")),
+            renamed(&root.join("sub/g.txt"), &root.join("sub/f.txt")),
+            renamed(&root.join("sub"), &root.join("other")),
+            renamed(&root.join("other"), &root.join("sub")),
+        ]
+    }
+
+    #[test]
+    fn w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file() {
+        let (app, root, project) = fixture(&FOLDER_SWAP);
+        let docs = swap_docs(&app, project, &root);
+        let events = inner_swap_ops(&root);
+        assert_eq!(
+            disk(&root.join("other/g.txt")),
+            "F1\n",
+            "the disk holds the swapped files"
+        );
+        let out = inject(&app, project, &events);
+        let bad = inner_swap_landing(&app, &root, &docs);
+        assert!(
+            bad.is_empty(),
+            "{bad:?} {out:?} docs={:?}",
+            state_of(&app, docs.0)
+        );
+        assert!(
+            violations(&app, project, &[docs.0, docs.1, docs.2, docs.3]).is_empty(),
+            "{out:?}"
+        );
+        let _ = app.close_project(project, DirtyPolicy::Discard);
+        for lead in 0..=4usize {
+            let (app, root, project) = fixture(&FOLDER_SWAP);
+            let docs = swap_docs(&app, project, &root);
+            let events = inner_swap_ops(&root);
+            let out = chunked(&app, project, &root, &events, lead, 20 + lead);
+            let bad = inner_swap_landing(&app, &root, &docs);
+            assert!(bad.is_empty(), "split after {lead}: {bad:?} {out:?}");
+            let _ = app.close_project(project, DirtyPolicy::Discard);
+        }
+    }
+
+    fn file_out_ops(root: &Path) -> Vec<Ev> {
+        std::fs::rename(root.join("sub"), root.join("T")).unwrap();
+        std::fs::rename(root.join("other"), root.join("sub")).unwrap();
+        std::fs::rename(root.join("T"), root.join("other")).unwrap();
+        std::fs::rename(root.join("other/g.txt"), root.join("h.txt")).unwrap();
+        vec![
+            renamed(&root.join("sub"), &root.join("other")),
+            renamed(&root.join("other"), &root.join("sub")),
+            renamed(&root.join("other/g.txt"), &root.join("h.txt")),
+        ]
+    }
+
+    #[test]
+    fn w85_a_folder_swap_then_a_file_moved_out_of_the_swapped_folder_lands_on_its_own_document() {
+        let (app, root, project) = fixture(&FOLDER_SWAP);
+        let docs = swap_docs(&app, project, &root);
+        let events = file_out_ops(&root);
+        assert_eq!(disk(&root.join("h.txt")), "G1\n");
+        let out = inject(&app, project, &events);
+        let (f1, g1, f2, g2) = docs;
+        let bad = landed(
+            &app,
+            &[
+                (&f1, &root.join("other/f.txt"), "F1\n"),
+                (&g1, &root.join("h.txt"), "G1\n"),
+                (&f2, &root.join("sub/f.txt"), "F2\n"),
+                (&g2, &root.join("sub/g.txt"), "G2\n"),
+            ],
+        );
+        assert!(
+            bad.is_empty(),
+            "{bad:?} {out:?} g1={:?} g2={:?}",
+            state_of(&app, g1),
+            state_of(&app, g2)
+        );
+        assert!(
+            violations(&app, project, &[f1, g1, f2, g2]).is_empty(),
+            "{out:?}"
+        );
+        let _ = app.close_project(project, DirtyPolicy::Discard);
+        for lead in 0..=3usize {
+            let (app, root, project) = fixture(&FOLDER_SWAP);
+            let docs = swap_docs(&app, project, &root);
+            let events = file_out_ops(&root);
+            let out = chunked(&app, project, &root, &events, lead, 30 + lead);
+            let (f1, g1, f2, g2) = docs;
+            let bad = landed(
+                &app,
+                &[
+                    (&f1, &root.join("other/f.txt"), "F1\n"),
+                    (&g1, &root.join("h.txt"), "G1\n"),
+                    (&f2, &root.join("sub/f.txt"), "F2\n"),
+                    (&g2, &root.join("sub/g.txt"), "G2\n"),
+                ],
+            );
+            assert!(bad.is_empty(), "split after {lead}: {bad:?} {out:?}");
+            let _ = app.close_project(project, DirtyPolicy::Discard);
+        }
+    }
+
+    struct Detached {
+        root: PathBuf,
+        p: PathBuf,
+        o: PathBuf,
+        x: DocHandle,
+        y: DocHandle,
+        w: DocHandle,
+    }
+
+    fn carry_onto_and_end(
+        app: &App,
+        project: ProjectHandle,
+        carries: &[(DocHandle, PathBuf, PathBuf)],
+    ) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut batch = FsBatch::new(&state, project);
+        for (doc, from, to) in carries {
+            repath_doc_state(&mut state, project, *doc, from, to);
+            batch.repathed.insert(*doc);
+            batch.carried.insert(*doc, to.clone());
+            batch.arrivals.push(*doc);
+            batch.repathed_any = true;
+            batch.touch(*doc, Touch::Observe);
+            batch.tails.push((*doc, from.clone(), to.clone()));
+        }
+        let mut out = Vec::new();
+        let work = batch.plan(&mut state, false, &mut out);
+        drop(state);
+        if let Some(work) = work {
+            let mut state = app.state.lock();
+            work.resolve().apply(&mut state, &mut out);
+        }
+        out
+    }
+
+    fn detached_loser(files: &[(&str, &str)]) -> (App, ProjectHandle, Detached) {
+        let (app, root, project) = fixture(files);
+        let (p, o, k) = (root.join("p.txt"), root.join("o.txt"), root.join("k.txt"));
+        let (x, y, w) = (
+            open(&app, project, &p),
+            open(&app, project, &o),
+            open(&app, project, &k),
+        );
+        let out = carry_onto_and_end(
+            &app,
+            project,
+            &[(y, o.clone(), p.clone()), (w, k.clone(), o.clone())],
+        );
+        let info = app.document(y).expect("the loser stays open");
+        assert!(
+            info.path.as_os_str().is_empty()
+                && format!("{info:?}")
+                    .contains(&format!("detached_origin: Some(\"{}\")", p.display()))
+                && info.dirty
+                && info.conflict == ConflictView::Clean
+                && app.document_text(y).unwrap() == "Y\n",
+            "fixture: the loser is detached: {info:?} {out:?}"
+        );
+        assert_eq!(
+            detached_events(&out, y),
+            vec![format!(
+                "DocumentDetached {{ project: {:?}, doc: {:?}, origin: {:?} }}",
+                project, y, p
+            )],
+            "{out:?}"
+        );
+        assert_eq!(live_at(&app, project, &p), 1);
+        (
+            app,
+            project,
+            Detached {
+                root,
+                p,
+                o,
+                x,
+                y,
+                w,
+            },
+        )
+    }
+
+    const LOSER_FILES: [(&str, &str); 3] = [("p.txt", "X\n"), ("o.txt", "Y\n"), ("k.txt", "W\n")];
+
+    #[test]
+    fn w85_a_loser_of_the_release_with_no_free_origin_is_detached_once_and_nothing_observes_it_afterwards()
+     {
+        let (app, project, d) = detached_loser(&LOSER_FILES);
+        let detached = format!("{:?}", app.document(d.y));
+        let (sx, sw) = (state_of(&app, d.x), state_of(&app, d.w));
+        assert_eq!(sx.path, d.p);
+        assert_eq!(sw.path, d.o);
+        assert_eq!(
+            docs_at(&app, project, &d.p),
+            vec![d.x],
+            "the keeper alone names the path"
+        );
+        assert_eq!(docs_at(&app, project, &d.o), vec![d.w]);
+        let reconciled = app.reconcile_moves();
+        assert!(reconciled.is_ok());
+        assert_eq!(format!("{:?}", app.document(d.y)), detached);
+        let q = d.root.join("q.txt");
+        std::fs::write(&q, "Q\n").unwrap();
+        std::fs::rename(&q, &d.p).unwrap();
+        let out = inject(&app, project, &[renamed(&q, &d.p)]);
+        assert_eq!(state_of(&app, d.x).text, "Q\n", "{out:?}");
+        assert_eq!(format!("{:?}", app.document(d.y)), detached, "{out:?}");
+        assert!(
+            events_naming(&out, d.y).is_empty(),
+            "the detached document is not observed: {out:?}"
+        );
+        assert_eq!(live_at(&app, project, &d.p), 1);
+        std::fs::remove_file(&d.p).unwrap();
+        let out = inject(&app, project, &[removed(&d.p)]);
+        assert_eq!(
+            state_of(&app, d.x).view,
+            ConflictView::DeletedOnDisk,
+            "{out:?}"
+        );
+        assert_eq!(format!("{:?}", app.document(d.y)), detached, "{out:?}");
+        assert!(events_naming(&out, d.y).is_empty(), "{out:?}");
+        let out = inject(&app, project, &[created(&d.p)]);
+        std::fs::write(&d.p, "X2\n").unwrap();
+        let out = [out, inject(&app, project, &[modified(&d.p)])].concat();
+        assert_eq!(state_of(&app, d.x).view, ConflictView::Clean, "{out:?}");
+        assert_eq!(format!("{:?}", app.document(d.y)), detached, "{out:?}");
+        assert!(events_naming(&out, d.y).is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn w85_nothing_heals_reoffers_or_observes_a_detached_document() {
+        let (app, project, d) = detached_loser(&LOSER_FILES);
+        let detached = format!("{:?}", app.document(d.y));
+        let _ = app.reconcile_moves();
+        {
+            let mut state = app.state.lock();
+            let mut out = Vec::new();
+            surface_missing_docs(&mut state, project, &mut out);
+            assert!(events_naming(&out, d.y).is_empty(), "{out:?}");
+        }
+        let found = d.root.join("found.txt");
+        std::fs::write(&found, "Y\n").unwrap();
+        assert_eq!(
+            app.follow_move(d.y, &found).map_err(|e| e.code),
+            Err(scode_proto::ErrorCode::Conflict),
+            "a detached document has no move to follow"
+        );
+        assert_eq!(
+            app.dismiss_move_candidates(d.y).map_err(|e| e.code),
+            Err(scode_proto::ErrorCode::Conflict)
+        );
+        assert_eq!(
+            app.reload_document(d.y).map_err(|e| e.code),
+            Err(scode_proto::ErrorCode::NotFound),
+            "there is no file to reload from"
+        );
+        assert_eq!(format!("{:?}", app.document(d.y)), detached);
+        assert_eq!(
+            app.close_document(project, d.y, DirtyPolicy::Prompt)
+                .map_err(|e| e.code),
+            Err(scode_proto::ErrorCode::Conflict),
+            "closing a detached document prompts like a dirty one"
+        );
+        assert_eq!(
+            app.close_document(project, d.y, DirtyPolicy::SaveAll)
+                .map_err(|e| e.code),
+            Err(scode_proto::ErrorCode::Conflict),
+            "SaveAll cannot save a detached document"
+        );
+        assert_eq!(format!("{:?}", app.document(d.y)), detached);
+        let report = app.save_all(project).expect("save all");
+        assert_eq!(report.saved.len(), 0);
+        assert_eq!(report.failed.len(), 1, "{report:?}");
+        assert_eq!(report.failed[0].0, d.p, "reported under its former path");
+        assert_eq!(format!("{:?}", app.document(d.y)), detached);
+        app.close_document(project, d.y, DirtyPolicy::Discard)
+            .expect("discard closes it");
+        assert!(app.document(d.y).is_err());
+        assert_eq!(state_of(&app, d.x).path, d.p);
+    }
+
+    #[test]
+    fn w85_a_detached_document_gains_a_path_through_save_as_only() {
+        let (app, project, d) = detached_loser(&LOSER_FILES);
+        let detached = format!("{:?}", app.document(d.y));
+        assert_eq!(
+            app.save_document(d.y).map_err(|e| e.code),
+            Err(scode_proto::ErrorCode::Conflict)
+        );
+        assert_eq!(disk(&d.p), "X\n");
+        assert_eq!(format!("{:?}", app.document(d.y)), detached);
+        let target = d.root.join("again.txt");
+        std::fs::write(&target, "OLD\n").unwrap();
+        assert_eq!(
+            app.save_as(project, d.y, &target, false)
+                .map_err(|e| e.code),
+            Err(scode_proto::ErrorCode::Conflict),
+            "an existing target needs overwrite"
+        );
+        let saved = app.save_as(project, d.y, &target, true).expect("save as");
+        assert_eq!(saved.path, target);
+        assert_eq!(disk(&target), "Y\n");
+        let info = app.document(d.y).unwrap();
+        assert!(
+            info.path == target
+                && format!("{info:?}").contains("detached_origin: None")
+                && !info.dirty,
+            "{info:?}"
+        );
+        assert_eq!(live_at(&app, project, &target), 1);
+        assert_eq!(state_of(&app, d.x).path, d.p);
+        assert_eq!(disk(&d.p), "X\n");
+        app.close_document(project, d.y, DirtyPolicy::Prompt)
+            .expect("no longer dirty");
+    }
+
+    #[test]
+    fn w85_rename_file_cannot_carry_a_detached_document_and_delete_file_leaves_it_alone() {
+        let (app, project, d) = detached_loser(&LOSER_FILES);
+        let detached = format!("{:?}", app.document(d.y));
+        let z = d.root.join("z.txt");
+        let report = app
+            .rename_file(project, &d.p, &z)
+            .expect("rename the keeper's file");
+        assert_eq!(report.to.as_deref(), Some(z.as_path()));
+        assert_eq!(state_of(&app, d.x).path, z);
+        assert_eq!(format!("{:?}", app.document(d.y)), detached);
+        let out = inject(&app, project, &[renamed(&d.p, &z)]);
+        assert!(events_naming(&out, d.y).is_empty(), "{out:?}");
+        assert_eq!(live_at(&app, project, &z), 1);
+        assert_eq!(
+            app.save_document(d.x).map(|_| ()).map_err(|e| e.code),
+            Ok(())
+        );
+        assert_eq!(format!("{:?}", app.document(d.y)), detached);
+        let deleted = app.delete_file(project, &z, DirtyPolicy::Discard);
+        assert!(deleted.is_ok(), "{deleted:?}");
+        assert!(app.document(d.x).is_err());
+        assert_eq!(
+            format!("{:?}", app.document(d.y)),
+            detached,
+            "the detached document is not at the deleted path"
+        );
+        assert_eq!(app.document(d.w).map(|i| i.path), Ok(d.o.clone()));
+    }
+
+    #[test]
+    fn w85_open_document_at_the_former_path_is_the_keeper_then_a_fresh_open_once_the_keeper_closes()
+    {
+        let (app, project, d) = detached_loser(&LOSER_FILES);
+        assert_eq!(app.open_document(project, &d.p), Ok(d.x));
+        app.close_document(project, d.x, DirtyPolicy::Discard)
+            .expect("close the keeper");
+        let fresh = app.open_document(project, &d.p).expect("a fresh open");
+        assert_ne!(fresh, d.y);
+        assert_eq!(
+            state_of(&app, fresh),
+            DocState {
+                path: d.p.clone(),
+                view: ConflictView::Clean,
+                text: "X\n".to_string(),
+                deleted: false
+            }
+        );
+        assert_eq!(docs_at(&app, project, &d.p), vec![fresh]);
+        let _ = app.reconcile_moves();
+        assert!(
+            app.document(d.y).is_ok()
+                && detached_from(&app.document(d.y).expect("still open"), &d.p)
+        );
+    }
+
+    #[test]
+    fn w85_a_detached_document_is_not_written_into_the_session() {
+        let (app, project, d) = detached_loser(&LOSER_FILES);
+        let tabs = {
+            let mut state = app.state.lock();
+            crate::write_session_locked(&mut state, project);
+            let session_path = state.paths.session_file(&d.root);
+            let loaded =
+                scode_workspace::Session::load(state.fs.as_ref(), &session_path).expect("session");
+            loaded.session.window.open_tabs
+        };
+        let paths: Vec<String> = tabs.iter().map(|t| t.path.display().to_string()).collect();
+        assert!(!paths.iter().any(|p| p.is_empty()), "{paths:?}");
+        assert_eq!(
+            paths.len(),
+            2,
+            "the keeper and the returned document: {paths:?}"
+        );
+        let report = app
+            .close_project(project, DirtyPolicy::Prompt)
+            .expect("close report");
+        assert!(!report.closed, "{report:?}");
+        assert_eq!(
+            report.dirty_blocked,
+            vec![d.p.clone()],
+            "the detached document blocks under its former path"
+        );
+        app.close_project(project, DirtyPolicy::Discard)
+            .expect("discard closes");
     }
 }

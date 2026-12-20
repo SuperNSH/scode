@@ -1,0 +1,355 @@
+[16:55:50] start: cargo test --offline -p scode-app --lib w85_transplant --manifest-path /home/thragg/cache/w85-fix-base/Cargo.toml
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.230
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling cc v1.14.0
+   Compiling syn v3.0.10
+   Compiling libc v0.2.191
+   Compiling memchr v2.8.4
+   Compiling serde v1.0.230
+   Compiling cfg-if v1.0.5
+   Compiling tree-sitter-language v0.1.9
+   Compiling regex-syntax v0.8.12
+   Compiling aho-corasick v1.1.5
+   Compiling serde_derive v1.0.230
+   Compiling regex-automata v0.4.19
+   Compiling synstructure v0.14.0
+   Compiling bitflags v2.13.2
+   Compiling log v0.4.35
+   Compiling rustversion v1.0.23
+   Compiling zerofrom-derive v0.1.8
+   Compiling crossbeam-utils v0.8.23
+   Compiling zerofrom v0.1.8
+   Compiling smallvec v1.16.6
+   Compiling yoke-derive v0.8.4
+   Compiling syn v2.0.119
+   Compiling stable_deref_trait v1.2.1
+   Compiling yoke v0.8.4
+   Compiling thiserror v2.0.21
+   Compiling scopeguard v1.2.0
+   Compiling thiserror-impl v2.0.21
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling simdutf8 v0.1.5
+   Compiling zerovec v0.11.9
+   Compiling rustix v1.1.6
+   Compiling siphasher v1.0.5
+   Compiling zmij v1.0.23
+   Compiling rand_core v0.6.4
+   Compiling rand v0.8.8
+   Compiling phf_shared v0.11.3
+   Compiling rand_core v0.10.1
+   Compiling once_cell v1.21.4
+   Compiling linux-raw-sys v0.12.1
+   Compiling phf_generator v0.11.3
+   Compiling serde_json v1.0.157
+   Compiling inotify-sys v0.1.8
+   Compiling getrandom v0.4.4
+   Compiling pin-project-lite v0.2.19
+   Compiling tracing-core v0.1.37
+   Compiling crossbeam-epoch v0.9.21
+   Compiling same-file v1.0.6
+   Compiling walkdir v2.5.1
+   Compiling phf_macros v0.11.3
+   Compiling tinystr v0.8.5
+   Compiling bstr v1.14.0
+   Compiling mio v1.2.6
+   Compiling tracing-attributes v0.1.32
+   Compiling itoa v1.0.19
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling crossbeam-deque v0.8.8
+   Compiling utf_types v1.0.0
+   Compiling icu_locale_core v2.4.0
+   Compiling utf8_iter v1.1.0
+   Compiling tracing v0.1.44
+   Compiling phf v0.11.3
+   Compiling potential_utf v0.1.6
+   Compiling zerotrie v0.2.5
+   Compiling encoding_rs v0.8.44
+   Compiling regex v1.13.2
+   Compiling ptr_meta_derive v0.3.2
+   Compiling icu_properties_data v2.4.0
+   Compiling cpufeatures v0.3.2
+   Compiling notify v9.0.0-rc.8
+   Compiling icu_normalizer_data v2.4.0
+   Compiling core_detect v1.0.0
+   Compiling ptr_meta v0.3.2
+   Compiling icu_provider v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling inotify v0.11.5
+   Compiling doxygen-rs v0.4.2
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-proto)
+   Compiling notify-types v2.3.1
+   Compiling tree-sitter v0.27.3
+   Compiling xxhash-rust v0.8.21
+   Compiling multiversion_no_op v1.0.0
+   Compiling lmdb-master-sys v0.2.6
+   Compiling rancor v0.1.3
+   Compiling constant_time_eq v0.6.2
+   Compiling bytecheck_derive v0.8.3
+   Compiling errno v0.3.15
+   Compiling parking_lot_core v0.9.12
+   Compiling zerocopy v0.8.66
+   Compiling lazy_static v1.5.1
+   Compiling autocfg v1.5.2
+   Compiling anstyle v1.0.15
+   Compiling rayon-core v1.13.0
+   Compiling fastrand v2.5.0
+   Compiling streaming-iterator v0.1.9
+   Compiling rustc-hash v2.1.4
+   Compiling version_check v0.9.5
+   Compiling file-id v0.2.3
+   Compiling tempfile v3.27.0
+   Compiling ahash v0.8.17
+   Compiling num-traits v0.2.19
+   Compiling bytecheck v0.8.3
+   Compiling sharded-slab v0.1.7
+   Compiling signal-hook-registry v1.4.9
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling globset v0.4.22
+   Compiling tracing-log v0.2.0
+   Compiling munge_macro v0.4.7
+   Compiling lock_api v0.5.0
+   Compiling crossbeam-queue v0.3.14
+   Compiling parking_lot_core v0.10.0
+   Compiling bincode v1.3.3
+   Compiling matchers v0.2.0
+   Compiling thread_local v1.1.10
+   Compiling tree-sitter-md v0.5.4
+   Compiling tree-sitter-python v0.25.0
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-go v0.25.0
+   Compiling tree-sitter-json v0.24.8
+   Compiling blake3 v1.8.9
+   Compiling foldhash v0.1.5
+   Compiling byteorder v1.5.1
+   Compiling bit-vec v0.10.2
+   Compiling heed v0.22.1
+   Compiling deranged v0.5.9
+   Compiling nu-ansi-term v0.50.3
+   Compiling num-conv v0.2.2
+   Compiling heed-traits v0.20.0
+   Compiling powerfmt v0.2.1
+   Compiling option-ext v0.2.0
+   Compiling time-core v0.1.9
+   Compiling dirs-sys v0.4.1
+   Compiling heed-types v0.21.0
+   Compiling tracing-subscriber v0.3.23
+   Compiling bit-set v0.11.1
+   Compiling hashbrown v0.15.5
+   Compiling time v0.3.55
+   Compiling parking_lot v0.13.0
+   Compiling munge v0.4.7
+   Compiling synchronoise v1.0.1
+   Compiling idna_adapter v1.2.2
+   Compiling ignore v0.4.35
+   Compiling rend v0.5.4
+   Compiling lock_api v0.4.14
+   Compiling crossbeam-channel v0.5.17
+   Compiling rkyv_derive v0.8.18
+   Compiling page_size v0.6.0
+   Compiling memmap2 v0.9.12
+   Compiling percent-encoding v2.3.2
+   Compiling symlink v0.1.0
+   Compiling fff-search v0.12.0
+   Compiling either v1.19.0
+   Compiling str_indices v0.4.4
+   Compiling arrayvec v0.7.9
+   Compiling hashbrown v0.17.2
+   Compiling ropey v1.6.1
+   Compiling rkyv v0.8.18
+   Compiling rayon v1.12.0
+   Compiling tracing-appender v0.2.5
+   Compiling form_urlencoded v1.2.3
+   Compiling parking_lot v0.12.5
+   Compiling idna v1.1.0
+   Compiling imara-diff v0.2.0
+   Compiling dirs v5.0.1
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling encoding_rs_io v0.1.8
+   Compiling terminal_size v0.4.4
+   Compiling fff-grep v0.12.0
+   Compiling grep-matcher v0.1.10
+   Compiling unicode-width v0.2.3
+   Compiling fff-query-parser v0.12.0
+   Compiling winnow v1.0.5
+   Compiling glidesort v0.1.2
+   Compiling pathdiff v0.2.3
+   Compiling neo_frizbee v0.13.3
+   Compiling arraydeque v0.5.1
+   Compiling clap_lex v1.1.2
+   Compiling granit-parser v3.1.0
+   Compiling clap_builder v4.6.10
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling annotate-snippets v0.12.18
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-doc)
+   Compiling url v2.5.9
+   Compiling ast-grep-core v0.51.4
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-syntax)
+   Compiling tokio-macros v2.7.2
+   Compiling serde_repr v0.1.21
+   Compiling wait-timeout v0.2.1
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling serde_spanned v1.1.3
+   Compiling nohash-hasher v0.2.0
+   Compiling base64 v0.23.1
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling bytes v1.12.2
+   Compiling fnv v1.0.7
+   Compiling quick-error v1.2.3
+   Compiling bitflags v1.3.2
+   Compiling lsp-types v0.95.1
+   Compiling tokio v1.54.2
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-index)
+   Compiling rusty-fork v0.3.1
+   Compiling serde-saphyr v3.1.0
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling ast-grep-language v0.51.4
+   Compiling clap v4.6.10
+   Compiling grep-regex v0.1.15
+   Compiling grep-searcher v0.1.18
+   Compiling chacha20 v0.10.2
+   Compiling chardetng v1.0.0
+   Compiling rand v0.10.5
+   Compiling rand_xorshift v0.5.0
+   Compiling divan-macros v0.1.21
+   Compiling tinyvec v1.13.3
+   Compiling unarray v0.1.4
+   Compiling condtype v1.3.0
+   Compiling regex-lite v0.1.9
+   Compiling proptest v1.12.0
+   Compiling divan v0.1.21
+   Compiling unicode-normalization v0.1.26
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-workspace)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-lsp)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-app)
+error[E0609]: no field `carried_from` on type `poll::FsBatch`
+    --> crates/scode-app/src/poll.rs:9956:19
+     |
+9956 |             batch.carried_from.insert(*doc, from.clone());
+     |                   ^^^^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `project`, `snapshot`, `repathed`, `carried`, `renames` ... and 9 others
+
+For more information about this error, try `rustc --explain E0609`.
+error: could not compile `scode-app` (lib test) due to 1 previous error
+[16:56:54] exit 101
+[17:01:02] start: cargo test --offline -p scode-app --lib w85_transplant --manifest-path /home/thragg/cache/w85-fix-base/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-index)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-search)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w85-fix-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.99s
+     Running unittests src/lib.rs (/home/thragg/cache/w85-fix-red-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 13 tests
+test poll::w85_transplant::w85_a_file_moved_into_a_folder_then_the_folder_renamed_lands_in_the_folders_new_name ... FAILED
+test poll::w85_transplant::w85_a_detached_document_gains_a_path_through_save_as_only ... FAILED
+test poll::w85_transplant::w85_a_folder_moved_into_another_folder_then_the_outer_folder_renamed_lands_in_its_new_name ... FAILED
+test poll::w85_transplant::w85_a_detached_document_is_not_written_into_the_session ... FAILED
+test poll::w85_transplant::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file ... FAILED
+test poll::w85_transplant::w85_a_folder_swap_then_a_file_moved_out_of_the_swapped_folder_lands_on_its_own_document ... FAILED
+test poll::w85_transplant::w85_a_loser_of_the_release_with_no_free_origin_is_detached_once_and_nothing_observes_it_afterwards ... FAILED
+test poll::w85_transplant::w85_a_reversed_nested_batch_is_another_history_and_keeps_the_invariants ... ok
+test poll::w85_transplant::w85_nested_folder_renames_apply_in_batch_order_in_one_chunk ... FAILED
+test poll::w85_transplant::w85_open_document_at_the_former_path_is_the_keeper_then_a_fresh_open_once_the_keeper_closes ... FAILED
+test poll::w85_transplant::w85_nothing_heals_reoffers_or_observes_a_detached_document ... FAILED
+test poll::w85_transplant::w85_rename_file_cannot_carry_a_detached_document_and_delete_file_leaves_it_alone ... FAILED
+test poll::w85_transplant::w85_nested_folder_renames_apply_in_batch_order_over_two_poll_chunks ... FAILED
+
+failures:
+
+---- poll::w85_transplant::w85_a_file_moved_into_a_folder_then_the_folder_renamed_lands_in_the_folders_new_name stdout ----
+
+thread 'poll::w85_transplant::w85_a_file_moved_into_a_folder_then_the_folder_renamed_lands_in_the_folders_new_name' (241388) panicked at crates/scode-app/src/poll.rs:9740:9:
+[Conflict { doc: DocHandle(1), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(1), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521270/proj/sub2/h.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521270/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521270/proj/sub/h.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521270/proj/sub2/g.txt" }] f=DocState { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521270/proj/sub/h.txt", view: DeletedOnDisk, text: "F\n", deleted: true } g=DocState { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521270/proj/sub2/g.txt", view: Clean, text: "G\n", deleted: false }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w85_transplant::w85_a_detached_document_gains_a_path_through_save_as_only stdout ----
+
+thread 'poll::w85_transplant::w85_a_detached_document_gains_a_path_through_save_as_only' (241386) panicked at crates/scode-app/src/poll.rs:9985:9:
+fixture: the loser is detached: DocumentInfo { handle: DocHandle(2), doc_id: DocId(2), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521139/proj/p.txt", revision: Revision(0), dirty: false, language: None, encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 2, len_utf16: 2, conflict: DeletedOnDisk, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521139/proj/o.txt", is_dir_parent_same: true }] } [DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521139/proj/o.txt", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521139/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521139/proj/p.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194521139/proj/o.txt" }]
+
+---- poll::w85_transplant::w85_a_folder_moved_into_another_folder_then_the_outer_folder_renamed_lands_in_its_new_name stdout ----
+
+thread 'poll::w85_transplant::w85_a_folder_moved_into_another_folder_then_the_outer_folder_renamed_lands_in_its_new_name' (241389) panicked at crates/scode-app/src/poll.rs:9787:9:
+["not on /home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj/sub2/inner/f.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj/other/inner/f.txt\", view: DeletedOnDisk, text: \"F\\n\", deleted: true }", "not on /home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj/sub2/inner/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj/other/inner/g.txt\", view: DeletedOnDisk, text: \"G\\n\", deleted: true }"] [Conflict { doc: DocHandle(1), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(1), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj/sub2/inner/f.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj" }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj/sub2/inner/g.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj/other/inner/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj/other/inner/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194554339/proj/sub2/h.txt" }]
+
+---- poll::w85_transplant::w85_a_detached_document_is_not_written_into_the_session stdout ----
+
+thread 'poll::w85_transplant::w85_a_detached_document_is_not_written_into_the_session' (241387) panicked at crates/scode-app/src/poll.rs:9985:9:
+fixture: the loser is detached: DocumentInfo { handle: DocHandle(2), doc_id: DocId(2), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194525686/proj/p.txt", revision: Revision(0), dirty: false, language: None, encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 2, len_utf16: 2, conflict: DeletedOnDisk, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194525686/proj/o.txt", is_dir_parent_same: true }] } [DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194525686/proj/o.txt", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194525686/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194525686/proj/p.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194525686/proj/o.txt" }]
+
+---- poll::w85_transplant::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file stdout ----
+
+thread 'poll::w85_transplant::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file' (241391) panicked at crates/scode-app/src/poll.rs:9855:9:
+["not on /home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/other/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/other/f.txt\", view: Clean, text: \"G1\\n\", deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/other/f.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/other/g.txt\", view: Clean, text: \"F1\\n\", deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/sub/f.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/sub/g.txt\", view: Clean, text: \"G2\\n\", deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/sub/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/sub/f.txt\", view: Clean, text: \"F2\\n\", deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/other" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/sub/f.txt" }, DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/other/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/sub/f.txt" }] docs=DocState { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476194624044/proj/other/f.txt", view: Clean, text: "G1\n", deleted: false }
+
+---- poll::w85_transplant::w85_a_folder_swap_then_a_file_moved_out_of_the_swapped_folder_lands_on_its_own_document stdout ----
+
+thread 'poll::w85_transplant::w85_a_folder_swap_then_a_file_moved_out_of_the_swapped_folder_lands_on_its_own_document' (241390) panicked at crates/scode-app/src/poll.rs:9905:9:
+["not on /home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/h.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/other/g.txt\", view: DeletedOnDisk, text: \"G1\\n\", deleted: true }", "not on /home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/sub/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/h.txt\", view: Clean, text: \"G1\\n\", deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/other" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/sub" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/h.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/h.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/other/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/other/f.txt" }] g1=DocState { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/other/g.txt", view: DeletedOnDisk, text: "G1\n", deleted: true } g2=DocState { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476197606547/proj/h.txt", view: Clean, text: "G1\n", deleted: false }
+
+---- poll::w85_transplant::w85_a_loser_of_the_release_with_no_free_origin_is_detached_once_and_nothing_observes_it_afterwards stdout ----
+
+thread 'poll::w85_transplant::w85_a_loser_of_the_release_with_no_free_origin_is_detached_once_and_nothing_observes_it_afterwards' (241611) panicked at crates/scode-app/src/poll.rs:9985:9:
+fixture: the loser is detached: DocumentInfo { handle: DocHandle(2), doc_id: DocId(2), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476348692115/proj/p.txt", revision: Revision(0), dirty: false, language: None, encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 2, len_utf16: 2, conflict: DeletedOnDisk, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476348692115/proj/o.txt", is_dir_parent_same: true }] } [DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476348692115/proj/o.txt", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476348692115/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476348692115/proj/p.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476348692115/proj/o.txt" }]
+
+---- poll::w85_transplant::w85_nested_folder_renames_apply_in_batch_order_in_one_chunk stdout ----
+
+thread 'poll::w85_transplant::w85_nested_folder_renames_apply_in_batch_order_in_one_chunk' (241650) panicked at crates/scode-app/src/poll.rs:9656:9:
+[FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386151879/proj/x" }, Conflict { doc: DocHandle(1), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(1), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386151879/proj/x/f.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386151879/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386151879/proj/sub2/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386151879/proj/sub2/inner/f.txt" }] f=DocState { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386151879/proj/sub2/inner/f.txt", view: DeletedOnDisk, text: "F\n", deleted: true } g=DocState { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386151879/proj/sub2/g.txt", view: Clean, text: "G\n", deleted: false }
+
+---- poll::w85_transplant::w85_open_document_at_the_former_path_is_the_keeper_then_a_fresh_open_once_the_keeper_closes stdout ----
+
+thread 'poll::w85_transplant::w85_open_document_at_the_former_path_is_the_keeper_then_a_fresh_open_once_the_keeper_closes' (241723) panicked at crates/scode-app/src/poll.rs:9985:9:
+fixture: the loser is detached: DocumentInfo { handle: DocHandle(2), doc_id: DocId(2), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476398922229/proj/p.txt", revision: Revision(0), dirty: false, language: None, encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 2, len_utf16: 2, conflict: DeletedOnDisk, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476398922229/proj/o.txt", is_dir_parent_same: true }] } [DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476398922229/proj/o.txt", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476398922229/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476398922229/proj/p.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476398922229/proj/o.txt" }]
+
+---- poll::w85_transplant::w85_nothing_heals_reoffers_or_observes_a_detached_document stdout ----
+
+thread 'poll::w85_transplant::w85_nothing_heals_reoffers_or_observes_a_detached_document' (241700) panicked at crates/scode-app/src/poll.rs:9985:9:
+fixture: the loser is detached: DocumentInfo { handle: DocHandle(2), doc_id: DocId(2), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476396751903/proj/p.txt", revision: Revision(0), dirty: false, language: None, encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 2, len_utf16: 2, conflict: DeletedOnDisk, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476396751903/proj/o.txt", is_dir_parent_same: true }] } [DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476396751903/proj/o.txt", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476396751903/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476396751903/proj/p.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476396751903/proj/o.txt" }]
+
+---- poll::w85_transplant::w85_rename_file_cannot_carry_a_detached_document_and_delete_file_leaves_it_alone stdout ----
+
+thread 'poll::w85_transplant::w85_rename_file_cannot_carry_a_detached_document_and_delete_file_leaves_it_alone' (241801) panicked at crates/scode-app/src/poll.rs:9985:9:
+fixture: the loser is detached: DocumentInfo { handle: DocHandle(2), doc_id: DocId(2), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476413479156/proj/p.txt", revision: Revision(0), dirty: false, language: None, encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 2, len_utf16: 2, conflict: DeletedOnDisk, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476413479156/proj/o.txt", is_dir_parent_same: true }] } [DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476413479156/proj/o.txt", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476413479156/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476413479156/proj/p.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476413479156/proj/o.txt" }]
+
+---- poll::w85_transplant::w85_nested_folder_renames_apply_in_batch_order_over_two_poll_chunks stdout ----
+
+thread 'poll::w85_transplant::w85_nested_folder_renames_apply_in_batch_order_over_two_poll_chunks' (241651) panicked at crates/scode-app/src/poll.rs:9676:13:
+split after 0: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-000.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-001.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-002.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-003.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-004.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-005.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-006.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-007.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-008.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-009.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-010.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-011.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-012.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-013.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-014.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-015.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-016.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-017.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-018.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-019.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-020.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-021.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-022.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-023.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-024.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-025.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-026.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-027.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-028.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-029.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-030.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-031.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-032.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-033.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-034.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-035.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-036.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-037.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-038.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-039.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-040.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-041.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-042.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-043.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-044.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-045.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-046.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-047.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-048.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-049.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-050.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-051.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-052.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-053.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-054.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-055.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-056.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-057.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-058.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-059.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-060.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-061.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-062.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-063.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-064.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-065.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-066.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-067.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-068.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-069.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-070.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-071.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-072.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-073.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-074.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-075.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-076.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-077.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-078.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-079.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-080.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-081.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-082.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-083.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-084.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-085.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-086.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-087.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-088.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-089.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-090.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-091.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-092.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-093.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-094.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-095.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-096.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-097.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-098.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-099.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-100.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-101.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-102.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-103.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-104.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-105.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-106.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-107.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-108.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-109.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-110.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-111.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-112.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-113.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-114.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-115.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-116.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-117.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-118.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-119.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-120.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-121.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-122.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-123.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-124.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-125.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-126.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-127.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-128.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-129.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-130.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-131.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-132.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-133.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-134.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-135.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-136.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-137.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-138.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-139.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-140.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-141.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-142.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-143.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-144.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-145.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-146.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-147.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-148.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-149.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-150.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-151.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-152.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-153.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-154.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-155.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-156.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-157.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-158.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-159.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-160.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-161.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-162.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-163.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-164.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-165.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-166.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-167.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-168.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-169.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-170.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-171.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-172.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-173.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-174.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-175.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-176.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-177.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-178.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-179.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-180.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-181.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-182.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-183.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-184.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-185.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-186.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-187.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-188.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-189.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-190.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-191.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-192.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-193.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-194.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-195.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-196.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-197.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-198.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-199.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-200.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-201.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-202.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-203.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-204.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-205.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-206.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-207.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-208.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-209.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-210.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-211.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-212.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-213.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-214.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-215.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-216.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-217.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-218.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-219.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-220.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-221.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-222.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-223.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-224.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-225.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-226.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-227.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-228.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-229.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-230.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-231.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-232.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-233.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-234.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-235.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-236.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-237.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-238.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-239.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-240.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-241.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-242.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-243.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-244.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-245.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-246.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-247.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-248.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-249.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-250.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-251.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-252.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-253.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-254.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-fill-0-255.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-tail-0-256.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/w85-tail-0-257.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/x" }, Conflict { doc: DocHandle(1), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(1), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/x/f.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/sub2/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-241385-1797782476386738974/proj/sub2/inner/f.txt" }]
+
+
+failures:
+    poll::w85_transplant::w85_a_detached_document_gains_a_path_through_save_as_only
+    poll::w85_transplant::w85_a_detached_document_is_not_written_into_the_session
+    poll::w85_transplant::w85_a_file_moved_into_a_folder_then_the_folder_renamed_lands_in_the_folders_new_name
+    poll::w85_transplant::w85_a_folder_moved_into_another_folder_then_the_outer_folder_renamed_lands_in_its_new_name
+    poll::w85_transplant::w85_a_folder_swap_then_a_file_moved_out_of_the_swapped_folder_lands_on_its_own_document
+    poll::w85_transplant::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file
+    poll::w85_transplant::w85_a_loser_of_the_release_with_no_free_origin_is_detached_once_and_nothing_observes_it_afterwards
+    poll::w85_transplant::w85_nested_folder_renames_apply_in_batch_order_in_one_chunk
+    poll::w85_transplant::w85_nested_folder_renames_apply_in_batch_order_over_two_poll_chunks
+    poll::w85_transplant::w85_nothing_heals_reoffers_or_observes_a_detached_document
+    poll::w85_transplant::w85_open_document_at_the_former_path_is_the_keeper_then_a_fresh_open_once_the_keeper_closes
+    poll::w85_transplant::w85_rename_file_cannot_carry_a_detached_document_and_delete_file_leaves_it_alone
+
+test result: FAILED. 1 passed; 12 failed; 0 ignored; 0 measured; 129 filtered out; finished in 0.29s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[17:01:16] exit 101

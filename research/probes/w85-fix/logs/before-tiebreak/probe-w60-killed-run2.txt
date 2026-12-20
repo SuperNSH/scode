@@ -1,0 +1,56 @@
+PASS w60-exact-renamed-backup-shapes-source-rewritten-before-backup-event failures=[]
+PASS w60-backup-dirty-keepmine-saves-source-leaves-backup-all-shapes failures=[]
+PASS w60-exact-renamed-backup-shapes-source-absent-stays-deleted-at-source failures=[]
+PASS w60-exact-renamed-backup-shapes-source-rewritten-after-backup-event failures=[]
+PASS w60-exact-renamed-backup-shapes-rewrite-event-before-backup-event failures=[]
+PASS w60-unpaired-same-batch-backup-shapes-source-rewritten-before-events failures=[]
+PASS w60-unpaired-same-batch-backup-shapes-source-absent-stays-deleted-at-source failures=[]
+PASS w60-unpaired-same-batch-backup-shapes-source-rewritten-after-events failures=[]
+PASS w60-unpaired-same-batch-backup-created-before-removed-stays-deleted-at-source failures=[]
+PASS w60-unpaired-same-batch-backup-created-before-removed-then-source-rewrite failures=[]
+PASS w60-unpaired-cross-batch-backup-shapes-stay-deleted-at-source failures=[]
+PASS w60-unpaired-cross-batch-backup-shapes-source-rewritten-after failures=[]
+PASS w60-unpaired-cross-batch-backup-created-before-removed-stays-deleted-at-source failures=[]
+PASS w60-unpaired-cross-batch-backup-created-before-removed-then-source-rewrite failures=[]
+PASS w60-unpaired-cross-batch-backup-shapes-source-rewrite-events-before-backup-event failures=[]
+PASS w60-find-late-pair-backup-shapes-skipped-clean-and-dirty failures=[]
+PASS w60-find-late-pair-backup-shapes-source-rewritten-after failures=[]
+PASS w60-dir-pairing-same-batch-backup-shapes-stay-deleted-at-source failures=[]
+PASS w60-dir-pairing-same-batch-backup-shapes-source-rewritten-after failures=[]
+PASS w60-dir-pairing-cross-batch-backup-shapes-stay-deleted-at-source failures=[]
+PASS w60-dir-find-late-pair-backup-shapes-stay-deleted-at-source failures=[]
+PASS w60-dir-exact-renamed-backup-shapes-source-absent-stays-deleted failures=[]
+PASS w60-dir-exact-renamed-backup-shapes-source-rewritten-after failures=[]
+PASS w60-dir-exact-renamed-backup-shapes-source-rewritten-before failures=[]
+PASS control-w60-non-backup-rename-follows path="b.txt" view=Clean
+PASS control-w60-similar-but-not-backup-names-follow failures=[]
+PASS control-w60-unpaired-non-backup-cross-batch-clean-is-not-followed path="p.txt" view=DeletedOnDisk rescan=true
+PASS control-w60-cross-directory-rename-to-backup-shaped-name-is-held-per-w73 path="a.txt" view=DeletedOnDisk
+PASS w60-genuine-user-rename-to-backup-shape-exact-tradeoff-all-shapes-clean-dirty failures=[]
+PASS w60-genuine-user-rename-to-backup-shape-unpaired-same-batch-tradeoff-all-shapes failures=[]
+PASS w60-genuine-user-rename-to-backup-shape-unpaired-cross-batch-tradeoff-all-shapes failures=[]
+PASS w60-genuine-user-rename-to-backup-shape-find-late-pair-tradeoff-all-shapes failures=[]
+PASS w60-genuine-user-dir-rename-to-backup-shape-dir-pairing-tradeoff-all-shapes failures=[]
+PASS w60-attack-dir-backup-rename-with-per-file-event-dir-first-dirtyfalse path=a.txt view=DeletedOnDisk dirty=false text="v1\n" backup="v1\n"
+PASS w60-attack-dir-backup-rename-with-per-file-event-file-first-dirtyfalse path=a.txt view=DeletedOnDisk dirty=false text="v1\n" backup="v1\n"
+PASS w60-attack-dir-backup-rename-with-per-file-event-dir-first-dirtytrue path=a.txt view=DeletedOnDisk dirty=true text="USER EDITS 0\n" backup="v1\n"
+PASS w60-attack-dir-backup-rename-with-per-file-event-file-first-dirtytrue path=a.txt view=DeletedOnDisk dirty=true text="USER EDITS 0\n" backup="v1\n"
+PASS w60-attack-dir-backup-unpaired-per-file-events-dirtyfalse path=a.txt (is_backup=false) view=DeletedOnDisk dirty=false text="v1\n" backup="v1\n"
+PASS w60-attack-dir-backup-unpaired-per-file-events-dirtytrue path=a.txt (is_backup=false) view=DeletedOnDisk dirty=true text="USER EDITS 0\n" backup="v1\n"
+PASS w60-dir-backup-real-watcher-rename-stays-deleted-at-source path=a.txt view=DeletedOnDisk dirty=false backup="v1\n" events=[Conflict(DeletedOnDisk)]
+PASS w60-attack-single-file-watcher-chain-rename-and-write-retargets-to-final-and-reports-write only=Some("/home/thragg/cache/tmp/w55-w60-chain-watch-382853-1797789312187563313/w/c.txt") batches=[[FsEvent { kind: Renamed, path: "/home/thragg/cache/tmp/w55-w60-chain-watch-382853-1797789312187563313/w/c.txt", old_path: Some("/home/thragg/cache/tmp/w55-w60-chain-watch-382853-1797789312187563313/w/a.txt"), cookie: None }, FsEvent { kind: Modified, path: "/home/thragg/cache/tmp/w55-w60-chain-watch-382853-1797789312187563313/w/c.txt", old_path: None, cookie: None }]]
+PASS w71-detached-ro-same-batch-rename-and-atomic-replace-followed-only-when-explicit installed=true surfaced_deleted_first=true path="watched2.txt" only=Some(Some("/home/thragg/cache/tmp/w55-w60-ro-atomic-382853-1797789312514325685/docs/watched2.txt")) text="v2\n" disk="v2\n" view=Clean events=[RescanNeeded, Conflict(DeletedOnDisk), MoveCandidates(), RescanNeeded, RescanNeeded, RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk), RescanNeeded, Conflict(DeletedOnDisk)]
+PASS w60-attack-detached-ro-same-batch-rename-write-and-old-name-noise-reloads-new-text installed=true path="watched2.txt" text="v2\n" view=Clean events=[Reloaded(rev=Revision(1)), FileChanged(watched2.txt)]
+PASS w60-attack-detached-ro-same-batch-chain-rename-and-write-reloads-final installed=true path="final.txt" only=Some(Some("/home/thragg/cache/tmp/w55-w60-ro-chain-382853-1797789318607717595/docs/final.txt")) text="v2\n" disk="v2\n" view=Clean events=[Reloaded(rev=Revision(1)), FileChanged(final.txt)]
+INFO w60-saveas-diag fires_at=1 fired=1 res=Ok((Revision(1), 11)) dirty=true text="TYPED base\nX" target="TYPED base\n" saved_rev=Some(Revision(0)) rev=Some(Revision(2))
+INFO w60-saveas-diag fires_at=2 fired=1 res=Ok((Revision(1), 11)) dirty=true text="TYPED base\nX" target="TYPED base\n" saved_rev=Some(Revision(0)) rev=Some(Revision(2))
+INFO w60-saveas-diag fires_at=3 fired=1 res=Ok((Revision(1), 11)) dirty=true text="TYPED base\nX" target="TYPED base\n" saved_rev=Some(Revision(1)) rev=Some(Revision(2))
+INFO w60-saveas-diag fires_at=4 fired=0 res=Ok((Revision(1), 11)) dirty=false text="TYPED base\n" target="TYPED base\n" saved_rev=Some(Revision(1)) rev=Some(Revision(2))
+INFO w60-saveas-diag fires_at=5 fired=0 res=Ok((Revision(1), 11)) dirty=false text="TYPED base\n" target="TYPED base\n" saved_rev=Some(Revision(1)) rev=Some(Revision(1))
+PASS w60-shared-save-as-continued-typing-through-guard-and-mark-writes-once-stays-dirty-drains fired=2 res=Ok((Revision(1), 11)) path="b.txt" dirty=true text="TYPED base\nXY" target="TYPED base\n" old="base\n" saved_rev=Some(Revision(0)) pending=Some(false)
+PASS w60-shared-save-as-continued-typing-retry-writes-latest-and-clears-dirty retry=Ok((Revision(3), 13)) dirty=false text="TYPED base\nXY" target="TYPED base\nXY"
+PASS w60-shared-save-as-keystroke-at-mark-only-writes-once-stays-dirty fired=1 res=Ok((Revision(1), 11)) dirty=true text="TYPED base\nY" target="TYPED base\n" pending=Some(false) saved_rev=Some(Revision(0))
+INFO w60-saveas-markonly-pending pending_after=Some(false) text="TYPED base\nY" dirty=true saved_rev=Some(Revision(0)) rev=Some(Revision(2))
+PASS control-w60-shared-save-as-drains-keystroke-before-call-and-marks-clean res=Ok("/home/thragg/cache/tmp/w55-w60-saveas-topdrain-382853-1797789322830338385/proj/l.txt") dirty=false text="PRE base\n" target="PRE base\n"
+FAILURES 0 [] (20 s)
+exit 0

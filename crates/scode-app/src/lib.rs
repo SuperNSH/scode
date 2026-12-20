@@ -534,7 +534,7 @@ fn refresh_ext_locked(state: &mut AppState, project: ProjectHandle) {
     let mut docs: Vec<&DocEntry> = state
         .docs
         .values()
-        .filter(|d| d.project == project)
+        .filter(|d| d.project == project && !d.is_detached())
         .collect();
     docs.sort_by_key(|d| d.open_seq);
     let tabs = docs
@@ -561,7 +561,7 @@ pub(crate) fn write_session_locked(state: &mut AppState, project: ProjectHandle)
     let mut docs: Vec<&DocEntry> = state
         .docs
         .values()
-        .filter(|d| d.project == project)
+        .filter(|d| d.project == project && !d.is_detached())
         .collect();
     docs.sort_by_key(|d| d.open_seq);
     let tabs: Vec<scode_workspace::TabState> = docs
@@ -613,7 +613,8 @@ pub(crate) fn write_session_locked(state: &mut AppState, project: ProjectHandle)
 /// document is closed/reopened at the current text and realigned
 /// with a synthetic empty delta (see module docs).
 pub(crate) fn lsp_forward_delta(state: &AppState, entry: &DocEntry, delta: &scode_proto::DocDelta) {
-    if entry.large_file_mode == crate::types::LargeFileMode::ReadOnly
+    if entry.is_detached()
+        || entry.large_file_mode == crate::types::LargeFileMode::ReadOnly
         || (entry.large_file_mode == crate::types::LargeFileMode::Large
             && !entry.large_file_features)
     {
