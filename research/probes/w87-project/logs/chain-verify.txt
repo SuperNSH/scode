@@ -1,0 +1,7 @@
+check exit 0
+clippy exit 0
+fmt exit 0
+unit-lib exit 0
+probe fix loser,lsp exit 0
+probe fix rest exit 0
+done 05:42:50

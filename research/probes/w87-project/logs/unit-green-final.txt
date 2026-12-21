@@ -1,0 +1,15 @@
+[05:55:02] start: cargo test --offline -p scode-app --lib w87_tests (sibling_cargo=1 rustc=0 avail_gib=6.2)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.97s
+     Running unittests src/lib.rs (/home/thragg/cache/w87-project-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 5 tests
+test project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path ... ok
+test project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone ... ok
+test project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard ... ok
+test project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document ... ok
+test project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 142 filtered out; finished in 0.72s
+
+[05:55:11] exit 0

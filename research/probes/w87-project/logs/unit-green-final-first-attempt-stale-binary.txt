@@ -1,0 +1,9 @@
+[05:54:44] start: cargo test --offline -p scode-app --lib w87_tests (sibling_cargo=1 rustc=0 avail_gib=6.1)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src/lib.rs (/home/thragg/cache/w87-project-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 147 filtered out; finished in 0.00s
+
+[05:54:44] exit 0

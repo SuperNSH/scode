@@ -1,0 +1,58 @@
+[05:36:55] start: cargo test --offline -p scode-app --lib w87_tests (sibling_cargo=0 rustc=0 avail_gib=6.4)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.28s
+     Running unittests src/lib.rs (/home/thragg/cache/w87-project-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 5 tests
+test project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone ... FAILED
+test project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard ... FAILED
+test project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path ... FAILED
+test project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document ... FAILED
+test project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document ... FAILED
+
+failures:
+
+---- project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone stdout ----
+
+thread 'project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone' (2791264) panicked at crates/scode-app/src/project.rs:3359:13:
+assertion `left == right` failed: reopen_with_encoding: ScodeError { code: NotFound, message: "read : No such file or directory (os error 2) (os error 2)", detail: None, retryable: false, source_id: Some("") }
+  left: NotFound
+ right: Conflict
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard stdout ----
+
+thread 'project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard' (2791263) panicked at crates/scode-app/src/project.rs:3295:13:
+Prompt: ScodeError { code: Conflict, message: "close_document : document is dirty (Prompt policy)", detail: None, retryable: false, source_id: None }
+
+---- project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path stdout ----
+
+thread 'project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path' (2791265) panicked at crates/scode-app/src/project.rs:3331:13:
+save_document: ScodeError { code: Permission, message: " is read-only", detail: None, retryable: false, source_id: None }
+
+---- project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document stdout ----
+
+thread 'project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document' (2791261) panicked at crates/scode-app/src/project.rs:3264:9:
+assertion `left == right` failed: the new server opens the project's live documents only: ServerTrace { initializers: 1, opens: ["file:///", "file:///home/thragg/cache/tmp/w87-trust-2791260-1797827823879789743/proj/main.rs"] }
+  left: ["file:///", "file:///home/thragg/cache/tmp/w87-trust-2791260-1797827823879789743/proj/main.rs"]
+ right: ["file:///home/thragg/cache/tmp/w87-trust-2791260-1797827823879789743/proj/main.rs"]
+
+---- project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document stdout ----
+
+thread 'project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document' (2791262) panicked at crates/scode-app/src/project.rs:3243:9:
+assertion `left == right` failed: the fresh server opens the project's live documents only: ServerTrace { initializers: 2, opens: ["file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/main.rs", "file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/lib.rs", "file:///", "file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/main.rs"] }
+  left: ["file:///", "file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/main.rs"]
+ right: ["file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/main.rs"]
+
+
+failures:
+    project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document
+    project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document
+    project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard
+    project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone
+    project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 142 filtered out; finished in 0.76s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[05:37:04] exit 101
