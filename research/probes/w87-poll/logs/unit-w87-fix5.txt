@@ -1,0 +1,22 @@
+[05:52:27] start: cargo test -p scode-app --lib w87_tests --offline
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.29s
+     Running unittests src/lib.rs (/home/thragg/cache/w87-poll-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 12 tests
+test poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document ... ok
+test poll::w87_tests::w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap ... ok
+test poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing ... ok
+test poll::w87_tests::w87_a_stale_source_under_the_removed_temp_folder_carries_the_moved_files_document ... ok
+test poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation ... ok
+test poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_moved_into_the_swapped_folder_later ... ok
+test poll::w87_tests::w87_an_unpaired_half_never_applies_alone_and_is_dropped_after_one_more_emission ... ok
+test poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file ... ok
+test poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other ... ok
+test poll::w87_tests::w87_the_halves_of_a_folder_swap_in_two_emissions_land_each_document_on_its_own_file ... ok
+test poll::w87_tests::w87_an_unpaired_half_of_a_swap_waits_for_one_more_emission_and_its_other_half_completes_it ... ok
+test poll::w87_tests::w87_a_bare_created_after_a_swap_is_a_candidate_never_a_carry ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 142 filtered out; finished in 0.63s
+
+[05:52:36] exit 0

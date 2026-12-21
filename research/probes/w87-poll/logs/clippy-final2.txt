@@ -1,0 +1,4 @@
+[07:12:22] start: cargo clippy -p scode-app --all-targets --offline -- -D warnings
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.59s
+[07:12:26] exit 0

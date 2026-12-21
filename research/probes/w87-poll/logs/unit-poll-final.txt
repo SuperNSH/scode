@@ -1,0 +1,188 @@
+[06:25:11] start: cargo test -p scode-app --lib poll:: --offline
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running unittests src/lib.rs (/home/thragg/cache/w87-poll-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 131 tests
+test poll::w52_tests::w71_recreated_identical_sibling_is_a_candidate_never_followed ... ok
+test poll::w52_tests::w71_folder_rename_before_watch_registration_surfaces_candidate_and_follow_moves ... ok
+test poll::w26_tests::w46_ro_watcher_repath_moves_readonly_flag ... ok
+test poll::w26_tests::w26_m1_split_batch_removed_dest_exists_does_not_strand ... ok
+test poll::w52_tests::w71_replay_of_missing_edited_doc_stays_deleted_until_follow ... ok
+test poll::w52_tests::w71_rename_before_watch_registration_surfaces_candidate_and_follow_moves ... ok
+test poll::w52_tests::w71_same_batch_removed_created_does_not_follow_a_dirty_doc_either ... ok
+test poll::w54_tests::w53_06_rename_of_the_project_root_does_not_repath_docs_outside_the_root ... ok
+test poll::w54_tests::w71_move_scan_depth_bound_and_ignored_names ... ok
+test poll::w54_tests::w53_06_injected_rename_of_the_root_keeps_every_doc_inside_the_root ... ok
+test poll::w54_tests::w71_folder_rename_inside_the_root_found_at_replay_is_offered_and_followed_explicitly ... ok
+test poll::w54_tests::w71_move_scan_uses_the_bounded_listing_only ... ok
+test poll::w54_tests::w71_move_scan_time_budget_stops_at_the_deadline ... ok
+test poll::w52_tests::w71_split_emission_dirty_doc_keeps_text_and_conflicts_at_the_followed_path ... ok
+test poll::w52_tests::w71_split_emission_removed_then_created_does_not_follow_until_explicit ... ok
+test poll::w54_tests::w71_move_scan_entry_budget_stops_at_the_bound ... ok
+test poll::w54_tests::w71_move_scan_visits_the_documents_own_directory_before_a_huge_sibling ... ok
+test poll::w57_tests::w55_01_backup_rename_following_batch_reloads_source ... ok
+test poll::w57_tests::w55_01_control_non_backup_rename_still_repaths ... ok
+test poll::w57_tests::w55_01_dirty_backup_rename_following_batch_conflicts ... ok
+test poll::w57_tests::w55_01_dirty_backup_rename_surfaces_conflict_and_keepmine_saves_source ... ok
+test poll::w59_tests::w58_01_exact_backup_rename_keeps_source_clean_and_dirty ... ok
+test poll::w59_tests::w58_01_missing_source_observation_skips_backup_destination_clean_and_dirty ... ok
+test poll::w59_tests::w58_01_unpaired_cross_batch_backup_keeps_source_clean_and_dirty ... ok
+test poll::w57_tests::w55_01_backup_destination_variants_keep_doc_on_source ... ok
+test poll::w59_tests::w58_01_unpaired_same_batch_backup_keeps_source_clean_and_dirty ... ok
+test poll::w60_tests::w60_01_missing_source_observation_skips_backup_dir_clean_and_dirty ... ok
+test poll::w60_tests::w60_01_genuine_dir_rename_to_backup_shape_stays_deleted_at_source ... ok
+test poll::w31_poll_tests::w31_poll_events_wakes_on_hub_push ... ok
+test poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_cross_batch_keeps_doc_at_source ... ok
+test poll::w60_tests::w73_cross_directory_backup_shaped_basename_is_held ... ok
+test poll::w59_tests::w58_02_genuine_rename_to_backup_shape_stays_deleted_at_source_clean_and_dirty ... ok
+test poll::w60_tests::w60_01_exact_dir_backup_rename_with_per_file_events_keeps_doc_at_source ... ok
+test poll::w62_tests::w62_01_multi_component_backup_ancestor_holds_clean_and_dirty ... ok
+test poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_same_batch_keeps_doc_at_source ... ok
+test poll::w64_tests::w71_unpaired_rename_after_backup_rename_is_offered_and_followed_explicitly ... ok
+test poll::w64_tests::w64_01_inserted_parent_backup_component_holds_clean_and_dirty ... ok
+test poll::w62_tests::w71_source_reappearance_reload_and_keepmine_recover_after_backup_rename ... ok
+test poll::w62_tests::w62_02_backup_rename_then_events_from_the_backup_tree_never_move_the_doc ... ok
+test poll::w71_tests::w71_candidate_list_is_exact_on_a_three_candidate_fixture ... ok
+test poll::w71_tests::w71_chain_collapsed_rename_surfaces_the_intermediate_doc_at_batch_end ... ok
+test poll::w71_tests::w71_duplicate_removal_offers_move_candidates_once ... ok
+test poll::w64_tests::w71_unexplained_removal_stays_deleted_and_rescans ... ok
+test poll::w71_tests::w71_explicit_rename_with_changed_content_is_never_stale_clean ... ok
+test poll::w71_tests::w71_follow_move_refuses_a_backup_shaped_path ... ok
+test poll::w71_tests::w71_follow_move_refuses_a_non_candidate_outside_the_root ... ok
+test poll::w64_tests::w64_02_moved_backup_bytes_never_repath_the_doc_clean_and_dirty ... ok
+test poll::w71_tests::w71_backup_predicate_holds_depth_increases_and_dir_named_after_the_basename ... ok
+test poll::w71_tests::w71_dismiss_move_candidates_suppresses_the_prompt_until_the_file_reappears ... ok
+test poll::w71_tests::w71_reconcile_moves_surfaces_a_doc_whose_file_vanished_without_an_event ... ok
+test poll::w71_tests::w71_follow_move_refuses_missing_destinations_and_closes_a_clean_open_one ... ok
+test poll::w75_tests::w75_backup_predicate_holds_jetbrains_safe_write_names ... ok
+test poll::w71_tests::w71_keep_mine_dismisses_the_prompt ... ok
+test poll::w71_tests::w71_single_file_rescan_reobserves_the_watched_file_and_follow_retargets_the_watch ... ok
+test poll::w75_tests::w75_folder_then_subfolder_rename_chain_in_one_batch_lands_the_document_on_its_final_file ... ok
+test poll::w71_tests::w71_follow_move_accepts_a_non_candidate_inside_the_root_and_observes_its_bytes ... ok
+test poll::w71_tests::w71_follow_move_dirty_doc_keeps_text_and_shows_changed_on_disk ... ok
+test poll::w75_tests::w75_folder_then_file_rename_in_one_batch_lands_the_document_on_its_final_file ... ok
+test poll::w75_tests::w75_jetbrains_safe_write_keeps_the_document_on_the_real_file ... ok
+test poll::w75_tests::w75_out_of_order_folder_then_file_renames_are_settled_at_batch_end ... ok
+test poll::w71_tests::w71_reconcile_moves_finds_a_file_appearing_after_deletion_exactly_once ... ok
+test poll::w75_tests::w75_batch_read_before_a_save_never_reverts_the_saved_text ... ok
+test poll::w75_tests::w75_removal_observed_before_a_consented_save_does_not_re_delete_the_document ... ok
+test poll::w77_tests::w77_a_deleted_document_both_touched_and_reoffered_by_one_batch_offers_each_candidate_once ... ok
+test poll::w75_tests::w75_swap_straddling_the_poll_chunk_boundary_keeps_each_document_on_its_file ... ok
+test poll::w75_tests::w75_swap_with_one_document_open_keeps_it_on_its_own_file ... ok
+test poll::w77_tests::w77_doc_less_renames_that_never_carry_announce_once_across_the_fixpoint ... ok
+test poll::w77_tests::w77_every_doc_less_rename_announces_its_destination_once ... ok
+test poll::w77_tests::w77_emacs_backup_directory_files_are_never_move_candidates_and_follow_refuses_them ... ok
+test poll::w75_tests::w75_reconcile_heal_read_before_a_save_never_shows_the_stale_bytes ... ok
+test poll::w75_tests::w75_same_bytes_save_inside_the_batch_window_is_not_reverted ... ok
+test poll::w77_tests::w77_keep_mine_on_a_deleted_dirty_document_survives_the_folder_rename_that_carries_it ... ok
+test poll::w77_tests::w77_keep_mine_on_a_deleted_dirty_document_survives_a_duplicate_removed_and_a_modified_event ... ok
+test poll::w77_tests::w77_reconcile_between_the_chunks_of_a_257_event_batch_changes_nothing_the_batch_touches ... ok
+test poll::w79_tests::w79_a_doc_less_rename_onto_a_clean_open_document_reloads_it ... ok
+test poll::w79_tests::w79_a_doc_less_rename_onto_a_dirty_open_document_surfaces_changed_on_disk ... ok
+test poll::w77_tests::w77_shared_keystroke_inside_the_window_makes_the_file_state_dirty_and_conflicting ... ok
+test poll::w77_tests::w77_shared_keystroke_inside_the_window_then_a_removal_keeps_the_dirty_deletion_conflict ... ok
+test poll::w77_tests::w77_surface_missing_docs_between_the_chunks_of_a_257_event_batch_touches_nothing_the_batch_carries ... ok
+test poll::w79_tests::w79_a_promise_a_pending_rename_does_not_keep_ends_with_one_document_per_path ... ok
+test poll::w79_tests::w79_a_live_offer_carried_by_a_folder_rename_is_re_offered_only_on_change ... ok
+test poll::w79_tests::w79_a_rename_onto_the_path_a_folder_rename_carried_a_document_to_is_not_re_pathed ... ok
+test poll::w79_tests::w79_a_swap_split_over_two_poll_chunks_with_both_documents_open_keeps_each_on_its_own_file ... ok
+test poll::w79_tests::w79_rename_file_onto_an_open_document_is_refused_before_anything_moves ... ok
+test poll::w79_tests::w79_an_answered_removal_is_not_offered_again_by_the_folder_rename_that_carries_it ... ok
+test poll::w77_tests::w77_bare_jetbrains_backup_components_hold_the_document_on_the_real_file ... ok
+test poll::w79_tests::w79_an_open_at_the_destination_between_two_chunks_holds_it_and_the_move_is_offered ... ok
+test poll::w79b_tests::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head ... ok
+test poll::w79_tests::w79_rename_onto_a_dirty_open_document_refuses_the_follow_until_the_destination_is_saved ... ok
+test poll::w79b_tests::w79b_a_chain_that_ends_free_flows_pass_by_pass ... ok
+test poll::w79_tests::w79_rename_onto_an_open_document_leaves_one_document_per_path_and_surfaces_the_source ... ok
+test poll::w79b_tests::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_detaches_the_other ... ok
+test poll::w79_tests::w79_swap_and_cycle_with_every_document_open_keep_each_document_on_its_own_file ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_detached ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_is_detached ... ok
+test poll::w79b_tests::w79b_a_swap_is_admitted_as_a_cycle_and_a_rename_depending_on_it_stays_blocked ... ok
+test poll::w79b_tests::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing ... ok
+test poll::w83_tests::w83_a_save_from_a_detached_loser_is_refused_and_leaves_the_keepers_file ... ok
+test poll::w83_tests::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order ... ok
+test poll::w83_tests::w83_reconcile_moves_leaves_a_detached_loser_detached_while_the_keeper_holds_the_path ... ok
+test poll::w83_tests::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice ... ok
+test poll::w85_tests::w85_a_detached_document_gains_a_path_through_save_as_only ... ok
+test poll::w77_tests::w77_real_watcher_rename_of_an_unopened_file_announces_its_new_path ... ok
+test poll::w85_tests::w85_a_detached_document_is_not_written_into_the_session ... ok
+test poll::w85_tests::w85_a_folder_moved_into_another_folder_then_the_outer_folder_renamed_lands_in_its_new_name ... ok
+test poll::w85_tests::w85_a_file_moved_into_a_folder_then_the_folder_renamed_lands_in_the_folders_new_name ... ok
+test poll::w85_tests::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file ... FAILED
+test poll::w85_tests::w85_a_loser_of_the_release_with_no_free_origin_is_detached_once_and_nothing_observes_it_afterwards ... ok
+test poll::w85_tests::w85_a_reversed_nested_batch_is_another_history_and_keeps_the_invariants ... ok
+test poll::w85_tests::w85_a_folder_swap_then_a_file_moved_out_of_the_swapped_folder_lands_on_its_own_document ... ok
+test poll::w85_tests::w85_nested_folder_renames_apply_in_batch_order_in_one_chunk ... ok
+test poll::w83_tests::w83_open_document_at_the_former_path_of_a_detached_loser_returns_the_live_keeper ... ok
+test poll::w85_tests::w85_nothing_heals_reoffers_or_observes_a_detached_document ... ok
+test poll::w85_tests::w85_open_document_at_the_former_path_is_the_keeper_then_a_fresh_open_once_the_keeper_closes ... ok
+test poll::w85_tests::w85_rename_file_cannot_carry_a_detached_document_and_delete_file_leaves_it_alone ... ok
+test poll::w87_tests::w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap ... ok
+test poll::w85_tests::w85_nested_folder_renames_apply_in_batch_order_over_two_poll_chunks ... ok
+test poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing ... FAILED
+test poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document ... FAILED
+test poll::w87_tests::w87_a_stale_source_under_the_removed_temp_folder_carries_the_moved_files_document ... ok
+test poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation ... FAILED
+test poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_moved_into_the_swapped_folder_later ... ok
+test poll::w87_tests::w87_an_unpaired_half_never_applies_alone_and_is_dropped_after_one_more_emission ... ok
+test poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file ... FAILED
+test poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other ... FAILED
+test poll::w87_tests::w87_a_bare_created_after_a_swap_is_a_candidate_never_a_carry ... ok
+test poll::w87_tests::w87_the_halves_of_a_folder_swap_in_two_emissions_land_each_document_on_its_own_file ... ok
+test poll::w87_tests::w87_an_unpaired_half_of_a_swap_waits_for_one_more_emission_and_its_other_half_completes_it ... ok
+test poll::w83_tests::w83_follow_move_onto_the_former_path_of_a_detached_document_closes_the_keeper_and_leaves_it_detached ... ok
+test poll::w83_tests::w83_random_rename_batches_land_the_same_under_any_permutation ... ok
+test poll::w79_tests::w79_random_rename_batches_keep_one_document_per_path has been running for over 60 seconds
+test poll::w79_tests::w79_random_rename_batches_keep_one_document_per_path ... ok
+
+failures:
+
+---- poll::w85_tests::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file stdout ----
+
+thread 'poll::w85_tests::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file' (3031628) panicked at crates/scode-app/src/poll.rs:10229:9:
+["not on /home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/other/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub/g.txt\", view: Clean, text: \"G2\\n\", deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/other/f.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub/f.txt\", view: Clean, text: \"F2\\n\", deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub/f.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/other/f.txt\", view: Clean, text: \"G1\\n\", deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/other/g.txt\", view: Clean, text: \"F1\\n\", deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/other" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub/f.txt" }] docs=DocState { path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830717584917674/proj/sub/g.txt", view: Clean, text: "G2\n", deleted: false }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing stdout ----
+
+thread 'poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing' (3032732) panicked at crates/scode-app/src/poll.rs:11016:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj/other" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj/h.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj/other/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj/h.txt" }]
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj/h.txt", view: Clean, text: "G1\n", dirty: false, deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718145076017/proj/sub/g.txt", view: Clean, text: "G2\n", dirty: false, deleted: false }
+
+---- poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document stdout ----
+
+thread 'poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document' (3032766) panicked at crates/scode-app/src/poll.rs:10933:9:
+["not on /home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/h.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/other/g.txt\", view: DeletedOnDisk, text: \"G1\\n\", dirty: false, deleted: true }", "not on /home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/sub/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/h.txt\", view: Clean, text: \"G1\\n\", dirty: false, deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/other" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/h.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/other/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/h.txt" }] g1=DocState { path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/other/g.txt", view: DeletedOnDisk, text: "G1\n", dirty: false, deleted: true } g2=DocState { path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718181331864/proj/h.txt", view: Clean, text: "G1\n", dirty: false, deleted: false }
+
+---- poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation stdout ----
+
+thread 'poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation' (3032943) panicked at crates/scode-app/src/poll.rs:10870:9:
+["not on /home/thragg/cache/tmp/w26-poll-3023568-1797830718264159152/proj/sub/inner/k.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830718264159152/proj/sub/f.txt\", view: Clean, text: \"D\\n\", dirty: false, deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023568-1797830718264159152/proj/other/m.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830718264159152/proj/sub/inner/k.txt\", view: Clean, text: \"F\\n\", dirty: false, deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718264159152/proj/other" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718264159152/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718264159152/proj/other/m.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718264159152/proj/sub/inner/k.txt" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718264159152/proj/sub/inner/k.txt" }]
+
+---- poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file stdout ----
+
+thread 'poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file' (3033089) panicked at crates/scode-app/src/poll.rs:11254:9:
+["not on /home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/other/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/sub/g.txt\", view: Clean, text: \"G2\\n\", dirty: false, deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/other/f.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/sub/f.txt\", view: Clean, text: \"F2\\n\", dirty: false, deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/sub/f.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/other/f.txt\", view: Clean, text: \"G1\\n\", dirty: false, deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/sub/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/other/g.txt\", view: Clean, text: \"F1\\n\", dirty: false, deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/other" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718350665143/proj/sub/f.txt" }]
+
+---- poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other stdout ----
+
+thread 'poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other' (3033293) panicked at crates/scode-app/src/poll.rs:11045:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718444451337/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718444451337/proj/other" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718444451337/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718444451337/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718444451337/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718444451337/proj/h.txt" }]
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718444451337/proj/sub/g.txt", view: Clean, text: "G\n", dirty: false, deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-3023568-1797830718444451337/proj/h.txt", view: Clean, text: "G\n", dirty: false, deleted: false }
+
+
+failures:
+    poll::w85_tests::w85_a_folder_swap_with_an_inner_file_swap_lands_each_document_on_its_own_file
+    poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing
+    poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document
+    poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation
+    poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file
+    poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other
+
+test result: FAILED. 125 passed; 6 failed; 0 ignored; 0 measured; 23 filtered out; finished in 71.81s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[06:26:23] exit 101

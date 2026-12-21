@@ -1,0 +1,54 @@
+[05:41:10] start: cargo test -p scode-app --lib w87_tests --offline
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-app)
+error[E0308]: mismatched types
+    --> crates/scode-app/src/poll.rs:1327:43
+     |
+1327 |                 .get(&(old.to_path_buf(), path.clone()))
+     |                                           ^^^^^^^^^^^^ expected `PathBuf`, found `&Path`
+     |
+help: try using a conversion method
+     |
+1327 |                 .get(&(old.to_path_buf(), path.clone().to_path_buf()))
+     |                                                       ++++++++++++++
+
+error[E0277]: a value of type `Vec<&Carry>` cannot be built from an iterator over elements of type `Carry`
+    --> crates/scode-app/src/poll.rs:1598:18
+     |
+1598 |                 .collect();
+     |                  ^^^^^^^ value of type `Vec<&Carry>` cannot be built from `std::iter::Iterator<Item=Carry>`
+     |
+help: the trait `FromIterator<Carry>` is not implemented for `Vec<&Carry>`
+      but trait `FromIterator<&Carry>` is implemented for it
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/alloc/src/vec/mod.rs:3955:1
+     |
+3955 | impl<T> FromIterator<T> for Vec<T> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = help: for that trait implementation, expected `&Carry`, found `Carry`
+note: the method call chain might not have had the expected associated types
+    --> crates/scode-app/src/poll.rs:1594:18
+     |
+1590 |               let blocked: Vec<&Carry> = self
+     |                                          ---- this expression has type `&mut FsBatch`
+1591 |                   .plan_rename(state, index)
+1592 |                   .into_iter()
+     |                    ----------- `Iterator::Item` is `Vec<Planned>` here
+1593 |                   .flatten()
+     |                    --------- `Iterator::Item` changed to `Planned` here
+1594 |                   .filter_map(|planned| match planned.step {
+     |  __________________^
+1595 | |                     Step::Carry(carry) if carry.occupant.is_some() => Some(carry),
+1596 | |                     _ => None,
+1597 | |                 })
+     | |__________________^ `Iterator::Item` changed to `Carry` here
+note: required by a bound in `collect`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/traits/iterator.rs:2073:19
+     |
+  42 | pub const trait Iterator {
+...
+2073 |     fn collect<B: FromIterator<Self::Item>>(self) -> B
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Iterator::collect`
+
+Some errors have detailed explanations: E0277, E0308.
+For more information about an error, try `rustc --explain E0277`.
+error: could not compile `scode-app` (lib test) due to 2 previous errors
+[05:41:14] exit 101
