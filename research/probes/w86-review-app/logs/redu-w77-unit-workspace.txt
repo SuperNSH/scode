@@ -1,0 +1,26 @@
+[04:39:31] start: cargo test --offline -p scode-workspace --lib w77_transplant --manifest-path /home/thragg/cache/w86-review-app-base/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-proto)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-workspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.61s
+     Running unittests src/lib.rs (/home/thragg/cache/w86-review-app-target/debug/build/scode-workspace/c9409a0d1389f795/out/scode_workspace-c9409a0d1389f795)
+
+running 2 tests
+test save::w77_transplant::w77_a_clean_deletion_repeated_leaves_the_conflict_and_consent_untouched ... ok
+test save::w77_transplant::w77_deleted_on_disk_is_idempotent_and_keeps_a_recorded_keep_mine ... FAILED
+
+failures:
+
+---- save::w77_transplant::w77_deleted_on_disk_is_idempotent_and_keeps_a_recorded_keep_mine stdout ----
+
+thread 'save::w77_transplant::w77_deleted_on_disk_is_idempotent_and_keeps_a_recorded_keep_mine' (2760707) panicked at crates/scode-workspace/src/save.rs:862:9:
+a re-observed removal revoked the KeepMine: DocFileState { path: "/x.txt", mirror_rev: 1, saved_rev: 0, disk_rev: 0, base_rev: 0, dirty: true, conflict: true, consented: false, last_overwrote: false, last_consented: false, deleted: true, disk_mtime: None, disk_hash: 0, disk_len: None, disk_edges: (0, 0) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    save::w77_transplant::w77_deleted_on_disk_is_idempotent_and_keeps_a_recorded_keep_mine
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 140 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p scode-workspace --lib`
+[04:39:34] exit 101

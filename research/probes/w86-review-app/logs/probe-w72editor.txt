@@ -1,0 +1,17 @@
+PASS w72-editor-Vim-save-keeps-the-document-on-the-real-file-dirtyfalse-try0 path=f.txt view=Clean text="VIM\n" real_file="VIM\n" offers=0 events=[FileChanged(4913), Reloaded(rev=Revision(1))]
+PASS w72-editor-Vim-save-keeps-the-document-on-the-real-file-dirtytrue-try0 path=f.txt view=ChangedOnDisk text="USER EDITS\n" real_file="USER EDITS\n" offers=0 events=[FileChanged(4913), Conflict(ChangedOnDisk)]
+PASS w72-editor-Emacs-save-keeps-the-document-on-the-real-file-dirtyfalse-try0 path=f.txt view=Clean text="EMACS\n" real_file="EMACS\n" offers=0 events=[FileChanged(#f.txt#), Reloaded(rev=Revision(1))]
+PASS w72-editor-Emacs-save-keeps-the-document-on-the-real-file-dirtytrue-try0 path=f.txt view=ChangedOnDisk text="USER EDITS\n" real_file="USER EDITS\n" offers=0 events=[FileChanged(#f.txt#), Conflict(ChangedOnDisk)]
+PASS w72-editor-VsCode-save-keeps-the-document-on-the-real-file-dirtyfalse-try0 path=f.txt view=Clean text="VSCODE\n" real_file="VSCODE\n" offers=0 events=[Reloaded(rev=Revision(1))]
+PASS w72-editor-VsCode-save-keeps-the-document-on-the-real-file-dirtytrue-try0 path=f.txt view=ChangedOnDisk text="USER EDITS\n" real_file="USER EDITS\n" offers=0 events=[Conflict(ChangedOnDisk)]
+PASS w72-editor-Sed-save-keeps-the-document-on-the-real-file-dirtyfalse-try0 path=f.txt view=Clean text="SED\n" real_file="SED\n" offers=0 events=[Reloaded(rev=Revision(1))]
+PASS w72-editor-Sed-save-keeps-the-document-on-the-real-file-dirtytrue-try0 path=f.txt view=ChangedOnDisk text="USER EDITS\n" real_file="USER EDITS\n" offers=0 events=[Conflict(ChangedOnDisk)]
+PASS w72-editor-VimCrossDir-save-keeps-the-document-on-the-real-file-dirtyfalse-try0 path=f.txt view=Clean text="VIMCD\n" real_file="VIMCD\n" offers=0 events=[FileChanged(.backup), FileChanged(f.txt~), Reloaded(rev=Revision(1))]
+PASS w72-editor-VimCrossDir-save-keeps-the-document-on-the-real-file-dirtytrue-try0 path=f.txt view=ChangedOnDisk text="USER EDITS\n" real_file="USER EDITS\n" offers=0 events=[FileChanged(.backup), FileChanged(f.txt~), Conflict(ChangedOnDisk)]
+PASS w72-editor-EmacsBackupDir-save-keeps-the-document-on-the-real-file-dirtyfalse-try0 path=f.txt view=Clean text="EMACSBD\n" real_file="EMACSBD\n" offers=0 events=[Reloaded(rev=Revision(1))]
+PASS w72-editor-EmacsBackupDir-save-keeps-the-document-on-the-real-file-dirtytrue-try0 path=f.txt view=ChangedOnDisk text="USER EDITS\n" real_file="USER EDITS\n" offers=0 events=[Conflict(ChangedOnDisk)]
+PASS w72-editor-VimCrossDir-save-keeps-the-document-on-the-real-file-dirtyfalse-try1 path=f.txt view=Clean text="VIMCD\n" real_file="VIMCD\n" offers=0 events=[FileChanged(.backup), Reloaded(rev=Revision(1))]
+PASS w72-editor-VimCrossDir-save-keeps-the-document-on-the-real-file-dirtyfalse-try2 path=f.txt view=Clean text="VIMCD\n" real_file="VIMCD\n" offers=0 events=[FileChanged(.backup), FileChanged(f.txt~), Reloaded(rev=Revision(1))]
+PASS w72-editor-VimCrossDir-save-keeps-the-document-on-the-real-file-dirtyfalse-try3 path=f.txt view=Clean text="VIMCD\n" real_file="VIMCD\n" offers=0 events=[FileChanged(.backup), Reloaded(rev=Revision(1))]
+FAILURES 0 [] (34 s)
+exit 0

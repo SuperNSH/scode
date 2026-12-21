@@ -1,0 +1,19 @@
+[03:49:51] start: cargo test --offline -p scode-app --lib w79_transplant --manifest-path /home/thragg/cache/w86-review-app-base/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-index)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-search)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-app)
+error[E0599]: no method named `is_detached` found for reference `&&DocEntry` in the current scope
+    --> crates/scode-app/src/poll.rs:6690:52
+     |
+6690 |                 entry.project == project && !entry.is_detached() && !seen.insert(entry.path.clone())
+     |                                                    ^^^^^^^^^^^ method not found in `&&DocEntry`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `scode-app` (lib test) due to 1 previous error
+[03:50:00] exit 101

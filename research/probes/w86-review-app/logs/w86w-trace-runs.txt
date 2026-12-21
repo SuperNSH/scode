@@ -1,0 +1,7 @@
+=== invocation 3 FAILED 00:14:38
+FAIL w86w-the-w46-shape-a-recreated-file-renamed-away-right-after-the-heal-is-followed-pause0ms runs=2 followed=1 first_failure=path=folder7/capi13.txt conflict=DeletedOnDisk text="recreated\n" dirty=false prompt="offered(1)" offers_after_rename=1
+FAILURES 1 ["w86w-the-w46-shape-a-recreated-file-renamed-away-right-after-the-heal-is-followed-pause0ms"] (9 s)
+=== invocation 16 FAILED 00:15:42
+FAIL w86w-the-w46-shape-a-recreated-file-renamed-away-right-after-the-heal-is-followed-pause0ms runs=2 followed=1 first_failure=path=folder7/capi13.txt conflict=DeletedOnDisk text="recreated\n" dirty=false prompt="offered(1)" offers_after_rename=1
+FAILURES 1 ["w86w-the-w46-shape-a-recreated-file-renamed-away-right-after-the-heal-is-followed-pause0ms"] (9 s)
+trace loop: invocations_pass=14 fail=2

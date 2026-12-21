@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD b34a9b4)
+HEAD is now at b34a9b4 docs(briefs): W85 close W84-01..06
+base=b34a9b4 (b34a9b4e83888410a16cb7a31ada5f3591bbcbe9) (docs(briefs): W85 close W84-01..06)
+worktree removed 03:48:05

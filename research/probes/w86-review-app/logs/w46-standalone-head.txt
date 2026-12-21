@@ -1,0 +1,11 @@
+=== run 25 FAILED 23:57:34
+thread 'attack_ext_delete_clean_doc_in_renamed_folder_marks_deleted_on_disk' (2013924) panicked at crates/scode-app/tests/w46_fix_app.rs:91:5:
+             at ./tests/w46_fix_app.rs:91:5
+             at ./tests/w46_fix_app.rs:375:5
+             at ./tests/w46_fix_app.rs:297:73
+=== run 36 FAILED 23:58:17
+thread 'attack_ext_delete_clean_doc_in_renamed_folder_marks_deleted_on_disk' (2014454) panicked at crates/scode-app/tests/w46_fix_app.rs:91:5:
+             at ./tests/w46_fix_app.rs:91:5
+             at ./tests/w46_fix_app.rs:375:5
+             at ./tests/w46_fix_app.rs:297:73
+standalone HEAD: pass=0 fail=0 23:58:21

@@ -1,0 +1,47 @@
+[04:37:27] start: cargo test --offline -p scode-app --lib w83_transplant --manifest-path /home/thragg/cache/w86-review-app-base/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-search)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-app)
+error[E0609]: no field `detached_origin` on type `DocumentInfo`
+    --> crates/scode-app/src/poll.rs:9054:25
+     |
+9054 |                 && info.detached_origin.as_deref() == Some(p.as_path())
+     |                         ^^^^^^^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 15 others
+
+error[E0599]: no variant named `DocumentDetached` found for enum `types::AppEvent`
+    --> crates/scode-app/src/poll.rs:9070:55
+     |
+9070 |             .filter(|event| matches!(event, AppEvent::DocumentDetached { doc: d, .. } if *d == doc))
+     |                                                       ^^^^^^^^^^^^^^^^
+     |
+    ::: crates/scode-app/src/types.rs:663:1
+     |
+ 663 | pub enum AppEvent {
+     | ----------------- variant `DocumentDetached` not found here
+     |
+help: there is a variant with a similar name
+     |
+9070 -             .filter(|event| matches!(event, AppEvent::DocumentDetached { doc: d, .. } if *d == doc))
+9070 +             .filter(|event| matches!(event, AppEvent::DocumentReloaded { doc: d, .. } if *d == doc))
+     |
+
+error[E0609]: no field `detached_origin` on type `DocumentInfo`
+    --> crates/scode-app/src/poll.rs:9171:25
+     |
+9171 |                 && info.detached_origin.is_none()
+     |                         ^^^^^^^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 15 others
+
+Some errors have detailed explanations: E0599, E0609.
+For more information about an error, try `rustc --explain E0599`.
+error: could not compile `scode-app` (lib test) due to 3 previous errors
+[04:37:36] exit 101

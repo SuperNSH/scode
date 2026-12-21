@@ -1,0 +1,27 @@
+[03:50:40] start: cargo test --offline -p scode-workspace --lib w73_translate_pairs_unpaired_halves_by_kernel_cookie_only --manifest-path /home/thragg/cache/w86-review-app-base/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-proto)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-workspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.62s
+     Running unittests src/lib.rs (/home/thragg/cache/w86-review-app-target/debug/build/scode-workspace/c9409a0d1389f795/out/scode_workspace-c9409a0d1389f795)
+
+running 1 test
+test watch::tests::w73_translate_pairs_unpaired_halves_by_kernel_cookie_only ... FAILED
+
+failures:
+
+---- watch::tests::w73_translate_pairs_unpaired_halves_by_kernel_cookie_only stdout ----
+
+thread 'watch::tests::w73_translate_pairs_unpaired_halves_by_kernel_cookie_only' (2714248) panicked at crates/scode-workspace/src/watch.rs:2704:9:
+assertion `left == right` failed: no cookies anywhere: two facts, never a rename (W75 R-03)
+  left: [FsEvent { kind: Renamed, path: "/w/b", old_path: Some("/w/a"), cookie: None }]
+ right: [FsEvent { kind: Removed, path: "/w/a", old_path: None, cookie: None }, FsEvent { kind: Created, path: "/w/b", old_path: None, cookie: None }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    watch::tests::w73_translate_pairs_unpaired_halves_by_kernel_cookie_only
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 139 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p scode-workspace --lib`
+[03:50:43] exit 101

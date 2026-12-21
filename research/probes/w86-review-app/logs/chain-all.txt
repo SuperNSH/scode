@@ -1,0 +1,4 @@
+[02:21:37] groups at HEAD
+synced -> /home/thragg/cache/w86-review-app-head/research/probes/w86-review-app (52f3bc3)
+[02:56:41] groups exit 0 -> guards
+[03:04:38] guards exit 0 -> red proofs

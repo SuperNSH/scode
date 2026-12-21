@@ -1,0 +1,15 @@
+[02:56:41] guards
+/home/thragg/nsh/scode/research/probes/w86-review-app/chain-guards.sh: line 11: /home/thragg/nsh/scode/research/probes/w86-review-app/guards.sh: Permission denied
+[02:56:41] guards exit 126 -> proptest x5
+/home/thragg/nsh/scode/research/probes/w86-review-app/proptest-repeat.sh: line 17: cd: /home/thragg/nsh/scode-wt-w86-review-app/crates/scode-app: No such file or directory
+sha256sum: proptest-regressions/poll.txt: No such file or directory
+/home/thragg/nsh/scode/research/probes/w86-review-app/proptest-repeat.sh: line 19: proptest-regressions/poll.txt: No such file or directory
+sha256sum: proptest-regressions/poll.txt: No such file or directory
+/home/thragg/nsh/scode/research/probes/w86-review-app/proptest-repeat.sh: line 35: proptest-regressions/poll.txt: No such file or directory
+[03:04:18] proptest exit 0 -> fuzz
+/home/thragg/nsh/scode/research/probes/w86-review-app/chain-guards.sh: line 15: /home/thragg/nsh/scode/research/probes/w86-review-app/fuzz.sh: Permission denied
+[03:04:18] fuzz exit 126 -> ignored
+/home/thragg/nsh/scode/research/probes/w86-review-app/chain-guards.sh: line 17: /home/thragg/nsh/scode/research/probes/w86-review-app/guards-ignored.sh: Permission denied
+[03:04:18] ignored exit 126 -> tla
+[03:04:38] tla exit 0 -> comments
+[03:04:38] comments exit 1 -> done

@@ -1,0 +1,5 @@
+[04:14:19] start: cargo test --offline -p scode-app --test w46_fix_app --no-run --manifest-path /home/thragg/cache/w86-review-app-base/Cargo.toml
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.43s
+  Executable tests/w46_fix_app.rs (/home/thragg/cache/w86-review-app-target/debug/build/scode-app/ad19a8542b606d81/out/w46_fix_app-ad19a8542b606d81)
+[04:14:25] exit 0
