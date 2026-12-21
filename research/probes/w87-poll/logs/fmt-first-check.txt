@@ -1,0 +1,226 @@
+[06:22:59] start: cargo fmt -p scode-app -- --check
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:1475:
+                 step,
+             });
+         }
+[31m-        if plan.is_empty() && let Some(planned) = self.moved_on_document(state, index) {
+(B[m[32m+        if plan.is_empty()
+(B[m[32m+            && let Some(planned) = self.moved_on_document(state, index)
+(B[m[32m+        {
+(B[m             plan.push(planned);
+         }
+         Some(plan)
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:1503:
+     }
+ 
+     // why: notify-debouncer-full names a file moved out of a swapped folder by a stale source path, so a file still at its path is not the one that moved.
+[31m-    fn file_at_a_stale_source(&self, source_exists: bool, identity: Identity, refilled: bool) -> bool {
+(B[m[32m+    fn file_at_a_stale_source(
+(B[m[32m+        &self,
+(B[m[32m+        source_exists: bool,
+(B[m[32m+        identity: Identity,
+(B[m[32m+        refilled: bool,
+(B[m[32m+    ) -> bool {
+(B[m         refilled && source_exists && identity == Identity::Different
+     }
+ 
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:1514:
+         if !self.rotated || !state.fs.metadata(&new_path).is_ok_and(|meta| meta.is_file) {
+             return None;
+         }
+[31m-        let same_kernel_rename = |entry: &DocEntry| {
+(B[m[31m-            match (self.carried_by.get(&entry.handle), rename.cookie) {
+(B[m[32m+        let same_kernel_rename =
+(B[m[32m+            |entry: &DocEntry| match (self.carried_by.get(&entry.handle), rename.cookie) {
+(B[m                 (Some(by), Some(cookie)) => self.renames[*by].cookie == Some(cookie),
+                 _ => false,
+[31m-            }
+(B[m[31m-        };
+(B[m[32m+            };
+(B[m         let moved: Vec<DocHandle> = state
+             .docs
+             .values()
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:1613:
+                     _ => None,
+                 })
+                 .collect();
+[31m-            if blocked.is_empty() || blocked.iter().any(|carry| state.fs.metadata(&carry.pre_path).is_err()) {
+(B[m[32m+            if blocked.is_empty()
+(B[m[32m+                || blocked
+(B[m[32m+                    .iter()
+(B[m[32m+                    .any(|carry| state.fs.metadata(&carry.pre_path).is_err())
+(B[m[32m+            {
+(B[m                 continue;
+             }
+             renames.push(BatchRename {
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:2707:
+                         proj.fs_batch = Some(batch);
+                     }
+                 } else if let Some(proj) = state.projects.get_mut(&handle)
+[31m-                    && proj.fs_batch.as_ref().is_some_and(FsBatch::held_past_window)
+(B[m[32m+                    && proj
+(B[m[32m+                        .fs_batch
+(B[m[32m+                        .as_ref()
+(B[m[32m+                        .is_some_and(FsBatch::held_past_window)
+(B[m                     && let Some(leftover) = proj.fs_batch.take()
+                 {
+                     if let Some(work) = FsBatchWork::plan(
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:10746:
+     fn offers(out: &[AppEvent], doc: DocHandle) -> Vec<Vec<String>> {
+         out.iter()
+             .filter_map(|e| match e {
+[31m-                AppEvent::MoveCandidates {
+(B[m[31m-                    doc: d,
+(B[m[31m-                    candidates,
+(B[m[31m-                } if *d == doc => Some(
+(B[m[32m+                AppEvent::MoveCandidates { doc: d, candidates } if *d == doc => Some(
+(B[m                     candidates
+                         .iter()
+                         .map(|c| c.path.display().to_string())
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:10809:
+         );
+         assert!(bad.is_empty(), "{bad:?} {out:?}");
+         assert!(offers(&out, b).is_empty(), "{out:?}");
+[31m-        assert!(
+(B[m[31m-            violations(&app, project, &[a, b, h]).is_empty(),
+(B[m[31m-            "{out:?}"
+(B[m[31m-        );
+(B[m[32m+        assert!(violations(&app, project, &[a, b, h]).is_empty(), "{out:?}");
+(B[m     }
+ 
+     #[test]
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:11060:
+     }
+ 
+     fn file_swap_disk(root: &Path) {
+[31m-        let (a, b, t) = (
+(B[m[31m-            root.join("a.txt"),
+(B[m[31m-            root.join("b.txt"),
+(B[m[31m-            root.join("t"),
+(B[m[31m-        );
+(B[m[32m+        let (a, b, t) = (root.join("a.txt"), root.join("b.txt"), root.join("t"));
+(B[m         std::fs::rename(&a, &t).unwrap();
+         std::fs::rename(&b, &a).unwrap();
+         std::fs::rename(&t, &b).unwrap();
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:11072:
+ 
+     #[test]
+     fn w87_an_unpaired_half_of_a_swap_waits_for_one_more_emission_and_its_other_half_completes_it()
+[31m-     {
+(B[m[32m+    {
+(B[m         for dirty in [false, true] {
+[31m-            let (app, root, project) = fixture(&[
+(B[m[31m-                ("a.txt", "A\n"),
+(B[m[31m-                ("b.txt", "B\n"),
+(B[m[31m-                ("c.txt", "C\n"),
+(B[m[31m-            ]);
+(B[m[32m+            let (app, root, project) =
+(B[m[32m+                fixture(&[("a.txt", "A\n"), ("b.txt", "B\n"), ("c.txt", "C\n")]);
+(B[m             let (a, b) = (
+                 open(&app, project, &root.join("a.txt")),
+                 open(&app, project, &root.join("b.txt")),
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:11120:
+                 "dirty={dirty}: a={:?} {second:?}",
+                 state_of(&app, a)
+             );
+[31m-            assert_eq!(state_of(&app, b), clean(&pa, "B\n"), "dirty={dirty}: b={:?} {second:?}", state_of(&app, b));
+(B[m[32m+            assert_eq!(
+(B[m[32m+                state_of(&app, b),
+(B[m[32m+                clean(&pa, "B\n"),
+(B[m[32m+                "dirty={dirty}: b={:?} {second:?}",
+(B[m[32m+                state_of(&app, b)
+(B[m[32m+            );
+(B[m             assert!(!batch_in_progress(&app, project), "dirty={dirty}");
+             let bad = violations(&app, project, &[a, b]);
+[31m-            assert!(bad.is_empty(), "dirty={dirty}: {bad:?} a={:?} b={:?}", state_of(&app, a), state_of(&app, b));
+(B[m             assert!(
+[32m+                bad.is_empty(),
+(B[m[32m+                "dirty={dirty}: {bad:?} a={:?} b={:?}",
+(B[m[32m+                state_of(&app, a),
+(B[m[32m+                state_of(&app, b)
+(B[m[32m+            );
+(B[m[32m+            assert!(
+(B[m                 first
+                     .iter()
+                     .chain(second.iter())
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:11137:
+ 
+     #[test]
+     fn w87_an_unpaired_half_never_applies_alone_and_is_dropped_after_one_more_emission() {
+[31m-        let (app, root, project) = fixture(&[
+(B[m[31m-            ("a.txt", "A\n"),
+(B[m[31m-            ("b.txt", "B\n"),
+(B[m[31m-            ("c.txt", "C\n"),
+(B[m[31m-        ]);
+(B[m[32m+        let (app, root, project) = fixture(&[("a.txt", "A\n"), ("b.txt", "B\n"), ("c.txt", "C\n")]);
+(B[m         let (a, b) = (
+             open(&app, project, &root.join("a.txt")),
+             open(&app, project, &root.join("b.txt")),
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:11154:
+         let second = emission(&app, project, &[modified(&root.join("c.txt"))]);
+         assert_eq!(state_of(&app, a).path, pa, "{second:?}");
+         assert_eq!(state_of(&app, b).path, pb, "{second:?}");
+[31m-        assert!(!state_of(&app, a).deleted && !state_of(&app, b).deleted, "{second:?}");
+(B[m[32m+        assert!(
+(B[m[32m+            !state_of(&app, a).deleted && !state_of(&app, b).deleted,
+(B[m[32m+            "{second:?}"
+(B[m[32m+        );
+(B[m         assert!(!batch_in_progress(&app, project), "{second:?}");
+     }
+ 
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:11170:
+             project,
+             &[renamed(&root.join("sub"), &root.join("other"))],
+         );
+[31m-        assert_eq!(state_of(&app, s.f1), clean(&root.join("sub/f.txt"), "F1\n"), "{first:?}");
+(B[m[31m-        assert_eq!(state_of(&app, s.g1), clean(&root.join("sub/g.txt"), "G1\n"), "{first:?}");
+(B[m[32m+        assert_eq!(
+(B[m[32m+            state_of(&app, s.f1),
+(B[m[32m+            clean(&root.join("sub/f.txt"), "F1\n"),
+(B[m[32m+            "{first:?}"
+(B[m[32m+        );
+(B[m[32m+        assert_eq!(
+(B[m[32m+            state_of(&app, s.g1),
+(B[m[32m+            clean(&root.join("sub/g.txt"), "G1\n"),
+(B[m[32m+            "{first:?}"
+(B[m[32m+        );
+(B[m         let second = emission(
+             &app,
+             project,
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:11210:
+             project,
+             &[renamed(&root.join("sub/f.txt"), &root.join("sub/g.txt"))],
+         );
+[31m-        assert_eq!(state_of(&app, s.f1), clean(&root.join("sub/f.txt"), "F1\n"), "{first:?}");
+(B[m[32m+        assert_eq!(
+(B[m[32m+            state_of(&app, s.f1),
+(B[m[32m+            clean(&root.join("sub/f.txt"), "F1\n"),
+(B[m[32m+            "{first:?}"
+(B[m[32m+        );
+(B[m         let second = emission(
+             &app,
+             project,
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:11237:
+     }
+ 
+     #[test]
+[31m-    fn w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap()
+(B[m[31m-    {
+(B[m[32m+    fn w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap() {
+(B[m         let (app, root, project) = fixture(&FOLDER_SWAP);
+         let s = swapped_docs(&app, project, &root);
+         std::fs::rename(root.join("sub/f.txt"), root.join("sub/t.txt")).unwrap();
+Diff in /home/thragg/nsh/scode-wt-w87-poll/crates/scode-app/src/poll.rs:11258:
+                 renamed(&root.join("sub"), &root.join("other")),
+             ],
+         );
+[31m-        assert_eq!(state_of(&app, s.f1), clean(&root.join("sub/g.txt"), "F1\n"), "{first:?}");
+(B[m[32m+        assert_eq!(
+(B[m[32m+            state_of(&app, s.f1),
+(B[m[32m+            clean(&root.join("sub/g.txt"), "F1\n"),
+(B[m[32m+            "{first:?}"
+(B[m[32m+        );
+(B[m         let second = emission(
+             &app,
+             project,
+[06:23:00] exit 1

@@ -1,0 +1,333 @@
+[05:37:10] start: cargo test -p scode-app --lib w87_tests --offline
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.230
+   Compiling syn v3.0.10
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling cc v1.14.0
+   Compiling libc v0.2.191
+   Compiling serde v1.0.230
+   Compiling memchr v2.8.4
+   Compiling serde_derive v1.0.230
+   Compiling cfg-if v1.0.5
+   Compiling tree-sitter-language v0.1.9
+   Compiling regex-syntax v0.8.12
+   Compiling smallvec v1.16.6
+   Compiling aho-corasick v1.1.5
+   Compiling synstructure v0.14.0
+   Compiling bitflags v2.13.2
+   Compiling log v0.4.35
+   Compiling regex-automata v0.4.19
+   Compiling rustversion v1.0.23
+   Compiling zerofrom-derive v0.1.8
+   Compiling crossbeam-utils v0.8.23
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling syn v2.0.119
+   Compiling stable_deref_trait v1.2.1
+   Compiling yoke v0.8.4
+   Compiling thiserror v2.0.21
+   Compiling scopeguard v1.2.0
+   Compiling zerovec-derive v0.11.7
+   Compiling thiserror-impl v2.0.21
+   Compiling zerovec v0.11.9
+   Compiling displaydoc v0.2.7
+   Compiling siphasher v1.0.5
+   Compiling zmij v1.0.23
+   Compiling rand_core v0.6.4
+   Compiling rustix v1.1.6
+   Compiling simdutf8 v0.1.5
+   Compiling rand v0.8.8
+   Compiling phf_shared v0.11.3
+   Compiling rand_core v0.10.1
+   Compiling linux-raw-sys v0.12.1
+   Compiling once_cell v1.21.4
+   Compiling phf_generator v0.11.3
+   Compiling pin-project-lite v0.2.19
+   Compiling tracing-core v0.1.37
+   Compiling crossbeam-epoch v0.9.21
+   Compiling same-file v1.0.6
+   Compiling serde_json v1.0.157
+   Compiling inotify-sys v0.1.8
+   Compiling getrandom v0.4.4
+   Compiling walkdir v2.5.1
+   Compiling phf_macros v0.11.3
+   Compiling tinystr v0.8.5
+   Compiling bstr v1.14.0
+   Compiling mio v1.2.6
+   Compiling tracing-attributes v0.1.32
+   Compiling itoa v1.0.19
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling crossbeam-deque v0.8.8
+   Compiling utf_types v1.0.0
+   Compiling tracing v0.1.44
+   Compiling utf8_iter v1.1.0
+   Compiling icu_locale_core v2.4.0
+   Compiling phf v0.11.3
+   Compiling zerotrie v0.2.5
+   Compiling potential_utf v0.1.6
+   Compiling encoding_rs v0.8.44
+   Compiling regex v1.13.2
+   Compiling ptr_meta_derive v0.3.2
+   Compiling icu_properties_data v2.4.0
+   Compiling cpufeatures v0.3.2
+   Compiling notify v9.0.0-rc.8
+   Compiling icu_normalizer_data v2.4.0
+   Compiling core_detect v1.0.0
+   Compiling ptr_meta v0.3.2
+   Compiling icu_collections v2.4.0
+   Compiling icu_provider v2.4.0
+   Compiling inotify v0.11.5
+   Compiling doxygen-rs v0.4.2
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-proto)
+   Compiling notify-types v2.3.1
+   Compiling tree-sitter v0.27.3
+   Compiling xxhash-rust v0.8.21
+   Compiling multiversion_no_op v1.0.0
+   Compiling lmdb-master-sys v0.2.6
+   Compiling rancor v0.1.3
+   Compiling constant_time_eq v0.6.2
+   Compiling bytecheck_derive v0.8.3
+   Compiling errno v0.3.15
+   Compiling zerocopy v0.8.66
+   Compiling lazy_static v1.5.1
+   Compiling autocfg v1.5.2
+   Compiling anstyle v1.0.15
+   Compiling fastrand v2.5.0
+   Compiling rayon-core v1.13.0
+   Compiling streaming-iterator v0.1.9
+   Compiling rustc-hash v2.1.4
+   Compiling version_check v0.9.5
+   Compiling file-id v0.2.3
+   Compiling parking_lot_core v0.9.12
+   Compiling ahash v0.8.17
+   Compiling tempfile v3.27.0
+   Compiling num-traits v0.2.19
+   Compiling sharded-slab v0.1.7
+   Compiling bytecheck v0.8.3
+   Compiling signal-hook-registry v1.4.9
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling globset v0.4.22
+   Compiling tracing-log v0.2.0
+   Compiling munge_macro v0.4.7
+   Compiling lock_api v0.5.0
+   Compiling crossbeam-queue v0.3.14
+   Compiling matchers v0.2.0
+   Compiling parking_lot_core v0.10.0
+   Compiling bincode v1.3.3
+   Compiling thread_local v1.1.10
+   Compiling tree-sitter-md v0.5.4
+   Compiling tree-sitter-python v0.25.0
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-go v0.25.0
+   Compiling tree-sitter-json v0.24.8
+   Compiling blake3 v1.8.9
+   Compiling bit-vec v0.10.2
+   Compiling heed v0.22.1
+   Compiling deranged v0.5.9
+   Compiling nu-ansi-term v0.50.3
+   Compiling num-conv v0.2.2
+   Compiling heed-traits v0.20.0
+   Compiling powerfmt v0.2.1
+   Compiling option-ext v0.2.0
+   Compiling time-core v0.1.9
+   Compiling foldhash v0.1.5
+   Compiling byteorder v1.5.1
+   Compiling time v0.3.55
+   Compiling heed-types v0.21.0
+   Compiling hashbrown v0.15.5
+   Compiling dirs-sys v0.4.1
+   Compiling tracing-subscriber v0.3.23
+   Compiling bit-set v0.11.1
+   Compiling parking_lot v0.13.0
+   Compiling synchronoise v1.0.1
+   Compiling munge v0.4.7
+   Compiling ignore v0.4.35
+   Compiling idna_adapter v1.2.2
+   Compiling rend v0.5.4
+   Compiling lock_api v0.4.14
+   Compiling crossbeam-channel v0.5.17
+   Compiling rkyv_derive v0.8.18
+   Compiling page_size v0.6.0
+   Compiling memmap2 v0.9.12
+   Compiling fff-search v0.12.0
+   Compiling either v1.19.0
+   Compiling str_indices v0.4.4
+   Compiling arrayvec v0.7.9
+   Compiling hashbrown v0.17.2
+   Compiling percent-encoding v2.3.2
+   Compiling symlink v0.1.0
+   Compiling tracing-appender v0.2.5
+   Compiling rkyv v0.8.18
+   Compiling form_urlencoded v1.2.3
+   Compiling ropey v1.6.1
+   Compiling rayon v1.12.0
+   Compiling parking_lot v0.12.5
+   Compiling idna v1.1.0
+   Compiling dirs v5.0.1
+   Compiling imara-diff v0.2.0
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling encoding_rs_io v0.1.8
+   Compiling fff-grep v0.12.0
+   Compiling terminal_size v0.4.4
+   Compiling grep-matcher v0.1.10
+   Compiling fff-query-parser v0.12.0
+   Compiling winnow v1.0.5
+   Compiling glidesort v0.1.2
+   Compiling pathdiff v0.2.3
+   Compiling neo_frizbee v0.13.3
+   Compiling arraydeque v0.5.1
+   Compiling clap_lex v1.1.2
+   Compiling unicode-width v0.2.3
+   Compiling annotate-snippets v0.12.18
+   Compiling clap_builder v4.6.10
+   Compiling granit-parser v3.1.0
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-doc)
+   Compiling url v2.5.9
+   Compiling ast-grep-core v0.51.4
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-syntax)
+   Compiling tokio-macros v2.7.2
+   Compiling serde_repr v0.1.21
+   Compiling wait-timeout v0.2.1
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling serde_spanned v1.1.3
+   Compiling nohash-hasher v0.2.0
+   Compiling base64 v0.23.1
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling fnv v1.0.7
+   Compiling bytes v1.12.2
+   Compiling quick-error v1.2.3
+   Compiling bitflags v1.3.2
+   Compiling lsp-types v0.95.1
+   Compiling rusty-fork v0.3.1
+   Compiling tokio v1.54.2
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling serde-saphyr v3.1.0
+   Compiling ast-grep-language v0.51.4
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-index)
+   Compiling clap v4.6.10
+   Compiling grep-searcher v0.1.18
+   Compiling grep-regex v0.1.15
+   Compiling chacha20 v0.10.2
+   Compiling chardetng v1.0.0
+   Compiling rand v0.10.5
+   Compiling rand_xorshift v0.5.0
+   Compiling divan-macros v0.1.21
+   Compiling tinyvec v1.13.3
+   Compiling condtype v1.3.0
+   Compiling unarray v0.1.4
+   Compiling regex-lite v0.1.9
+   Compiling divan v0.1.21
+   Compiling proptest v1.12.0
+   Compiling unicode-normalization v0.1.26
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-workspace)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-lsp)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 37s
+     Running unittests src/lib.rs (/home/thragg/cache/w87-poll-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 12 tests
+test poll::w87_tests::w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap ... FAILED
+test poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document ... FAILED
+test poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation ... FAILED
+test poll::w87_tests::w87_a_stale_source_under_the_removed_temp_folder_carries_the_moved_files_document ... FAILED
+test poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing ... FAILED
+test poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other ... FAILED
+test poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_moved_into_the_swapped_folder_later ... FAILED
+test poll::w87_tests::w87_an_unpaired_half_of_a_swap_waits_for_one_more_emission_and_its_other_half_completes_it ... FAILED
+test poll::w87_tests::w87_an_unpaired_half_never_applies_alone_and_is_dropped_after_one_more_emission ... ok
+test poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file ... FAILED
+test poll::w87_tests::w87_the_halves_of_a_folder_swap_in_two_emissions_land_each_document_on_its_own_file ... FAILED
+test poll::w87_tests::w87_a_bare_created_after_a_swap_is_a_candidate_never_a_carry ... ok
+
+failures:
+
+---- poll::w87_tests::w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap stdout ----
+
+thread 'poll::w87_tests::w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap' (2795809) panicked at crates/scode-app/src/poll.rs:10996:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj/T" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj/other" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, Conflict { doc: DocHandle(4), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(4), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj/sub/g.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj/sub/f.txt" }]
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj/sub/g.txt", view: Clean, text: "G2\n", dirty: false, deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623922302/proj/sub/g.txt", view: Clean, text: "F1\n", dirty: false, deleted: false }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document stdout ----
+
+thread 'poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document' (2795811) panicked at crates/scode-app/src/poll.rs:10662:9:
+["not on /home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/h.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/other/g.txt\", view: DeletedOnDisk, text: \"G1\\n\", dirty: false, deleted: true }", "not on /home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/sub/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/h.txt\", view: Clean, text: \"G1\\n\", dirty: false, deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/other" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/h.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/other/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/h.txt" }] g1=DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/other/g.txt", view: DeletedOnDisk, text: "G1\n", dirty: false, deleted: true } g2=DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928623931386/proj/h.txt", view: Clean, text: "G1\n", dirty: false, deleted: false }
+
+---- poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation stdout ----
+
+thread 'poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation' (2795813) panicked at crates/scode-app/src/poll.rs:10599:9:
+["not on /home/thragg/cache/tmp/w26-poll-2795807-1797827928624123005/proj/sub/inner/k.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-2795807-1797827928624123005/proj/other/k.txt\", view: DeletedOnDisk, text: \"F\\n\", dirty: false, deleted: true }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624123005/proj/other" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624123005/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624123005/proj/sub/inner/k.txt" }, Conflict { doc: DocHandle(3), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(3), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624123005/proj/sub/inner/k.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624123005/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624123005/proj/other/m.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624123005/proj/other/k.txt" }]
+
+---- poll::w87_tests::w87_a_stale_source_under_the_removed_temp_folder_carries_the_moved_files_document stdout ----
+
+thread 'poll::w87_tests::w87_a_stale_source_under_the_removed_temp_folder_carries_the_moved_files_document' (2795812) panicked at crates/scode-app/src/poll.rs:10684:9:
+["not on /home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/h.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/other/g.txt\", view: DeletedOnDisk, text: \"G1\\n\", dirty: false, deleted: true }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/other" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/T" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/h.txt" }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/h.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624124697/proj/other/g.txt" }]
+
+---- poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing stdout ----
+
+thread 'poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing' (2795810) panicked at crates/scode-app/src/poll.rs:10745:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj/other" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj/h.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj/other/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj/h.txt" }]
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj/h.txt", view: Clean, text: "G1\n", dirty: false, deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928624081993/proj/sub/g.txt", view: Clean, text: "G2\n", dirty: false, deleted: false }
+
+---- poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other stdout ----
+
+thread 'poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other' (2796078) panicked at crates/scode-app/src/poll.rs:10784:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/other" }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/h.txt", is_dir_parent_same: false }, MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/sub/g.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/other/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/h.txt" }]
+  left: [["/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/h.txt", "/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/sub/g.txt"]]
+ right: [["/home/thragg/cache/tmp/w26-poll-2795807-1797827928784001567/proj/h.txt"]]
+
+---- poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_moved_into_the_swapped_folder_later stdout ----
+
+thread 'poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_moved_into_the_swapped_folder_later' (2796042) panicked at crates/scode-app/src/poll.rs:10547:9:
+["not on /home/thragg/cache/tmp/w26-poll-2795807-1797827928772336497/proj/other/n.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-2795807-1797827928772336497/proj/sub/inner/n.txt\", view: DeletedOnDisk, text: \"B\\n\", dirty: false, deleted: true }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928772336497/proj/sub/inner" }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928772336497/proj/other/n.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928772336497/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928772336497/proj/other/h.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928772336497/proj/sub/inner/n.txt" }]
+
+---- poll::w87_tests::w87_an_unpaired_half_of_a_swap_waits_for_one_more_emission_and_its_other_half_completes_it stdout ----
+
+thread 'poll::w87_tests::w87_an_unpaired_half_of_a_swap_waits_for_one_more_emission_and_its_other_half_completes_it' (2796055) panicked at crates/scode-app/src/poll.rs:10827:13:
+assertion `left == right` failed: dirty=false: the first half waits with the document unobserved: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928780102869/proj/b.txt" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }]
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928780102869/proj/a.txt", view: Clean, text: "B\n", dirty: false, deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928780102869/proj/a.txt", view: Clean, text: "A\n", dirty: false, deleted: false }
+
+---- poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file stdout ----
+
+thread 'poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file' (2796049) panicked at crates/scode-app/src/poll.rs:10948:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928779257992/proj/sub/g.txt" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }]
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928779257992/proj/sub/f.txt", view: Clean, text: "F2\n", dirty: false, deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928779257992/proj/sub/f.txt", view: Clean, text: "F1\n", dirty: false, deleted: false }
+
+---- poll::w87_tests::w87_the_halves_of_a_folder_swap_in_two_emissions_land_each_document_on_its_own_file stdout ----
+
+thread 'poll::w87_tests::w87_the_halves_of_a_folder_swap_in_two_emissions_land_each_document_on_its_own_file' (2796230) panicked at crates/scode-app/src/poll.rs:10908:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928843271311/proj/other" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }]
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928843271311/proj/sub/f.txt", view: Clean, text: "F2\n", dirty: false, deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-2795807-1797827928843271311/proj/sub/f.txt", view: Clean, text: "F1\n", dirty: false, deleted: false }
+
+
+failures:
+    poll::w87_tests::w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap
+    poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing
+    poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document
+    poll::w87_tests::w87_a_stale_source_under_the_removed_temp_folder_carries_the_moved_files_document
+    poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation
+    poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_moved_into_the_swapped_folder_later
+    poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file
+    poll::w87_tests::w87_an_unpaired_half_of_a_swap_waits_for_one_more_emission_and_its_other_half_completes_it
+    poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other
+    poll::w87_tests::w87_the_halves_of_a_folder_swap_in_two_emissions_land_each_document_on_its_own_file
+
+test result: FAILED. 2 passed; 10 failed; 0 ignored; 0 measured; 142 filtered out; finished in 0.67s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[05:38:49] exit 101

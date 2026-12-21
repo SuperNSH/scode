@@ -1,0 +1,63 @@
+[06:25:02] start: cargo test -p scode-app --lib w87_tests --offline
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.23s
+     Running unittests src/lib.rs (/home/thragg/cache/w87-poll-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 12 tests
+test poll::w87_tests::w87_a_stale_source_under_the_removed_temp_folder_carries_the_moved_files_document ... ok
+test poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document ... FAILED
+test poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing ... FAILED
+test poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation ... FAILED
+test poll::w87_tests::w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap ... ok
+test poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_moved_into_the_swapped_folder_later ... ok
+test poll::w87_tests::w87_an_unpaired_half_never_applies_alone_and_is_dropped_after_one_more_emission ... ok
+test poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other ... FAILED
+test poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file ... FAILED
+test poll::w87_tests::w87_the_halves_of_a_folder_swap_in_two_emissions_land_each_document_on_its_own_file ... ok
+test poll::w87_tests::w87_an_unpaired_half_of_a_swap_waits_for_one_more_emission_and_its_other_half_completes_it ... ok
+test poll::w87_tests::w87_a_bare_created_after_a_swap_is_a_candidate_never_a_carry ... ok
+
+failures:
+
+---- poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document stdout ----
+
+thread 'poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document' (3023058) panicked at crates/scode-app/src/poll.rs:10933:9:
+["not on /home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/h.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/other/g.txt\", view: DeletedOnDisk, text: \"G1\\n\", dirty: false, deleted: true }", "not on /home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/sub/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/h.txt\", view: Clean, text: \"G1\\n\", dirty: false, deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/other" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/h.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/other/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/h.txt" }] g1=DocState { path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/other/g.txt", view: DeletedOnDisk, text: "G1\n", dirty: false, deleted: true } g2=DocState { path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798483818/proj/h.txt", view: Clean, text: "G1\n", dirty: false, deleted: false }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing stdout ----
+
+thread 'poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing' (3023057) panicked at crates/scode-app/src/poll.rs:11016:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj/other" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj/h.txt", is_dir_parent_same: false }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj/other/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj/h.txt" }]
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj/h.txt", view: Clean, text: "G1\n", dirty: false, deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798230195/proj/sub/g.txt", view: Clean, text: "G2\n", dirty: false, deleted: false }
+
+---- poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation stdout ----
+
+thread 'poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation' (3023060) panicked at crates/scode-app/src/poll.rs:10870:9:
+["not on /home/thragg/cache/tmp/w26-poll-3023054-1797830710798418920/proj/sub/inner/k.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023054-1797830710798418920/proj/sub/f.txt\", view: Clean, text: \"D\\n\", dirty: false, deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023054-1797830710798418920/proj/other/m.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023054-1797830710798418920/proj/sub/inner/k.txt\", view: Clean, text: \"F\\n\", dirty: false, deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798418920/proj/other" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798418920/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798418920/proj/other/m.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798418920/proj/sub/inner/k.txt" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830710798418920/proj/sub/inner/k.txt" }]
+
+---- poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other stdout ----
+
+thread 'poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other' (3023319) panicked at crates/scode-app/src/poll.rs:11045:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711094207513/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711094207513/proj/other" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711094207513/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711094207513/proj/other/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711094207513/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711094207513/proj/h.txt" }]
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711094207513/proj/sub/g.txt", view: Clean, text: "G\n", dirty: false, deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711094207513/proj/h.txt", view: Clean, text: "G\n", dirty: false, deleted: false }
+
+---- poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file stdout ----
+
+thread 'poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file' (3023292) panicked at crates/scode-app/src/poll.rs:11254:9:
+["not on /home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/other/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/sub/g.txt\", view: Clean, text: \"G2\\n\", dirty: false, deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/other/f.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/sub/f.txt\", view: Clean, text: \"F2\\n\", dirty: false, deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/sub/f.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/other/f.txt\", view: Clean, text: \"G1\\n\", dirty: false, deleted: false }", "not on /home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/sub/g.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/other/g.txt\", view: Clean, text: \"F1\\n\", dirty: false, deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/sub/f.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/sub" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/other" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/sub/g.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3023054-1797830711090579386/proj/sub/f.txt" }]
+
+
+failures:
+    poll::w87_tests::w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing
+    poll::w87_tests::w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document
+    poll::w87_tests::w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation
+    poll::w87_tests::w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file
+    poll::w87_tests::w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other
+
+test result: FAILED. 7 passed; 5 failed; 0 ignored; 0 measured; 142 filtered out; finished in 0.80s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[06:25:11] exit 101

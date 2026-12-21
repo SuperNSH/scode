@@ -1048,6 +1048,7 @@ struct BatchRename {
     pending: bool,
     blocked: bool,
     announced: bool,
+    cookie: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1093,10 +1094,15 @@ pub(crate) struct FsBatch {
     tails: Vec<(DocHandle, PathBuf, PathBuf)>,
     repathed_any: bool,
     chunk_renames: HashMap<(PathBuf, PathBuf), (PathBuf, PathBuf)>,
+    chunk_cookies: HashMap<(PathBuf, PathBuf), Option<u64>>,
     contested: HashSet<(PathBuf, PathBuf)>,
     group_at: HashMap<(PathBuf, PathBuf), (usize, usize)>,
     chunk_base: usize,
     chunk_seen: usize,
+    carried_by: HashMap<DocHandle, usize>,
+    rotated: bool,
+    carried_over: bool,
+    held_since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -1191,15 +1197,21 @@ impl FsBatch {
             tails: Vec::new(),
             repathed_any: false,
             chunk_renames: HashMap::new(),
+            chunk_cookies: HashMap::new(),
             contested: HashSet::new(),
             group_at: HashMap::new(),
             chunk_base: 0,
             chunk_seen: 0,
+            carried_by: HashMap::new(),
+            rotated: false,
+            carried_over: false,
+            held_since: None,
         }
     }
 
     fn enter_chunk(&mut self, events: &[FsEvent]) {
         self.chunk_renames.clear();
+        self.chunk_cookies.clear();
         let mut renames = Vec::new();
         for event in events
             .iter()
@@ -1209,8 +1221,9 @@ impl FsBatch {
                 continue;
             };
             let canonical = (canon(old), canon(&event.path));
-            self.chunk_renames
-                .insert((old.to_path_buf(), event.path.clone()), canonical.clone());
+            let key = (old.to_path_buf(), event.path.clone());
+            self.chunk_renames.insert(key.clone(), canonical.clone());
+            self.chunk_cookies.insert(key, event.cookie);
             renames.push(canonical);
         }
         self.contested = contested_renames(&renames);
@@ -1311,6 +1324,11 @@ impl FsBatch {
             self.chunk_seen += 1;
             let group_settled =
                 span.is_some_and(|(first, last)| first < position && last == position);
+            let cookie = self
+                .chunk_cookies
+                .get(&(old.to_path_buf(), path.to_path_buf()))
+                .copied()
+                .flatten();
             self.renames.push(BatchRename {
                 from,
                 to: path_c,
@@ -1318,7 +1336,9 @@ impl FsBatch {
                 pending: true,
                 blocked: false,
                 announced: false,
+                cookie,
             });
+            self.rotated = self.rotated || self.closes_rotation(index);
             if deferred && self.carries_a_document(state, index) {
                 if group_settled {
                     self.settle_renames(state, out);
@@ -1410,6 +1430,10 @@ impl FsBatch {
         if root == *old_c || root.starts_with(old_c) {
             return None;
         }
+        let refilled = self
+            .renames
+            .iter()
+            .any(|rename| path_within(old_c, &rename.to));
         let mut plan = Vec::new();
         for (doc, pre_path) in self.rename_candidates(state, old_c) {
             let Some(entry) = state.docs.get(&doc) else {
@@ -1424,6 +1448,11 @@ impl FsBatch {
             } else {
                 to.join(suffix)
             };
+            if self.repathed.contains(&doc)
+                && !self.continued_on_evidence(state, index, entry, &new_path, refilled)
+            {
+                continue;
+            }
             let step = if backup_destination(&root, old_c, to)
                 || backup_destination(&root, &pre_path, &new_path)
             {
@@ -1446,7 +1475,186 @@ impl FsBatch {
                 step,
             });
         }
+        if plan.is_empty()
+            && let Some(planned) = self.moved_on_document(state, index)
+        {
+            plan.push(planned);
+        }
         Some(plan)
+    }
+
+    // why: the debouncer orders a batch by kernel time, so a rename listed before the one that carried a document continues it only on the disk's evidence.
+    fn continued_on_evidence(
+        &self,
+        state: &AppState,
+        index: usize,
+        entry: &DocEntry,
+        new_path: &Path,
+        refilled: bool,
+    ) -> bool {
+        let identity_of_entry =
+            || identity_at(state.fs.as_ref(), new_path, &ContentKey::of_entry(entry));
+        if self
+            .carried_by
+            .get(&entry.handle)
+            .is_some_and(|by| *by > index)
+        {
+            return state.fs.metadata(&entry.path).is_err()
+                && identity_of_entry() == Identity::Match;
+        }
+        if !refilled || state.fs.metadata(&entry.path).is_err() {
+            return true;
+        }
+        !destination_holds_other_bytes(identity_of_entry())
+    }
+
+    fn moved_on_document(&self, state: &AppState, index: usize) -> Option<Planned> {
+        let rename = &self.renames[index];
+        let new_path = rename.to.clone();
+        let root = project_root(state, self.project);
+        if !self.rotated || !state.fs.metadata(&new_path).is_ok_and(|meta| meta.is_file) {
+            return None;
+        }
+        let same_kernel_rename =
+            |entry: &DocEntry| match (self.carried_by.get(&entry.handle), rename.cookie) {
+                (Some(by), Some(cookie)) => self.renames[*by].cookie == Some(cookie),
+                _ => false,
+            };
+        let moved: Vec<DocHandle> = state
+            .docs
+            .values()
+            .filter(|entry| entry.project == self.project && !entry.is_detached())
+            .filter(|entry| {
+                self.carried_by
+                    .get(&entry.handle)
+                    .is_some_and(|by| *by < index)
+                    && self
+                        .carried
+                        .get(&entry.handle)
+                        .is_some_and(|carried_on| *carried_on != entry.path)
+                    && !same_kernel_rename(entry)
+                    && state.fs.metadata(&entry.path).is_err()
+                    && identity_at(state.fs.as_ref(), &new_path, &ContentKey::of_entry(entry))
+                        == Identity::Match
+            })
+            .map(|entry| entry.handle)
+            .collect();
+        let [doc] = moved.as_slice() else {
+            return None;
+        };
+        let pre_path = state.docs.get(doc).map(|entry| entry.path.clone())?;
+        let step = if backup_destination(&root, &pre_path, &new_path) {
+            Step::Backup
+        } else if !path_within(&new_path, &root) || default_ignored(&new_path) {
+            Step::Outside
+        } else {
+            Step::Carry(Carry {
+                doc: *doc,
+                occupant: occupant_at(state, self.project, &new_path, *doc),
+                pre_path: pre_path.clone(),
+                new_path,
+            })
+        };
+        Some(Planned {
+            doc: *doc,
+            pre_path,
+            step,
+        })
+    }
+
+    fn closes_rotation(&self, start: usize) -> bool {
+        let origin = &self.renames[start].from;
+        let mut stack = vec![self.renames[start].to.clone()];
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        while let Some(at) = stack.pop() {
+            if at == *origin {
+                return true;
+            }
+            if seen.insert(at.clone()) {
+                stack.extend(
+                    self.renames
+                        .iter()
+                        .filter(|rename| rename.from == at)
+                        .map(|rename| rename.to.clone()),
+                );
+            }
+        }
+        false
+    }
+
+    fn lone_rename(&self, index: usize) -> bool {
+        let rename = &self.renames[index];
+        self.renames.iter().enumerate().all(|(other, rename2)| {
+            other == index
+                || (rename2.from != rename.from
+                    && rename2.from != rename.to
+                    && rename2.to != rename.from
+                    && rename2.to != rename.to)
+        })
+    }
+
+    // why: notify-debouncer-full emits per queue deadline, so the two renames of one swap can arrive in consecutive emissions.
+    fn carry_over(&mut self, state: &AppState) -> Option<Self> {
+        if self.carried_over {
+            return None;
+        }
+        let mut renames = Vec::new();
+        let mut held: Vec<Option<DocHandle>> = Vec::new();
+        for (index, rename) in self.renames.iter().enumerate() {
+            if !rename.pending || !rename.blocked || !self.lone_rename(index) {
+                continue;
+            }
+            let blocked: Vec<Carry> = self
+                .plan_rename(state, index)
+                .into_iter()
+                .flatten()
+                .filter_map(|planned| match planned.step {
+                    Step::Carry(carry) if carry.occupant.is_some() => Some(carry),
+                    _ => None,
+                })
+                .collect();
+            if blocked.is_empty()
+                || blocked
+                    .iter()
+                    .any(|carry| state.fs.metadata(&carry.pre_path).is_err())
+            {
+                continue;
+            }
+            renames.push(BatchRename {
+                group: 0,
+                ..rename.clone()
+            });
+            held.extend(
+                blocked
+                    .into_iter()
+                    .flat_map(|carry| [Some(carry.doc), carry.occupant]),
+            );
+        }
+        if renames.is_empty() {
+            return None;
+        }
+        held.sort_by_key(|doc| doc.map_or(u64::MAX, DocHandle::as_u64));
+        held.dedup();
+        let mut over = Self::new(state, self.project);
+        over.carried_over = true;
+        over.held_since = Some(Instant::now());
+        over.chunk_base = renames.len();
+        over.renames = renames;
+        for doc in held.into_iter().flatten() {
+            if let Some(at) = self.touched.iter().position(|(touched, _)| *touched == doc) {
+                over.touched.push(self.touched.remove(at));
+                over.touched_set.insert(doc);
+                self.touched_set.remove(&doc);
+            }
+        }
+        Some(over)
+    }
+
+    fn held_past_window(&self) -> bool {
+        self.carried_over
+            && self
+                .held_since
+                .is_some_and(|since| since.elapsed() >= scode_workspace::watch::DEFAULT_DEBOUNCE)
     }
 
     fn apply_rename(
@@ -1549,6 +1757,7 @@ impl FsBatch {
                     repath_doc_state(state, project, doc, &pre_path, &new_path);
                     self.repathed.insert(doc);
                     self.carried.insert(doc, path_c.clone());
+                    self.carried_by.insert(doc, index);
                     self.arrivals.push(doc);
                     self.repathed_any = true;
                     self.touch(doc, Touch::Observe);
@@ -1803,6 +2012,7 @@ impl FsBatch {
         }
         repath_doc_state(state, self.project, doc, &current, &origin);
         self.carried.remove(&doc);
+        self.carried_by.remove(&doc);
         self.tails.retain(|(handle, _, _)| *handle != doc);
         self.touch_remove(doc);
         out.push(AppEvent::FileChanged {
@@ -1878,6 +2088,7 @@ impl FsBatch {
         self.reoffer.retain(|touched| *touched != doc);
         self.tails.retain(|(touched, _, _)| *touched != doc);
         self.carried.remove(&doc);
+        self.carried_by.remove(&doc);
         out.push(AppEvent::DocumentDetached {
             project,
             doc,
@@ -1935,6 +2146,11 @@ impl FsBatch {
             batch.repathed_any,
         )
     }
+}
+
+// why: notify-debouncer-full names a file moved out of a swapped folder by a stale source path, so a file still at its path is not the one that moved.
+fn destination_holds_other_bytes(identity: Identity) -> bool {
+    identity == Identity::Different
 }
 
 fn carry_order(a: &Carry, b: &Carry) -> std::cmp::Ordering {
@@ -2028,31 +2244,59 @@ fn shared_document_path(state: &AppState, project: ProjectHandle) -> Option<Path
     shared_document_paths(state, project).into_iter().next()
 }
 
-fn file_matches_key(fs: &dyn FileSystem, path: &Path, key: &ContentKey) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Identity {
+    Match,
+    Different,
+    Unknown,
+}
+
+fn identity_at(fs: &dyn FileSystem, path: &Path, key: &ContentKey) -> Identity {
+    if !key.edges_known() {
+        return Identity::Unknown;
+    }
     let Ok(meta) = fs.metadata(path) else {
-        return false;
+        return Identity::Unknown;
     };
-    if !key.may_match(meta.len) || !key.edges_known() {
-        return false;
+    if !meta.is_file {
+        return Identity::Different;
+    }
+    if !key.may_match(meta.len) {
+        return Identity::Different;
     }
     let edge = meta.len.min(scode_workspace::IDENTITY_EDGE_BYTES as u64);
     let Ok(edge_len) = usize::try_from(edge) else {
-        return false;
+        return Identity::Unknown;
     };
     let Ok(head) = fs.read_range(path, 0, edge_len) else {
-        return false;
+        return Identity::Unknown;
     };
     if head.len() != edge_len {
-        return false;
+        return Identity::Unknown;
     }
     let head_hash = hash_bytes(&head);
     if edge == meta.len {
-        return key.matches(head_hash, meta.len);
+        return if key.matches(head_hash, meta.len) {
+            Identity::Match
+        } else {
+            Identity::Different
+        };
     }
     let Ok(tail) = fs.read_range(path, meta.len - edge, edge_len) else {
-        return false;
+        return Identity::Unknown;
     };
-    tail.len() == edge_len && key.edges_match(head_hash, hash_bytes(&tail))
+    if tail.len() != edge_len {
+        return Identity::Unknown;
+    }
+    if key.edges_match(head_hash, hash_bytes(&tail)) {
+        Identity::Match
+    } else {
+        Identity::Different
+    }
+}
+
+fn file_matches_key(fs: &dyn FileSystem, path: &Path, key: &ContentKey) -> bool {
+    identity_at(fs, path, key) == Identity::Match
 }
 
 fn live_offer(entry: &DocEntry) -> bool {
@@ -2434,6 +2678,14 @@ impl App {
                     };
                     events.push(ev);
                 }
+                let expired_hold = events
+                    .is_empty()
+                    .then(|| {
+                        state.projects.get_mut(&handle).and_then(|proj| {
+                            proj.fs_batch.take_if(|batch| batch.held_past_window())
+                        })
+                    })
+                    .flatten();
                 if !events.is_empty() {
                     let mut batch = state
                         .projects
@@ -2456,15 +2708,36 @@ impl App {
                         .get(&handle)
                         .is_none_or(|p| p.pending_fs_events.is_empty());
                     if drained {
+                        let leftover = batch.carry_over(&state);
                         if let Some(work) = batch.plan(&mut state, true, &mut out) {
                             drop(state);
                             let resolved = work.resolve();
                             state = self.state.lock();
                             resolved.apply(&mut state, &mut out);
                         }
+                        if let Some(leftover) = leftover
+                            && let Some(proj) = state.projects.get_mut(&handle)
+                        {
+                            proj.fs_batch = Some(leftover);
+                        }
                     } else if let Some(proj) = state.projects.get_mut(&handle) {
                         proj.fs_batch = Some(batch);
                     }
+                } else if let Some(leftover) = expired_hold.as_ref()
+                    && let Some(work) = FsBatchWork::plan(
+                        &mut state,
+                        handle,
+                        &leftover.touched,
+                        &[],
+                        Vec::new(),
+                        Vec::new(),
+                        false,
+                    )
+                {
+                    drop(state);
+                    let resolved = work.resolve();
+                    state = self.state.lock();
+                    resolved.apply(&mut state, &mut out);
                 }
                 let client = state.live_client(handle);
                 if let Some(client) = &client {
@@ -10334,5 +10607,705 @@ mod w85_tests {
         );
         app.close_project(project, DirtyPolicy::Discard)
             .expect("discard closes");
+    }
+}
+
+#[cfg(test)]
+mod w87_tests {
+    use super::*;
+    use crate::types::DirtyPolicy;
+
+    fn fixture(files: &[(&str, &str)]) -> (App, PathBuf, ProjectHandle) {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        let _ = app.poll_events(Duration::from_millis(20));
+        app.state
+            .lock()
+            .projects
+            .get_mut(&project)
+            .unwrap()
+            .watcher
+            .take();
+        (app, root, project)
+    }
+
+    fn renamed(from: &Path, to: &Path) -> FsEvent {
+        FsEvent::renamed(from, to)
+    }
+
+    fn removed(path: &Path) -> FsEvent {
+        FsEvent::removed(path)
+    }
+
+    fn created(path: &Path) -> FsEvent {
+        FsEvent::created(path)
+    }
+
+    fn modified(path: &Path) -> FsEvent {
+        FsEvent::modified(path)
+    }
+
+    fn inject(app: &App, project: ProjectHandle, events: &[FsEvent]) -> Vec<AppEvent> {
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        process_fs_batch(&mut state, project, events, &mut out);
+        out
+    }
+
+    fn queue(app: &App, project: ProjectHandle, events: &[FsEvent]) {
+        let mut state = app.state.lock();
+        let proj = state.projects.get_mut(&project).unwrap();
+        for event in events {
+            proj.pending_fs_events.push_back(event.clone());
+        }
+    }
+
+    fn pending(app: &App, project: ProjectHandle) -> usize {
+        app.state
+            .lock()
+            .projects
+            .get(&project)
+            .map_or(0, |p| p.pending_fs_events.len())
+    }
+
+    fn emission(app: &App, project: ProjectHandle, events: &[FsEvent]) -> Vec<AppEvent> {
+        queue(app, project, events);
+        let mut out = Vec::new();
+        while pending(app, project) > 0 {
+            out.extend(app.poll_events(Duration::from_millis(20)));
+        }
+        out
+    }
+
+    fn open(app: &App, project: ProjectHandle, path: &Path) -> DocHandle {
+        app.open_document(project, path).expect("open doc")
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct DocState {
+        path: PathBuf,
+        view: ConflictView,
+        text: String,
+        dirty: bool,
+        deleted: bool,
+    }
+
+    fn state_of(app: &App, doc: DocHandle) -> DocState {
+        let info = app.document(doc).expect("info");
+        let deleted = app
+            .state
+            .lock()
+            .docs
+            .get(&doc)
+            .is_some_and(|entry| entry.file_state.deleted);
+        DocState {
+            path: info.path.clone(),
+            view: info.conflict,
+            text: app.document_text(doc).unwrap_or_default(),
+            dirty: info.dirty,
+            deleted,
+        }
+    }
+
+    fn clean(path: &Path, text: &str) -> DocState {
+        DocState {
+            path: path.to_path_buf(),
+            view: ConflictView::Clean,
+            text: text.to_string(),
+            dirty: false,
+            deleted: false,
+        }
+    }
+
+    fn disk(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    fn landed(app: &App, docs: &[(&DocHandle, &Path, &str)]) -> Vec<String> {
+        docs.iter()
+            .filter_map(|(doc, at, text)| {
+                let s = state_of(app, **doc);
+                (s.path != *at || s.deleted || s.view != ConflictView::Clean || s.text != *text)
+                    .then(|| format!("not on {}: {s:?}", at.display()))
+            })
+            .collect()
+    }
+
+    fn violations(app: &App, project: ProjectHandle, docs: &[DocHandle]) -> Vec<String> {
+        let mut bad = Vec::new();
+        if let Some(path) = shared_document_path(&app.state.lock(), project) {
+            bad.push(format!("two live documents at {}", path.display()));
+        }
+        for doc in docs {
+            let s = state_of(app, *doc);
+            if s.path.exists() {
+                if !s.dirty
+                    && !s.deleted
+                    && s.view == ConflictView::Clean
+                    && s.text != disk(&s.path)
+                {
+                    bad.push(format!("a clean document differs from its file: {s:?}"));
+                }
+            } else if s.view != ConflictView::DeletedOnDisk {
+                bad.push(format!("a missing file is not surfaced: {s:?}"));
+            }
+        }
+        bad
+    }
+
+    fn offers(out: &[AppEvent], doc: DocHandle) -> Vec<Vec<String>> {
+        out.iter()
+            .filter_map(|e| match e {
+                AppEvent::MoveCandidates { doc: d, candidates } if *d == doc => Some(
+                    candidates
+                        .iter()
+                        .map(|c| c.path.display().to_string())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn batch_in_progress(app: &App, project: ProjectHandle) -> bool {
+        FsBatch::in_progress(&app.state.lock(), project).is_some()
+    }
+
+    fn mv(root: &Path, from: &str, to: &str) {
+        let (from, to) = (root.join(from), root.join(to));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(&from, &to).unwrap();
+    }
+
+    fn swap_dirs(root: &Path, a: &str, b: &str, temp: &str) -> Vec<FsEvent> {
+        mv(root, a, temp);
+        mv(root, b, a);
+        mv(root, temp, b);
+        vec![
+            renamed(&root.join(a), &root.join(b)),
+            renamed(&root.join(b), &root.join(a)),
+        ]
+    }
+
+    #[test]
+    fn w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_moved_into_the_swapped_folder_later()
+     {
+        let (app, root, project) = fixture(&[
+            ("a.txt", "A\n"),
+            ("b.txt", "B\n"),
+            ("sub/inner/h.txt", "H\n"),
+            ("other/k.txt", "K\n"),
+        ]);
+        let (a, b, h) = (
+            open(&app, project, &root.join("a.txt")),
+            open(&app, project, &root.join("b.txt")),
+            open(&app, project, &root.join("sub/inner/h.txt")),
+        );
+        let mut events = swap_dirs(&root, "sub/inner", "other", "T");
+        mv(&root, "b.txt", "other/n.txt");
+        events.push(renamed(&root.join("b.txt"), &root.join("other/n.txt")));
+        assert_eq!(disk(&root.join("other/n.txt")), "B\n");
+        let out = inject(&app, project, &events);
+        let bad = landed(
+            &app,
+            &[
+                (&a, &root.join("a.txt"), "A\n"),
+                (&b, &root.join("other/n.txt"), "B\n"),
+                (&h, &root.join("other/h.txt"), "H\n"),
+            ],
+        );
+        assert!(bad.is_empty(), "{bad:?} {out:?}");
+        assert!(offers(&out, b).is_empty(), "{out:?}");
+        assert!(violations(&app, project, &[a, b, h]).is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn w87_a_swap_whose_second_half_selects_nothing_does_not_capture_a_file_carried_through_the_swapped_folder_by_a_rotation()
+     {
+        let (app, root, project) = fixture(&[
+            ("a.txt", "A\n"),
+            ("b.txt", "B\n"),
+            ("sub/f.txt", "F\n"),
+            ("sub/inner/h.txt", "H\n"),
+            ("other/k.txt", "K\n"),
+            ("d.txt", "D\n"),
+        ]);
+        let (a, b, f, k) = (
+            open(&app, project, &root.join("a.txt")),
+            open(&app, project, &root.join("b.txt")),
+            open(&app, project, &root.join("sub/f.txt")),
+            open(&app, project, &root.join("other/k.txt")),
+        );
+        let mut events = swap_dirs(&root, "sub/inner", "other", "T");
+        mv(&root, "d.txt", "other/m.txt");
+        mv(&root, "sub/f.txt", "t.txt");
+        mv(&root, "other/m.txt", "sub/f.txt");
+        mv(&root, "sub/inner/k.txt", "other/m.txt");
+        mv(&root, "t.txt", "sub/inner/k.txt");
+        events.push(renamed(&root.join("d.txt"), &root.join("sub/f.txt")));
+        events.push(renamed(
+            &root.join("sub/f.txt"),
+            &root.join("sub/inner/k.txt"),
+        ));
+        events.push(renamed(
+            &root.join("sub/inner/k.txt"),
+            &root.join("other/m.txt"),
+        ));
+        assert_eq!(disk(&root.join("sub/inner/k.txt")), "F\n");
+        assert_eq!(disk(&root.join("other/m.txt")), "K\n");
+        let out = inject(&app, project, &events);
+        let bad = landed(
+            &app,
+            &[
+                (&a, &root.join("a.txt"), "A\n"),
+                (&b, &root.join("b.txt"), "B\n"),
+                (&f, &root.join("sub/inner/k.txt"), "F\n"),
+                (&k, &root.join("other/m.txt"), "K\n"),
+            ],
+        );
+        assert!(bad.is_empty(), "{bad:?} {out:?}");
+        assert!(offers(&out, f).is_empty(), "{out:?}");
+        assert!(
+            violations(&app, project, &[a, b, f, k]).is_empty(),
+            "{out:?}"
+        );
+    }
+
+    const FOLDER_SWAP: [(&str, &str); 4] = [
+        ("sub/f.txt", "F1\n"),
+        ("sub/g.txt", "G1\n"),
+        ("other/f.txt", "F2\n"),
+        ("other/g.txt", "G2\n"),
+    ];
+
+    struct Swapped {
+        root: PathBuf,
+        f1: DocHandle,
+        g1: DocHandle,
+        f2: DocHandle,
+        g2: DocHandle,
+    }
+
+    fn swapped_docs(app: &App, project: ProjectHandle, root: &Path) -> Swapped {
+        Swapped {
+            root: root.to_path_buf(),
+            f1: open(app, project, &root.join("sub/f.txt")),
+            g1: open(app, project, &root.join("sub/g.txt")),
+            f2: open(app, project, &root.join("other/f.txt")),
+            g2: open(app, project, &root.join("other/g.txt")),
+        }
+    }
+
+    fn swap_then_file_out(root: &Path) -> Vec<FsEvent> {
+        let events = swap_dirs(root, "sub", "other", "T");
+        mv(root, "other/g.txt", "h.txt");
+        events
+    }
+
+    fn swap_then_file_out_landing(app: &App, s: &Swapped) -> Vec<String> {
+        let root = &s.root;
+        landed(
+            app,
+            &[
+                (&s.f1, &root.join("other/f.txt"), "F1\n"),
+                (&s.g1, &root.join("h.txt"), "G1\n"),
+                (&s.f2, &root.join("sub/f.txt"), "F2\n"),
+                (&s.g2, &root.join("sub/g.txt"), "G2\n"),
+            ],
+        )
+    }
+
+    #[test]
+    fn w87_a_stale_source_naming_the_pre_swap_path_carries_the_moved_files_document_and_leaves_the_other_folders_document()
+     {
+        let (app, root, project) = fixture(&FOLDER_SWAP);
+        let s = swapped_docs(&app, project, &root);
+        let mut events = swap_then_file_out(&root);
+        events.push(renamed(&root.join("sub/g.txt"), &root.join("h.txt")));
+        assert_eq!(disk(&root.join("h.txt")), "G1\n");
+        assert_eq!(disk(&root.join("sub/g.txt")), "G2\n");
+        let out = inject(&app, project, &events);
+        let bad = swap_then_file_out_landing(&app, &s);
+        assert!(
+            bad.is_empty(),
+            "{bad:?} {out:?} g1={:?} g2={:?}",
+            state_of(&app, s.g1),
+            state_of(&app, s.g2)
+        );
+        assert!(offers(&out, s.g1).is_empty(), "{out:?}");
+        assert!(
+            violations(&app, project, &[s.f1, s.g1, s.f2, s.g2]).is_empty(),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn w87_a_stale_source_under_the_removed_temp_folder_carries_the_moved_files_document() {
+        let (app, root, project) = fixture(&FOLDER_SWAP);
+        let s = swapped_docs(&app, project, &root);
+        let mut events = swap_then_file_out(&root);
+        events.push(removed(&root.join("T")));
+        events.push(renamed(&root.join("T/g.txt"), &root.join("h.txt")));
+        let out = inject(&app, project, &events);
+        let bad = swap_then_file_out_landing(&app, &s);
+        assert!(bad.is_empty(), "{bad:?} {out:?}");
+        assert!(offers(&out, s.g1).is_empty(), "{out:?}");
+        assert!(
+            violations(&app, project, &[s.f1, s.g1, s.f2, s.g2]).is_empty(),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn w87_a_bare_created_after_a_swap_is_a_candidate_never_a_carry() {
+        let (app, root, project) = fixture(&FOLDER_SWAP);
+        let s = swapped_docs(&app, project, &root);
+        let mut events = swap_then_file_out(&root);
+        events.push(created(&root.join("h.txt")));
+        let out = inject(&app, project, &events);
+        assert_eq!(
+            state_of(&app, s.g2),
+            clean(&root.join("sub/g.txt"), "G2\n"),
+            "{out:?}"
+        );
+        assert_eq!(
+            state_of(&app, s.f1),
+            clean(&root.join("other/f.txt"), "F1\n"),
+            "{out:?}"
+        );
+        assert_eq!(
+            state_of(&app, s.g1),
+            DocState {
+                path: root.join("other/g.txt"),
+                view: ConflictView::DeletedOnDisk,
+                text: "G1\n".to_string(),
+                dirty: false,
+                deleted: true,
+            },
+            "{out:?}"
+        );
+        assert_eq!(
+            offers(&out, s.g1),
+            vec![vec![root.join("h.txt").display().to_string()]],
+            "{out:?}"
+        );
+        app.follow_move(s.g1, &root.join("h.txt"))
+            .expect("the explicit follow completes the move");
+        let _ = super::w26_tests::drain_events(&app);
+        assert!(swap_then_file_out_landing(&app, &s).is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn w87_a_rename_repeating_the_kernel_cookie_of_the_swap_completes_nothing() {
+        let (app, root, project) = fixture(&FOLDER_SWAP);
+        let s = swapped_docs(&app, project, &root);
+        let events = [
+            renamed(&root.join("sub"), &root.join("other")).with_cookie(Some(7)),
+            renamed(&root.join("other"), &root.join("sub")).with_cookie(Some(8)),
+            renamed(&root.join("sub/g.txt"), &root.join("h.txt")).with_cookie(Some(7)),
+        ];
+        mv(&root, "sub", "T");
+        mv(&root, "other", "sub");
+        mv(&root, "T", "other");
+        mv(&root, "other/g.txt", "h.txt");
+        let out = inject(&app, project, &events);
+        assert_eq!(
+            state_of(&app, s.g2),
+            clean(&root.join("sub/g.txt"), "G2\n"),
+            "{out:?}"
+        );
+        assert_eq!(
+            state_of(&app, s.g1).view,
+            ConflictView::DeletedOnDisk,
+            "{out:?}"
+        );
+        assert_eq!(
+            offers(&out, s.g1),
+            vec![vec![root.join("h.txt").display().to_string()]],
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn w87_identical_files_after_a_swap_keep_the_path_based_carry_and_offer_the_other() {
+        let (app, root, project) = fixture(&[
+            ("sub/f.txt", "F1\n"),
+            ("sub/g.txt", "G\n"),
+            ("other/f.txt", "F2\n"),
+            ("other/g.txt", "G\n"),
+        ]);
+        let s = swapped_docs(&app, project, &root);
+        let mut events = swap_then_file_out(&root);
+        events.push(renamed(&root.join("sub/g.txt"), &root.join("h.txt")));
+        let out = inject(&app, project, &events);
+        assert_eq!(
+            state_of(&app, s.g2),
+            clean(&root.join("h.txt"), "G\n"),
+            "{out:?}"
+        );
+        assert_eq!(
+            state_of(&app, s.g1).view,
+            ConflictView::DeletedOnDisk,
+            "{out:?}"
+        );
+        assert_eq!(
+            offers(&out, s.g1),
+            vec![vec![
+                root.join("h.txt").display().to_string(),
+                root.join("sub/g.txt").display().to_string(),
+            ]],
+            "{out:?}"
+        );
+        assert_eq!(
+            state_of(&app, s.f1),
+            clean(&root.join("other/f.txt"), "F1\n"),
+            "{out:?}"
+        );
+    }
+
+    fn file_swap_disk(root: &Path) {
+        let (a, b, t) = (root.join("a.txt"), root.join("b.txt"), root.join("t"));
+        std::fs::rename(&a, &t).unwrap();
+        std::fs::rename(&b, &a).unwrap();
+        std::fs::rename(&t, &b).unwrap();
+    }
+
+    #[test]
+    fn w87_an_unpaired_half_of_a_swap_waits_for_one_more_emission_and_its_other_half_completes_it()
+    {
+        for dirty in [false, true] {
+            let (app, root, project) =
+                fixture(&[("a.txt", "A\n"), ("b.txt", "B\n"), ("c.txt", "C\n")]);
+            let (a, b) = (
+                open(&app, project, &root.join("a.txt")),
+                open(&app, project, &root.join("b.txt")),
+            );
+            let a_text = if dirty { "A\nEDIT\n" } else { "A\n" };
+            if dirty {
+                app.document_edited(a, a_text).expect("type");
+            }
+            let (pa, pb) = (root.join("a.txt"), root.join("b.txt"));
+            file_swap_disk(&root);
+            let first = emission(&app, project, &[renamed(&pa, &pb)]);
+            assert_eq!(
+                state_of(&app, a),
+                DocState {
+                    path: pa.clone(),
+                    view: ConflictView::Clean,
+                    text: a_text.to_string(),
+                    dirty,
+                    deleted: false,
+                },
+                "dirty={dirty}: the first half waits with the document unobserved: {first:?}"
+            );
+            assert_eq!(
+                state_of(&app, b),
+                clean(&pb, "B\n"),
+                "dirty={dirty}: {first:?}"
+            );
+            assert!(batch_in_progress(&app, project), "dirty={dirty}");
+            let second = emission(&app, project, &[renamed(&pb, &pa)]);
+            assert_eq!(
+                state_of(&app, a),
+                DocState {
+                    path: pb.clone(),
+                    view: ConflictView::Clean,
+                    text: a_text.to_string(),
+                    dirty,
+                    deleted: false,
+                },
+                "dirty={dirty}: a={:?} {second:?}",
+                state_of(&app, a)
+            );
+            assert_eq!(
+                state_of(&app, b),
+                clean(&pa, "B\n"),
+                "dirty={dirty}: b={:?} {second:?}",
+                state_of(&app, b)
+            );
+            assert!(!batch_in_progress(&app, project), "dirty={dirty}");
+            let bad = violations(&app, project, &[a, b]);
+            assert!(
+                bad.is_empty(),
+                "dirty={dirty}: {bad:?} a={:?} b={:?}",
+                state_of(&app, a),
+                state_of(&app, b)
+            );
+            assert!(
+                first
+                    .iter()
+                    .chain(second.iter())
+                    .all(|event| !matches!(event, AppEvent::Conflict { doc, .. } if *doc == a)),
+                "dirty={dirty}: no conflict for the waiting document: {first:?} {second:?}"
+            );
+            let _ = app.close_project(project, DirtyPolicy::Discard);
+        }
+    }
+
+    #[test]
+    fn w87_an_unpaired_half_never_applies_alone_and_is_dropped_after_one_more_emission() {
+        let (app, root, project) = fixture(&[("a.txt", "A\n"), ("b.txt", "B\n"), ("c.txt", "C\n")]);
+        let (a, b) = (
+            open(&app, project, &root.join("a.txt")),
+            open(&app, project, &root.join("b.txt")),
+        );
+        let (pa, pb) = (root.join("a.txt"), root.join("b.txt"));
+        file_swap_disk(&root);
+        let first = emission(&app, project, &[renamed(&pa, &pb)]);
+        assert_eq!(state_of(&app, a).path, pa, "{first:?}");
+        assert_eq!(state_of(&app, b).path, pb, "{first:?}");
+        let second = emission(&app, project, &[modified(&root.join("c.txt"))]);
+        assert_eq!(state_of(&app, a).path, pa, "{second:?}");
+        assert_eq!(state_of(&app, b).path, pb, "{second:?}");
+        assert!(
+            !state_of(&app, a).deleted && !state_of(&app, b).deleted,
+            "{second:?}"
+        );
+        assert!(!batch_in_progress(&app, project), "{second:?}");
+    }
+
+    #[test]
+    fn w87_the_halves_of_a_folder_swap_in_two_emissions_land_each_document_on_its_own_file() {
+        let (app, root, project) = fixture(&FOLDER_SWAP);
+        let s = swapped_docs(&app, project, &root);
+        mv(&root, "sub", "T");
+        mv(&root, "other", "sub");
+        mv(&root, "T", "other");
+        let first = emission(
+            &app,
+            project,
+            &[renamed(&root.join("sub"), &root.join("other"))],
+        );
+        assert_eq!(
+            state_of(&app, s.f1),
+            clean(&root.join("sub/f.txt"), "F1\n"),
+            "{first:?}"
+        );
+        assert_eq!(
+            state_of(&app, s.g1),
+            clean(&root.join("sub/g.txt"), "G1\n"),
+            "{first:?}"
+        );
+        let second = emission(
+            &app,
+            project,
+            &[renamed(&root.join("other"), &root.join("sub"))],
+        );
+        let bad = landed(
+            &app,
+            &[
+                (&s.f1, &root.join("other/f.txt"), "F1\n"),
+                (&s.g1, &root.join("other/g.txt"), "G1\n"),
+                (&s.f2, &root.join("sub/f.txt"), "F2\n"),
+                (&s.g2, &root.join("sub/g.txt"), "G2\n"),
+            ],
+        );
+        assert!(bad.is_empty(), "{bad:?} {second:?}");
+        assert!(
+            violations(&app, project, &[s.f1, s.g1, s.f2, s.g2]).is_empty(),
+            "{second:?}"
+        );
+        assert!(!batch_in_progress(&app, project), "{second:?}");
+    }
+
+    #[test]
+    fn w87_an_inner_file_swap_split_over_two_emissions_before_a_folder_swap_lands_each_document_on_its_own_file()
+     {
+        let (app, root, project) = fixture(&FOLDER_SWAP);
+        let s = swapped_docs(&app, project, &root);
+        std::fs::rename(root.join("sub/f.txt"), root.join("sub/t.txt")).unwrap();
+        std::fs::rename(root.join("sub/g.txt"), root.join("sub/f.txt")).unwrap();
+        std::fs::rename(root.join("sub/t.txt"), root.join("sub/g.txt")).unwrap();
+        mv(&root, "sub", "T");
+        mv(&root, "other", "sub");
+        mv(&root, "T", "other");
+        let first = emission(
+            &app,
+            project,
+            &[renamed(&root.join("sub/f.txt"), &root.join("sub/g.txt"))],
+        );
+        assert_eq!(
+            state_of(&app, s.f1),
+            clean(&root.join("sub/f.txt"), "F1\n"),
+            "{first:?}"
+        );
+        let second = emission(
+            &app,
+            project,
+            &[
+                renamed(&root.join("sub/g.txt"), &root.join("sub/f.txt")),
+                renamed(&root.join("sub"), &root.join("other")),
+                renamed(&root.join("other"), &root.join("sub")),
+            ],
+        );
+        let bad = landed(
+            &app,
+            &[
+                (&s.f1, &root.join("other/g.txt"), "F1\n"),
+                (&s.g1, &root.join("other/f.txt"), "G1\n"),
+                (&s.f2, &root.join("sub/f.txt"), "F2\n"),
+                (&s.g2, &root.join("sub/g.txt"), "G2\n"),
+            ],
+        );
+        assert!(bad.is_empty(), "{bad:?} {second:?}");
+        assert!(
+            violations(&app, project, &[s.f1, s.g1, s.f2, s.g2]).is_empty(),
+            "{second:?}"
+        );
+    }
+
+    #[test]
+    fn w87_a_folder_swap_whose_second_half_is_the_next_emission_completes_after_the_inner_swap() {
+        let (app, root, project) = fixture(&FOLDER_SWAP);
+        let s = swapped_docs(&app, project, &root);
+        std::fs::rename(root.join("sub/f.txt"), root.join("sub/t.txt")).unwrap();
+        std::fs::rename(root.join("sub/g.txt"), root.join("sub/f.txt")).unwrap();
+        std::fs::rename(root.join("sub/t.txt"), root.join("sub/g.txt")).unwrap();
+        mv(&root, "sub", "T");
+        mv(&root, "other", "sub");
+        mv(&root, "T", "other");
+        mv(&root, "other/g.txt", "h.txt");
+        let first = emission(
+            &app,
+            project,
+            &[
+                renamed(&root.join("sub/f.txt"), &root.join("sub/g.txt")),
+                renamed(&root.join("sub/g.txt"), &root.join("sub/f.txt")),
+                removed(&root.join("T")),
+                renamed(&root.join("sub"), &root.join("other")),
+            ],
+        );
+        assert_eq!(
+            state_of(&app, s.f1),
+            clean(&root.join("sub/g.txt"), "F1\n"),
+            "{first:?}"
+        );
+        let second = emission(
+            &app,
+            project,
+            &[
+                renamed(&root.join("other"), &root.join("sub")),
+                removed(&root.join("T")),
+                renamed(&root.join("T/g.txt"), &root.join("h.txt")),
+            ],
+        );
+        let bad = landed(
+            &app,
+            &[
+                (&s.f1, &root.join("h.txt"), "F1\n"),
+                (&s.g1, &root.join("other/f.txt"), "G1\n"),
+                (&s.f2, &root.join("sub/f.txt"), "F2\n"),
+                (&s.g2, &root.join("sub/g.txt"), "G2\n"),
+            ],
+        );
+        assert!(bad.is_empty(), "{bad:?} {second:?}");
+        assert!(
+            violations(&app, project, &[s.f1, s.g1, s.f2, s.g2]).is_empty(),
+            "{second:?}"
+        );
     }
 }
