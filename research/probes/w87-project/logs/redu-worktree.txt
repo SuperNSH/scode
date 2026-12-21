@@ -1,0 +1,5 @@
+Preparing worktree (detached HEAD c36a52f)
+Updating files:  89% (4112/4593)Updating files:  90% (4134/4593)Updating files:  91% (4180/4593)Updating files:  92% (4226/4593)Updating files:  93% (4272/4593)Updating files:  94% (4318/4593)Updating files:  95% (4364/4593)Updating files:  96% (4410/4593)Updating files:  97% (4456/4593)Updating files:  98% (4502/4593)Updating files:  99% (4548/4593)Updating files: 100% (4593/4593)Updating files: 100% (4593/4593), done.
+HEAD is now at c36a52f docs(briefs): W87 close W86-01..05 in two parallel packages
+base=c36a52f (c36a52f0b0e2d3e42372f6a4ea7068f87d3c4e28) fix=c36a52f0b0e2d3e42372f6a4ea7068f87d3c4e28 crates-dirty=3
+worktree removed 05:54:26

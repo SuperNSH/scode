@@ -1184,7 +1184,9 @@ impl App {
             let mut doc_handles = Vec::new();
             for entry in state.docs.values().filter(|d| d.project == project) {
                 doc_handles.push(entry.handle);
-                if let Some(lang) = &entry.language_name {
+                if let Some(lang) = &entry.language_name
+                    && !entry.is_detached()
+                {
                     docs.push((
                         entry.doc_id,
                         entry.path.clone(),

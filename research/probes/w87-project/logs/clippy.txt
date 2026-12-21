@@ -1,0 +1,41 @@
+[05:39:07] start: cargo clippy -p scode-app --all-targets --offline -- -D warnings (sibling_cargo=0 rustc=0 avail_gib=6.3)
+    Checking rand_core v0.10.1
+    Checking rustix v1.1.6
+    Checking getrandom v0.4.4
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-proto)
+    Checking anstyle v1.0.15
+    Checking bit-vec v0.10.2
+    Checking bit-set v0.11.1
+    Checking ahash v0.8.17
+    Checking annotate-snippets v0.12.18
+    Checking tempfile v3.27.0
+    Checking terminal_size v0.4.4
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-doc)
+    Checking fff-search v0.12.0
+    Checking ast-grep-core v0.51.4
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-syntax)
+    Checking clap_lex v1.1.2
+    Checking clap_builder v4.6.10
+    Checking serde-saphyr v3.1.0
+    Checking ast-grep-language v0.51.4
+    Checking wait-timeout v0.2.1
+    Checking fnv v1.0.7
+    Checking quick-error v1.2.3
+    Checking rusty-fork v0.3.1
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-workspace)
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-lsp)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-index)
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-search)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-languages)
+    Checking clap v4.6.10
+    Checking chacha20 v0.10.2
+    Checking rand v0.10.5
+    Checking rand_xorshift v0.5.0
+    Checking regex-lite v0.1.9
+    Checking condtype v1.3.0
+    Checking unarray v0.1.4
+    Checking proptest v1.12.0
+    Checking divan v0.1.21
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.07s
+[05:39:20] exit 0

@@ -1,5 +1,5 @@
 use crate::project::{MAX_DOC_BYTES, apply_edits_locked, open_document_locked_opts, save_locked};
-use crate::state::{AppState, EncodingInfo};
+use crate::state::{AppState, DocEntry, EncodingInfo};
 use crate::types::{
     AppEvent, DirEntry, DirMeta, DocHandle, EditOrigin, ListOpts, OpenOpts, ProjectHandle,
     RecentProject, SaveReport, ShutdownReport, TabState, TrustState,
@@ -23,6 +23,13 @@ const BINARY_SNIFF_BYTES: usize = 8192;
 
 fn not_found(what: &str) -> ScodeError {
     ScodeError::new(ErrorCode::NotFound, format!("{what} not found"))
+}
+
+fn detached_refusal(entry: &DocEntry, action: &str) -> ScodeError {
+    ScodeError::conflict(format!(
+        "{action} {}: the document is detached (its file was taken by another document); save it under a new path first",
+        entry.reported_path().display()
+    ))
 }
 
 pub(crate) fn is_binary_bytes(bytes: &[u8]) -> bool {
@@ -367,7 +374,7 @@ impl App {
         if entry.is_read_only() {
             return Err(ScodeError::new(
                 ErrorCode::Permission,
-                format!("{} is read-only", entry.path.display()),
+                format!("{} is read-only", entry.reported_path().display()),
             ));
         }
         let entry_path = entry.path.clone();
@@ -529,6 +536,9 @@ impl App {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if entry.project != project {
                 return Err(not_found("document in project"));
+            }
+            if entry.is_detached() {
+                return Err(detached_refusal(entry, "reopen_with_encoding"));
             }
             if entry.doc.pending() || entry.doc.is_dirty() {
                 return Err(ScodeError::conflict(
@@ -704,6 +714,15 @@ impl App {
             if entry.project != project {
                 return Err(not_found("document in project"));
             }
+            if entry.is_detached() {
+                return Err(ScodeError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "{}: the document is detached; it has no file to read from",
+                        entry.reported_path().display()
+                    ),
+                ));
+            }
             (entry.path.clone(), entry.encoding.encoding)
         };
         let bytes = {
@@ -727,6 +746,9 @@ impl App {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if entry.project != project {
                 return Err(not_found("document in project"));
+            }
+            if entry.is_detached() {
+                return Err(detached_refusal(entry, "restore_backup"));
             }
             if entry.doc.pending() || entry.doc.is_dirty() {
                 return Err(ScodeError::conflict(
@@ -809,6 +831,9 @@ impl App {
             let entry = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             if entry.project != project {
                 return Err(not_found("document in project"));
+            }
+            if entry.is_detached() {
+                return Err(detached_refusal(entry, "discard_backup"));
             }
             entry.path.clone()
         };

@@ -496,7 +496,7 @@ pub(crate) fn save_locked(
     if entry.is_read_only() {
         return Err(ScodeError::new(
             ErrorCode::Permission,
-            format!("{} is read-only", entry.path.display()),
+            format!("{} is read-only", entry.reported_path().display()),
         ));
     }
     if entry.is_detached() {
@@ -649,7 +649,7 @@ fn retry_still_dirty_for_close_locked(
     let path = state
         .docs
         .get(&doc)
-        .map(|d| d.path.clone())
+        .map(DocEntry::reported_path)
         .unwrap_or_default();
     let still_dirty = state.docs.get(&doc).is_some_and(is_dirty_entry);
     let reason = if still_dirty {
@@ -1418,7 +1418,7 @@ impl App {
                     state
                         .docs
                         .values()
-                        .filter(|d| d.project == handle)
+                        .filter(|d| d.project == handle && !d.is_detached())
                         .filter_map(|d| {
                             d.language_name
                                 .as_ref()
@@ -1899,7 +1899,7 @@ impl App {
             if entry.project != p {
                 return Err(not_found("document in project"));
             }
-            (is_dirty_entry(entry), entry.path.clone())
+            (is_dirty_entry(entry), entry.reported_path())
         };
         if dirty_flag {
             match dirty {
@@ -3014,5 +3014,368 @@ mod w81_tests {
         assert_eq!(shared_path(&m.app, project), None);
         assert!(read_record(&m.record).contains("method=didRenameFiles"));
         let _ = m.app.close_project(project, DirtyPolicy::Discard);
+    }
+}
+
+#[cfg(test)]
+mod w87_tests {
+    use super::*;
+    use crate::AppConfig;
+    use scode_lsp::mock_server::{mock_args, mock_exe, read_record};
+    use scode_lsp::router::{Recipe, Recipes};
+    use scode_workspace::Encoding;
+    use std::time::Instant;
+
+    const MAIN: &str = "fn main() {}\n";
+    const LIB: &str = "fn lib() {}\n";
+
+    type State = (
+        PathBuf,
+        scode_proto::Revision,
+        bool,
+        ConflictView,
+        Option<PathBuf>,
+        String,
+    );
+
+    struct Fixture {
+        app: Arc<App>,
+        root: PathBuf,
+        project: ProjectHandle,
+        record: PathBuf,
+        main: PathBuf,
+        lib: PathBuf,
+        detached: DocHandle,
+        keeper: DocHandle,
+    }
+
+    #[derive(Debug)]
+    struct ServerTrace {
+        initializers: usize,
+        opens: Vec<String>,
+    }
+
+    impl ServerTrace {
+        fn read(record: &Path) -> Self {
+            let record = read_record(record);
+            Self {
+                initializers: record
+                    .lines()
+                    .filter(|line| *line == "frame method=initialize")
+                    .count(),
+                opens: record
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("frame method=didOpen"))
+                    .filter_map(|rest| rest.split_once(" uri="))
+                    .map(|(_, uri)| uri.to_string())
+                    .collect(),
+            }
+        }
+    }
+
+    fn scratch_dir(label: &str) -> PathBuf {
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join("cache/tmp"));
+        let nanos = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = base.join(format!("w87-{label}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn mock_recipes(record: &Path) -> Recipes {
+        let mut recipe = Recipe::new("mock", &mock_exe().to_string_lossy(), &["rust"]);
+        recipe.args = mock_args();
+        recipe.env.insert("SCODE_MOCK_LSP".into(), "default".into());
+        recipe.env.insert(
+            "SCODE_MOCK_RECORD".into(),
+            record.to_string_lossy().into_owned().into(),
+        );
+        let mut recipes = Recipes::empty();
+        recipes.upsert(recipe);
+        recipes
+    }
+
+    fn detach_like_the_batch_end_release(f: &Fixture) {
+        std::fs::rename(&f.lib, &f.main).unwrap();
+        let mut state = f.app.state.lock();
+        let keeper = state
+            .docs
+            .get_mut(&f.keeper)
+            .expect("the keeper stays open");
+        keeper.path = f.main.clone();
+        keeper.file_state.path = f.main.clone();
+        let loser = state
+            .docs
+            .get_mut(&f.detached)
+            .expect("the loser stays open");
+        loser.detached_origin = Some(std::mem::take(&mut loser.path));
+        loser.file_state.path = PathBuf::new();
+        let (doc_id, project) = (loser.doc_id, loser.project);
+        if let Some(client) = state.live_client(project) {
+            let _ = client.close_document(doc_id);
+        }
+    }
+
+    fn detached_fixture(label: &str, trusted: bool, mock: bool, main_read_only: bool) -> Fixture {
+        let dir = scratch_dir(label);
+        let (root, record) = (dir.join("proj"), dir.join("record.txt"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("main.rs"), MAIN).unwrap();
+        std::fs::write(root.join("lib.rs"), LIB).unwrap();
+        let config = AppConfig::with_storage_root(dir.join("storage"));
+        let config = if mock {
+            config.with_recipes(mock_recipes(&record))
+        } else {
+            config
+        };
+        let app = Arc::new(App::new(config).expect("app"));
+        let decision = if trusted {
+            TrustDecision::Trusted
+        } else {
+            TrustDecision::Untrusted
+        };
+        let project = app.open_project(&root, decision).expect("open project");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app
+            .state
+            .lock()
+            .projects
+            .get(&project)
+            .is_none_or(|proj| !proj.installer_done)
+        {
+            let _ = app.poll_events(Duration::from_millis(5));
+            assert!(Instant::now() < deadline, "the installer never finished");
+        }
+        app.state
+            .lock()
+            .projects
+            .get_mut(&project)
+            .unwrap()
+            .watcher
+            .take();
+        let (main, lib) = (root.join("main.rs"), root.join("lib.rs"));
+        let detached = if main_read_only {
+            app.open_document_read_only(&main)
+                .expect("open main.rs read-only")
+        } else {
+            app.open_document(project, &main).expect("open main.rs")
+        };
+        let keeper = app.open_document(project, &lib).expect("open lib.rs");
+        let f = Fixture {
+            app,
+            root,
+            project,
+            record,
+            main,
+            lib,
+            detached,
+            keeper,
+        };
+        detach_like_the_batch_end_release(&f);
+        let info = f.app.document(f.detached).expect("the loser stays open");
+        assert!(
+            info.path.as_os_str().is_empty()
+                && info.detached_origin.as_deref() == Some(f.main.as_path())
+                && info.dirty
+                && info.conflict == ConflictView::Clean
+                && f.app.document_text(f.detached).unwrap() == MAIN,
+            "fixture: the document of main.rs is detached: {info:?}"
+        );
+        f
+    }
+
+    fn wait_server(app: &App, record: &Path, ready: impl Fn(&ServerTrace) -> bool) -> ServerTrace {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = app.poll_events(Duration::from_millis(20));
+            let trace = ServerTrace::read(record);
+            if ready(&trace) {
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = app.poll_events(Duration::from_millis(20));
+                return ServerTrace::read(record);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the mock server never got there: {trace:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn state_of(app: &App, doc: DocHandle) -> State {
+        let info = app.document(doc).expect("the document stays open");
+        (
+            info.path,
+            info.revision,
+            info.dirty,
+            info.conflict,
+            info.detached_origin,
+            app.document_text(doc).expect("text"),
+        )
+    }
+
+    fn refusal(result: ScodeResult<impl std::fmt::Debug>) -> ScodeError {
+        result.expect_err("refused")
+    }
+
+    fn names_the_former_path(err: &ScodeError, former: &str) -> bool {
+        err.message.contains(former)
+    }
+
+    #[test]
+    fn w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document()
+     {
+        let f = detached_fixture("restart", true, true, false);
+        let before = wait_server(&f.app, &f.record, |trace| {
+            trace.initializers >= 1 && trace.opens.len() >= 2
+        });
+        f.app
+            .restart_lsp(f.project)
+            .expect("restart the trusted project's server");
+        let after = wait_server(&f.app, &f.record, |trace| {
+            trace.initializers > before.initializers && trace.opens.len() > before.opens.len()
+        });
+        let opened: Vec<String> = after.opens[before.opens.len()..].to_vec();
+        assert_eq!(
+            opened,
+            [path_to_file_uri(&f.main)],
+            "the fresh server opens the project's live documents only: {after:?}"
+        );
+        let _ = f.app.close_project(f.project, DirtyPolicy::Discard);
+    }
+
+    #[test]
+    fn w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document()
+     {
+        let f = detached_fixture("trust", false, true, false);
+        let before = ServerTrace::read(&f.record);
+        assert!(
+            before.initializers == 0 && before.opens.is_empty(),
+            "no server before the grant: {before:?}"
+        );
+        f.app.trust(&f.root, false).expect("grant trust");
+        let after = wait_server(&f.app, &f.record, |trace| {
+            trace.initializers >= 1 && !trace.opens.is_empty()
+        });
+        assert_eq!(
+            after.opens,
+            [path_to_file_uri(&f.main)],
+            "the new server opens the project's live documents only: {after:?}"
+        );
+        let _ = f.app.close_project(f.project, DirtyPolicy::Discard);
+    }
+
+    #[test]
+    fn w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard()
+     {
+        let f = detached_fixture("close", false, false, false);
+        let former = f.main.display().to_string();
+        let (before, keeper) = (state_of(&f.app, f.detached), state_of(&f.app, f.keeper));
+        for (policy, err) in [
+            (
+                DirtyPolicy::Prompt,
+                refusal(
+                    f.app
+                        .close_document(f.project, f.detached, DirtyPolicy::Prompt),
+                ),
+            ),
+            (
+                DirtyPolicy::SaveAll,
+                refusal(
+                    f.app
+                        .close_document(f.project, f.detached, DirtyPolicy::SaveAll),
+                ),
+            ),
+        ] {
+            assert_eq!(err.code, ErrorCode::Conflict, "{policy:?}: {err:?}");
+            assert!(names_the_former_path(&err, &former), "{policy:?}: {err:?}");
+        }
+        assert_eq!(
+            state_of(&f.app, f.detached),
+            before,
+            "the refusals change nothing"
+        );
+        f.app
+            .close_document(f.project, f.detached, DirtyPolicy::Discard)
+            .expect("discard closes it");
+        assert!(f.app.document(f.detached).is_err());
+        assert_eq!(state_of(&f.app, f.keeper), keeper);
+    }
+
+    #[test]
+    fn w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path() {
+        let f = detached_fixture("read-only", false, false, true);
+        let former = f.main.display().to_string();
+        for (what, err) in [
+            ("save_document", refusal(f.app.save_document(f.detached))),
+            (
+                "save_as",
+                refusal(
+                    f.app
+                        .save_as(f.project, f.detached, &f.root.join("new.rs"), false),
+                ),
+            ),
+            (
+                "close_document under SaveAll",
+                refusal(
+                    f.app
+                        .close_document(f.project, f.detached, DirtyPolicy::SaveAll),
+                ),
+            ),
+        ] {
+            assert_eq!(err.code, ErrorCode::Permission, "{what}: {err:?}");
+            assert!(names_the_former_path(&err, &former), "{what}: {err:?}");
+        }
+        assert!(!f.root.join("new.rs").exists());
+    }
+
+    #[test]
+    fn w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone()
+     {
+        let f = detached_fixture("features", false, false, false);
+        let former = f.main.display().to_string();
+        let before = state_of(&f.app, f.detached);
+        for (what, err) in [
+            (
+                "reopen_with_encoding",
+                refusal(
+                    f.app
+                        .reopen_with_encoding(f.project, f.detached, Encoding::Utf8),
+                ),
+            ),
+            (
+                "restore_backup",
+                refusal(f.app.restore_backup(f.project, f.detached)),
+            ),
+            (
+                "discard_backup",
+                refusal(f.app.discard_backup(f.project, f.detached)),
+            ),
+        ] {
+            assert_eq!(err.code, ErrorCode::Conflict, "{what}: {err:?}");
+            assert!(names_the_former_path(&err, &former), "{what}: {err:?}");
+        }
+        let disk = refusal(f.app.disk_text(f.project, f.detached));
+        assert_eq!(disk.code, ErrorCode::NotFound, "disk_text: {disk:?}");
+        assert!(names_the_former_path(&disk, &former), "disk_text: {disk:?}");
+        assert_eq!(
+            state_of(&f.app, f.detached),
+            before,
+            "the refusals change nothing"
+        );
+        let reopened = f
+            .app
+            .reopen_with_encoding(f.project, f.keeper, Encoding::Utf8)
+            .expect("the keeper re-decodes from its file");
+        assert_eq!(reopened, f.keeper);
+        let info = f.app.document(f.keeper).expect("the keeper stays open");
+        assert!(
+            info.path == f.main && !info.dirty && f.app.document_text(f.keeper).unwrap() == LIB,
+            "the control: {info:?}"
+        );
     }
 }
