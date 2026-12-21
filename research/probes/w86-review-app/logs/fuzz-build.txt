@@ -3,3 +3,28 @@
    Compiling w55-fuzz v0.1.0 (/home/thragg/cache/w86-review-app-head/research/probes/w86-review-app/fuzz)
     Finished `release` profile [optimized] target(s) in 1m 33s
 [03:20:35] exit 0
+[08:25:44] start: cargo build --release --offline --manifest-path /home/thragg/cache/w86-review-app-head/research/probes/w86-review-app/fuzz/Cargo.toml
+error: manifest path `/home/thragg/cache/w86-review-app-head/research/probes/w86-review-app/fuzz/Cargo.toml` does not exist
+[08:25:44] exit 101
+[08:26:27] start: cargo build --release --offline --manifest-path /home/thragg/nsh/scode/research/probes/w86-review-app/fuzz/Cargo.toml
+   Compiling tracing v0.1.45
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode/crates/scode-proto)
+   Compiling rustc-hash v2.1.5
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling tracing-subscriber v0.3.24
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling fff-grep v0.12.1
+   Compiling fff-query-parser v0.12.1
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode/crates/scode-doc)
+   Compiling tracing-appender v0.2.6
+   Compiling fff-search v0.12.0
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode/crates/scode-syntax)
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode/crates/scode-workspace)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode/crates/scode-languages)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode/crates/scode-search)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+   Compiling w55-fuzz v0.1.0 (/home/thragg/nsh/scode/research/probes/w86-review-app/fuzz)
+    Finished `release` profile [optimized] target(s) in 2m 52s
+[08:29:20] exit 0
