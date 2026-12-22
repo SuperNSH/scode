@@ -11,6 +11,7 @@ members = [
     "crates/scode-search",
     "crates/scode-bench",
     "crates/scode-app",
+    "crates/scode-vim",
 ]
 
 [workspace.package]
@@ -32,6 +33,7 @@ scode-index = { path = "crates/scode-index" }
 scode-lsp = { path = "crates/scode-lsp" }
 scode-search = { path = "crates/scode-search" }
 scode-app = { path = "crates/scode-app" }
+scode-vim = { path = "crates/scode-vim" }
 
 # --- text / diff (scode-doc) ---
 ropey = { version = "=1.6.1", default-features = false, features = ["simd", "cr_lines"] }
