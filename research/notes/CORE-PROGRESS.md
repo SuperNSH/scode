@@ -13,14 +13,14 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 
 | ID | Workstream | Branch / worktree | Status | Tests (passed/failed/ignored) | Note |
 |---|---|---|---|---|---|
-| 0 | Baseline audit | `master` | running | — | `~/cache/scode-baseline.log` |
-| 1 | `scode-app::classify()` universal resource router | `core/classify` / `../scode-wt-classify` | pending | — | `research/notes/core-classify.md` |
-| 2 | `crates/scode-service` (`scode-ipc/v1`, supervisor, locator, sandbox) + `ServiceLifecycle.tla` | `core/service` / `../scode-wt-service` | pending | — | `research/notes/core-service.md` |
+| 0 | Baseline audit | `master` | running (totals pass) | — | `~/cache/scode-baseline.log`; Landlock ABI 6, seccomp, memfd OK; cgroup memory.max EPERM from shell |
+| 1 | `scode-app::classify()` universal resource router | `core/classify` / `../scode-wt-classify` | agent `classify` (t1d9) running | — | `research/notes/core-classify.md` |
+| 2 | `crates/scode-service` (`scode-ipc/v1`, supervisor, locator, sandbox) + `ServiceLifecycle.tla` | `core/service` / `../scode-wt-service` | agent `service` (t1db) running | — | `research/notes/core-service.md` |
 | 3 | `services/scode-pdf` (darkline reader-core + export + memtag, 14 fuzz seeds) | `core/pdf` / `../scode-wt-pdf` | blocked by 2 | — | `research/notes/core-pdf.md` |
 | 4a | `services/scode-archive` (ZIP) | `core/archive` / `../scode-wt-archive` | blocked by 2 | — | `research/notes/core-archive.md` |
 | 4b | `services/scode-img` (> 24 MP / exotic tiled renderer) | `core/img` / `../scode-wt-img` | blocked by 2 | — | `research/notes/core-img.md` |
 | 4c | `services/scode-git` (gitublo + comonad parsers, notify, 0 polling) | `core/git` / `../scode-wt-git` | blocked by 2 | — | `research/notes/core-git.md` |
-| 5a | `crates/scode-vim` (C1, opt-in, default off) | `core/vim` / `../scode-wt-vim` | pending | — | `research/notes/core-vim.md` |
+| 5a | `crates/scode-vim` (C1, opt-in, default off) | `core/vim` / `../scode-wt-vim` | agent `vim` (t1dc) running | — | `research/notes/core-vim.md` |
 | 5b | `services/scode-acp` (lane wire, 0 warm agents, trust gate) | `core/acp` / `../scode-wt-acp` | blocked by 2 | — | `research/notes/core-acp.md` |
 | 6 | `crates/scode-ext` (+ `scode-ext-host`) C4 WASM foundation | `core/ext` / `../scode-wt-ext` | blocked by 2 | — | `research/notes/core-ext.md` |
 
