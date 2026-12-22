@@ -1,0 +1,352 @@
+//! `scode-mock-service`: fault-injecting stand-in for a C3 service (fault suite target).
+//!
+//! `scode-mock-service <mode> [--slow-ms N] [--panic-op OP] [--sandbox [policy.json]]`
+//! Modes: `echo`, `hang`, `lie-payload`, `flood-header`, `crash`, `ignore-eof`, `spawn-child`,
+//! `slow`, `panic-on-op`, `sandbox-selftest`, `cgroup-selftest`, `shm-pixels`, `fd0`.
+//! Every request id is appended to `$SCODE_MOCK_LOG` (one per line) when set.
+
+use std::io::Write;
+use std::time::Duration;
+
+use scode_proto::{ScodeError, ScodeResult};
+use scode_service::PlatformSandbox;
+use scode_service::child::{self, Answer, Dispatch};
+use scode_service::ipc::{Limits, PixelSource, Request};
+use serde_json::Value;
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut sandbox_policy: Option<String> = None;
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--sandbox" {
+            let next = iter.next();
+            sandbox_policy = match next.as_ref().and_then(|value| value.to_str()) {
+                Some(json) if json.starts_with('{') => Some(json.to_owned()),
+                _ => None,
+            };
+            if let Some(next) = next.filter(|_| sandbox_policy.is_none()) {
+                rest.push(next);
+            }
+            sandbox_policy = Some(sandbox_policy.unwrap_or_else(|| "default".to_owned()));
+            continue;
+        }
+        rest.push(arg);
+    }
+    let mode = rest
+        .first()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let flag = |name: &str| -> Option<String> {
+        rest.iter()
+            .position(|value| value.as_os_str() == name)
+            .and_then(|index| rest.get(index + 1))
+            .map(|value| value.to_string_lossy().into_owned())
+    };
+    let slow = flag("--slow-ms").and_then(|value| value.parse::<u64>().ok());
+    let panic_op = flag("--panic-op");
+    let policy = sandbox_policy.map(|json| {
+        if json == "default" {
+            scode_service::SandboxPolicy::default()
+        } else {
+            serde_json::from_str(&json).unwrap_or_else(|error| panic!("policy json: {error}"))
+        }
+    });
+    run(&mode, policy, slow, panic_op)
+}
+
+fn apply(policy: &scode_service::SandboxPolicy) -> Result<(), ScodeError> {
+    #[cfg(all(feature = "sandbox", target_os = "linux"))]
+    {
+        scode_service::LinuxSandbox.apply(policy)
+    }
+    #[cfg(not(all(feature = "sandbox", target_os = "linux")))]
+    {
+        let _ = policy;
+        Err(ScodeError::new(
+            scode_proto::ErrorCode::Unsupported,
+            "sandbox feature off",
+        ))
+    }
+}
+
+#[cfg(all(feature = "sandbox", target_os = "linux"))]
+type SandboxReport = scode_service::sandbox::linux::SandboxReport;
+
+#[cfg(not(all(feature = "sandbox", target_os = "linux")))]
+type SandboxReport = ();
+
+fn run(
+    mode: &str,
+    policy: Option<scode_service::SandboxPolicy>,
+    slow: Option<u64>,
+    panic_op: Option<String>,
+) -> std::process::ExitCode {
+    if let Some(policy) = &policy
+        && let Err(error) = apply(policy)
+    {
+        let _ = writeln!(std::io::stderr(), "scode-mock-service: sandbox: {error}");
+        return std::process::ExitCode::from(2);
+    }
+    match mode {
+        "" => {
+            eprintln!("usage: scode-mock-service <mode> [--slow-ms N] [--panic-op OP] [--sandbox]");
+            std::process::ExitCode::from(2)
+        }
+        "hang" => loop {
+            std::thread::park();
+        },
+        "crash" => {
+            let mut channel = child::stdout_channel(Limits::default()).expect("fd 1 socket");
+            if let Ok(Some(received)) = channel.recv() {
+                log_request(
+                    received
+                        .frame
+                        .header
+                        .get("id")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                );
+                std::process::exit(7);
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        "flood-header" | "lie-payload" => raw_mode(mode),
+        "sandbox-selftest" => {
+            let report = match &policy {
+                None => serde_json::json!({"error": "no --sandbox flag"}),
+                Some(policy) => sandbox_selftest(policy),
+            };
+            child::run(move |request: &Request| {
+                Ok(Answer::from(serde_json::json!({
+                    "op": request.op,
+                    "selftest": report,
+                })))
+            })
+        }
+        "cgroup-selftest" => {
+            let report = cgroup_selftest();
+            child::run(move |request: &Request| {
+                Ok(Answer::from(serde_json::json!({
+                    "op": request.op,
+                    "cgroup": report,
+                })))
+            })
+        }
+        "fd0" => child::run(|_request: &Request| {
+            let mut document = child::document()?;
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            document.read_to_end(&mut bytes)?;
+            Ok(Answer::from(serde_json::json!({"bytes": bytes.len()})))
+        }),
+        "shm-pixels" => child::run(|request: &Request| {
+            let w = request.params.get("w").and_then(Value::as_u64).unwrap_or(4) as u32;
+            let h = request.params.get("h").and_then(Value::as_u64).unwrap_or(4) as u32;
+            let bytes = vec![0u8; (w as usize) * (h as usize) * 4];
+            child::shm_answer(1, serde_json::json!({"w": w, "h": h}), w, h, bytes)
+        }),
+        "ignore-eof" | "spawn-child" | "echo" | "slow" | "panic-on-op" => {
+            if mode == "spawn-child" {
+                let mut sleep = std::process::Command::new("/bin/sleep");
+                sleep
+                    .arg("60")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let _ = sleep.spawn();
+            }
+            let channel = child::stdout_channel(Limits::default()).expect("fd 1 socket");
+            let dispatch = Mock { slow, panic_op };
+            let code = child::run_on(channel, dispatch);
+            if mode == "ignore-eof" {
+                loop {
+                    std::thread::park();
+                }
+            }
+            code
+        }
+        other => {
+            eprintln!("scode-mock-service: unknown mode {other}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
+struct Mock {
+    slow: Option<u64>,
+    panic_op: Option<String>,
+}
+
+impl Dispatch for Mock {
+    fn call(&mut self, request: &Request) -> ScodeResult<Answer> {
+        log_request(request.id);
+        if let Some(ms) = self.slow {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        if let Some(op) = &self.panic_op
+            && format!("{:?}", request.op)
+                .to_lowercase()
+                .contains(&op.to_lowercase())
+        {
+            panic!("mock panic on {op}");
+        }
+        let w = request.params.get("w").and_then(Value::as_u64);
+        let h = request.params.get("h").and_then(Value::as_u64);
+        let mut answer = Answer::from(serde_json::json!({
+            "op": request.op,
+            "gen": request.generation,
+            "params": request.params,
+        }));
+        if let (Some(w), Some(h)) = (w, h) {
+            let (w, h) = (w as u32, h as u32);
+            let mut pixels = Vec::with_capacity(w as usize * h as usize * 4);
+            for i in 0..pixels.capacity() {
+                pixels.push((i % 251) as u8);
+            }
+            answer.pixels = Some(PixelSource::Inline(scode_service::ipc::PixelHeader {
+                w,
+                h,
+            }));
+            answer.payload = pixels;
+        }
+        Ok(answer)
+    }
+}
+
+fn log_request(id: u64) {
+    if let Some(path) = std::env::var_os("SCODE_MOCK_LOG")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        let _ = writeln!(file, "{id}");
+    }
+}
+
+fn raw_mode(mode: &str) -> std::process::ExitCode {
+    let mut channel = child::stdout_channel(Limits::default()).expect("fd 1 socket");
+    let mut first = true;
+    while let Ok(Some(received)) = channel.recv() {
+        let id = received
+            .frame
+            .header
+            .get("id")
+            .cloned()
+            .unwrap_or(Value::from(1));
+        let mut bytes = Vec::new();
+        match (mode, first) {
+            ("flood-header", _) => {
+                let value = std::env::var("SCODE_MOCK_FLOOD")
+                    .ok()
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .unwrap_or(u32::MAX);
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            _ => {
+                let header = serde_json::to_string(&serde_json::json!({
+                    "id": id, "gen": 0, "ok": true, "result": {},
+                    "pixels": {"inline": {"w": 4, "h": 4}}
+                }))
+                .unwrap();
+                bytes.extend_from_slice(&(header.len() as u32).to_le_bytes());
+                bytes.extend_from_slice(&15u32.to_le_bytes());
+                bytes.extend_from_slice(header.as_bytes());
+                bytes.extend_from_slice(&[0u8; 15]);
+            }
+        }
+        if mode == "flood-header" {
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+        }
+        first = false;
+        let _ = channel.stream().write_all(&bytes);
+        let _ = channel.stream().flush();
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+fn describe<T: std::fmt::Debug>(result: Result<T, impl std::fmt::Debug>) -> Value {
+    match result {
+        Ok(value) => serde_json::json!({"ok": format!("{value:?}")}),
+        Err(error) => serde_json::json!({"err": format!("{error:?}")}),
+    }
+}
+
+#[cfg(all(feature = "sandbox", target_os = "linux"))]
+fn sandbox_selftest(policy: &scode_service::SandboxPolicy) -> Value {
+    use std::net::{TcpStream, UdpSocket};
+    let hostname = std::fs::read_to_string("/etc/hostname").map(|text| text.trim().to_owned());
+    let udp = UdpSocket::bind("127.0.0.1:0").map(|socket| {
+        socket
+            .local_addr()
+            .map(|address| address.port())
+            .unwrap_or(0)
+    });
+    let tcp = TcpStream::connect(("127.0.0.1", 9)).map(|_| ());
+    let exec = std::process::Command::new("/bin/true")
+        .status()
+        .map(|status| status.success());
+    let thread_ran = std::thread::spawn(|| 21u8.saturating_mul(2))
+        .join()
+        .is_ok_and(|value| value == 42);
+    let document = child::document().and_then(|file| {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let mut file = file;
+        file.read_to_end(&mut bytes)
+            .map(|_| bytes.len())
+            .map_err(ScodeError::from)
+    });
+    let memfd = child::sealed_memfd("selftest", &[1, 2, 3]).map(|fd| {
+        use std::os::fd::AsFd;
+        rustix::fs::fstat(fd.as_fd())
+            .map(|stat| stat.st_size)
+            .unwrap_or(-1)
+    });
+    let report: Result<SandboxReport, ScodeError> =
+        scode_service::LinuxSandbox.apply_reported(policy);
+    serde_json::json!({
+        "applied": report.is_ok(),
+        "report": report.as_ref().ok(),
+        "error": report.as_ref().err().map(ToString::to_string),
+        "read_etc_hostname": describe(hostname),
+        "udp_bind": describe(udp),
+        "tcp_connect": describe(tcp),
+        "exec_true": describe(exec),
+        "thread_ran": thread_ran,
+        "fd0_bytes": describe(document),
+        "memfd_size": describe(memfd),
+    })
+}
+
+#[cfg(not(all(feature = "sandbox", target_os = "linux")))]
+fn sandbox_selftest(_policy: &scode_service::SandboxPolicy) -> Value {
+    serde_json::json!({"error": "sandbox feature off"})
+}
+
+fn cgroup_selftest() -> Value {
+    match scode_service::cgroup::CgroupV2::try_new("selftest", 512 * 1024 * 1024) {
+        Ok(cgroup) => {
+            let applied = cgroup.apply(std::process::id());
+            let max = std::fs::read_to_string(cgroup.path().join("memory.max"));
+            let procs = std::fs::read_to_string(cgroup.path().join("cgroup.procs"));
+            let path = cgroup.path().display().to_string();
+            cgroup.remove();
+            serde_json::json!({
+                "created": true,
+                "path": path,
+                "apply": describe(applied),
+                "memory.max": describe(max),
+                "cgroup.procs": describe(procs),
+            })
+        }
+        Err(error) => serde_json::json!({
+            "created": false,
+            "error": error.to_string(),
+            "code": error.code.as_str(),
+            "detail": error.detail,
+        }),
+    }
+}
