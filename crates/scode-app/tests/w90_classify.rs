@@ -9,9 +9,7 @@ use scode_app::classify::{
 };
 use scode_app::{App, AppConfig, ProjectHandle, TrustDecision};
 use scode_proto::{ErrorCode, ScodeResult};
-use scode_workspace::{
-    FileBytes, FileSystem, LocalFs, Metadata, WriteOptions, WriteReport,
-};
+use scode_workspace::{FileBytes, FileSystem, LocalFs, Metadata, WriteOptions, WriteReport};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -220,10 +218,8 @@ fn w90_open_document_never_reads_more_than_64k_of_a_400mib_binary() {
         all_max: Mutex::new(Vec::new()),
     });
     let dyn_fs: Arc<dyn FileSystem> = fs.clone();
-    let app = App::new(
-        AppConfig::with_storage_root(fx.storage.clone()).with_fs(dyn_fs),
-    )
-    .expect("app");
+    let app =
+        App::new(AppConfig::with_storage_root(fx.storage.clone()).with_fs(dyn_fs)).expect("app");
     let project = open_untrusted(&app, &fx.root);
     let err = app
         .open_document(project, &bin)
@@ -275,7 +271,9 @@ fn w90_classify_sparse_400mib_reads_at_most_64k() {
         "rchar grew by {delta} bytes around one classify_path call"
     );
     let via_seam = classify_open(&bin, |p| {
-        let (head, total) = std::fs::read(p).map(|v| (v.clone(), v.len() as u64)).unwrap_or((Vec::new(), 0));
+        let (head, total) = std::fs::read(p)
+            .map(|v| (v.clone(), v.len() as u64))
+            .unwrap_or((Vec::new(), 0));
         let head = head[..head.len().min(CLASSIFY_MAX_READ)].to_vec();
         Ok((head, total))
     })
@@ -333,7 +331,11 @@ fn w90_classify_bytes_table() {
         ("empty", Vec::new(), 0, text(false)),
     ];
     for (name, bytes, total, expected) in &cases {
-        assert_eq!(&classify_bytes(bytes, *total), expected, "{name}: {bytes:?}");
+        assert_eq!(
+            &classify_bytes(bytes, *total),
+            expected,
+            "{name}: {bytes:?}"
+        );
     }
 }
 
@@ -342,7 +344,10 @@ fn w90_classify_bytes_text_boundaries_at_the_64k_cut_and_the_sniff_window() {
     let text = ResourceKind::TextSource { is_svg: false };
     let mut head = vec![b'a'; CLASSIFY_MAX_READ - 1];
     head.extend_from_slice("é".as_bytes());
-    assert_eq!(classify_bytes(&head[..CLASSIFY_MAX_READ], CLASSIFY_MAX_READ as u64 + 1), text);
+    assert_eq!(
+        classify_bytes(&head[..CLASSIFY_MAX_READ], CLASSIFY_MAX_READ as u64 + 1),
+        text
+    );
     head.truncate(CLASSIFY_MAX_READ - 1);
     head.extend_from_slice("€".as_bytes());
     assert_eq!(classify_bytes(&head, CLASSIFY_MAX_READ as u64 + 2), text);
@@ -355,7 +360,10 @@ fn w90_classify_bytes_text_boundaries_at_the_64k_cut_and_the_sniff_window() {
     beyond[8191] = 0;
     assert_eq!(
         classify_bytes(&beyond, CLASSIFY_MAX_READ as u64),
-        ResourceKind::UnknownBinary { bytes: CLASSIFY_MAX_READ as u64, magic: [b'a'; 8] }
+        ResourceKind::UnknownBinary {
+            bytes: CLASSIFY_MAX_READ as u64,
+            magic: [b'a'; 8]
+        }
     );
     beyond[8191] = b'a';
     beyond[8192] = 0;
@@ -372,7 +380,19 @@ fn w90_extension_never_decides() {
     let lying_txt = write_bytes(&fx.root, "photo.txt", &png_header(4, 4));
     let lying_png = write_bytes(&fx.root, "notes.png", b"just text, not an image\n");
     let txt = classify_path(&lying_txt).expect("classify .txt");
-    assert!(matches!(txt.kind, ResourceKind::StandardRaster { format: ImageFormat::Png, width: 4, height: 4, .. }), "{:?}", txt.kind);
+    assert!(
+        matches!(
+            txt.kind,
+            ResourceKind::StandardRaster {
+                format: ImageFormat::Png,
+                width: 4,
+                height: 4,
+                ..
+            }
+        ),
+        "{:?}",
+        txt.kind
+    );
     let png = classify_path(&lying_png).expect("classify .png");
     assert_eq!(png.kind, ResourceKind::TextSource { is_svg: false });
     assert_eq!(png.head_bytes_read, 24);
@@ -395,9 +415,13 @@ fn w90_classify_path_errors() {
     assert_eq!(err.code, ErrorCode::NotFound, "{err:?}");
     let app = App::new(AppConfig::with_storage_root(fx.storage.clone())).expect("app");
     let project = open_untrusted(&app, &fx.root);
-    let err = app.classify(project, Path::new("../outside.txt")).expect_err("outside");
+    let err = app
+        .classify(project, Path::new("../outside.txt"))
+        .expect_err("outside");
     assert_eq!(err.code, ErrorCode::Permission, "{err:?}");
-    let err = app.classify(project, Path::new("sub")).expect_err("dir via App");
+    let err = app
+        .classify(project, Path::new("sub"))
+        .expect_err("dir via App");
     assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
     let ok = app.classify(project, &target).expect("file via App");
     assert_eq!(ok.kind, ResourceKind::TextSource { is_svg: false });
@@ -409,7 +433,11 @@ fn w90_open_document_refusal_tokens_and_allow_binary_override() {
     let png = write_bytes(&fx.root, "dot.png", &png_header(4, 4));
     let pdf = write_bytes(&fx.root, "doc.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n");
     let zip = write_bytes(&fx.root, "a.zip", b"PK\x03\x04\x14\x00\x00\x00\x08\x00rest");
-    let svg = write_bytes(&fx.root, "v.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>\n");
+    let svg = write_bytes(
+        &fx.root,
+        "v.svg",
+        b"<svg xmlns='http://www.w3.org/2000/svg'/>\n",
+    );
     let app = App::new(AppConfig::with_storage_root(fx.storage.clone())).expect("app");
     let project = open_untrusted(&app, &fx.root);
     for (path, token) in [
@@ -417,18 +445,41 @@ fn w90_open_document_refusal_tokens_and_allow_binary_override() {
         (&pdf, "classified:Pdf:"),
         (&zip, "classified:Archive:"),
     ] {
-        let err = app.open_document(project, path).expect_err("non-text open refuses");
+        let err = app
+            .open_document(project, path)
+            .expect_err("non-text open refuses");
         assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
         let detail = err.detail.clone().unwrap_or_default();
-        assert!(detail.starts_with(token), "{token} not at start of {detail}");
+        assert!(
+            detail.starts_with(token),
+            "{token} not at start of {detail}"
+        );
     }
     assert!(app.documents(project).is_empty());
     let doc = app.open_document(project, &svg).expect("svg is text");
-    assert!(!app.document(doc).expect("info").binary, "svg opens as text");
+    assert!(
+        !app.document(doc).expect("info").binary,
+        "svg opens as text"
+    );
     let forced = app
-        .open_document_with(project, &png, &scode_app::OpenOpts { allow_binary: true, ..Default::default() })
+        .open_document_with(
+            project,
+            &png,
+            &scode_app::OpenOpts {
+                allow_binary: true,
+                ..Default::default()
+            },
+        )
         .expect("allow_binary opens the png as text");
     assert!(app.document(forced).expect("info").binary);
     let resource = app.classify(project, &png).expect("classify");
-    assert_eq!(resource.kind, ResourceKind::StandardRaster { width: 4, height: 4, bytes: 33, format: ImageFormat::Png });
+    assert_eq!(
+        resource.kind,
+        ResourceKind::StandardRaster {
+            width: 4,
+            height: 4,
+            bytes: 33,
+            format: ImageFormat::Png
+        }
+    );
 }

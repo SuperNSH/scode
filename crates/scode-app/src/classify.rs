@@ -200,21 +200,29 @@ fn io_error(path: &Path, op: &str, error: rustix::io::Errno) -> ScodeError {
     use rustix::io::Errno;
     let shown = format!("{op} {}: {error}", path.display());
     match error {
-        Errno::NOENT | Errno::NOTDIR => {
-            ScodeError::new(ErrorCode::NotFound, format!("{op} {}: not found", path.display()))
-        }
+        Errno::NOENT | Errno::NOTDIR => ScodeError::new(
+            ErrorCode::NotFound,
+            format!("{op} {}: not found", path.display()),
+        ),
         Errno::ACCESS | Errno::PERM => ScodeError::new(ErrorCode::Permission, shown),
         Errno::LOOP => ScodeError::new(
             ErrorCode::Unsupported,
-            format!("{op} {}: not a regular file (symbolic link)", path.display()),
+            format!(
+                "{op} {}: not a regular file (symbolic link)",
+                path.display()
+            ),
         ),
         _ => ScodeError::new(ErrorCode::Io, shown),
     }
 }
 
 fn read_head(path: &Path) -> ScodeResult<(Vec<u8>, u64)> {
-    let fd = open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
-        .map_err(|e| io_error(path, "classify (open)", e))?;
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| io_error(path, "classify (open)", e))?;
     let stat = fstat(&fd).map_err(|e| io_error(path, "classify (fstat)", e))?;
     if !FileType::from_raw_mode(stat.st_mode).is_file() {
         return Err(ScodeError::new(
@@ -296,7 +304,9 @@ pub fn classify_bytes(head: &[u8], total_len: u64) -> ResourceKind {
         return image.into_kind(total_len);
     }
     if let Some(text) = text {
-        return ResourceKind::TextSource { is_svg: is_svg(text) };
+        return ResourceKind::TextSource {
+            is_svg: is_svg(text),
+        };
     }
     let mut magic = [0u8; 8];
     let n = head.len().min(8);
@@ -489,7 +499,11 @@ fn is_svg(text: &str) -> bool {
 pub(crate) fn refusal(path: &Path, kind: &ResourceKind) -> ScodeError {
     ScodeError::new(
         ErrorCode::Unsupported,
-        format!("{} is a {}, not a text document", path.display(), kind.describe()),
+        format!(
+            "{} is a {}, not a text document",
+            path.display(),
+            kind.describe()
+        ),
     )
     .with_detail(format!("classified:{}: {}", kind.tag(), kind.describe()))
 }
@@ -536,7 +550,9 @@ mod tests {
     fn svg_prefix_skipping() {
         assert!(is_svg("<svg xmlns=\"a\">"));
         assert!(is_svg("<?xml version=\"1.0\"?>\n<!-- c -->\n<svg>"));
-        assert!(is_svg("<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"x\"><svg/>"));
+        assert!(is_svg(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"x\"><svg/>"
+        ));
         assert!(is_svg("  <SVG viewBox=\"0 0 1 1\"></SVG>"));
         assert!(!is_svg("<html><svg/></html>"));
         assert!(!is_svg("<svgx/>"));

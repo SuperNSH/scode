@@ -125,7 +125,10 @@ fn open_document_locked_inner(
     }
     let classified = crate::classify::classify_path(&resolved).ok();
     if let Some(resource) = &classified
-        && !matches!(resource.kind, crate::classify::ResourceKind::TextSource { .. })
+        && !matches!(
+            resource.kind,
+            crate::classify::ResourceKind::TextSource { .. }
+        )
         && !opts.allow_binary
     {
         return Err(crate::classify::refusal(&resolved, &resource.kind));
