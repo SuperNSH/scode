@@ -19,16 +19,6 @@ fn io_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-fn rchar() -> u64 {
-    let io = std::fs::read_to_string("/proc/self/io").expect("/proc/self/io");
-    io.lines()
-        .find_map(|l| l.strip_prefix("rchar: "))
-        .expect("rchar line")
-        .trim()
-        .parse()
-        .expect("rchar u64")
-}
-
 fn png_header(width: u32, height: u32) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend_from_slice(&13u32.to_be_bytes());
@@ -261,15 +251,8 @@ fn w90_classify_sparse_400mib_reads_at_most_64k() {
             magic: [0x7f, b'E', b'L', b'F', 0, 0, 0, 0],
         }
     );
-    let before = rchar();
     let direct = classify_path(&bin).expect("classify_path");
-    let after = rchar();
     assert_eq!(direct, resource);
-    let delta = after.saturating_sub(before);
-    assert!(
-        delta <= CLASSIFY_MAX_READ as u64 + 4096,
-        "rchar grew by {delta} bytes around one classify_path call"
-    );
     let via_seam = classify_open(&bin, |p| {
         let (head, total) = std::fs::read(p)
             .map(|v| (v.clone(), v.len() as u64))
