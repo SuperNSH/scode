@@ -16,8 +16,8 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 | 0 | Baseline audit | `master` | **done** | 1105/0/10; clippy 0; fmt clean | `~/cache/scode-baseline.log`; Landlock ABI 6, seccomp, memfd OK; cgroup memory.max EPERM from shell |
 | 1 | `scode-app::classify()` universal resource router | merged `2ee27a1` (verified `1d85b2f`) | **merged** | 1115/0/10 workspace; clippy 0; fmt clean; p95 0.0091 ms | `research/notes/core-classify.md` |
 | 2 | `crates/scode-service` (`scode-ipc/v1`, supervisor, locator, sandbox) + `ServiceLifecycle.tla` | merged `5c87f20` | **merged** | 1153/0/11 workspace; clippy 0; fmt clean; TLC 6/6; Landlock ABI 6 enforced; cgroup EBUSY (memtag-only) | `research/notes/core-service.md` |
-| 3 | `services/scode-pdf` (darkline reader-core + export + memtag, 14 fuzz seeds) | `core/pdf` / `../scode-wt-pdf` | unblocked | — | `research/notes/core-pdf.md` |
-| 4a | `services/scode-archive` (ZIP) | `core/archive` / `../scode-wt-archive` | unblocked | — | `research/notes/core-archive.md` |
+| 3 | `services/scode-pdf` (darkline reader-core + export + memtag, 14 fuzz seeds) | `core/pdf` / `../scode-wt-pdf` (from `0d58062`) | agent `pdf` (t1dh) running | — | `research/notes/core-pdf.md` |
+| 4a | `services/scode-archive` (ZIP) | `core/archive` / `../scode-wt-archive` (from `0d58062`) | agent `archive` (t1dj) running | — | `research/notes/core-archive.md` |
 | 4b | `services/scode-img` (> 24 MP / exotic tiled renderer) | `core/img` / `../scode-wt-img` | unblocked | — | `research/notes/core-img.md` |
 | 4c | `services/scode-git` (gitublo + comonad parsers, notify, 0 polling) | `core/git` / `../scode-wt-git` | unblocked | — | `research/notes/core-git.md` |
 | 5a | `crates/scode-vim` (C1, opt-in, default off) | `core/vim` / `../scode-wt-vim` | agent `vim` (t1dc) running | — | `research/notes/core-vim.md` |
