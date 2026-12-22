@@ -28,3 +28,10 @@ Header (status, owner, last updated, depends on). Then:
 - Touch nothing but your one note file. No edits under `crates/`, `docs/`, `specs/`, `references/`. No commits, no subagents, no builds.
 - Paths relative to `references/<repo>/`. Tables over prose. `TMPDIR=$HOME/cache/tmp`, never `/tmp`.
 - Finish with exactly: `hc send t5g 'ext-<repo>: DONE <n_candidates> <top1> <n_ADOPT>/<n_ADAPT>/<n_IDEA>/<n_SKIP>'`
+
+## Addendum — darkline (`references/darkline`, Apache-2.0 OR MIT, **Rune** UI, not NSH)
+Two agents, two notes; UI is out of scope entirely (different framework) — cores only.
+- `ext-darkline` → `research/notes/ext-survey/darkline.md`: `crates/core` (hayro-based PDF interpretation), `crates/render-gpu`/`ink-gpu`/`ink-webgl` (vello), `crates/ocr` + `models/ocr` (runtime, model files, sizes, CPU vs GPU, memory), `crates/sign` (+ `vendor/p12-keystore`), `crates/scan`, `crates/export`, `crates/ffi` (C ABI surface = the sidecar contract), `crates/pdf3d`, `fuzz/`. Answer: can pages be rendered headless to RGBA in a sidecar without Rune/GPU; memory per page at 100 % / 200 % zoom; text layer + search cost; OCR cost; what a `scode` PDF-viewer extension process takes from here and what it must leave out.
+- `ext-darkline-ext` → `research/notes/ext-survey/darkline-plugins.md`: `crates/plugins`, `crates/plugins-wasm`, `crates/plugin-gpu`, `crates/mcp`, `crates/js`, `crates/i18n`, `crates/mobile-view`, `crates/rune-view`, `crates/view-core`, `apps/desktop` (threads/timers at idle, startup scans, caches), `deny.toml`, `tear/`. Answer: the WASM plug-in model (manifest, capabilities, transport, fuel/memory limits, lifecycle) versus the VeloFiles model; MCP surface; what the IDE adopts for `scode-ext`.
+Same rules: static analysis only, no builds (`cargo metadata --no-deps` allowed), every figure assumed unless quoted with a path.
+Finish with `hc send t5g 'ext-darkline: DONE …'` / `hc send t5g 'ext-darkline-ext: DONE …'`.
