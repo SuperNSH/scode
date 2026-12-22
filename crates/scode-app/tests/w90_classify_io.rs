@@ -34,7 +34,8 @@ fn classify_path_reads_at_most_one_head_from_the_kernel() {
     let bin = dir.path().join("big.bin");
     let mut file = std::fs::File::create(&bin).expect("create sparse file");
     use std::io::Write;
-    file.write_all(&[0x7f, b'E', b'L', b'F']).expect("write head");
+    file.write_all(&[0x7f, b'E', b'L', b'F'])
+        .expect("write head");
     file.set_len(400 << 20).expect("set_len");
     drop(file);
 
