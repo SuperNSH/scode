@@ -407,3 +407,26 @@ UI copy instead of heuristics.
 the nsh fork (branch `scode/shared-document-0.10`) or vendor the patch series; the PRD 050 §8 wording for lazy compile (text in `w67-syntax-lazy`); CI/binary-size/cargo-fuzz gates and 50/100 MB fixtures (parity OD-5); the keystroke typing-path line from ADR-0013 (zero full-text crossings per
 revision — met: 1 536 B/rev); the W41 step-3 accessibility snapshot (still open upstream: every revision still
 materializes the a11y string); how the bridge exposes the Rust `WorkCounts`; the START-HERE gate.
+
+## 14. Pure-core & services implementation pass (2026-12-22, orchestrator terminal `t1d7`)
+
+Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (separate Cargo workspaces), `specs/tla/`,
+`research/probes/` — **no UI** (no `nsh.json`, `src/`, `App.tsx`, `ext/scode-native`). Workers: `pi` `zai/glm-5.4`
+`--thinking low`, one git worktree per workstream (`../scode-wt-<id>`, branch `core/<id>` cut from `master`), merged
+`--no-ff` only after a clean full-suite run in the main tree. Live status table: `research/notes/CORE-PROGRESS.md`.
+
+### 14.0 Phase 0 — baseline audit (verified, `~/cache/scode-baseline.log`)
+- Start point: `master` @ `2b0f20d`, clean tree; 10 crates, no `services/`, no `THIRD_PARTY_NOTICES.md` (skeleton created
+  in `84ea18e`). Cargo 1.100.1 / rustc 1.100.1 (MSRV 1.97 met); Java 21; crates.io reachable.
+- `CARGO_TARGET_DIR=$HOME/cache/verify-target CARGO_BUILD_JOBS=3 CARGO_PROFILE_DEV_DEBUG=0 cargo test --workspace
+  --no-fail-fast` → **1 105 passed / 0 failed / 10 ignored** (sum of `test result` lines; identical to §13's final HEAD).
+  `cargo clippy --workspace --all-targets -- -D warnings` → 0 warnings (32.45 s). `cargo fmt --all -- --check` → clean.
+- Host sandbox facts (verified by the orchestrator on `usr1`): kernel `6.12.90+deb13-amd64`, LSM list includes
+  `landlock`; `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)` → **ABI 6**; `CONFIG_SECCOMP=y`,
+  `Seccomp: 0` in the shell (filters not yet applied anywhere); `memfd_create` OK; cgroup v2 unified at
+  `/sys/fs/cgroup`, own cgroup `/user.slice/user-1000.slice/user@1000.service/app.slice/<scope>.service` has
+  `cgroup.controllers = memory pids` but an empty `cgroup.subtree_control`, and `mkdir` + `memory.max` write → **EPERM**
+  from the orchestrator's shell (so the cgroup helper in WS2 is best-effort; to be re-measured from a spawned child).
+- Disk at start: 50 G free of 503 G (90 %); `~/cache/verify-target` is 27 G; per-agent target dirs under `~/cache/<id>-target`
+  are removed after each merge. RAM: 6 G available of 11 G, no swap; a build guard script (`~/cache/scode-build-guard.sh`)
+  enforces "≥ 3 GiB available and < 2 `cargo` processes" before every build.

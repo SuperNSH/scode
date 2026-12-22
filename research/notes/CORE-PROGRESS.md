@@ -13,7 +13,7 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 
 | ID | Workstream | Branch / worktree | Status | Tests (passed/failed/ignored) | Note |
 |---|---|---|---|---|---|
-| 0 | Baseline audit | `master` | running (totals pass) | — | `~/cache/scode-baseline.log`; Landlock ABI 6, seccomp, memfd OK; cgroup memory.max EPERM from shell |
+| 0 | Baseline audit | `master` | **done** | 1105/0/10; clippy 0; fmt clean | `~/cache/scode-baseline.log`; Landlock ABI 6, seccomp, memfd OK; cgroup memory.max EPERM from shell |
 | 1 | `scode-app::classify()` universal resource router | `core/classify` / `../scode-wt-classify` | agent `classify` (t1d9) running | — | `research/notes/core-classify.md` |
 | 2 | `crates/scode-service` (`scode-ipc/v1`, supervisor, locator, sandbox) + `ServiceLifecycle.tla` | `core/service` / `../scode-wt-service` | agent `service` (t1db) running | — | `research/notes/core-service.md` |
 | 3 | `services/scode-pdf` (darkline reader-core + export + memtag, 14 fuzz seeds) | `core/pdf` / `../scode-wt-pdf` | blocked by 2 | — | `research/notes/core-pdf.md` |
