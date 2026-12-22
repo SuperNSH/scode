@@ -5,7 +5,7 @@
 | Status | historical survey archive — **architectural recommendations superseded by `docs/ARCHITECTURE-EXTENSIONS.md`** (raw repo survey findings remain valid) |
 | Owner | orchestrator (W88, one agent per repo) |
 | Last updated | 2026-12-21 |
-| Depends on | `research/notes/ext-survey/{VeloFiles,gitublo,comonad,lane,nsvim,OwlCommander,datum,darkline,darkline-plugins,nshpkg}.md`; canonical architecture & decisions in `docs/ARCHITECTURE-EXTENSIONS.md` |
+| Depends on | `research/notes/ext-survey/{VeloFiles,gitublo,comonad,lane,nsvim,OwlCommander,datum,darkline,darkline-plugins}.md`; canonical architecture in `docs/ARCHITECTURE-EXTENSIONS.md` |
 
 ## 1. What the seven are
 Seven are **NSH apps on scode's exact stack** (TSX on NSH, Rust core behind an `ext/` bridge); darkline is a Rune app whose cores are UI-free. All cores are adoptable with low friction. 232 candidate rows were graded.
@@ -21,24 +21,9 @@ Seven are **NSH apps on scode's exact stack** (TSX on NSH, Rust core behind an `
 | datum | DB client (PostgreSQL/MySQL/SQLite/Redis) | **none** | in-process drivers | 0 / 0 / 19 / 8 — ideas only, no code reuse |
 | darkline | native PDF reader (hayro + vello), OCR (rten), signatures, MCP, QuickJS plug-ins | Apache-2.0 OR MIT (**Rune UI — cores only**) | 25 crates; no threads at open; no timer unless work pending | 6/8/6/8 (core) + 4/4/9/4 (plug-ins) |
 
-## 2. The model this gives us: `scode-ext` (the part that keeps the IDE lean)
-**Foundation: NSH's own extension packages** (`research/notes/ext-survey/nshpkg.md`): signed `.nshpkg` built with `nsh publish --extension`, activated through `Extensions.activate(api)`, API versioned MAJOR.MINOR in `nsh.json`, per-extension trial/rollback/update feed, shipped with the app or later. They carry **TSX only** — so the architecture is three tiers: **(1) extension packages** for every page, tool and command (all the dynamism); **(2) native services** compiled into the app build, lazy-started, killed on close (all the weight, 0 until used); **(3) sandboxed mini apps / WASM** for third-party heavy logic (PRD 070 / ADR-0005). The surveyed repos below converge on what tiers 2 and 3 need. darkline has **no** WASM runtime — its `plugins-wasm` is its own engine compiled for the browser; its plug-ins are capability-checked QuickJS scripts.
+## 2. Architecture
 
-| piece | source (verified paths in the notes) | why it is the right default |
-|---|---|---|
-| **Manifest + permissions** | nshpkg: host `nsh.json` `extensions.{api,roots,source}` + `capabilities` (network hosts/http rules/sockets, webview, clipboard, `host: ["bridge.*"]`, `openUrl`, `windows.max`); an extension's capabilities must be within the app's grant; VeloFiles `plugin.json` `contributes.{previewers,actions,settings,virtualFolders}` for the contribution model | a feature declares what it may touch; the host refuses the rest |
-| **Process supervision** | VeloFiles `ext/plugin-process` (1.2 k LOC): pool, reaper thread that **exits when the pool empties**, never-replay rule, Job Object limits, fault tests; lane `acp_process.rs` (process-group kill, signal-safe teardown, stderr drainer) | "0 MiB until used, released after close, bounded" is already written down and tested |
-| **Transport** | OwlCommander `Bridge` + relay (NDJSON; panics become same-id error responses; same contract in-process or sidecar) + VeloFiles `framed-v1` (request ≤ 32 MiB, reply caps per kind, idle TTL 30 s, retire after 256 uses) | every call is answered, bounded, and identical whether the code runs in a child or behind a feature flag |
-| **Preview contract: the extension ships no UI** | VeloFiles `file-preview-pack` (`PreviewMode` union: image or mesh3d = JSON header + bytes; host validates `vertexByteLen % 36 == 0`; host owns `Markdown/Code/Table/Pdf/Model3d` components) | the owner's rule, already proven: extensions return **data**, the IDE renders |
-| **Zero-idle discipline** | gitublo `core/src/watch.rs` (notify watcher, 300 ms debounce / 2 s max, one project per burst; the only timers are 1 s `recv_timeout` loops); datum connection-lost policy (no heartbeat, wake-only ping, user-only reconnect) | no polling anywhere: watches while open, nothing while closed |
-| **Capabilities inside the host** | darkline capability algebra + redaction (`darkline-plugins.md`): grants must equal requests, contributions imply capabilities, events redacted before they leave the core; composes with VeloFiles' containment half (process, OS limits, trust) | nshpkg caps the *app*; this caps each *extension service* |
-| **Trust** | nshpkg signing (offline root → release-key certificate for `dev.nsh.scode.*`; bytecode only from verified packages); VeloFiles `trust.rs` + approval receipts (tamper-after-consent, ~1.3 k LOC) for workspace-level consent | completes 070 §7 for extensions the way W68 did for settings |
-
-**Rule for every extension:** tier 1 — `activate` **registers only** (commands, slots, previewers): no views, timers, watches or fetches until invoked (a module cannot be unloaded, so its bytecode stays; ≤ 1 MiB); tier 2 — **no thread, timer or watch at idle**, process started on first call, killed on `close()`; tier 3 — the sandbox's limits plus fuel/memory caps. Fallback = shrink caps → lazy decode → drop the feature. The API object handed to `activate` is the W29 UI contract (commands, slots, workspace through the shared document, native `services.connect(...)`), typed by a published `.d.ts`.
-
-Budgets (method: RSS delta closed → open → closed with `/proc/<pid>/status` VmHWM; CPU with `perf stat -e task-clock` on a scripted action; wakeups via voluntary-context-switch delta; `strace -c` for syscall floor): **idle 0 MiB / 0 % / 0 wakeups**; **in use ≤ 150 MiB and ≤ 10 % of one core while idle-open**. Bundle size is not a constraint (owner).
-
-Linux/macOS gap: VeloFiles' OS isolation (Job Object / AppContainer) is Windows-only; `plugin-process` needs a prctl(PDEATHSIG)+rlimit/cgroup backend on Linux — **not in any repo, must be written**.
+Superseded — see **`docs/ARCHITECTURE-EXTENSIONS.md`** (canonical single source of truth).
 
 ## 3. Ranked matrix — what to build, from where
 Idle/in-use are **assumed** unless a path is quoted. Effort S (< 1 week) / M (1–3 weeks) / L (> 3 weeks).
@@ -77,8 +62,6 @@ Idle/in-use are **assumed** unless a path is quoted. Effort S (< 1 week) / M (1�
 | nsvim lifecycle | nsvim | 11 threads at launch, LSP servers **never stopped** after first open, full project walk + `git status` at startup |
 | datum code | datum | no license |
 
-## 5. Recommended order (each wave ends with the §2 measurements)
-1. **W89 — `scode-ext`**: manifest + permissions + trust, process supervision with a Linux backend, NDJSON transport with caps, "extension ships data, IDE renders" contract. Host idle = 0, proven.
-2. **W90 — first three extensions**: git viewer (gitublo core as a sidecar), image preview (bounded policy), archive browsing (ZIP). Measure closed/open/closed.
-3. **W91 — Vim mode** (in-process, pure) and **ACP agents panel** (lane wire + TLA+ first, per the specs rule).
-4. Then: PDF viewer sidecar (darkline `reader-core`, measured 70–120 MiB in use / 0 idle), annotations, smart rules, DB client (our own), cloud drives.
+## 5. Implementation order
+
+Superseded — see **`docs/ARCHITECTURE-EXTENSIONS.md` §10**.
