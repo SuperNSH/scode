@@ -1,0 +1,260 @@
+//! Linux FD-only self-sandbox: seccomp-bpf (`seccompiler`) then Landlock (`landlock`), then
+//! capability drop. Safe crates only; `#![forbid(unsafe_code)]` holds crate-wide.
+//!
+//! Order in [`LinuxSandbox::apply`]:
+//! 1. **seccomp-bpf** via `seccompiler` (it sets `PR_SET_NO_NEW_PRIVS` itself): deny-list with
+//!    default action Allow so `mmap`/`madvise`/`memfd_create` keep working for PDFs > 4 MiB.
+//!    `clone3` answers `ENOSYS` so glibc falls back to `clone`; `clone` is denied **only when
+//!    `CLONE_THREAD` is not set** (process creation), so threads keep working.
+//! 2. **Landlock**: probe ABI 6 → 1 (hard requirement, no silent downgrade), read-only rules for
+//!    `font_dirs` only, `restrict_self()`. Inherited fd 0 stays readable (Landlock does not
+//!    restrict already-open fds).
+//! 3. **Capabilities**: effective/permitted/inheritable sets are read; they are cleared only if
+//!    non-empty. Under `NO_NEW_PRIVS` an unprivileged service (the only kind scode spawns) holds
+//!    nothing to drop and cannot regain any, and `execve` is denied anyway, so on this box the
+//!    step is a no-op that is verified rather than assumed.
+//!
+//! Never used: `RLIMIT_AS` (breaks `mmap` for PDFs > 4 MiB) and `PR_SET_PDEATHSIG` (fires on
+//! the creating thread's exit; the host uses socket EOF + own process group + `killpg`).
+
+use std::collections::BTreeMap;
+
+use landlock::{
+    ABI, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
+    RulesetStatus, path_beneath_rules,
+};
+use scode_proto::{ErrorCode, ScodeError, ScodeResult};
+use seccompiler::{
+    SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule,
+};
+
+use super::{PlatformSandbox, SandboxPolicy};
+
+const CLONE_THREAD: u64 = 0x0001_0000;
+const EPERM: u32 = 1;
+const ENOSYS: u32 = 38;
+
+#[cfg(target_arch = "x86_64")]
+mod sysno {
+    pub const SOCKET: i64 = 41;
+    pub const SOCKETPAIR: i64 = 53;
+    pub const CONNECT: i64 = 42;
+    pub const ACCEPT: i64 = 43;
+    pub const ACCEPT4: i64 = 288;
+    pub const BIND: i64 = 49;
+    pub const LISTEN: i64 = 50;
+    pub const EXECVE: i64 = 59;
+    pub const EXECVEAT: i64 = 322;
+    pub const FORK: i64 = 57;
+    pub const VFORK: i64 = 58;
+    pub const CLONE: i64 = 56;
+    pub const CLONE3: i64 = 435;
+}
+
+#[cfg(target_arch = "aarch64")]
+mod sysno {
+    pub const SOCKET: i64 = -1;
+    pub const SOCKETPAIR: i64 = 199;
+    pub const CONNECT: i64 = 203;
+    pub const ACCEPT: i64 = -1;
+    pub const ACCEPT4: i64 = 242;
+    pub const BIND: i64 = 200;
+    pub const LISTEN: i64 = 201;
+    pub const EXECVE: i64 = 221;
+    pub const EXECVEAT: i64 = 281;
+    pub const FORK: i64 = -1;
+    pub const VFORK: i64 = -1;
+    pub const CLONE: i64 = 220;
+    pub const CLONE3: i64 = 435;
+}
+
+/// Outcome of a successful [`LinuxSandbox::apply`], for logs and self-tests.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SandboxReport {
+    /// Landlock ABI the ruleset was created for.
+    pub landlock_abi: u32,
+    /// Font directories that existed and got a read rule.
+    pub font_rules: usize,
+    /// Whether the process held any capability before the drop.
+    pub had_capabilities: bool,
+}
+
+/// Linux implementation of [`PlatformSandbox`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LinuxSandbox;
+
+impl PlatformSandbox for LinuxSandbox {
+    fn apply(&self, policy: &SandboxPolicy) -> ScodeResult<()> {
+        self.apply_reported(policy).map(|_| ())
+    }
+}
+
+impl LinuxSandbox {
+    /// Applies the policy and returns what was enforced.
+    pub fn apply_reported(&self, policy: &SandboxPolicy) -> ScodeResult<SandboxReport> {
+        let arch = match std::env::consts::ARCH {
+            "x86_64" | "aarch64" => std::env::consts::ARCH,
+            other => {
+                return Err(ScodeError::new(
+                    ErrorCode::Unsupported,
+                    format!("seccomp sandbox: unsupported architecture {other}"),
+                ));
+            }
+        };
+        apply_seccomp(policy, arch)?;
+        let (landlock_abi, font_rules) = apply_landlock(&policy.expanded_font_dirs())?;
+        let had_capabilities = drop_capabilities()?;
+        Ok(SandboxReport {
+            landlock_abi,
+            font_rules,
+            had_capabilities,
+        })
+    }
+}
+
+fn seccomp_error<E: std::fmt::Display>(error: E) -> ScodeError {
+    ScodeError::new(
+        ErrorCode::Permission,
+        format!("sandbox: seccomp filter could not be installed ({error})"),
+    )
+    .with_detail("fail closed: refusing to run the service unsandboxed")
+}
+
+fn rule(conditions: Vec<SeccompCondition>) -> ScodeResult<SeccompRule> {
+    SeccompRule::new(conditions)
+        .map_err(|error| ScodeError::new(ErrorCode::Internal, format!("seccomp rule: {error}")))
+}
+
+fn deny(rules: &mut BTreeMap<i64, Vec<SeccompRule>>, syscall: i64) {
+    if syscall >= 0 {
+        rules.entry(syscall).or_default();
+    }
+}
+
+fn apply_seccomp(policy: &SandboxPolicy, arch: &str) -> ScodeResult<()> {
+    let arch: seccompiler::TargetArch = arch
+        .try_into()
+        .map_err(|_| ScodeError::new(ErrorCode::Unsupported, "seccomp: unknown arch"))?;
+    let mut denied = BTreeMap::new();
+    if policy.deny_network {
+        for syscall in [
+            sysno::SOCKET,
+            sysno::SOCKETPAIR,
+            sysno::CONNECT,
+            sysno::ACCEPT,
+            sysno::ACCEPT4,
+            sysno::BIND,
+            sysno::LISTEN,
+        ] {
+            deny(&mut denied, syscall);
+        }
+    }
+    if policy.deny_exec {
+        deny(&mut denied, sysno::EXECVE);
+        deny(&mut denied, sysno::EXECVEAT);
+    }
+    if policy.deny_fork {
+        deny(&mut denied, sysno::FORK);
+        deny(&mut denied, sysno::VFORK);
+        let no_thread = SeccompCondition::new(
+            0,
+            SeccompCmpArgLen::Qword,
+            SeccompCmpOp::MaskedEq(CLONE_THREAD),
+            0,
+        )
+        .map_err(|error| ScodeError::internal(format!("seccomp clone condition: {error}")))?;
+        if sysno::CLONE >= 0 {
+            denied
+                .entry(sysno::CLONE)
+                .or_default()
+                .push(rule(vec![no_thread])?);
+        }
+    }
+    if !denied.is_empty() {
+        let filter = SeccompFilter::new(
+            denied,
+            SeccompAction::Allow,
+            SeccompAction::Errno(EPERM),
+            arch,
+        )
+        .map_err(seccomp_error)?;
+        let program: seccompiler::BpfProgram = filter.try_into().map_err(seccomp_error)?;
+        seccompiler::apply_filter_all_threads(&program).map_err(seccomp_error)?;
+    }
+    if policy.deny_fork {
+        let mut clone3: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+        deny(&mut clone3, sysno::CLONE3);
+        let filter = SeccompFilter::new(
+            clone3,
+            SeccompAction::Allow,
+            SeccompAction::Errno(ENOSYS),
+            arch,
+        )
+        .map_err(seccomp_error)?;
+        let program: seccompiler::BpfProgram = filter.try_into().map_err(seccomp_error)?;
+        seccompiler::apply_filter_all_threads(&program).map_err(seccomp_error)?;
+    }
+    Ok(())
+}
+
+fn apply_landlock(font_dirs: &[std::path::PathBuf]) -> ScodeResult<(u32, usize)> {
+    let mut last_error = None;
+    for abi in [ABI::V6, ABI::V5, ABI::V4, ABI::V3, ABI::V2, ABI::V1] {
+        let access = AccessFs::from_read(abi);
+        let rules: Vec<_> = path_beneath_rules(font_dirs.iter(), access).collect();
+        let font_rules = rules.iter().filter(|rule| rule.is_ok()).count();
+        let built = Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(access)
+            .and_then(|ruleset| ruleset.create())
+            .and_then(|created| created.add_rules(rules))
+            .and_then(|created| created.restrict_self());
+        match built {
+            Ok(status)
+                if status.ruleset == RulesetStatus::FullyEnforced
+                    && status.no_new_privs
+                    && matches!(status.landlock, landlock::LandlockStatus::Available { .. }) =>
+            {
+                return Ok((abi as u32, font_rules));
+            }
+            Ok(status) => {
+                last_error = Some(format!(
+                    "landlock ABI {} not fully enforced: {:?}",
+                    abi as u32, status
+                ));
+            }
+            Err(error) => {
+                last_error = Some(format!("landlock ABI {}: {error}", abi as u32));
+            }
+        }
+    }
+    Err(ScodeError::new(
+        ErrorCode::Permission,
+        format!(
+            "sandbox: no Landlock ABI 1..=6 could be enforced ({})",
+            last_error.unwrap_or_default()
+        ),
+    )
+    .with_detail("fail closed: refusing to run the service unsandboxed"))
+}
+
+fn drop_capabilities() -> ScodeResult<bool> {
+    let sets = [
+        caps::CapSet::Effective,
+        caps::CapSet::Permitted,
+        caps::CapSet::Inheritable,
+    ];
+    let mut had = false;
+    for set in sets {
+        let held = caps::read(None, set).map_err(|error| {
+            ScodeError::new(ErrorCode::Permission, format!("caps::read: {error}"))
+        })?;
+        if !held.is_empty() {
+            had = true;
+            caps::clear(None, set).map_err(|error| {
+                ScodeError::new(ErrorCode::Permission, format!("caps::clear: {error}"))
+            })?;
+        }
+    }
+    Ok(had)
+}
