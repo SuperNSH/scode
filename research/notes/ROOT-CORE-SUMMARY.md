@@ -430,3 +430,37 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
 - Disk at start: 50 G free of 503 G (90 %); `~/cache/verify-target` is 27 G; per-agent target dirs under `~/cache/<id>-target`
   are removed after each merge. RAM: 6 G available of 11 G, no swap; a build guard script (`~/cache/scode-build-guard.sh`)
   enforces "≥ 3 GiB available and < 2 `cargo` processes" before every build.
+
+### 14.1 WS1 — `scode-app::classify()` universal resource router (merged `2ee27a1`, verified `f0612c9`/`1d85b2f`)
+- Worker note: `research/notes/core-classify.md` (branch `core/classify`, 7 commits, merged `--no-ff`). Files:
+  `crates/scode-app/src/classify.rs` (new), `project.rs` (gate before any `fs.read`), `lib.rs` (exports +
+  `App::classify`), `tests/w90_classify.rs`, `tests/w90_classify_io.rs`, `crates/scode-bench/src/{scenarios,audit,main}.rs`
+  (rows `classify_sparse_400mb`, `classify_text_64k`), root `Cargo.toml` (`rustix` 1 / `imagesize =0.15.0`, MIT),
+  `THIRD_PARTY_NOTICES.md` (comonad header guard, idea).
+- Behaviour: every `open_document` classifies from ≤ 64 KiB read through `O_RDONLY|O_NOFOLLOW|CLOEXEC` + `fstat`
+  (regular file) **before** the 512 MiB read; magic first (`%PDF-` ≤ 1 KiB, `PK\x03\x04/\x05\x06/\x07\x08`,
+  `imagesize` header with strong-magic rule, `<svg` after prolog, text) — an extension never decides. Non-text kinds
+  refuse with `E_UNSUPPORTED` whose detail starts `classified:<tag>`; `allow_binary` keeps the legacy "Open as Text".
+- Red → green (quoted in the note): pre-fix `open_document` asked `FileSystem::read` for 536 870 912 B of a 400 MiB
+  sparse file; post-fix 0 reads > 64 KiB, `E_UNSUPPORTED classified:UnknownBinary`.
+- Verified in the main tree (`~/cache/scode-verify-classify2.log`, `RUSTC_WRAPPER=/usr/bin/env`, jobs 3):
+  `cargo test --workspace --no-fail-fast` → **1 115 passed / 0 failed / 10 ignored** (baseline 1 105 + 8 new incl.
+  2 unit); `cargo clippy --workspace --all-targets -- -D warnings` → 0; `cargo fmt --all -- --check` → clean.
+- Measured (worker, release, `scode-bench` n = 30, nearest-rank): `classify_sparse_400mb` **p50 0.0082 / p95 0.0091 /
+  p99 0.0105 ms**, 2 allocs, 65 619 B/op — budget p95 ≤ 0.2 ms (§7.1) **PASS, 22× under**. `classify_text_64k`
+  p50 0.0104 / p95 0.0414 / p99 0.1850 ms (no budget). Kernel read bound: `/proc/self/io` `rchar` delta ≤ 68 KiB per call
+  (`tests/w90_classify_io.rs`, 5/5 repeats). §8 PSS/wakeup rows not applicable to a header read (not measured).
+- **Orchestrator findings while verifying (both test-only, fixed in `f0612c9`):**
+  1. `rchar` is a process-wide counter; cargo runs a binary's tests on parallel threads, so the in-binary probe raced
+     with sibling fixtures (131 282 B = two heads in one window; the worker had seen 131 184 B and misread it as two
+     own calls). Now a single-test binary: stable 5/5.
+  2. `~/.cargo/config.toml` sets `rustc-wrapper = kache`. Post-merge, `scode-proto`/`scode-doc` artifacts were served
+     from the worker's worktree build (new metadata hashes, no `.fingerprint`, `.kache-build-script-shims`); the
+     identical `scode-doc` source then measured `utf16_to_byte_in_str` at 62 % of the naive walk vs **55.05 %** built
+     without kache in a fresh path (4/4 pass at `84ea18e` + the same `Cargo.toml` hunk, no rebuild) — a link-layout
+     swing on a knife-edge gate. Threshold 55 % → 70 % (still ≥ 1.4× faster than naive) with the evidence in a `why:`;
+     `scode-verify.sh` now passes `RUSTC_WRAPPER=/usr/bin/env` so the gate is never served worktree objects.
+- Owner decisions (not blocking): (a) text/binary boundary stays the editor's 8 192-byte NUL sniff (`gaps.rs
+  BINARY_SNIFF_BYTES`), because `tests/w32_gaps.rs` g4/g8 pin Latin-1 and NUL-at-8 192 opens; a 64 KiB NUL-free +
+  UTF-8 rule flips them. (b) `OversizeReason` lacks a "dimensions beyond the head" variant (reported as `Bytes`/`Exotic`).
+  (c) ASCII PNM/HDR headers classify as text. (d) `imagesize` is pulled with all format features.
