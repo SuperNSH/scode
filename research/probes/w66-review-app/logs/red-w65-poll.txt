@@ -1,0 +1,43 @@
+[23:20:14] start: cargo test --offline -p scode-app --lib poll::w64_tests
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.47s
+     Running unittests src/lib.rs (/home/thragg/cache/w66-review-app-red-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 4 tests
+test poll::w64_tests::w64_identity_requires_evidence_and_rescans_when_absent_or_ambiguous ... FAILED
+test poll::w64_tests::w64_02_held_doc_genuine_unpaired_rename_still_follows ... ok
+test poll::w64_tests::w64_01_inserted_parent_backup_component_holds_clean_and_dirty ... FAILED
+test poll::w64_tests::w64_02_content_identity_hold_blocks_moved_backups_clean_and_dirty ... FAILED
+
+failures:
+
+---- poll::w64_tests::w64_identity_requires_evidence_and_rescans_when_absent_or_ambiguous stdout ----
+
+thread 'poll::w64_tests::w64_identity_requires_evidence_and_rescans_when_absent_or_ambiguous' (2657132) panicked at crates/scode-app/src/poll.rs:3438:9:
+assertion failed: out.iter().any(|event| matches!(event, AppEvent::RescanNeeded { .. }))
+
+---- poll::w64_tests::w64_01_inserted_parent_backup_component_holds_clean_and_dirty stdout ----
+
+thread 'poll::w64_tests::w64_01_inserted_parent_backup_component_holds_clean_and_dirty' (2657129) panicked at crates/scode-app/src/poll.rs:3127:13:
+assertion `left == right` failed: dirty=false
+  left: "/home/thragg/cache/tmp/w64-inserted-false-2657128-1797459618759006356/proj/e/inner/sub~/f.txt"
+ right: "/home/thragg/cache/tmp/w64-inserted-false-2657128-1797459618759006356/proj/d/sub/f.txt"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w64_tests::w64_02_content_identity_hold_blocks_moved_backups_clean_and_dirty stdout ----
+
+thread 'poll::w64_tests::w64_02_content_identity_hold_blocks_moved_backups_clean_and_dirty' (2657130) panicked at crates/scode-app/src/poll.rs:3211:17:
+assertion `left == right` failed: dirty=false batch=2
+  left: "/home/thragg/cache/tmp/w64-hold-dir-false-2-2657128-1797459618759005134/proj/e/f.txt"
+ right: "/home/thragg/cache/tmp/w64-hold-dir-false-2-2657128-1797459618759005134/proj/d/f.txt"
+
+
+failures:
+    poll::w64_tests::w64_01_inserted_parent_backup_component_holds_clean_and_dirty
+    poll::w64_tests::w64_02_content_identity_hold_blocks_moved_backups_clean_and_dirty
+    poll::w64_tests::w64_identity_requires_evidence_and_rescans_when_absent_or_ambiguous
+
+test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.15s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[23:20:18] exit 101

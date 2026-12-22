@@ -1,0 +1,22 @@
+nothing stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:33:47] w83 probes (w82 + w84 + controls) exit 1 -> w83 units
+nothing stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:34:23] w83 units exit 0 -> w81 probes
+nothing stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:34:58] w81 probes exit 1 -> w81 units
+nothing stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:35:15] w81 units exit 0 -> w79b probes
+nothing stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:35:32] w79b probes exit 1 -> w79b units
+nothing stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:36:02] w79b units exit 0 -> w78 probes
+w84+w80 stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:39:18] w78 probes exit 0 -> w78 units
+w84+w80 stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:39:44] w78 units exit 0 -> w76 units
+w84+w80 stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:40:22] w76 units exit 0 -> w74 units
+w84+w80 stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:40:38] w74 units exit 0 -> w72 units
+w84+w80 stripped from /home/thragg/cache/w84-review-app-base/research/probes/w84-review-app/probe/src/main.rs
+[14:40:51] w72 units exit 0 -> done

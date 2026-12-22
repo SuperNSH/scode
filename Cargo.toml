@@ -1,0 +1,111 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/scode-proto",
+    "crates/scode-doc",
+    "crates/scode-syntax",
+    "crates/scode-languages",
+    "crates/scode-workspace",
+    "crates/scode-index",
+    "crates/scode-lsp",
+    "crates/scode-search",
+    "crates/scode-bench",
+    "crates/scode-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+
+# One fact, one home: every core pin lives here (ADR-0011/0012, research/dependency-pin-check.md,
+# crates.io re-verified 2026-12-14 for the crates ADR-0011 left unpinned). Cores reference these
+# with 'workspace = true' and never write a version of their own.
+[workspace.dependencies]
+scode-proto = { path = "crates/scode-proto" }
+scode-doc = { path = "crates/scode-doc" }
+scode-syntax = { path = "crates/scode-syntax" }
+scode-languages = { path = "crates/scode-languages" }
+scode-workspace = { path = "crates/scode-workspace" }
+scode-index = { path = "crates/scode-index" }
+scode-lsp = { path = "crates/scode-lsp" }
+scode-search = { path = "crates/scode-search" }
+scode-app = { path = "crates/scode-app" }
+
+# --- text / diff (scode-doc) ---
+ropey = { version = "=1.6.1", default-features = false, features = ["simd", "cr_lines"] }
+imara-diff = { version = "=0.2.0", default-features = false }
+
+# --- syntax (scode-syntax, scode-languages) ---
+tree-sitter = "=0.27.3"
+tree-sitter-language = "0.1"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-json = "=0.24.8"
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-python = "=0.25.0"
+tree-sitter-go = "=0.25.0"
+tree-sitter-md = "=0.5.4"
+toml = "1.2"
+
+# --- search (scode-search) ---
+ast-grep-core = "=0.51.4"
+ast-grep-language = "=0.51.4"
+serde-saphyr = "3.1"
+grep-searcher = "=0.1.18"
+grep-regex = "=0.1.15"
+regex = "=1.13.2"
+memchr = "=2.8.4"
+ignore = "=0.4.35"
+
+# --- file index (scode-index) ---
+fff-search = { version = "=0.12.0", default-features = false, features = ["ripgrep"] }
+
+# --- text identity (scode-app) ---
+# NFC normalisation of file-name components before the backup-shape
+# comparison (W73 R-05): NFD/NFC spellings of one name must compare equal.
+unicode-normalization = "=0.1.26"
+
+# --- workspace I/O (scode-workspace) ---
+# notify must be a single copy across the graph: fff-search 0.12.0 and its fork
+# fff-notify-debouncer-full 0.9.4 are written against the 9.0.0-rc API (WatchedPath)
+# and their pre-release caret requirements are satisfied by 9.0.0 stable, which cargo
+# then unifies to, breaking fff's build. notify-debouncer-full 0.8.0-rc.3 is the
+# debouncer release that targets rc.8. This is the release-candidate notify pin
+# ADR-0010 anticipated; revisit when fff-search publishes a stable-notify release.
+notify = "=9.0.0-rc.8"
+notify-debouncer-full = "=0.8.0-rc.3"
+chardetng = "=1.0.0"
+encoding_rs = "=0.8.44"
+
+# --- LSP (scode-lsp) ---
+# async-lsp (=0.2.4) was evaluated and rejected: its published source fails the ADR-0004
+# gates G1-G4 (see research/notes/W5-lsp.md); scode-lsp ships the ADR's in-house fallback.
+lsp-types = "=0.95.1"
+tokio = { version = "1.54", features = ["rt-multi-thread", "io-util", "process", "sync", "time", "macros"] }
+tracing = { version = "0.1", default-features = false }
+
+# --- shared ---
+serde = { version = "1.0", features = ["derive", "rc"] }
+# float_roundtrip: serde_json's default float parser is not correctly rounded (off by
+# 1 ULP on some values), which broke BenchRecord JSON round-trips and --compare baselines.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+smallvec = { version = "1.15", features = ["serde", "union", "const_generics"] }
+thiserror = "2.0"
+parking_lot = "0.13"
+
+# --- dev / bench ---
+proptest = "1.11"
+divan = "0.1"
+tempfile = "3.27"
+assert_fs = "1.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.bench]
+inherits = "release"
+debug = 1

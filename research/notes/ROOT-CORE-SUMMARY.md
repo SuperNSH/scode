@@ -1,0 +1,409 @@
+# Root core — wave summary (W1–W3)
+
+| | |
+|---|---|
+| Status | W5 complete (syntax/languages, workspace, index, lsp merged; 332 workspace tests green); W6 in flight (search + harness); W7 review loop running. Owner decisions needed: see §6 |
+| Owner | pi orchestrator (t5g); opencode muse-ember workers |
+| Last updated | 2026-12-14 |
+| Depends on | `W1-*`, `W2-*`, `W3-*` notes; `benchmarks/results/local/{baseline-v0,wave2,wave3}.json` (gitignored) |
+
+## 1. What exists (branch `feat/root-core`, crate graph per `docs/project-structure.md` §3)
+
+- `scode-proto`: ids, ranges, `TextEdit`/`ByteEdit`/`DocDelta`, 11-code `ScodeError`, config schema. Leaf (serde/smallvec/thiserror only).
+- `scode-doc`: ropey 1.6.1 mirror (`ShadowDoc`, DocSync.tla actions), 3-tier diff (Tier-1 prefix/suffix; Tier-2 bounded Myers over scratch, imara Histogram fallback; Tier-3 gear-hash CDC + imara on chunk tokens), UTF-16/byte/line coords with a lazy 32 B-block UTF-16 index, 4-lane `FastHasher64`. Every tier ends in zero-alloc streaming `verify_whole` with single-edit fallback: reconstruction is unconditional.
+- `scode-bench`: counting allocator, nearest-rank stats, schema-1 `BenchRecord`, `--scenario/--all/--audit/--json/--compare`, deterministic fixtures.
+- Rules held: `#![forbid(unsafe_code)]` + `#![deny(missing_docs)]` everywhere; no tokio/tree-sitter/nsh/serde_json in core normal deps (verified `cargo tree -e normal`).
+
+## 2. Numbers (p95, scode-bench release, this 6-vCPU VM; W1 baseline → W3)
+
+| Scenario | Budget p95 | W1 | W3 | Speedup |
+|---|---:|---:|---:|---:|
+| observe_typing_10k_lines | 2.00 | 1.77 | 0.027 | 65× |
+| observe_typing_large 1 MiB | — | 2.35 | 0.052 | 45× |
+| observe_typing_large 10 MiB | — | 32.31 | 1.06 | 30× |
+| diff_256kb_scattered | 5.00 | 2.34 | 0.40 (1.1 KB/op, was 683 KB) | 5.8× |
+| diff_10mb | 5.00 | 63.36 | **3.22** (p50 2.96) | 20× |
+| diff_single_line_5mb | — | 37.36 | 1.11 | 34× |
+| coords_batch_5k | — | 0.86 | 0.05 (0 allocs) | 17× |
+| apply_local_echo_reconcile | — | 0.66 | 0.011 | 58× |
+| snapshot_10mb | — | 0.02 | 0.0001 (0 B/op) | 177× |
+
+Divan: `coords_utf16_unicode` 589 → 121 µs; `coords_utf16_ascii` 24.5 → 5.6 µs; `snapshot_clone` 473 → 22 ns.
+
+## 3. Honest caveats
+
+- `diff_10mb`: W4's profile showed the gear predicate was only 0.16 ms of ~3.6; the chunk *hasher* (0.7 ms) and per-block scanner overhead were the real cost. A dedicated SWAR-fold chunk hasher with lanes held in registers over cut-free 128 B runs took p50 3.6 → 3.0 ms (paired A/B −18%, inside this box's ±0.3 ms adjacent-run noise) and p95 5.65 → 3.22 ms (decisive). Remaining Tier-3 cost is the ~1.2 ms memory-bandwidth prefix/suffix memcmp plus ~0.8 ms `verify_whole`, both floors for "find the differing bytes in 10 MB and prove the result". Still run on dedicated hardware before a release claim per PRD 100 §5.
+- `coords_utf16_ascii` 5.6 µs vs the 4 µs W2 target: at the Divan harness floor (269 iterations × 2 conversions ≈ 10 ns/op, which is two loads + a compare). Not worth chasing.
+- Known flake: `scode-bench` `json_array_round_trips_through_compare_records` writes under `/tmp` (92% full tmpfs here) and failed once in ~20 runs; unrelated to the core.
+- Spec deviation (documented, pinned by test): `observe_pending` accepts shrink and equal-length reports (real editors do both), so growth-only `MirrorNotAhead` from `DocSync.tla` is not asserted; the enforced form is `!pending ⇒ mirror == editor` + `SendWasSynced`. `DocSync.tla` should be amended (spec work, owner decision).
+
+## 4. Correctness evidence
+
+- 173 unit/integration/property tests green; clippy `-D warnings` clean.
+- Differential fuzz, byte + UTF-16 reconstruction, every tier forced via `diff_byte_cap` ∈ {64, 1024, 4096, 256 KiB}: W3-review 84,460 cases (0 fail); CDC follow-up 21,949 cases on a mid-char-boundary-heavy alphabet (0 fail); bogus line-start tables 12,133 (0 panics).
+- W1 review findings F1–F7: all CLOSED in merged code (W3-review table). CDC chunk bound: regression test fails on pre-fix code (65,568 B chunk), passes after.
+
+## 5. Is there more to take? (the stop condition)
+
+Ranked by remaining headroom, with my honest read:
+
+1. **Tier-3**: done in W4 (`research/notes/W4-gear-swar.md`). Rejected on measurement: hashing every 2nd/4th block (2–3 false chunk merges on the fixture → verify fallback), copying the old middle to contiguous memory (0.59–0.79 ms copy > saving), 64 B/7-bit evaluation (changes boundaries, no end-to-end gain). The scan is now bandwidth-bound.
+2. **Tier-2 on 256 KiB scattered** (0.40 ms, 1.1 KB/op): now ~70% Myers over line tokens. Fine.
+3. **`observe` at 10 MiB** (1.46 ms): Tier-1 memcmp of prefix+suffix over 10 MB ≈ 1.2 ms is the floor for "find the first/last differing byte in 10 MB" without an edit-delta event from the Editor. The PRD's own answer to this is the upstream delta patch (ADR-0002), not more Rust.
+4. Everything else is ≤ 0.05 ms with 0–4 allocs/op: at the floor of what the data structure permits.
+
+So: **no further algorithmic headroom found.** Every remaining microsecond is either a memory-bandwidth floor, a Divan harness floor, or the upstream Editor delta event (ADR-0002) the PRD already asks for. Final fuzz on the W4 scanner: 36,568 cases / 29,150 Tier-3, 0 failures.
+
+## 6. Wave 5 (the rest of the core) and the decisions it forces
+
+| Crate | Tests | Key numbers (this VM) | Notes |
+|---|---:|---|---|
+| `scode-syntax` + `scode-languages` | 25 | initial highlight 1k lines 3.2 ms (<=30); incremental reparse p95 1.56 ms (<=8); folds 0.77 ms (<=1); **register_pack 26 ms (MISS, <=5)** | 8 NSH token kinds (`data.rs:380`); incremental == full proptest over 100 edits; Rust + JSON packs |
+| `scode-workspace` | 60 | save 1 MiB 4.7-7.6 ms (<=20); encoding detect 41 us; session restore 95 us; watcher coalesce 104 us | SaveWatch proptests; fault-at-every-step + real child abort; gitignore deliberately not parsed here (index/search own it) |
+| `scode-index` | 18 (+5 with fff) | index 100k warm 235 ms (<=2 s); quick-open p95 8.6 ms fff / 6.1 ms ignore (<=50); RSS 200k 30 MiB (<=80) | fff is default after the notify pin below; hooks-unchanged self-test |
+| `scode-lsp` | 47 + real server | client overhead 0.85 us (<=5 ms); diagnostics 5k 4.7 ms (<=20); 10k-request leak: queue 512, 400 KB; **rust-analyzer first diagnostics 1.5 s (<=3 s)** | in-house MainLoop (see decisions) |
+
+TLC actually run for the first time (tla2tools from the v1.7.4 release, Java 21): all four specs green with the README's exact state counts.
+
+### Decisions made during W5 (reversible, recorded here for the owner)
+1. **notify release-candidate pin, workspace-wide** (`notify =9.0.0-rc.8`, `notify-debouncer-full =0.8.0-rc.3`). fff-search 0.12.0 (published 2026-12-14) and its fork `fff-notify-debouncer-full 0.9.4` are written against the rc API; their pre-release caret requirements are satisfied by notify 9.0.0 stable, which cargo then unifies to, so fff-search 0.12.0 does not build on any fresh resolve today. One rc.8 copy is the only way to have fff in the graph. ADR-0010 anticipated "a release-candidate notify pin"; revisit when fff publishes a stable-notify release.
+2. **async-lsp removed**; scode-lsp ships the ADR-0004 in-house `MainLoop` + `ReqQueue` fallback. Justification by source inspection of the published 0.2.4: G1 unchecked `vec![0u8; content_len]`, G2 `mpsc::unbounded()`, G3 first malformed frame exits the loop, G4 no outgoing `$/cancelRequest`. **Proposed ADR-0004 amendment**: strike "Framework: async-lsp" and the "fallback" wording; state the in-house transport as the decision with the four gates as the reason; keep `lsp-types =0.95.1`.
+3. `scode-search` YAML rules parse into our own `RuleSpec` (`serde-saphyr 3.1`, panic-free) and build `ast_grep_core::Rule` programmatically (ast-grep-core 0.51.4 has no serde feature). `serde_yaml` is deprecated and is not used.
+4. `register_pack` misses its 5 ms budget on the shipped 94-pattern Rust query; fallback per 050 §3 is compile-on-first-use. The W7 reviewer is measuring whether the figure is dominated by a cold grammar-table page-in.
+
+### Still open for the owner
+- `docs/START-HERE.md` says `Approved: no`; implementation proceeded on the user's explicit instruction.
+- `DocSync.tla` growth-only `MirrorNotAhead` vs the Rust's shrink/equal-length acceptance (documented, tested).
+- `SearchCancel.tla` is being written now (PRD 120 §3 required it before the code).
+
+## 7. The review loop (W7 -> W8 -> W9) and what it caught
+
+Three independent audits of the wave-5 crates (each with a differential fuzz and a claims audit against the code) found **1 critical / 11 high / 16 medium / 20 low**. Every finding had a reproducer. The ones that matter most:
+
+| Crate | Finding | Why it matters |
+|---|---|---|
+| scode-lsp | C1 multi-edit `DocDelta` corrupted the server mirror (ascending pre-edit coords vs LSP's sequential `contentChanges`) | 787k divergences in fuzz; the in-tree model tracked versions only, so no test could see it. Fixed + text-oracle proptest (now 14.19M episodes, 0 divergences) |
+| scode-lsp | H1 destructive flush before a successful send; H2 non-atomic plan execution; H3 handle retention; H4 header alloc before the cap check | Fixed red-first; typed diagnostics decode took the real path from 32 ms to 3 ms |
+| scode-syntax | H1 `edited()` forgot pending length across calls (dropped valid edits past the original EOF: 10k per-call edits -> 197 kept) | Exactly NSH's per-change usage pattern; would have desynced highlighting |
+| scode-syntax | H2 budget unbounded on pathological first lines (7 s at a 1 ms budget); H3 engine cached incomplete batches | PRD 050 §8 "100% within budget" was false in general |
+| scode-workspace | H1 trust store failed OPEN (revoke lost when the path did not exist yet); H2 no-BOM CJK UTF-16 misdetected as windows-1252 and rewritten on save | Security + data integrity |
+| scode-workspace/index | H3 watcher coalesce quadratic (926 ms adversarial); H4 `IgnoreIndex` watch burned 114% of a core idle | Fixed in W8 |
+
+Harness bugs the loop also surfaced: `serde_json`'s default float parser is 1 ULP off on some values (broke `BenchRecord` round-trips and `--compare` baselines; `float_roundtrip` enabled), and two tests asserted exact values from the process-global counting allocator under parallel tests.
+
+### Status of the fix wave
+- `scode-lsp`: all 20 findings CLOSED red-first (merged; workspace 398 green).
+- `scode-syntax`, `scode-workspace`/`scode-index`: fix in progress. The muse-ember free endpoint went down mid-wave (both provider routes); the fixers were resumed on their saved sessions with `opencode/deepseek-v4.1-flash-free`. Switch back to muse-ember when it recovers.
+- `scode-search`: merged (39 tests, TLC green + mutation-verified, rg parity exact); its first independent audit is the next review pass.
+
+### Proposed amendment texts for the owner (from research/notes/W8-fix-lsp.md, "For the owner")
+1. **ADR-0004**: "async-lsp 0.2.4 was evaluated against gates G1-G4 and rejected (uncapped Content-Length allocation, unbounded internal channel, first malformed frame exits the loop, no outgoing $/cancelRequest). The in-house MainLoop+ReqQueue in transport.rs/server.rs is load-bearing; the async-lsp dependency was removed."
+2. **060 §5**: "75 ms debounce counts from the last edit; the client flushes via an internal timer (no external poll tick required). Full sync >= 150 ms apart; > 200 changes collapse to full text."
+3. **060 §4/§8**: implemented as written (lazy spawn after language detection; first Ready server with the method's capability wins).
+4. **060 §3**: "blocking reads on dedicated threads" -> "stdio reads on async tasks (measured mock roundtrip 56-75 us << 5 ms overhead budget; moving fds needs unsafe, unjustified)".
+5. **060 §10**: env wording -> "exact-name allowlist (PATH/HOME/RUSTUP_HOME/CARGO_HOME/SSL_CERT_FILE/TMPDIR/...) minus secret keys; recipe env added explicitly" (safer than minus-secrets).
+6. **LspSync.tla**: add a text/content variable with sequential-apply semantics (the version-only model structurally missed C1); covered by the Rust text-oracle proptest until then.
+7. **ADR-0010**: the 500k cap cannot be enforced inside fff (it has no walker cap); either pre-count with `ignore` and route > 500k to a capped IgnoreIndex, or accept a frozen/stale index via `picker.cancel()`. Also decide dotfile semantics (W7 ws-index M2) and record the transitive `serde_json` via heed.
+8. **ADR-0008**: carve out `trust.json` (fail-closed Err) from the general corrupt -> .bak + clean rule.
+9. **SaveWatch.tla**: gate Rust `reload` on conflict or amend the `Reload` precondition and add a `DeletedOnDisk` action.
+10. **PRD 050 §8**: `register_pack` <= 5 ms/pack is unreachable for the Rust grammar on this VM (~18 ms is `Query::new` for the shipped 94-pattern highlights; pruned+lazy ~17-19 ms, estimate); waive for Rust with the lazy/active-pack fallback or gate on target hardware.
+
+## 8. Second review cycle (W9 -> W10 -> W11)
+
+W9 re-checked the W8 fixes with fresh fuzz and audited `scode-search` for the first time: **6 high / 14 medium / 20 low**. The important ones:
+
+| Crate | W9 finding | Outcome (W10) |
+|---|---|---|
+| scode-lsp | peek/commit flush race corrupted the server mirror under concurrent edits (threaded fuzz 281/281 divergent); execute-plan rollback could delete a binary it failed to create; double spawn; multi-server didOpen gaps | all 9 closed; flush mutex + version-tagged prefix commit; fuzz 0/65k writer deltas, 0/119M range cases |
+| scode-syntax | budget still unbounded on deep ERROR trees (`[`x100000: 6 s; a single `captures.next()` is not interruptible) | node/ERROR-breadth caps; all probes < 25 ms; fuzz 3132/0 (the fixer's own first fuzz found a residual at breadth ~7.4k and tightened the cap) |
+| scode-workspace | UTF-16 detection only partially fixed (pure-CJK no-BOM 75.6% misread); index coalescer still quadratic; coalescer correctness (43.5% divergence on rename-overwrite chains); `keep_mine` dead-end; trust via unborn symlink | byte-statistics discriminator (pure-CJK 1/514k; residuals argued information-theoretically impossible below ~3 code units); tombstone coalescer 26.6 s -> < 250 ms; coalescer 0/6.9M seqs; SaveWatch 0/4.5B steps |
+| scode-search | match spans wrong for regex+whole-word/CRLF/non-UTF-8; `max_results` ignored with O(file)-per-match conversion (3.7 s at cap 3); sink-panic thread leak; symlink escape; ast-grep dialect divergences; fuel bypass | 14 closed / 2 partial (index-path first-results p50 at the 400 ms budget edge under load; language coverage blocked on packs); re-fuzz found and fixed a literal-metachar bug |
+
+Workspace at this point: **514 tests, 0 failed**; TLC green on all 5 specs (`SearchCancel` 126/28 with a multiset `inflight`, all three mutations killed). The W11 re-check of the W10 fixes is running; the loop stops only when a review pass returns no critical/high/medium.
+
+Owner items added by W10 (full texts in the `W10-fix-*.md` notes): coalescer contract for rename-overwrite chains (emit `Removed(intermediate)` or document overwrite semantics); `SearchCancel.tla` `Start` removed (token is single-use); PRD 100 §2 first-results budget must use a worst-case fixture (needle in the last file), not the needle-dense one; PRD 050 ">= 1 line of tokens" -> "always advances next_from; incomplete batches may be empty".
+
+## 9. Third review cycle (W11 -> W12) and the binding surface (W13)
+
+W11 re-checked the W10 fixes: **0 critical / 0 high / 9 medium / 17 low** across the four crate pairs. The high-severity class was gone; what remained were narrow issues, each reproduced: bracket pair priority at `){` seams (syntax), a perpetual flush timer and adjacent-edit CRLF divergence (lsp), trust tie-breaking fail-open, SJIS/Latin-1 prose stolen by UTF-16, coalescer semantics on pre-existing state (workspace/index), regex smart-case span divergence and `field:` scans uncharged by the fuel budget (search).
+
+W12 closed them red-first: 22 closed / 4 partial / 3 deferred. Highlights: coalescer full-start divergence 64% -> 0 over 32.9M sequences; SJIS+ASCII stolen by UTF-16 12.8% -> 0 (3.56M); Latin-1 short 15.6% -> 3 in 1.7M; trust fail-open 10/1050 -> 0/915k; JSONC non-idempotence 83k -> 0/199M; didChange harsh-adjacent 7.1M episodes 0; rg span differential 30k cases 0; `SaveWatch.tla` gained the `Deleted` action (TLC green). Workspace at this point: **542 tests, 0 failed**, clippy/fmt clean, TLC 5/5.
+
+### The last gap: a binding surface
+The eight crates expose primitives, not operations. Nothing composed them into "open a project and everything works". `crates/scode-app` (W13, in flight) is the headless application core: project open/close/delete with trust, new/add/rename/delete file, document open/edit/save/reload with the Editor-ownership invariant (the app mirrors; `apply_edits` returns the edits for the Editor), every cursor-based capability (highlight, folds, brackets, completion, hover, definition, references, rename, format, code actions, diagnostics), find/replace in file, workspace + structural search, quick open, palette, a single `poll_events` stream, and session restore. Its acceptance is a headless D1 script (open project -> quick open -> edit -> diagnostics -> find/replace -> save -> reopen -> rename -> search -> delete -> close -> reopen with session) plus lifecycle, conflict (real watcher), capability, find/replace and session suites. After it, `ext/scode-native` is a typed wrapper with no logic.
+
+Owner items added by W12 (full texts in `W12-fix-*.md`): encoding-detection residuals below ~8 code units are partly information-theoretic (one Han char is byte-identical to swapped Hangul); rank normalisation for fff vs supplement scores; pre-write intent record for backup crash windows; LSP `LspSync.tla` still version-only.
+
+## 10. The binding surface exists; fourth cycle (W13 -> W14) and the app audit
+
+`scode-app` (W13) landed as the headless application core: project open/close/delete with trust, new/add/rename/delete file, document open/edit/apply_edits/save/save_all/reload/revert, every cursor capability (highlight, folds, brackets, completion, hover, definition, references, rename, format, code actions, diagnostics), find/replace, workspace + structural search, quick open, palette, one `poll_events` stream, session restore. Its acceptance is a headless D1 script (open project -> quick open -> edit -> diagnostics -> find/replace -> save -> reopen -> atomic rename across open+closed files -> search -> delete with LSP file ops -> close -> reopen with session) plus lifecycle, conflict (real watcher), capability, find/replace and session suites; real rust-analyzer first diagnostics 0.9 s. W14 closed its bindability gaps: code actions now carry and apply their edit/command payloads, diagnostics arrival events carry a per-document generation, `document_edited` feeds the incremental `edited()` path (1200/1200 equivalence vs fresh open; highlight-after-typing 5.6 -> 1.6 ms), dirty buffers are searched, `willRenameFiles` failures hard-fall before any move.
+
+W13 re-checked the W12 fixes: `scode-search` **PASS (0/0/0/1)**; the others 0/0/(1-2)/(1-11). W14 closed those (lsp: no-progress timer backoff, canonical URI claim; syntax: depth-linear ancestry 332 ms -> 3.9 ms, edit-introduces-error reparse guard; ws-index: scan-on-created-dir in both watcher bridges, fff paging decoupled from the caller limit, JSONC comma bomb bounded; search: symlink-file root on the index path). Workspace after W14 merges: **581 tests, 0 failed**, clippy/fmt clean, TLC 5/5.
+
+The first audit of `scode-app` (W14-review-app) found 0 critical / 3 high / 7 medium / 12 low — expected for the newest and most compositional crate: `revoke_trust` left an open project's LSP running; `reload_document` on a deleted file destroyed the buffer; folder rename left descendant docs at stale paths; `open_project` and `search_workspace` held the state lock for the whole operation (first-rows budget unobservable, UI stalls); `PendingRequest` was one-shot; rename rollback covered closed files only; lossy documents had no consent path. W15-fix-app is closing these; W15 re-checks of the four core pairs run alongside.
+
+## 11. Convergence (W15 -> W18): every core crate PASS; the app core closes its audit
+
+Re-check verdicts on the merged tree (PASS = no critical/high/medium):
+
+| Crate pair | W7 (first audit) | W9 | W11 | W13 | W15/W16 (final) |
+|---|---|---|---|---|---|
+| scode-lsp | 1C/4H/7M/8L | 0/2/4/3 | 0/0/2/2 | 0/0/1/1 | **PASS 0/0/0/2** |
+| scode-syntax + languages | 0/3/2/3 | 0/1/1/2 | 0/0/1/2 | 0/0/2/1 | **PASS 0/0/0/3** |
+| scode-workspace + index | 0/4/7/9 | 0/2/3/7 | 0/0/4/10 | 0/0/2/11 | **PASS 0/0/0/11** |
+| scode-search (first audit W9) | - | 0/2/6/8 | 0/0/2/3 | PASS 0/0/0/1 | 0/0/1/3 (slice path) -> **PASS 0/0/0/3** |
+| scode-app (first audit W14) | - | - | - | 0/3/7/12 | 0/1/2/6 (W16) -> W18 pending |
+
+Totals across the loop: 150+ findings, every one with a reproducer; every fix red-first (the failing pre-fix assertion quoted in the fix report); fuzz at every step (text-oracle didChange 14M episodes, encoding 127M cases, coalescer 32.9M sequences, SaveWatch 4.5B steps, rg differential 30k queries, bracket 23.9M offsets). The app crate's model fuzz (operation sequences over a tempdir workspace + mock LSP vs a naive disk/open/dirty/session/frame model) is at 0 violations for trusted and untrusted projects.
+
+Workspace at this HEAD: **625 tests, 0 failed**, clippy/fmt clean, TLC green on all five specs (SearchCancel multiset inflight, SaveWatch with the `Deleted` action), real rust-analyzer round-trips in `scode-lsp` and `scode-app` ignored tests.
+
+### What the UI binds to (`crates/scode-app`)
+Open/close/delete project with trust (revocation cascades across nested projects and is checked live at every LSP use site); new/create/rename/delete file (folder rename re-paths open descendants and persists the session); open/close/edit/`apply_edits`/save/save_all/reload/revert (Editor owns the buffer; the app mirrors and hands edits back; reload never loses the buffer, even on a second-read fault); every cursor capability (highlight, folds, brackets, completion, hover, definition, references, rename with inverse-edit rollback, format, code actions that apply their payloads, diagnostics with arrival generations); find/replace in file; workspace + structural search including dirty buffers; quick open; palette; one `poll_events` stream; session restore. Proven by the headless D1 script and the lifecycle/conflict/capability/find/session suites.
+
+### Owner decisions still open (texts in the fix notes)
+`docs/START-HERE.md` gate; ADR-0004 (async-lsp removed); 060 §3/§4/§5/§8/§10 amendments; `LspSync.tla` text invariant; `SaveWatch.tla` Deleted action (applied in code+spec, ADR note); ADR-0010 cap/dotfile/notify-rc pin; ADR-0008 trust.json fail-closed carve-out; PRD 050 register_pack budget for the Rust grammar (~24 ms on this VM, `Query::new` dominated) and the "always advances next_from" highlight contract; PRD 100 first-results budget must be measured on a worst-case fixture (needle in the last file) and the fresh-vs-warm index method defined (W17 L6: p50 77-133 ms fresh / 108-113 ms warm at 100k on this loaded VM vs the 100 ms budget; load-dominated).
+
+## 12. Final state (2026-12-15): every crate PASS; the loop converged
+
+The app crate went through the same loop as the cores: W14 audit 0/3/7/12 -> W16 0/1/2/6 -> W18 0/0/2/5 -> W20 0/0/1/4 -> W22 PASS (0/0/0/3) -> W24 0/0/1/2 -> W26 0/0/1/3 -> **W28 PASS (0/0/0/2)**. Every cycle: fixes red-first (the pre-fix failing assertion quoted), the reviewer's fuzz re-run to 0 in every previously failing category, benches before/after. Findings closed in the app alone: 3+7+1+2+2+1+1+3+4 = 24 highs/mediums/lows plus 4 more its own re-fuzz found; the two residual lows (delete_file(SaveAll) partial close on a later save failure; a latent synthetic-pairing mis-pair with no real-emission reproduction) are recorded in `research/notes/W28-review-app.md`.
+
+### Final verification (`feat/root-core` f5c9dbf+, quiet box)
+- `cargo test --workspace --no-fail-fast`: **660 passed, 0 failed, 5 ignored**, twice. Release `--ignored`: real rust-analyzer round-trips (`scode-lsp`, `scode-app`), RSS 200k, p95 probes all pass.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean (one expected manifest warning: `scode-app` is not yet consumed by a bridge). `cargo fmt --check`: clean.
+- TLC: all five specs green (`DocSync` 363/114, `ExtRpc` 848/227, `LspSync` 13701/2461, `SaveWatch` 6564/1202 with the `Deleted` action, `SearchCancel` 126/28 with multiset inflight; all invariants mutation-verified).
+- Harness audit (`scode-bench --all --audit`): 16 of 18 budgeted rows PASS. The two FAILs are known and owned: `syntax_register_pack` (Rust grammar `Query::new` ~24 ms vs 5 ms; owner budget decision) and `syntax_reparse_1char_1k` **marginal** (p50 1.4 ms, p95 8.5-9.5 ms vs 8 ms on the harness's dense `rust_lines` fixture; 1.2-7.3 ms on the acceptance probe's sparser fixture) — needs the reference-hardware run PRD 100 §5 prescribes before it is called either way.
+
+### Loop totals
+28 waves, 150+ findings across nine crates, every one reproduced and closed red-first or deferred with a written reason; ~40 independent audits; differential fuzz at every step (text-oracle didChange 14M episodes, encoding 127M cases, coalescer 32.9M sequences, SaveWatch 4.5B steps, rg differential 30k queries, bracket 23.9M offsets, app operation-model fuzz 18k+ ops). Three findings the fixers' own re-fuzz caught before any reviewer saw them.
+
+### What the UI binds to
+`crates/scode-app`: project open/close/delete with live trust (revocation cascades across nested projects and is checked at every LSP use site); new/create/rename/delete file with watcher-correct re-pathing (folder renames, overwrites, split emissions, unpaired renames); open/close/edit/apply_edits/save/save_all/reload/revert with the Editor-ownership invariant and a buffer that survives reload faults; every cursor capability (highlight, folds, brackets, completion, hover, definition, references, rename with rollback, format, one-shot code actions with payloads, diagnostics with arrival generations); find/replace; workspace + structural search incl. dirty buffers; quick open; palette; one `poll_events` stream; session restore. The bridge (`ext/scode-native`) is a typed wrapper with no logic.
+
+### Owner decisions (unchanged, texts in the fix notes)
+`docs/START-HERE.md` gate; ADR-0004 (async-lsp removed) and the 060 amendments; `LspSync.tla` text invariant; ADR-0010 cap/dotfile/notify-rc pin; ADR-0008 trust.json carve-out; PRD 050 register_pack budget and the "always advances next_from" contract; PRD 100 first-results budget on a worst-case fixture and the fresh-vs-warm index method (direct 100k open->first-rows p50 83-107 ms on this loaded VM vs 100 ms); `register_pack` and the marginal reparse p95 need reference hardware.
+
+## 13. The deep pass (2026-12-15 → 2026-12-16): performance to the floor, UI-ready core, one shared document, NSH 0.10
+
+Eighty-seven waves after §12 (W29–W87), 70+ agents on three harnesses (opencode muse-ember until its endpoint dropped
+long sessions, then pi/GLM-5.4 and opencode DeepSeek-V4.1-flash at the owner's direction). Every number below is
+from a probe or harness row with its command in the cited note; "floor" means measured against an oracle.
+
+### What changed, by the numbers (quiet box unless noted)
+| Path | Before | After | Where |
+|---|---|---|---|
+| Typing at 10 MiB / 163 840 rows, CPU per 1 000 edits — bridge echo path (whole value → diff) | 1 694 ms, 10 485 760 B/rev | unchanged (the echo path is untouched) | `w42-bench-replay` |
+| Same, **shared document** (ADR-0013: `EditBatch` from the mutation site, no copy) | — | 1 890 ms → **57–62 ms**, **1 536 B/rev** after W47 (lazy `DocCoords`) | `w43-shared-doc-app`, `w47-lazy-coords` |
+| Pure delta floor (rope edit only) | 1.6–1.8 ms | — | `w42-bench-replay` |
+| 100k-file open → first rows (L6) | 82.9–107 ms | **16.1 ms** (ignore index first, fff swap) | `w31-fix-app` |
+| Idle wake-ups: LSP client / workspace watcher / app poll / fff tick | 523 / 1 180 / 310 per s / 40 per s | 3 per 10 s / 1 per 10 s / ~0 / gone | `w30-fix-lsp`, `w30-fix-ws-index`, `w31`, `w31b` |
+| LSP didChange on 1 MB (allocs / time) | 1 109 / 923 µs | 11 / 239 µs; typed encode 10×, decode 2.4×; diagnostics allocs 20 004 → 10 004 | `w30-fix-lsp`, `w31b` |
+| Search: absent 5 MB slice; 2 000-file sweep allocations | 17.8 ms / 2.19 MB; 159.5 MB | 0.43 ms / 13 KB; 6.24 MB | `w30-fix-search` |
+| scode-doc: observe_scattered_10MB; text() 10 MiB; UTF-16→byte | 1.06 MB/op; 2.77 ms; per-char scan | 11.5 KB/op; 1.28 ms; 2.8–60× (SWAR) | `w30-fix-doc-proto` |
+| `register_pack` (budget 5 ms) / first highlight cold (once) | 23.9 ms / — | **0.0005 ms** (lazy compile) / 19.4 ms p50, prewarm API | `w30-fix-syntax`, `w67-syntax-lazy` |
+| **Syntax reparse per keystroke on an error document, 1k / 10k / 50k lines** (every incomplete construct) | 3.25 / 49.3 / 274 ms (full parse per keystroke) | **0.070 / 0.483 / 2.28 ms**; real 2–4k-line sources **0.19–0.26 ms p50, ≤ 0.72 ms p95** | `w70-syntax` |
+| Explorer first page, flat 100k-entry folder (PRD 010 F-02 ≤ 100 ms) | 678 ms | **62 ms cold / 6.4 ms warm** | `w69-listdir` |
+| `reparse_1char` p95 (1k lines, budget 8 ms) | 8.3–9.5 ms (double parse) | **2.36 ms** | `w70-syntax` |
+| Ignore-set pass over 101 101 paths (allocs) | 518 610 | 0 | `w30-fix-ws-index` |
+| Upstream editor typing path (nsh fork, 0.10 baseline → rebased, paired low load) | 32.30 s CPU / 1 000 edits | **24.78 s** (×0.77); 0.9 baseline was 36.70 | `w41`, `w41c`, `w56-nsh010-migrate` |
+
+Harness at the final HEAD (quiet box, load 1.6, `--all --audit`): **20 of 20 budgeted rows PASS, 0 FAIL** (W70
+added the typing rows; W68b added find-next 10 MB, cold first highlight and the flat-100k listing rows; the
+one-time cold compile is judged on p50, 18.4 ms vs 25).
+
+### Verification at the end of the pass
+`cargo test --workspace`: **1 105 passed** (0 failed, 10 ignored) at the final HEAD `183256b`; release `--ignored` 10/10; release `--ignored` 6/6 (real rust-analyzer
+round trips, RSS, p95 probes); clippy `-D warnings` 0 warnings; fmt clean; TLC 5/5 (`DocSync` 363/114,
+`ExtRpc` 848/227, `LspSync` 13 701/2 461, `SaveWatch` 6 564/1 202, `SearchCancel` 126/28). Every load-flaky test
+seen during the pass was made deterministic (thread-name spawn record, watcher-event settling, paired-median
+ratio proofs, deadline widening) rather than retried.
+
+### Final sweeps (W67–W70): "every feature 100 %, wall to wall"
+- **Feature parity** (`w67-parity`): 255 requirement rows mapped to core symbol + test — 207 IMPLEMENTED on sight,
+  **14 gaps closed in-wave red-first** (P0 packs for TypeScript/Python/Go/Markdown, large-file mode, completion
+  filter/sort/range, diagnostic tags/related, recipe install hints, stderr ring, `uri_to_path` + allowed roots,
+  clear recents, formatting options, 50-cap quick open, structural apply/dirty/`clear_index`), 0 MISSING,
+  39 UI-only. The 9 PARTIAL rows were then: settings layers + per-workspace LSP config + recipe discovery
+  (**closed in `w68-settings`**: defaults < user < `.vscode` compat < `.scode` workspace < env, per-key origin,
+  trust-gated dangerous keys, live apply 63.7 ms, consent sheet, `reset_setting`/`SettingsDiff`), the flat-100k
+  explorer line (**closed in `w69-listdir`**), the register line (**closed in `w67-syntax-lazy`**), and the rest
+  are CI/binary-size/cargo-fuzz gates and 50/100 MB fixtures that need an owner decision (OD-5).
+- **The typing-path syntax bug** (`w70-syntax`): `reparse_impl` re-parsed from scratch whenever the tree had an
+  error and re-parsed twice when an edit introduced one — i.e. on 93–99 % of keystrokes, O(file) per keystroke.
+  Now a single seeded incremental pass always; the oracle is the editor-standard one (error-free text ⇒ tree ==
+  fresh; error text ⇒ `has_error` + non-error nodes outside the changed ranges identical), proven over 2.25 M
+  reparses and a 145 s fuzz with 0 violations. Found by the orchestrator with `research/probes/w70-syntax-tail`
+  after the harness's reparse p95 tail refused to go away.
+
+### What the loop found (and closed), by area
+- **LSP** (W33→W45, 7 waves): a watchdog that parked forever after a Degraded transition (a lost wake-up the old
+  25 ms poll had hidden), a didChange wedge on an unparsable URI, a **close/rename lock-order deadlock** that
+  predated the pass, a non-atomic `did_rename_files` that could desync two documents, a family of URI-alias
+  lookups (file ops, diagnostics store), void red-proofs, flaky ratio asserts. Converged: W45 0/0/0/1, the low
+  fixed in W46.
+- **scode-doc / proto** (W33→W35): verified PASS; a real CR-CR tier-2 segmentation bug found by the perf audit.
+- **syntax / workspace / index / search** (W33→W35): void proofs replaced, a fff watch-retry shutdown race,
+  mid-char token clipping, cancel-before-done on every path. PASS.
+- **app** (W40→W64, 12 waves): a **critical trust bypass** (`update_settings(lsp_enabled=true)` granted trust),
+  read-only enforcement holes, a CRLF-destroying `reopen_with_encoding`, the external-rename spawn-to-watch gap,
+  the vim/emacs backup-rename mis-pairing and its per-component/directory/hold-memory edge cases, SaveAll closing a
+  still-dirty shared doc, a save/revision TOCTOU in the shared path. Trend: 1/6/4/0 → 0/1/4/1 → 0/2/5/1 →
+  0/0/2/6 → 0/1/2/2 → 0/1/2/1 → 0/0/2/0 → 0/0/3/1 → 0/0/4/0 → **0/0/6/2 (W66: zero highs for the fourth consecutive audit)**.
+- **lazy DocCoords** (W47→W53b): shared-cache rewrite on narrow edits (copy-on-write fix); PASS 0/0/0/2.
+
+### UI readiness (what "connect the UI" binds to)
+- `research/notes/w29-bind.md`: the real nshm spike — `nsh check` passes, `.d.ts` generated, the D1 script ran
+  through QuickJS and the real bridge (`nsh test` 4/4), bridge floor 0.2 µs sync / 8 µs async.
+- `research/notes/w29-uiready.md` + `research/probes/w29-uiready/contract/`: the binding contract (57 PRD lines
+  mapped; DTOs with exact JS shapes; event, lifecycle and error contracts; first-connection checklist).
+- Twenty feature gaps closed (W32a/b: `list_dir`, byte↔UTF-16 converters, `save_as`, `reopen_with_encoding`,
+  `set_eol`, `disk_text`, backup restore/discard, binary guard, tab/layout session state, recents, `trust_state`,
+  `shutdown`, settings in core, `restart_lsp`, `lsp_recipes`, `set_language`, prepare-rename/preview,
+  completion fidelity, streamed search + cancel, read-only outside-root open).
+- ADR-0013 in the core (W42/W43): `scode_proto::{DocumentSource, DocumentSink, EditBatch, TextSnapshot}` with the
+  headless `ShadowDoc` implementation and a public `document_source_conformance` suite the bridge's nsh
+  implementation must pass. `research/notes/W42-bridge-plan.md` is the `ext/scode-native` plan.
+- NSH v0.10.0 evaluated (W56): no upstream `EditBatch`/`EditorDocument` (our three patches stay necessary and are
+  rebased: branch `scode/shared-document-0.10` @ `654a176`); bridge deltas in `w56-nsh010-platform.md`; WebGPU is
+  web-only via Rust `gpuView` and the web target is research, not a milestone.
+
+### External-rename handling: redesigned and closed to zero critical/high/medium (W71–W87)
+The heuristic pairing of Removed+Created events (W55–W66) was replaced by an **explicit-only** design (W71): a
+document's path changes only on an explicit kernel rename pair (cookie-matched, `from` = the document's path,
+`to` inside the root, not ignored, not backup-shaped) or through the explicit `follow_move`; everything else is
+surfaced — `DeletedOnDisk` + `RescanNeeded` + a `MoveCandidates` event from a bounded scan outside the lock —
+and the UI prompts. 469 lines of heuristics were deleted. Sixteen audit→fix waves (W72–W87) then hardened it:
+batches processed as units in kernel chronology, one open document per path as an enforced invariant (a
+release loser is detached, `DocumentDetached`), closed chains (swaps/rotations) admitted together, answered
+removals stay answered, KeepMine survives re-observation, a save inside the unlocked scan window is never
+reverted, detached documents never reach the language server, and the JetBrains/Emacs backup shapes are held.
+Audit trail: W72 0/0/8/10 → W74 0/0/1/7 → W76 0/0/2/6 → W78 0/0/1/1 → W80 0/0/1/2 → W82 **0/0/0**/2 → W84
+0/0/0/6 → W86 0/0/0/5 → W87 fixed all five (two parallel packages). Guards: two deterministic property tests
+(1 000-case rename batches, 300×3 permutation), the operation-model fuzz over 64 trials with 0 violations, a
+`SaveWatchMoves` TLA+ amendment (9/9 mutations caught), 800+ reviewer probes green. Two real-watcher delivery
+shapes remain candidates by design (a bare `Created` after a swap; a file's own rename arriving one emission
+late) and are completed by `follow_move` — the W71 answer, not a defect.
+
+### Owner decisions still open (texts in the fix notes)
+`docs/START-HERE.md` gate; ADR-0004 (async-lsp removed); 060 §3/§4/§5/§8/§10 amendments; `LspSync.tla` text invariant; `SaveWatch.tla` Deleted action (applied in code+spec, ADR note); ADR-0010 cap/dotfile/notify-rc pin; ADR-0008 trust.json fail-closed carve-out; PRD 050 register_pack budget for the Rust grammar (~24 ms on this VM, `Query::new` dominated) and the "always advances next_from" highlight contract; PRD 100 first-results budget must be measured on a worst-case fixture (needle in the last file) and the fresh-vs-warm index method defined (W17 L6: p50 77-133 ms fresh / 108-113 ms warm at 100k on this loaded VM vs the 100 ms budget; load-dominated).
+
+## 12. Final state (2026-12-15): every crate PASS; the loop converged
+
+The app crate went through the same loop as the cores: W14 audit 0/3/7/12 -> W16 0/1/2/6 -> W18 0/0/2/5 -> W20 0/0/1/4 -> W22 PASS (0/0/0/3) -> W24 0/0/1/2 -> W26 0/0/1/3 -> **W28 PASS (0/0/0/2)**. Every cycle: fixes red-first (the pre-fix failing assertion quoted), the reviewer's fuzz re-run to 0 in every previously failing category, benches before/after. Findings closed in the app alone: 3+7+1+2+2+1+1+3+4 = 24 highs/mediums/lows plus 4 more its own re-fuzz found; the two residual lows (delete_file(SaveAll) partial close on a later save failure; a latent synthetic-pairing mis-pair with no real-emission reproduction) are recorded in `research/notes/W28-review-app.md`.
+
+### Final verification (`feat/root-core` f5c9dbf+, quiet box)
+- `cargo test --workspace --no-fail-fast`: **660 passed, 0 failed, 5 ignored**, twice. Release `--ignored`: real rust-analyzer round-trips (`scode-lsp`, `scode-app`), RSS 200k, p95 probes all pass.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean (one expected manifest warning: `scode-app` is not yet consumed by a bridge). `cargo fmt --check`: clean.
+- TLC: all five specs green (`DocSync` 363/114, `ExtRpc` 848/227, `LspSync` 13701/2461, `SaveWatch` 6564/1202 with the `Deleted` action, `SearchCancel` 126/28 with multiset inflight; all invariants mutation-verified).
+- Harness audit (`scode-bench --all --audit`): 16 of 18 budgeted rows PASS. The two FAILs are known and owned: `syntax_register_pack` (Rust grammar `Query::new` ~24 ms vs 5 ms; owner budget decision) and `syntax_reparse_1char_1k` **marginal** (p50 1.4 ms, p95 8.5-9.5 ms vs 8 ms on the harness's dense `rust_lines` fixture; 1.2-7.3 ms on the acceptance probe's sparser fixture) — needs the reference-hardware run PRD 100 §5 prescribes before it is called either way.
+
+### Loop totals
+28 waves, 150+ findings across nine crates, every one reproduced and closed red-first or deferred with a written reason; ~40 independent audits; differential fuzz at every step (text-oracle didChange 14M episodes, encoding 127M cases, coalescer 32.9M sequences, SaveWatch 4.5B steps, rg differential 30k queries, bracket 23.9M offsets, app operation-model fuzz 18k+ ops). Three findings the fixers' own re-fuzz caught before any reviewer saw them.
+
+### What the UI binds to
+`crates/scode-app`: project open/close/delete with live trust (revocation cascades across nested projects and is checked at every LSP use site); new/create/rename/delete file with watcher-correct re-pathing (folder renames, overwrites, split emissions, unpaired renames); open/close/edit/apply_edits/save/save_all/reload/revert with the Editor-ownership invariant and a buffer that survives reload faults; every cursor capability (highlight, folds, brackets, completion, hover, definition, references, rename with rollback, format, one-shot code actions with payloads, diagnostics with arrival generations); find/replace; workspace + structural search incl. dirty buffers; quick open; palette; one `poll_events` stream; session restore. The bridge (`ext/scode-native`) is a typed wrapper with no logic.
+
+### Owner decisions (unchanged, texts in the fix notes)
+`docs/START-HERE.md` gate; ADR-0004 (async-lsp removed) and the 060 amendments; `LspSync.tla` text invariant; ADR-0010 cap/dotfile/notify-rc pin; ADR-0008 trust.json carve-out; PRD 050 register_pack budget and the "always advances next_from" contract; PRD 100 first-results budget on a worst-case fixture and the fresh-vs-warm index method (direct 100k open->first-rows p50 83-107 ms on this loaded VM vs 100 ms); `register_pack` and the marginal reparse p95 need reference hardware.
+
+## 13. The deep pass (2026-12-15 → 2026-12-16): performance to the floor, UI-ready core, one shared document, NSH 0.10
+
+Eighty-seven waves after §12 (W29–W87), 70+ agents on three harnesses (opencode muse-ember until its endpoint dropped
+long sessions, then pi/GLM-5.4 and opencode DeepSeek-V4.1-flash at the owner's direction). Every number below is
+from a probe or harness row with its command in the cited note; "floor" means measured against an oracle.
+
+### What changed, by the numbers (quiet box unless noted)
+| Path | Before | After | Where |
+|---|---|---|---|
+| Typing at 10 MiB / 163 840 rows, CPU per 1 000 edits — bridge echo path (whole value → diff) | 1 694 ms, 10 485 760 B/rev | unchanged (the echo path is untouched) | `w42-bench-replay` |
+| Same, **shared document** (ADR-0013: `EditBatch` from the mutation site, no copy) | — | 1 890 ms → **57–62 ms**, **1 536 B/rev** after W47 (lazy `DocCoords`) | `w43-shared-doc-app`, `w47-lazy-coords` |
+| Pure delta floor (rope edit only) | 1.6–1.8 ms | — | `w42-bench-replay` |
+| 100k-file open → first rows (L6) | 82.9–107 ms | **16.1 ms** (ignore index first, fff swap) | `w31-fix-app` |
+| Idle wake-ups: LSP client / workspace watcher / app poll / fff tick | 523 / 1 180 / 310 per s / 40 per s | 3 per 10 s / 1 per 10 s / ~0 / gone | `w30-fix-lsp`, `w30-fix-ws-index`, `w31`, `w31b` |
+| LSP didChange on 1 MB (allocs / time) | 1 109 / 923 µs | 11 / 239 µs; typed encode 10×, decode 2.4×; diagnostics allocs 20 004 → 10 004 | `w30-fix-lsp`, `w31b` |
+| Search: absent 5 MB slice; 2 000-file sweep allocations | 17.8 ms / 2.19 MB; 159.5 MB | 0.43 ms / 13 KB; 6.24 MB | `w30-fix-search` |
+| scode-doc: observe_scattered_10MB; text() 10 MiB; UTF-16→byte | 1.06 MB/op; 2.77 ms; per-char scan | 11.5 KB/op; 1.28 ms; 2.8–60× (SWAR) | `w30-fix-doc-proto` |
+| `register_pack` (budget 5 ms) / first highlight cold (once) | 23.9 ms / — | **0.0005 ms** (lazy compile) / 19.4 ms p50, prewarm API | `w30-fix-syntax`, `w67-syntax-lazy` |
+| **Syntax reparse per keystroke on an error document, 1k / 10k / 50k lines** (every incomplete construct) | 3.25 / 49.3 / 274 ms (full parse per keystroke) | **0.070 / 0.483 / 2.28 ms**; real 2–4k-line sources **0.19–0.26 ms p50, ≤ 0.72 ms p95** | `w70-syntax` |
+| Explorer first page, flat 100k-entry folder (PRD 010 F-02 ≤ 100 ms) | 678 ms | **62 ms cold / 6.4 ms warm** | `w69-listdir` |
+| `reparse_1char` p95 (1k lines, budget 8 ms) | 8.3–9.5 ms (double parse) | **2.36 ms** | `w70-syntax` |
+| Ignore-set pass over 101 101 paths (allocs) | 518 610 | 0 | `w30-fix-ws-index` |
+| Upstream editor typing path (nsh fork, 0.10 baseline → rebased, paired low load) | 32.30 s CPU / 1 000 edits | **24.78 s** (×0.77); 0.9 baseline was 36.70 | `w41`, `w41c`, `w56-nsh010-migrate` |
+
+Harness at the final HEAD (quiet box, load 1.6, `--all --audit`): **20 of 20 budgeted rows PASS, 0 FAIL** (W70
+added the typing rows; W68b added find-next 10 MB, cold first highlight and the flat-100k listing rows; the
+one-time cold compile is judged on p50, 18.4 ms vs 25).
+
+### Verification at the end of the pass
+`cargo test --workspace`: **1 105 passed** (0 failed, 10 ignored) at the final HEAD `183256b`; release `--ignored` 10/10; release `--ignored` 6/6 (real rust-analyzer
+round trips, RSS, p95 probes); clippy `-D warnings` 0 warnings; fmt clean; TLC 5/5 (`DocSync` 363/114,
+`ExtRpc` 848/227, `LspSync` 13 701/2 461, `SaveWatch` 6 564/1 202, `SearchCancel` 126/28). Every load-flaky test
+seen during the pass was made deterministic (thread-name spawn record, watcher-event settling, paired-median
+ratio proofs, deadline widening) rather than retried.
+
+### Final sweeps (W67–W70): "every feature 100 %, wall to wall"
+- **Feature parity** (`w67-parity`): 255 requirement rows mapped to core symbol + test — 207 IMPLEMENTED on sight,
+  **14 gaps closed in-wave red-first** (P0 packs for TypeScript/Python/Go/Markdown, large-file mode, completion
+  filter/sort/range, diagnostic tags/related, recipe install hints, stderr ring, `uri_to_path` + allowed roots,
+  clear recents, formatting options, 50-cap quick open, structural apply/dirty/`clear_index`), 0 MISSING,
+  39 UI-only. The 9 PARTIAL rows were then: settings layers + per-workspace LSP config + recipe discovery
+  (**closed in `w68-settings`**: defaults < user < `.vscode` compat < `.scode` workspace < env, per-key origin,
+  trust-gated dangerous keys, live apply 63.7 ms, consent sheet, `reset_setting`/`SettingsDiff`), the flat-100k
+  explorer line (**closed in `w69-listdir`**), the register line (**closed in `w67-syntax-lazy`**), and the rest
+  are CI/binary-size/cargo-fuzz gates and 50/100 MB fixtures that need an owner decision (OD-5).
+- **The typing-path syntax bug** (`w70-syntax`): `reparse_impl` re-parsed from scratch whenever the tree had an
+  error and re-parsed twice when an edit introduced one — i.e. on 93–99 % of keystrokes, O(file) per keystroke.
+  Now a single seeded incremental pass always; the oracle is the editor-standard one (error-free text ⇒ tree ==
+  fresh; error text ⇒ `has_error` + non-error nodes outside the changed ranges identical), proven over 2.25 M
+  reparses and a 145 s fuzz with 0 violations. Found by the orchestrator with `research/probes/w70-syntax-tail`
+  after the harness's reparse p95 tail refused to go away.
+
+### What the loop found (and closed), by area
+- **LSP** (W33→W45, 7 waves): a watchdog that parked forever after a Degraded transition (a lost wake-up the old
+  25 ms poll had hidden), a didChange wedge on an unparsable URI, a **close/rename lock-order deadlock** that
+  predated the pass, a non-atomic `did_rename_files` that could desync two documents, a family of URI-alias
+  lookups (file ops, diagnostics store), void red-proofs, flaky ratio asserts. Converged: W45 0/0/0/1, the low
+  fixed in W46.
+- **scode-doc / proto** (W33→W35): verified PASS; a real CR-CR tier-2 segmentation bug found by the perf audit.
+- **syntax / workspace / index / search** (W33→W35): void proofs replaced, a fff watch-retry shutdown race,
+  mid-char token clipping, cancel-before-done on every path. PASS.
+- **app** (W40→W64, 12 waves): a **critical trust bypass** (`update_settings(lsp_enabled=true)` granted trust),
+  read-only enforcement holes, a CRLF-destroying `reopen_with_encoding`, the external-rename spawn-to-watch gap,
+  the vim/emacs backup-rename mis-pairing and its per-component/directory/hold-memory edge cases, SaveAll closing a
+  still-dirty shared doc, a save/revision TOCTOU in the shared path. Trend: 1/6/4/0 → 0/1/4/1 → 0/2/5/1 →
+  0/0/2/6 → 0/1/2/2 → 0/1/2/1 → 0/0/2/0 → 0/0/3/1 → 0/0/4/0 → **0/0/6/2 (W66: zero highs for the fourth consecutive audit)**.
+- **lazy DocCoords** (W47→W53b): shared-cache rewrite on narrow edits (copy-on-write fix); PASS 0/0/0/2.
+
+### UI readiness (what "connect the UI" binds to)
+- `research/notes/w29-bind.md`: the real nshm spike — `nsh check` passes, `.d.ts` generated, the D1 script ran
+  through QuickJS and the real bridge (`nsh test` 4/4), bridge floor 0.2 µs sync / 8 µs async.
+- `research/notes/w29-uiready.md` + `research/probes/w29-uiready/contract/`: the binding contract (57 PRD lines
+  mapped; DTOs with exact JS shapes; event, lifecycle and error contracts; first-connection checklist).
+- Twenty feature gaps closed (W32a/b: `list_dir`, byte↔UTF-16 converters, `save_as`, `reopen_with_encoding`,
+  `set_eol`, `disk_text`, backup restore/discard, binary guard, tab/layout session state, recents, `trust_state`,
+  `shutdown`, settings in core, `restart_lsp`, `lsp_recipes`, `set_language`, prepare-rename/preview,
+  completion fidelity, streamed search + cancel, read-only outside-root open).
+- ADR-0013 in the core (W42/W43): `scode_proto::{DocumentSource, DocumentSink, EditBatch, TextSnapshot}` with the
+  headless `ShadowDoc` implementation and a public `document_source_conformance` suite the bridge's nsh
+  implementation must pass. `research/notes/W42-bridge-plan.md` is the `ext/scode-native` plan.
+- NSH v0.10.0 evaluated (W56): no upstream `EditBatch`/`EditorDocument` (our three patches stay necessary and are
+  rebased: branch `scode/shared-document-0.10` @ `654a176`); bridge deltas in `w56-nsh010-platform.md`; WebGPU is
+  web-only via Rust `gpuView` and the web target is research, not a milestone.
+
+### Residual risk, stated plainly
+The external-editor pairing logic (vim/emacs backup-rename saves, atomic replaces, rename chains under
+collapsed inotify batches) is the one area where adversarial audits still compose new **medium** cases after
+nine fix waves (W55–W66). Every high-severity case is closed (no silent overwrite, no save to the wrong file, no
+lost terminal event, no dirty doc closed); the remaining mediums are rare compositions in which a *clean* document
+can be re-pathed onto the wrong file or left `DeletedOnDisk` when a `RescanNeeded` should have fired
+(`research/notes/w66-review-app.md`, probes under `research/probes/w66-review-app/`). Recommended structural
+follow-up (owner ADR): stop auto-pairing under ambiguity entirely — pair only on an explicit, unambiguous
+`Renamed` event; otherwise surface `DeletedOnDisk`/`ChangedOnDisk` with a user-facing "file moved/changed on
+disk" prompt and a periodic content-identity reconcile, as VS Code does. That converts the residual class into
+UI copy instead of heuristics.
+
+### Owner decisions
+`research/notes/OWNER-DECISIONS.md` (53 items, 4 groups) plus: pin NSH `v0.10.0` (done in ADR-0013/0012); host
+the nsh fork (branch `scode/shared-document-0.10`) or vendor the patch series; the PRD 050 §8 wording for lazy compile (text in `w67-syntax-lazy`); CI/binary-size/cargo-fuzz gates and 50/100 MB fixtures (parity OD-5); the keystroke typing-path line from ADR-0013 (zero full-text crossings per
+revision — met: 1 536 B/rev); the W41 step-3 accessibility snapshot (still open upstream: every revision still
+materializes the a11y string); how the bridge exposes the Rust `WorkCounts`; the START-HERE gate.

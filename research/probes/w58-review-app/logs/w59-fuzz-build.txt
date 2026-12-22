@@ -1,0 +1,3 @@
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-app)
+   Compiling w55-fuzz v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/research/probes/w58-review-app/fuzz)
+    Finished `release` profile [optimized] target(s) in 1m 26s

@@ -1,0 +1,69 @@
+[20:56:30] start: cargo test --offline -p scode-workspace --lib w62_0
+   Compiling syn v3.0.10
+   Compiling serde_core v1.0.230
+   Compiling rustix v1.1.6
+   Compiling log v0.4.35
+   Compiling serde_derive v1.0.230
+   Compiling regex-automata v0.4.19
+   Compiling bstr v1.14.0
+   Compiling serde v1.0.230
+   Compiling once_cell v1.21.4
+   Compiling globset v0.4.22
+   Compiling smallvec v1.16.6
+   Compiling tempfile v3.27.0
+   Compiling num-traits v0.2.19
+   Compiling terminal_size v0.4.4
+   Compiling clap_builder v4.6.10
+   Compiling inotify v0.11.5
+   Compiling ignore v0.4.35
+   Compiling mio v1.2.6
+   Compiling thiserror-impl v2.0.21
+   Compiling syn v2.0.119
+   Compiling notify-types v2.3.1
+   Compiling notify v9.0.0-rc.8
+   Compiling thiserror v2.0.21
+   Compiling divan-macros v0.1.21
+   Compiling rusty-fork v0.3.1
+   Compiling clap v4.6.10
+   Compiling globwalk v0.9.1
+   Compiling parking_lot_core v0.10.0
+   Compiling divan v0.1.21
+   Compiling parking_lot v0.13.0
+   Compiling proptest v1.12.0
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling serde_json v1.0.157
+   Compiling assert_fs v1.1.4
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-proto)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-workspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.34s
+     Running unittests src/lib.rs (/home/thragg/cache/w64-review-app-red-target/debug/build/scode-workspace/c9409a0d1389f795/out/scode_workspace-c9409a0d1389f795)
+
+running 3 tests
+test watch::tests::w62_03_single_file_created_only_sibling_fallback_does_not_hijack ... FAILED
+test watch::tests::w62_04_old_name_recreate_emits_no_synthetic_modified_at_new_name ... FAILED
+test watch::tests::w62_03_single_file_fallback_requires_overwrite_shape_and_rejects_ambiguity ... ok
+
+failures:
+
+---- watch::tests::w62_03_single_file_created_only_sibling_fallback_does_not_hijack stdout ----
+
+thread 'watch::tests::w62_03_single_file_created_only_sibling_fallback_does_not_hijack' (2472970) panicked at crates/scode-workspace/src/watch.rs:2714:22:
+W62-03 regression: created-only sibling must not retarget: Batch([FsEvent { kind: Renamed, path: "/home/thragg/cache/w5-workspace-tests/watch-w62-sibling-2472969-2-1797450995521931691/sibling.txt", old_path: Some("/home/thragg/cache/w5-workspace-tests/watch-w62-sibling-2472969-2-1797450995521931691/a.txt") }, FsEvent { kind: Modified, path: "/home/thragg/cache/w5-workspace-tests/watch-w62-sibling-2472969-2-1797450995521931691/sibling.txt", old_path: None }])
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- watch::tests::w62_04_old_name_recreate_emits_no_synthetic_modified_at_new_name stdout ----
+
+thread 'watch::tests::w62_04_old_name_recreate_emits_no_synthetic_modified_at_new_name' (2472972) panicked at crates/scode-workspace/src/watch.rs:2827:17:
+assertion `left == right` failed
+  left: [FsEvent { kind: Renamed, path: "/home/thragg/cache/w5-workspace-tests/watch-w62-old-recreate-2472969-1-1797450995521931340/b.txt", old_path: Some("/home/thragg/cache/w5-workspace-tests/watch-w62-old-recreate-2472969-1-1797450995521931340/a.txt") }, FsEvent { kind: Modified, path: "/home/thragg/cache/w5-workspace-tests/watch-w62-old-recreate-2472969-1-1797450995521931340/b.txt", old_path: None }]
+ right: [FsEvent { kind: Renamed, path: "/home/thragg/cache/w5-workspace-tests/watch-w62-old-recreate-2472969-1-1797450995521931340/b.txt", old_path: Some("/home/thragg/cache/w5-workspace-tests/watch-w62-old-recreate-2472969-1-1797450995521931340/a.txt") }]
+
+
+failures:
+    watch::tests::w62_03_single_file_created_only_sibling_fallback_does_not_hijack
+    watch::tests::w62_04_old_name_recreate_emits_no_synthetic_modified_at_new_name
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p scode-workspace --lib`
+[20:56:35] exit 101

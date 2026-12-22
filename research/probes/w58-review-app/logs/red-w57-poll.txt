@@ -1,0 +1,52 @@
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w58-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.23s
+     Running unittests src/lib.rs (/home/thragg/cache/w58-review-app-red-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 5 tests
+test poll::w57_tests::w55_01_backup_rename_following_batch_reloads_source ... FAILED
+test poll::w57_tests::w55_01_backup_destination_variants_keep_doc_on_source ... FAILED
+test poll::w57_tests::w55_01_dirty_backup_rename_surfaces_conflict_and_keepmine_saves_source ... FAILED
+test poll::w57_tests::w55_01_dirty_backup_rename_following_batch_conflicts ... FAILED
+test poll::w57_tests::w55_01_control_non_backup_rename_still_repaths ... ok
+
+failures:
+
+---- poll::w57_tests::w55_01_backup_rename_following_batch_reloads_source stdout ----
+
+thread 'poll::w57_tests::w55_01_backup_rename_following_batch_reloads_source' (2095681) panicked at crates/scode-app/src/poll.rs:2028:9:
+assertion `left == right` failed
+  left: "/home/thragg/cache/tmp/w57-backup-following-2095679-1797435375121092027/proj/a.txt~"
+ right: "/home/thragg/cache/tmp/w57-backup-following-2095679-1797435375121092027/proj/a.txt"
+
+---- poll::w57_tests::w55_01_backup_destination_variants_keep_doc_on_source stdout ----
+
+thread 'poll::w57_tests::w55_01_backup_destination_variants_keep_doc_on_source' (2095680) panicked at crates/scode-app/src/poll.rs:2004:13:
+assertion `left == right` failed: W55-01 regression: backup shape a.txt~ moved the document to the backup
+  left: "/home/thragg/cache/tmp/w57-backup-variant-2095679-1797435375121048632/proj/a.txt~"
+ right: "/home/thragg/cache/tmp/w57-backup-variant-2095679-1797435375121048632/proj/a.txt"
+
+---- poll::w57_tests::w55_01_dirty_backup_rename_surfaces_conflict_and_keepmine_saves_source stdout ----
+
+thread 'poll::w57_tests::w55_01_dirty_backup_rename_surfaces_conflict_and_keepmine_saves_source' (2095684) panicked at crates/scode-app/src/poll.rs:2051:9:
+assertion `left == right` failed
+  left: "/home/thragg/cache/tmp/w57-backup-dirty-2095679-1797435375121035111/proj/a.txt~"
+ right: "/home/thragg/cache/tmp/w57-backup-dirty-2095679-1797435375121035111/proj/a.txt"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w57_tests::w55_01_dirty_backup_rename_following_batch_conflicts stdout ----
+
+thread 'poll::w57_tests::w55_01_dirty_backup_rename_following_batch_conflicts' (2095683) panicked at crates/scode-app/src/poll.rs:2085:9:
+assertion `left == right` failed
+  left: "/home/thragg/cache/tmp/w57-backup-dirty-following-2095679-1797435375121032767/proj/a.txt~"
+ right: "/home/thragg/cache/tmp/w57-backup-dirty-following-2095679-1797435375121032767/proj/a.txt"
+
+
+failures:
+    poll::w57_tests::w55_01_backup_destination_variants_keep_doc_on_source
+    poll::w57_tests::w55_01_backup_rename_following_batch_reloads_source
+    poll::w57_tests::w55_01_dirty_backup_rename_following_batch_conflicts
+    poll::w57_tests::w55_01_dirty_backup_rename_surfaces_conflict_and_keepmine_saves_source
+
+test result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.15s
+
+error: test failed, to rerun pass `-p scode-app --lib`

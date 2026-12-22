@@ -1,0 +1,6 @@
+Preparing worktree (detached HEAD d531a34)
+HEAD is now at d531a34 docs(briefs): W71 external-rename handling explicit-only (closes W66 residuals by construction)
+base=d531a34d35424379e5b32b76c4341fbb709f89fa
+poll.rs transplant: 6 tests
+watch.rs transplant: 6 tests
+43

@@ -1,0 +1,22 @@
+[package]
+name = "scode-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+scode-proto.workspace = true
+tree-sitter.workspace = true
+tree-sitter-language.workspace = true
+tracing = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+proptest.workspace = true
+divan.workspace = true
+# why: dev-only edge so benches/tests here can register real builtin packs (cargo allows this dev cycle; absent from the normal graph).
+scode-languages.workspace = true
+
+[[bench]]
+name = "syntax_bench"
+harness = false

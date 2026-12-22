@@ -1,0 +1,28 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w45-review-app-red-w31/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.24s
+     Running unittests src/lib.rs (/home/thragg/cache/w45-red-w31-target/debug/build/scode-app/879e77eefabfbe00/out/scode_app-879e77eefabfbe00)
+
+running 1 test
+
+thread 'poll::w31_poll_tests::w31_poll_events_wakes_on_hub_push' (559491) panicked at crates/scode-app/src/poll.rs:1176:13:
+w31 poll wake: voluntary context switches 250 during poll to hub push at 800ms (bound 10; pre-fix 3ms sleep loop >= 100, condvar wait <= 2)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test poll::w31_poll_tests::w31_poll_events_wakes_on_hub_push ... FAILED
+
+failures:
+
+failures:
+    poll::w31_poll_tests::w31_poll_events_wakes_on_hub_push
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.91s
+
+error: test failed, to rerun pass `-p scode-app --lib`

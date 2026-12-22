@@ -1,0 +1,91 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+warning: unused variable: `expected_in`
+   --> crates/scode-app/tests/w31_perf.rs:525:9
+    |
+525 |     let expected_in: Vec<ByteRange> = first
+    |         ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_expected_in`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app` (test "w31_perf") generated 1 warning (run `cargo fix --test "w31_perf" -p scode-app` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 0.79s
+     Running tests/w31_perf.rs (/home/thragg/cache/merge-target/release/build/scode-app/f330b931c87ab29d/out/w31_perf-f330b931c87ab29d)
+
+running 9 tests
+test mock_server_entry ... ok
+test w31_b2_second_folds_call_fast ... FAILED
+test w31_l6_first_index_ready_is_ignore_engine ... FAILED
+test w31_o1_document_edited_alloc_and_batch99_timing ... FAILED
+test w31_o2_find_ranges_and_timing ... FAILED
+test w31_o3_clean_save_allocations ... FAILED
+test w31_o4_poll_idle_voluntary_switches ... FAILED
+test w31_o6_session_writes_during_rapid_opens ... FAILED
+test w31_u6_revoke_trust_first_publish_emitted ... FAILED
+
+failures:
+
+---- w31_b2_second_folds_call_fast stdout ----
+
+thread 'w31_b2_second_folds_call_fast' (270963) panicked at crates/scode-app/tests/w31_perf.rs:552:9:
+w31 A-B2 regression: second folds call best 4.706312ms (bound 1ms; brief target <=0.1ms)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- w31_l6_first_index_ready_is_ignore_engine stdout ----
+
+thread 'w31_l6_first_index_ready_is_ignore_engine' (270991) panicked at crates/scode-app/tests/w31_perf.rs:467:5:
+assertion `left == right` failed: w31 A-L6 regression: first IndexReady (files=20000) reported Some(Fff) after 104.165837ms; ignore placeholder must publish first rows
+  left: Some(Fff)
+ right: Some(Ignore)
+
+---- w31_o1_document_edited_alloc_and_batch99_timing stdout ----
+
+thread 'w31_o1_document_edited_alloc_and_batch99_timing' (271017) panicked at crates/scode-app/tests/w31_perf.rs:216:5:
+w31 A-O1 regression: document_edited 1-char on 10k-line doc allocated 1076170 bytes (bound 900000)
+
+---- w31_o2_find_ranges_and_timing stdout ----
+
+thread 'w31_o2_find_ranges_and_timing' (271042) panicked at crates/scode-app/tests/w31_perf.rs:316:9:
+w31 A-O2 regression: find_in_document on CJK doc best 13.607ms (bound 12ms)
+
+---- w31_o3_clean_save_allocations stdout ----
+
+thread 'w31_o3_clean_save_allocations' (271067) panicked at crates/scode-app/tests/w31_perf.rs:343:5:
+w31 A-O3 regression: clean save allocated 3783665 bytes (bound 3500000)
+
+---- w31_o4_poll_idle_voluntary_switches stdout ----
+
+thread 'w31_o4_poll_idle_voluntary_switches' (271092) panicked at crates/scode-app/tests/w31_perf.rs:410:9:
+w31 A-O4 regression: voluntary context switches over 2s idle poll window: 619 (bound 10; pre-fix 3ms sleep loop ~600)
+
+---- w31_o6_session_writes_during_rapid_opens stdout ----
+
+thread 'w31_o6_session_writes_during_rapid_opens' (271165) panicked at crates/scode-app/tests/w31_perf.rs:607:5:
+w31 A-O6 regression: session file lists 20 distinct tabs after 20 rapid opens in 44.689208ms (bound 3; pre-fix one write per open lists all 20)
+
+---- w31_u6_revoke_trust_first_publish_emitted stdout ----
+
+thread 'w31_u6_revoke_trust_first_publish_emitted' (271190) panicked at crates/scode-app/tests/w31_perf.rs:706:5:
+w31 U6 regression: fresh client first publish after revoke->trust delivered no DiagnosticsUpdated (generation suppressed)
+
+
+failures:
+    w31_b2_second_folds_call_fast
+    w31_l6_first_index_ready_is_ignore_engine
+    w31_o1_document_edited_alloc_and_batch99_timing
+    w31_o2_find_ranges_and_timing
+    w31_o3_clean_save_allocations
+    w31_o4_poll_idle_voluntary_switches
+    w31_o6_session_writes_during_rapid_opens
+    w31_u6_revoke_trust_first_publish_emitted
+
+test result: FAILED. 1 passed; 8 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.77s
+
+error: test failed, to rerun pass `-p scode-app --test w31_perf`

@@ -1,0 +1,24 @@
+[package]
+name = "w29-perf-app-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+scode-app = { path = "/home/thragg/nsh/scode/crates/scode-app" }
+scode-doc = { path = "/home/thragg/nsh/scode/crates/scode-doc" }
+scode-syntax = { path = "/home/thragg/nsh/scode/crates/scode-syntax" }
+scode-lsp = { path = "/home/thragg/nsh/scode/crates/scode-lsp", features = ["mock-server"] }
+scode-proto = { path = "/home/thragg/nsh/scode/crates/scode-proto" }
+scode-search = { path = "/home/thragg/nsh/scode/crates/scode-search" }
+regex = "1"
+memchr = "2"
+rustc-hash = "2"
+ahash = "0.8"
+tree-sitter = "0.27"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,40 @@
+[14:45:52] start: cargo build --release --offline --manifest-path research/probes/w73-fix/closure/w53-review-app/probe/Cargo.toml
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w73-fix/crates/scode-app)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/nsh/scode-wt-w73-fix/research/probes/w73-fix/closure/w53-review-app/seam)
+   Compiling w53-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w73-fix/research/probes/w73-fix/closure/w53-review-app/probe)
+warning: unused variable: `fake_b`
+   --> src/missed.rs:179:14
+    |
+179 |         let (fake_b, source_b, sink_b) = shared_pair(631, "b\n");
+    |              ^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_b`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `batch_followed`
+   --> src/overflow.rs:107:13
+    |
+107 | ...   let batch_followed = ev1.iter().any(|e| matches!(e, AppEvent::FileChanged { .. } | AppEvent::Conflict { .. } | AppEvent::Docu...
+    |           ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_batch_followed`
+
+warning: unused variable: `fake`
+   --> src/w51.rs:146:14
+    |
+146 |         let (fake, source, sink) = shared_pair(410, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake_crlf`
+   --> src/w51.rs:224:14
+    |
+224 |         let (fake_crlf, source_crlf, sink_crlf) = shared_pair(415, "a\r\nb\r\n");
+    |              ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fake_crlf`
+
+warning: unused variable: `info`
+   --> src/w51.rs:248:13
+    |
+248 |         let info = app.document(doc).unwrap();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+warning: `w53-review-app-probe` (bin "w53-review-app-probe") generated 5 warnings (run `cargo fix --bin "w53-review-app-probe" -p w53-review-app-probe` to apply 5 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 35s
+[14:47:27] exit 0
+

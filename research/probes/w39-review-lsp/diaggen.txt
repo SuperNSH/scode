@@ -1,0 +1,10 @@
+diaggen publish(canonical) accepted=true
+diaggen alias="file:///my%20file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=1 last_update_some=true
+diaggen alias="file:///my file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=0 last_update_some=true
+diaggen alias="FILE:///my%20file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=0 last_update_some=true
+diaggen alias="file:///x/../my%20file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=0 last_update_some=true
+diaggen alias="file://localhost/my%20file.rs" snapshot=1 snapshot_shared=1 has_entry=true uri_generation=1 generation(mock)=0 last_update_some=true
+diaggen alias="file:///my%2efile.rs" snapshot=0 snapshot_shared=0 has_entry=false uri_generation=0 generation(mock)=0 last_update_some=false
+diaggen alias="file:///my%2Efile.rs" snapshot=0 snapshot_shared=0 has_entry=false uri_generation=0 generation(mock)=0 last_update_some=false
+diaggen clear_uri(space) then snapshot(canonical)=0 has_entry(canonical)=false
+diaggen publish(unparseable) accepted=true snapshot(unparseable)=1 generation(unparseable)=1

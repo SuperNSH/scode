@@ -1,0 +1,28 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/82b596e8fb80c24c/out/w30_regressions-82b596e8fb80c24c)
+
+running 1 test
+test o3_completion_1000_allocs ... o3 completion1000 allocs=7086
+
+thread 'o3_completion_1000_allocs' (3265821) panicked at crates/scode-lsp/tests/w30_regressions.rs:506:5:
+O3 regression: completion reply of 1000 items allocated 7086 times on the calling thread (bound 5000 thread-local, pre-fix 7086 thread-local / ~21010 global-era)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    o3_completion_1000_allocs
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p scode-lsp --test w30_regressions`

@@ -1,0 +1,6 @@
+w79 red done 03:29:29
+w77 red done 03:31:01
+/home/thragg/nsh/scode/research/probes/w80-review-app/red-proof.sh: line 80: cho: command not found
+w75 red done 03:32:23
+w80 stripped from /home/thragg/cache/w80-review-app-base/research/probes/w80-review-app/probe/src/main.rs
+w73 red done 03:33:28

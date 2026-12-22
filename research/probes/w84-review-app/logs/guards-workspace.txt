@@ -1,0 +1,1521 @@
+[13:11:17] start: cargo test --workspace --no-fail-fast --offline
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.19s
+     Running unittests src/lib.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 129 tests
+test features::w18_tests::w18_l5_apply_plan_outside_project_refused ... ok
+test features::w14_tests::w14_document_edited_records_syntax_pending_edit ... ok
+test features::w31_o1_tests::w31_input_edits_matches_evolving_oracle ... ok
+test features::w30_tests::w30_error_edit_highlight_does_not_reopen_syntax ... ok
+test features::w16_tests::w24_m1_apply_refuses_stale_plan_uri_after_unrecorded_repath_regression ... ok
+test gaps::tests::w32_g2_pending_conversions_conflict ... ok
+test mock_server_entry ... ok
+test features::w34_tests::w34_highlight_after_one_char_edit_requests_viewport_only ... ok
+test poll::w26_tests::w26_m1_split_batch_removed_dest_exists_does_not_strand ... ok
+test poll::w26_tests::w46_ro_watcher_repath_moves_readonly_flag ... ok
+test poll::w52_tests::w71_folder_rename_before_watch_registration_surfaces_candidate_and_follow_moves ... ok
+test poll::w52_tests::w71_recreated_identical_sibling_is_a_candidate_never_followed ... ok
+test poll::w52_tests::w71_rename_before_watch_registration_surfaces_candidate_and_follow_moves ... ok
+test poll::w52_tests::w71_replay_of_missing_edited_doc_stays_deleted_until_follow ... ok
+test poll::w52_tests::w71_same_batch_removed_created_does_not_follow_a_dirty_doc_either ... ok
+test poll::w52_tests::w71_split_emission_dirty_doc_keeps_text_and_conflicts_at_the_followed_path ... ok
+test features::w16_tests::w16_m1_cancel_during_format_apply_delivers_ok ... ok
+test features::w16_tests::w22_l3_cancelled_offer_does_not_resurrect_after_retrust_regression ... ok
+test poll::w54_tests::w53_06_rename_of_the_project_root_does_not_repath_docs_outside_the_root ... ok
+test poll::w54_tests::w53_06_injected_rename_of_the_root_keeps_every_doc_inside_the_root ... ok
+test poll::w54_tests::w71_move_scan_depth_bound_and_ignored_names ... ok
+test poll::w54_tests::w71_folder_rename_inside_the_root_found_at_replay_is_offered_and_followed_explicitly ... ok
+test poll::w54_tests::w71_move_scan_time_budget_stops_at_the_deadline ... ok
+test poll::w52_tests::w71_split_emission_removed_then_created_does_not_follow_until_explicit ... ok
+test poll::w54_tests::w71_move_scan_uses_the_bounded_listing_only ... ok
+test poll::w31_poll_tests::w31_poll_events_wakes_on_hub_push ... ok
+test poll::w57_tests::w55_01_backup_rename_following_batch_reloads_source ... ok
+test poll::w57_tests::w55_01_control_non_backup_rename_still_repaths ... ok
+test features::w20_tests::w20_l1_revoke_at_completion_channels_agree_regression ... ok
+test poll::w54_tests::w71_move_scan_entry_budget_stops_at_the_bound ... ok
+test poll::w57_tests::w55_01_dirty_backup_rename_following_batch_conflicts ... ok
+test poll::w54_tests::w71_move_scan_visits_the_documents_own_directory_before_a_huge_sibling ... ok
+test poll::w57_tests::w55_01_dirty_backup_rename_surfaces_conflict_and_keepmine_saves_source ... ok
+test poll::w59_tests::w58_01_exact_backup_rename_keeps_source_clean_and_dirty ... ok
+test poll::w59_tests::w58_01_missing_source_observation_skips_backup_destination_clean_and_dirty ... ok
+test poll::w59_tests::w58_01_unpaired_cross_batch_backup_keeps_source_clean_and_dirty ... ok
+test poll::w59_tests::w58_01_unpaired_same_batch_backup_keeps_source_clean_and_dirty ... ok
+test poll::w60_tests::w60_01_missing_source_observation_skips_backup_dir_clean_and_dirty ... ok
+test poll::w60_tests::w60_01_genuine_dir_rename_to_backup_shape_stays_deleted_at_source ... ok
+test poll::w57_tests::w55_01_backup_destination_variants_keep_doc_on_source ... ok
+test poll::w59_tests::w58_02_genuine_rename_to_backup_shape_stays_deleted_at_source_clean_and_dirty ... ok
+test poll::w60_tests::w73_cross_directory_backup_shaped_basename_is_held ... ok
+test poll::w60_tests::w60_01_exact_dir_backup_rename_with_per_file_events_keeps_doc_at_source ... ok
+test poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_cross_batch_keeps_doc_at_source ... ok
+test poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_same_batch_keeps_doc_at_source ... ok
+test poll::w62_tests::w62_01_multi_component_backup_ancestor_holds_clean_and_dirty ... ok
+test poll::w64_tests::w64_01_inserted_parent_backup_component_holds_clean_and_dirty ... ok
+test poll::w64_tests::w71_unpaired_rename_after_backup_rename_is_offered_and_followed_explicitly ... ok
+test poll::w62_tests::w62_02_backup_rename_then_events_from_the_backup_tree_never_move_the_doc ... ok
+test poll::w62_tests::w71_source_reappearance_reload_and_keepmine_recover_after_backup_rename ... ok
+test poll::w71_tests::w71_chain_collapsed_rename_surfaces_the_intermediate_doc_at_batch_end ... ok
+test poll::w71_tests::w71_candidate_list_is_exact_on_a_three_candidate_fixture ... ok
+test poll::w64_tests::w71_unexplained_removal_stays_deleted_and_rescans ... ok
+test poll::w71_tests::w71_duplicate_removal_offers_move_candidates_once ... ok
+test features::w31b_tests::w31b_x12_cancel_wait_idle_wakeups ... ok
+test poll::w71_tests::w71_explicit_rename_with_changed_content_is_never_stale_clean ... ok
+test poll::w71_tests::w71_follow_move_refuses_a_backup_shaped_path ... ok
+test poll::w71_tests::w71_follow_move_refuses_a_non_candidate_outside_the_root ... ok
+test poll::w64_tests::w64_02_moved_backup_bytes_never_repath_the_doc_clean_and_dirty ... ok
+test poll::w71_tests::w71_backup_predicate_holds_depth_increases_and_dir_named_after_the_basename ... ok
+test poll::w71_tests::w71_dismiss_move_candidates_suppresses_the_prompt_until_the_file_reappears ... ok
+test poll::w71_tests::w71_reconcile_moves_surfaces_a_doc_whose_file_vanished_without_an_event ... ok
+test poll::w71_tests::w71_follow_move_refuses_missing_destinations_and_closes_a_clean_open_one ... ok
+test poll::w75_tests::w75_backup_predicate_holds_jetbrains_safe_write_names ... ok
+test poll::w71_tests::w71_keep_mine_dismisses_the_prompt ... ok
+test poll::w71_tests::w71_single_file_rescan_reobserves_the_watched_file_and_follow_retargets_the_watch ... ok
+test poll::w75_tests::w75_folder_then_subfolder_rename_chain_in_one_batch_lands_the_document_on_its_final_file ... ok
+test poll::w71_tests::w71_follow_move_accepts_a_non_candidate_inside_the_root_and_observes_its_bytes ... ok
+test poll::w71_tests::w71_follow_move_dirty_doc_keeps_text_and_shows_changed_on_disk ... ok
+test poll::w75_tests::w75_folder_then_file_rename_in_one_batch_lands_the_document_on_its_final_file ... ok
+test poll::w75_tests::w75_jetbrains_safe_write_keeps_the_document_on_the_real_file ... ok
+test poll::w75_tests::w75_out_of_order_folder_then_file_renames_are_settled_at_batch_end ... ok
+test poll::w71_tests::w71_reconcile_moves_finds_a_file_appearing_after_deletion_exactly_once ... ok
+test poll::w75_tests::w75_batch_read_before_a_save_never_reverts_the_saved_text ... ok
+test poll::w75_tests::w75_removal_observed_before_a_consented_save_does_not_re_delete_the_document ... ok
+test poll::w75_tests::w75_swap_straddling_the_poll_chunk_boundary_keeps_each_document_on_its_file ... ok
+test poll::w75_tests::w75_swap_with_one_document_open_keeps_it_on_its_own_file ... ok
+test poll::w77_tests::w77_a_deleted_document_both_touched_and_reoffered_by_one_batch_offers_each_candidate_once ... ok
+test poll::w77_tests::w77_doc_less_renames_that_never_carry_announce_once_across_the_fixpoint ... ok
+test poll::w77_tests::w77_emacs_backup_directory_files_are_never_move_candidates_and_follow_refuses_them ... ok
+test poll::w75_tests::w75_reconcile_heal_read_before_a_save_never_shows_the_stale_bytes ... ok
+test poll::w77_tests::w77_every_doc_less_rename_announces_its_destination_once ... ok
+test poll::w75_tests::w75_same_bytes_save_inside_the_batch_window_is_not_reverted ... ok
+test poll::w77_tests::w77_keep_mine_on_a_deleted_dirty_document_survives_the_folder_rename_that_carries_it ... ok
+test poll::w77_tests::w77_reconcile_between_the_chunks_of_a_257_event_batch_changes_nothing_the_batch_touches ... ok
+test poll::w77_tests::w77_keep_mine_on_a_deleted_dirty_document_survives_a_duplicate_removed_and_a_modified_event ... ok
+test poll::w77_tests::w77_shared_keystroke_inside_the_window_then_a_removal_keeps_the_dirty_deletion_conflict ... ok
+test poll::w77_tests::w77_shared_keystroke_inside_the_window_makes_the_file_state_dirty_and_conflicting ... ok
+test poll::w79_tests::w79_a_doc_less_rename_onto_a_clean_open_document_reloads_it ... ok
+test poll::w79_tests::w79_a_doc_less_rename_onto_a_dirty_open_document_surfaces_changed_on_disk ... ok
+test poll::w79_tests::w79_a_promise_a_pending_rename_does_not_keep_ends_with_one_document_per_path ... ok
+test poll::w79_tests::w79_a_rename_onto_the_path_a_folder_rename_carried_a_document_to_is_not_re_pathed ... ok
+test poll::w79_tests::w79_a_live_offer_carried_by_a_folder_rename_is_re_offered_only_on_change ... ok
+test poll::w79_tests::w79_a_swap_split_over_two_poll_chunks_with_both_documents_open_keeps_each_on_its_own_file ... ok
+test poll::w77_tests::w77_surface_missing_docs_between_the_chunks_of_a_257_event_batch_touches_nothing_the_batch_carries ... ok
+test poll::w79_tests::w79_rename_file_onto_an_open_document_is_refused_before_anything_moves ... ok
+test poll::w79_tests::w79_an_answered_removal_is_not_offered_again_by_the_folder_rename_that_carries_it ... ok
+test poll::w77_tests::w77_bare_jetbrains_backup_components_hold_the_document_on_the_real_file ... ok
+test poll::w79_tests::w79_an_open_at_the_destination_between_two_chunks_holds_it_and_the_move_is_offered ... ok
+test poll::w79_tests::w79_swap_and_cycle_with_every_document_open_keep_each_document_on_its_own_file ... ok
+test poll::w79b_tests::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head ... ok
+test poll::w79b_tests::w79b_a_chain_that_ends_free_flows_pass_by_pass ... ok
+test poll::w79b_tests::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_marks_the_other_deleted_in_place ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_marked_deleted_in_place ... ok
+test poll::w79_tests::w79_rename_onto_a_dirty_open_document_refuses_the_follow_until_the_destination_is_saved ... ok
+test poll::w79b_tests::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_stays_deleted_in_place ... ok
+test poll::w79_tests::w79_rename_onto_an_open_document_leaves_one_document_per_path_and_surfaces_the_source ... ok
+test poll::w79b_tests::w79b_a_swap_is_admitted_as_a_cycle_and_a_rename_depending_on_it_stays_blocked ... ok
+test poll::w79b_tests::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing ... ok
+test poll::w83_tests::w83_a_consent_save_from_a_loser_marked_deleted_in_place_is_refused_and_leaves_the_keepers_file ... ok
+test poll::w83_tests::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order ... ok
+test poll::w83_tests::w83_reconcile_moves_leaves_a_loser_marked_deleted_in_place_deleted_while_the_keeper_holds_the_path ... ok
+test poll::w83_tests::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice ... ok
+test project::w81_tests::w81_a_watcher_folder_rename_that_carries_a_live_offer_or_a_held_prompt_reobserves_it_with_one_rescan ... ok
+test project::w81_tests::w81_perf_rename_file_of_a_folder_with_500_open_documents ... ignored, timing: cargo test -p scode-app --lib w81_perf -- --ignored --nocapture
+test poll::w77_tests::w77_real_watcher_rename_of_an_unopened_file_announces_its_new_path ... ok
+test project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries ... ok
+test project::w81_tests::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries ... ok
+test poll::w83_tests::w83_open_document_at_the_path_of_a_loser_marked_deleted_in_place_returns_the_live_keeper ... ok
+test project::w81_tests::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window ... ok
+test project::w81_tests::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window ... ok
+test shared::tests::revision_gap_resyncs_from_snapshot ... ok
+test types::w15_hub_tests::w15_l5_hub_overflow_surfaces_dropped ... ok
+test types::w15_hub_tests::w16_l5_hub_second_level_overflow_counted ... ok
+test project::w81_tests::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window ... ok
+test project::w81_tests::w81_rename_file_with_a_slow_willrename_and_nothing_opened_at_the_target_completes ... ok
+test poll::w83_tests::w83_follow_move_onto_a_path_holding_a_loser_and_its_keeper_closes_the_keeper_and_leaves_the_loser_deleted ... ok
+test poll::w83_tests::w83_random_rename_batches_land_the_same_under_any_permutation ... ok
+test poll::w79_tests::w79_random_rename_batches_keep_one_document_per_path has been running for over 60 seconds
+test poll::w79_tests::w79_random_rename_batches_keep_one_document_per_path ... ok
+
+test result: ok. 128 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 85.51s
+
+     Running tests/app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/75a5e65b38155e1f/out/app-75a5e65b38155e1f)
+
+running 62 tests
+test apply_edits_programmatic_echo_and_undo_boundary ... ok
+test encoding_and_eol_preserved_on_save ... ok
+test faulty_save_preserves_original_and_takes_backup ... ok
+test mock_server_entry ... ok
+test find_replace_regex_literal_case_whole_word_and_groups ... ok
+test project_lifecycle_trust_delete_and_dirty_policies ... ok
+test session_restore_after_new_app_and_corrupt_recovery ... ok
+test cursor_capabilities_round_trip_mock ... ok
+test w14_code_action_edit_applies_regression ... ok
+test w14_dirty_buffer_workspace_search_regression ... ok
+test d1_headless_script ... ok
+test w14_fallback_rename_realign_without_did_rename_support ... ok
+test files_new_create_rename_delete_policies ... ok
+test w14_will_rename_bad_plan_fails_without_moving_regression ... ok
+test w14_diagnostics_identical_republish_still_arrives_regression ... ok
+test w14_will_rename_edit_applies_before_move ... ok
+test w15_h2_reload_deleted_keeps_buffer_regression ... ok
+test w15_h3_folder_delete_closes_descendants_regression ... ok
+test w15_h1_revoke_trust_stops_open_lsp_regression ... ok
+test w15_l2_delete_closed_and_create_notify_regression ... ok
+test w15_l3_save_all_dirty_only_regression ... ok
+test w15_h3_folder_rename_repaths_descendants_regression ... ok
+test w15_l4_diagnostics_without_poll_regression ... ok
+test w15_m1_pending_request_repeatable_regression ... ok
+test w15_l8_rename_scoped_to_project_regression ... ok
+test stale_completion_dropped_and_cancel_works ... ok
+test w15_m2_rename_partial_failure_rolls_back_regression ... ok
+test w15_m5_lossy_info_and_consent_save_regression ... ok
+test w15_m3_fallback_rename_closes_old_uri_regression ... ok
+test w16_h1_nested_revoke_stops_child_lsp_regression ... ok
+test w15_l6_keepmine_deleted_view_clears_regression ... ok
+test conflicts_real_watcher_and_faulty_save ... ok
+test w14_incremental_syntax_matches_fresh_open_200_sequences ... ok
+test w15_m7_search_does_not_block_poll_regression ... ok
+test w16_m1_cancel_during_rename_apply_delivers_ok_regression ... ok
+test w15_m6_partial_index_ready_before_complete_regression ... ok
+test w16_l2_watcher_rename_persists_session_regression ... ok
+test w16_m2_reload_second_read_fault_keeps_buffer_regression ... ok
+test w18_l2_cancel_wait_first_then_poll_stale_dropped_regression ... ok
+test w18_l3_format_poll_completed_after_post_apply_edit_regression ... ok
+test w18_l4_will_rename_move_failure_rolls_back_regression ... ok
+test w16_l1_stale_server_error_dropped_regression ... ok
+test w18_m1_code_action_after_user_edit_refused_regression ... ok
+test w18_m1_code_action_after_revoke_refused_regression ... ok
+test w16_l4_search_after_close_fails_regression ... ok
+test w18_l1_wait_ready_cancel_during_slow_init_regression ... ok
+test w20_l3_code_action_replay_refused_regression ... ok
+test w18_l1_wait_ready_revoke_during_slow_init_regression ... ok
+test w16_l3_external_write_at_index_ready_reconciled_regression ... ok
+test w20_l2_api_plus_external_rename_same_window_repaths_regression ... ok
+test w18_m2_external_rename_at_index_ready_repaths_regression ... ok
+test w19_unpaired_rename_after_save_repaths_regression ... ok
+test w24_m1_offer_cleared_on_api_rename_regression ... ok
+test w24_m1_offer_cleared_on_external_rename_regression ... ok
+test w20_m1_external_folder_delete_marks_open_descendants_deleted_regression ... ok
+test w26_l2_delete_file_prompt_refusal_closes_nothing_regression ... ok
+test w22_l1_external_move_plus_rename_repaths_regression ... ok
+test w22_l2_identical_recreate_clears_deleted_regression ... ok
+test w24_l2_identical_recreate_emits_conflict_event_regression ... ok
+test w26_l1_inflight_code_actions_external_rename_stale_dropped_regression ... ok
+test w26_m1_folder_rename_onto_existing_empty_dir_repaths_regression ... ok
+test w20_l4_delete_create_identical_content_does_not_repath_regression ... ok
+
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.61s
+
+     Running tests/real_server.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/78df00238ab7d174/out/real_server-78df00238ab7d174)
+
+running 1 test
+test real_rust_analyzer_diagnostics_and_definition ... ignored, real rust-analyzer server; run with --ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/w31_perf.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/035a105c2e509a55/out/w31_perf-035a105c2e509a55)
+
+running 9 tests
+test mock_server_entry ... ok
+test w31_b2_second_folds_call_fast ... ok
+test w31_l6_first_index_ready_is_ignore_engine ... ok
+test w31_o2_find_ranges_and_timing ... ok
+test w31_o3_clean_save_allocations ... ok
+test w31_o4_poll_idle_voluntary_switches ... ok
+test w31_o1_document_edited_alloc_and_batch99_timing ... ok
+test w31_o6_session_writes_during_rapid_opens ... ok
+test w31_u6_revoke_trust_first_publish_emitted ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.83s
+
+     Running tests/w31b_x3.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/b68f46f2aa08a7ee/out/w31b_x3-b68f46f2aa08a7ee)
+
+running 1 test
+test w31b_x3_project_installer_thread_names_visible_in_comm ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s
+
+     Running tests/w32_gaps.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/afaa39cbb23c977e/out/w32_gaps-afaa39cbb23c977e)
+
+running 15 tests
+test w32_g1_list_dir_root_of_100k_tree_within_20ms ... ignored, w32 100k-tree root listing perf probe; run with --ignored
+test mock_server_entry ... ok
+test w32_g11_trust_state_three_states ... ok
+test w32_g1_list_dir_dirs_first_hidden_ignore_symlink_nonutf8_errors ... ok
+test w32_g12_shutdown_no_servers_and_bounded_kill ... ok
+test w32_g2_conversions_roundtrip_boundaries_and_errors ... ok
+test w32_g4_reopen_with_encoding_clean_dirty_and_undecodable ... ok
+test w32_g6_disk_text_encoding_and_deleted ... ok
+test w32_g5_set_eol_both_directions_mixed_and_noop ... ok
+test w32_g3_save_as_repairs_conflict_overwrite_and_session ... ok
+test w32_g8_binary_guard_boundaries_utf16_and_allow ... ok
+test w32_g7_restore_and_discard_backup ... ok
+test w32_g8_binary_session_restore_reopens_with_allow ... ok
+test w32_g9_tab_state_and_window_layout_roundtrip ... ok
+test w32_g10_recent_projects_cap_order_persistence ... ok
+
+test result: ok. 14 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+     Running tests/w32_intel.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/56044cddd062d754/out/w32_intel-56044cddd062d754)
+
+running 23 tests
+test mock_server_entry ... ok
+test w32_g13_settings_defaults_patch_event_and_persistence ... ok
+test w32_g13_new_file_uses_eol_encoding_and_tab_defaults ... ok
+test w32_g14_restart_lsp_permission_and_not_found ... ok
+test w32_g13_lsp_enabled_false_blocks_spawn_and_reenable_restores ... ok
+test w32_g15_lsp_recipes_shape_availability_and_untrusted ... ok
+test w32_g16_restore_without_override_keeps_lsp_diagnostics ... ok
+test w32_g14_restart_lsp_diagnostics_flow_again ... ok
+test w32_g13_settings_exclude_changes_search_results ... ok
+test w32_g16_set_language_routes_lsp ... ok
+test w32_g17_prepare_rename_untrusted_permission ... ok
+test w32_g17_prepare_rename_uses_server_provider ... ok
+test w32_g17_rename_dry_run_stale_after_edit ... ok
+test w32_g17_rename_dry_run_preview_then_apply ... ok
+test w32_g18_completion_additional_edits_and_incomplete ... ok
+test w32_g18_completion_bad_edit_dropped_and_array_complete ... ok
+test w32_g16_set_language_highlight_persistence_and_invalid ... ok
+test w32_g19_streamed_matches_batch_exactly ... ok
+test w32_g19_streamed_cancel_stops_rows ... ok
+test w32_g17_prepare_rename_fallback_without_provider ... ok
+test w32_g20_open_document_read_only_outside_root ... ok
+test w32_g14_restart_lsp_pending_request_stale_dropped ... ok
+test w32_g17_prepare_rename_stale_after_edit ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running tests/w43_shared_doc.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/257f4985ac7f9d46/out/w43_shared_doc-257f4985ac7f9d46)
+
+running 9 tests
+test mock_server_entry ... ok
+test conformance_fake_passes ... ok
+test document_edited_on_shared_is_conflict ... ok
+test apply_edits_shared_goes_through_sink_and_returns_empty ... ok
+test shared_save_writes_snapshot_and_clears_dirty ... ok
+test thread_driven_editor_batches_all_ingest ... ok
+test shared_typing_ingests_and_syntax_tracks ... ok
+test shared_ingestion_allocates_no_large_text ... ok
+test shared_mock_lsp_receives_did_change ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running tests/w44_fix_app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/5665ca68680c1c40/out/w44_fix_app-5665ca68680c1c40)
+
+running 13 tests
+test readonly_save_as_refused ... ok
+test ro_flag_clears_after_close_and_normal_reopen ... ok
+test reopen_utf8_keeps_crlf_eol ... ok
+test list_dir_respects_gitignore_and_settings_excludes ... ok
+test restore_does_not_apply_unvalidated_tab_override ... ok
+test ro_open_does_not_mutate_editable_doc ... ok
+test set_language_unknown_keeps_previous_override ... ok
+test trust_state_after_revoke_is_untrusted ... ok
+test settings_lsp_enabled_true_does_not_grant_trust ... ok
+test settings_true_after_revoke_does_not_retrust ... ok
+test trust_state_after_explicit_untrusted_open_is_untrusted ... ok
+test set_tab_state_unknown_language_refused ... ok
+test close_project_delivers_streamed_terminal_done ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/w46_fix_app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/ad19a8542b606d81/out/w46_fix_app-ad19a8542b606d81)
+
+running 6 tests
+test attack_ro_reload_outside_doc_stays_readonly ... ok
+test attack_list_dir_nested_gitignore_in_subdir_applies ... ok
+test attack_ro_rename_then_close_clears_old_path_flag ... ok
+test attack_eol_reopen_guessed_utf16le_keeps_crlf_bytes ... ok
+test attack_ro_revert_and_resolve_reload_stay_readonly ... ok
+test attack_ext_delete_clean_doc_in_renamed_folder_marks_deleted_on_disk ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.23s
+
+     Running tests/w51_fix_app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/9f450c87a83cd262/out/w51_fix_app-9f450c87a83cd262)
+
+running 10 tests
+test attack_shared_open_over_shared_different_source_conflicts ... ok
+test attack_shared_open_over_headless_mismatched_snapshot_conflicts ... ok
+test attack_shared_open_over_readonly_headless_attaches ... ok
+test attack_shared_nonexistent_crlf_open_save_keeps_crlf_bytes ... ok
+test attack_shared_open_over_editable_headless_attaches ... ok
+test attack_shared_resync_retry_preserves_concurrent_typing ... ok
+test attack_shared_reopen_guessed_utf16le_keeps_bytes ... ok
+test attack_shared_watcher_resync_keeps_editor_crlf_text ... ok
+test attack_detached_ro_external_change_surfaces_conflict ... ok
+test attack_shared_watcher_sink_rejection_surfaces_conflict ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.15s
+
+     Running tests/w54_fix_app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/98b90e2cc184e72c/out/w54_fix_app-98b90e2cc184e72c)
+
+running 12 tests
+test w53_03_control_shared_open_over_dirty_headless_with_dirty_editor_converts ... ok
+test w53_03_shared_open_over_dirty_headless_with_equal_text_keeps_dirty_and_mutates_nothing ... ok
+test w53_01_save_marks_saved_the_revision_it_wrote_not_one_typed_during_the_write ... ok
+test w53_01_clean_reload_marks_saved_the_revision_it_loaded_not_one_typed_after_the_sink_edit ... ok
+test w53_01_control_shared_save_and_reload_without_a_keystroke_mark_the_written_revision_clean ... ok
+test w53_05_fresh_shared_open_of_a_crlf_file_with_an_lf_editor_buffer_is_clean ... ok
+test w53_02_detached_ro_sees_atomic_replace_and_later_writes ... ok
+test w53_05_control_fresh_shared_open_over_equal_disk_text_is_clean ... ok
+test w53_05_fresh_shared_open_over_a_buffer_differing_from_disk_shows_the_conflict_and_refuses_the_silent_overwrite ... ok
+test w53_04_keepmine_save_after_refused_clean_reload_reports_the_overwrite ... ok
+test w53_02_control_detached_ro_in_place_change_reloads_exactly_once ... ok
+test w53_04_refused_clean_reload_keeps_the_conflict_view_and_the_buffer ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.20s
+
+     Running tests/w57_fix_app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/51cf2612ccecd3ae/out/w57_fix_app-51cf2612ccecd3ae)
+
+running 9 tests
+test w55_02_close_document_saveall_refuses_and_keeps_doc_when_dirtied_during_write ... ok
+test w55_02_save_all_rechecks_dirty_and_saves_the_keystroke ... ok
+test w55_02_close_project_saveall_refuses_and_keeps_project_when_dirtied_during_write ... ok
+test w55_02_delete_file_saveall_refuses_and_keeps_file_when_dirtied_during_write ... ok
+test w55_01_real_watcher_backup_rename_then_rewrite_keeps_doc_on_source ... ok
+test w55_01_real_watcher_dirty_backup_rename_conflicts_and_keepmine_saves_source ... ok
+test w55_05_shared_save_keystroke_at_pending_guard_is_not_refused ... ok
+test w55_04_detached_ro_under_default_ignored_component_is_watched ... ok
+test w55_03_detached_ro_rename_within_directory_keeps_watch_on_new_path ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.33s
+
+     Running tests/w59_fix_app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/b76485a36a95423d/out/w59_fix_app-b76485a36a95423d)
+
+running 4 tests
+test w58_04_shared_save_as_keystroke_at_pending_guard_saves_snapshot ... ok
+test w58_03_detached_ro_same_batch_rename_and_write_reloads_new_text ... ok
+test w58_02_real_watcher_genuine_rename_to_backup_shape_clean_stays_deleted_at_source ... ok
+test w58_02_real_watcher_genuine_rename_to_backup_shape_dirty_stays_deleted_at_source ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.30s
+
+     Running tests/w60_fix_app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/3ece4a1c751feb18/out/w60_fix_app-3ece4a1c751feb18)
+
+running 2 tests
+test w60_01_real_watcher_directory_rename_to_backup_shape_stays_deleted_at_source ... ok
+test w71_detached_ro_same_batch_rename_and_atomic_replace_is_surfaced_and_followable ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.12s
+
+     Running tests/w62_fix_app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/389711c6b4d40b8e/out/w62_fix_app-389711c6b4d40b8e)
+
+running 1 test
+test w62_03_detached_ro_unrelated_sibling_create_does_not_repath_doc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.10s
+
+     Running tests/w64_fix_app.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/8c2b76b3b5193cf2/out/w64_fix_app-8c2b76b3b5193cf2)
+
+running 2 tests
+test w71_detached_ro_old_name_recreate_after_replace_is_never_stale_clean ... ok
+test w64_04_detached_ro_rename_delete_unrelated_sibling_overwrite_no_repath ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.03s
+
+     Running tests/w67_formatting.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/7255dd6e67cc064f/out/w67_formatting-7255dd6e67cc064f)
+
+running 2 tests
+test mock_server_entry ... ok
+test w67_format_document_uses_settings_options ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/w67_parity.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/42af3051a1b0f64e/out/w67_parity-42af3051a1b0f64e)
+
+running 11 tests
+test mock_server_entry ... ok
+test w67_format_empty_reports_empty_edits ... ok
+test w67_diagnostics_tags_and_related_information ... ok
+test w67_completion_item_fidelity_fields ... ok
+test w67_lsp_recipe_install_hint ... ok
+test w67_clear_recent_projects_persists ... ok
+test w67_lsp_stderr_ring_is_exposed ... ok
+test w67_uri_to_path_and_allowed_outside_definition ... ok
+test w67_quick_open_results_capped_at_50 ... ok
+test w67_large_file_mode_defaults_opt_in_and_readonly ... ok
+test w67_references_capped_at_10k ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+     Running tests/w67_structural.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/a2657b4493870a38/out/w67_structural-a2657b4493870a38)
+
+running 3 tests
+test w67_structural_search_includes_dirty_buffers ... ok
+test w67_apply_structural_rewrite_closed_open_and_conflict ... ok
+test w67_clear_index_exposes_persistent_reset ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/w68_settings.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/87ae6d10b79623b8/out/w68_settings-87ae6d10b79623b8)
+
+running 13 tests
+test mock_server_entry ... ok
+test w68_01_workspace_overrides_user_and_compat_order ... ok
+test w68_05_language_remap_routes_to_other_server ... ok
+test w68_05_workspace_lsp_overrides_reach_server_and_consent ... ok
+test w68_06_user_recipe_directory_replaces_builtin_and_invalid_tolerated ... ok
+test w68_06_recipe_directory_watcher_reports_invalid_file ... ok
+test w68_07_reset_setting_workspace_override_reveals_user_and_settings_diff ... ok
+test w68_real_rust_analyzer_workspace_args_reach_server ... ignored, real rust-analyzer server; run with --ignored
+test w68_05_disabled_recipe_no_spawn_and_status_item ... ok
+test w68_03_untrusted_ignores_workspace_lsp_command_report_and_trust_applies_it ... ok
+test w68_08_trust_changes_remerge_layers_and_restart_lsp ... ok
+test w68_02_app_origin_all_layers ... ok
+test w68_04_watcher_three_files_within_budget ... ok
+
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/w69_listdir.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-app/36c064519c27ed9e/out/w69_listdir-36c064519c27ed9e)
+
+running 6 tests
+test w69_perf_cold_1k_10k_100k_and_warm_100k ... ignored, w69 cold/warm perf rows; run with --ignored --release
+test w69_stream_errors_and_empty_dir ... ok
+test w69_differential_cold_matches_list_dir_all_opts ... ok
+test w69_warm_index_path_matches_fs_and_skips_read_dir ... ok
+test w69_stream_cancel_and_backpressure ... ok
+test w69_warm_index_reconciles_watcher_changes ... ok
+
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running unittests src/main.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-bench/f17606d563da2829/out/scode_bench-f17606d563da2829)
+
+running 60 tests
+test alloc_tracker::tests::large_bytes_count_u8_allocations_at_least_1024 ... ok
+test alloc_tracker::tests::snapshot_elapsed_and_guard_observe_live_allocation ... ok
+test alloc_tracker::tests::delta_between_is_saturating_and_signed ... ok
+test alloc_tracker::tests::snapshot_now_and_helpers ... ok
+test alloc_tracker::tests::reset_peak_runs_and_peak_stays_plausible ... ok
+test audit::tests::non_ms_records_have_no_budget ... ok
+test audit::tests::audit_row_prints_method_fixture_load_p50_min_p95_on_one_line ... ok
+test audit::tests::verdict_logic_pass_fail_and_boundary ... ok
+test audit::tests::audit_records_has_failures_and_table ... ok
+test audit::tests::observe_budget_applies_only_to_10k_scenario ... ok
+test audit::tests::diff_budgets_pass_and_fail ... ok
+test cli_tests::parses_all_audit_json ... ok
+test audit::tests::typing_replay_rows_are_no_budget_with_full_text_and_adr_note ... ok
+test audit::tests::scenarios_without_budget_are_no_budget ... ok
+test cli_tests::parses_help_and_self_test ... ok
+test cli_tests::parses_repeatable_scenario_and_single_file_compare ... ok
+test cli_tests::rejects_bad_arguments ... ok
+test cli_tests::replay_only_flags_imply_all ... ok
+test cli_tests::parses_two_file_compare ... ok
+test fixtures::tests::floor_boundary_snaps_down ... ok
+test audit::tests::w70_typing_error_budgets_are_p50 ... ok
+test fixtures::tests::crlf_document_is_all_crlf ... ok
+test fixtures::tests::mixed_unicode_content_and_lines ... ok
+test fixtures::tests::sha256_matches_known_vectors ... ok
+test audit::tests::w6_core_budgets_pass_at_budget_and_fail_above ... ok
+test fixtures::tests::sized_code_exact_lengths_and_prefix ... ok
+test fixtures::tests::splitmix64_matches_reference_sequence ... ok
+test fixtures::tests::replay_tab_fixtures_are_distinct_at_offset_20 ... ok
+test fixtures::tests::typing_trace_on_empty_base ... ok
+test fixtures::tests::utf16le_bytes_exact_even_size ... ok
+test mock_server_entry ... ok
+test fixtures::tests::sorted_positions_sorted_boundaries_deterministic ... ok
+test fixtures::tests::typing_trace_deterministic_valid_and_complete ... ok
+test scenarios::tests::echo_replay_hits_every_pair ... ok
+test scenarios::tests::production_scale_meets_brief_minimums ... ok
+test scenarios::tests::scattered_variant_diff_reconstructs ... ok
+test scenarios::tests::snapshot_reports_bytes_per_op ... ok
+test scenarios::tests::json_array_round_trips_through_compare_records ... ok
+test scenarios::tests::typing_replay_both_paths_return_to_original_and_match ... ok
+test fixtures::tests::rust_lines_counts_determinism_and_density ... ok
+test scenarios::tests::typing_samples_equal_trace_steps ... ok
+test scenarios::tests::unknown_scenario_is_rejected ... ok
+test scenarios::tests::typing_replay_tiny_shapes_and_flatten_counts ... ok
+test scenarios::tests::find_fixture_exact_shape_and_match_count ... ok
+test fixtures::tests::replay_fixtures_match_brief_assertions ... ok
+test stats::tests::bench_record_alloc_delta_and_empty_samples ... ok
+test stats::tests::bench_record_json_round_trip_and_schema ... ok
+test stats::tests::comparison_flags_regression_and_speedup ... ok
+test stats::tests::comparison_threshold_boundary ... ok
+test stats::tests::date_conversion ... ok
+test stats::tests::host_info_is_populated ... ok
+test stats::tests::load_records_accepts_single_and_array ... ok
+test stats::tests::percentiles_nearest_rank ... ok
+test stats::tests::summary_stats_and_outliers_retained ... ok
+test stats::tests::throughput_helpers ... ok
+test scenarios::tests::w70_typing_error_rows_tiny_shapes ... ok
+test scenarios::tests::w6_scenarios_tiny_shapes ... ok
+test fixtures::tests::single_line_json_exact_valid_and_unbroken ... ok
+test scenarios::tests::w68_new_rows_tiny_shapes ... ok
+test scenarios::tests::tiny_scale_runs_every_scenario ... ok
+
+test result: ok. 60 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.32s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-doc/ac20f536302f76ba/out/scode_doc-ac20f536302f76ba)
+
+running 44 tests
+test coords::tests::eol_detection ... ok
+test coords::tests::count_exotic_slice_matches_rope_and_str ... ok
+test coords::tests::cached_utf16_path_invalidation_same_length_swap ... ok
+test coords::tests::line_starts_match_naive_including_exotic ... ok
+test coords::tests::local_helpers_match_char_indices ... ok
+test coords::tests::rope_roundtrips_all_boundaries ... ok
+test coords::tests::scan_chunks_handles_crlf_split_across_chunks ... ok
+test coords::tests::stale_is_ascii_true_on_unicode_rope_is_exact_unit ... ok
+test coords::tests::str_conversions_reject_splits_and_oob ... ok
+test coords::tests::swar_counters_match_scalar_on_pseudo_random_bytes ... ok
+test coords::tests::lazy_coords_apply_edit_single_line_reuses_lineages ... ok
+test coords::tests::utf16_index_stale_after_rope_edit_falls_back ... ok
+test coords::tests::utf16_len_str_counts ... ok
+test coords::tests::lazy_coords_match_eager_on_fixed_corpus ... ok
+test coords::tests::w50_h01_retained_clone_keeps_old_coordinates_after_narrow_edit ... ok
+test coords::tests::rope_native_matches_with_exhaustively_when_no_exotics ... ok
+test diff::tests::apply_rejects_invalid_without_panicking ... ok
+test diff::tests::bounded_myers_matches_or_beats_histogram_on_random_tokens ... ok
+test diff::tests::cdc_chunk_hasher_is_segmentation_independent ... ok
+test diff::tests::cdc_chunks_bounded_when_every_block_boundary_is_mid_char ... ok
+test diff::tests::cdc_fast_path_boundaries_and_hashes_match_reference_on_random_texts ... ok
+test diff::tests::diff_basic_cases ... ok
+test diff::tests::diff_block_mode_large ... ok
+test diff::tests::fill_line_starts_and_segments_match_coords_on_cr_cr ... ok
+test coords::tests::w50_h01_retained_snapshot_readers_survive_narrow_edit_toggles ... ok
+test diff::tests::gear_low6_matches_full_rolling_hash_over_5m_positions ... ok
+test hash::tests::block_index_covers_range_line_aligned ... ok
+test hash::tests::block_index_handles_single_long_line ... ok
+test hash::tests::hash_is_deterministic_and_sensitive ... ok
+test hash::tests::hash_rope_agrees_with_hash_bytes ... ok
+test hash::tests::hash_rope_large_agrees_with_hash_bytes ... ok
+test hash::tests::hash_streaming_splits_at_every_offset ... ok
+test shadow::tests::apply_local_validation_errors_do_not_mutate ... ok
+test shadow::tests::observe_and_echo_lifecycle ... ok
+test shadow::tests::pending_drain_and_send_gating ... ok
+test shadow::tests::resync_and_delta_since ... ok
+test shadow::tests::saved_tracking ... ok
+test shadow::tests::snapshot_is_independent ... ok
+test shadow::tests::with_config_rejects_invalid ... ok
+test diff::tests::interner_growth_bounded_across_diffs ... ok
+test coords::tests::w50_l01_wide_shrink_prunes_line_cache_to_bound ... ok
+test coords::tests::utf16_index_matches_naive_and_walk ... ok
+test coords::tests::lazy_coords_apply_edit_sequences_match_eager ... ok
+test coords::tests::lazy_coords_match_eager_random_text ... ok
+
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 57.99s
+
+     Running tests/coords_edge_cases.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-doc/406693e565aa034e/out/coords_edge_cases-406693e565aa034e)
+
+running 8 tests
+test public_utf16_conversions_after_same_length_rope_edit ... ok
+test empty_document_conversions ... ok
+test scan_and_eol_match_naive ... ok
+test stale_ascii_flag_true_on_unicode_rope_is_exact ... ok
+test batch_matches_singles_sorted_unsorted_and_on_error ... ok
+test utf16_len_str_swar_matches_std_on_long_mixed_text ... ok
+test public_coords_match_naive_exhaustively ... ok
+test large_unicode_doc_exhaustive_utf16_roundtrip ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/diff_edge_cases.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-doc/764d33fa4f25660e/out/diff_edge_cases-764d33fa4f25660e)
+
+running 15 tests
+test tier2_prefix_inside_crlf_new ... ok
+test tier2_prefix_inside_crlf_old ... ok
+test empty_and_eof_cases ... ok
+test tier2_emoji_cjk_boundaries ... ok
+test tier2_suffix_inside_crlf ... ok
+test tier2_suffix_line_start_new_only ... ok
+test bogus_line_starts_never_panic ... ok
+test tier2_suffix_no_line_break_to_eof ... ok
+test tier2_suffix_line_start_old_only ... ok
+test tier2_symmetric_endings_controls ... ok
+test scattered_300k_uses_tier3_and_reconstructs ... ok
+test tier3_insert_shift_reconstructs ... ok
+test tier3_cdc_chunks_are_bounded_on_every_block_mid_char_text ... ok
+test deterministic_fuzz_reconstruction ... ok
+test tier2_scattered_256k_allocates_under_20k_bytes_per_diff ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/docsource_props.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-doc/168062eff13b8d28/out/docsource_props-168062eff13b8d28)
+
+running 6 tests
+test dropped_subscription_stops_delivery ... ok
+test observe_apply_local_resync_and_drain_publish_exactly_once_each ... ok
+test snapshot_is_immutable_and_dirty_tracks_saved_revision ... ok
+test sink_rejects_invalid_batches_without_mutating ... ok
+test snapshot_and_conversions_allocate_zero_after_warmup ... ok
+test docsource_differential ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.80s
+
+     Running tests/docsync_props.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-doc/d321c0fa0485be5c/out/docsync_props-d321c0fa0485be5c)
+
+running 14 tests
+test apply_local_while_pending_is_e_conflict_finding2 ... ok
+test apply_local_prunes_stale_echoes_finding6 ... ok
+test drain_and_observe_pending_edge_cases_finding4 ... ok
+test diff_matches_on_single_line_megabyte_json ... ok
+test mark_sent_duplicate_while_pending_is_conflict_finding4 ... ok
+test observe_pending_equal_length_report_still_gates_sends ... ok
+test large_file_1mb_diff_correctness ... ok
+test randomized_100_edit_reference_model ... ok
+test snapshot_lazy_coords_and_exotic_incremental_metadata ... ok
+test large_file_10mb_diff_correctness ... ok
+test observe_props ... ok
+test coord_roundtrip_props ... ok
+test delta_props ... ok
+test batch_coord_equivalence ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.73s
+
+     Running tests/w30_perf_regressions.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-doc/4f98877650abc4c5/out/w30_perf_regressions-4f98877650abc4c5)
+
+running 6 tests
+test cr_only_double_cr_tier2_reconstructs ... ok
+test slice_byte_64k_allocates_presized_bytes_per_call ... ok
+test utf16_to_byte_in_str_differential_matches_oracle ... ok
+test text_10mib_allocates_presized_bytes_per_call ... ok
+test observe_scattered_10mb_allocates_under_20k_bytes_per_observe ... ok
+test utf16_to_byte_in_str_unicode_at_end_256k_is_fast ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.78s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-index/873e7b547501223f/out/scode_index-873e7b547501223f)
+
+running 33 tests
+test fff_engine::tests::picker_stats_cache_fresh_follows_key_and_ttl ... ok
+test fff_engine::tests::w34_watch_shutdown_during_wait_prevents_registration ... ok
+test fff_engine::tests::attack_list_dir_gitignore_negation_beats_info_exclude ... ok
+test fff_engine::tests::ignore_matches_applies_nested_gitignore_stack ... ok
+test fff_engine::tests::w34_watch_succeeds_through_public_api_without_wait_ready ... ok
+test ignore_engine::tests::diff_created_modified_removed_and_renamed ... ok
+test ignore_engine::tests::drop_cancels_background_build ... ok
+test ignore_engine::tests::skipped_dirs_are_pruned ... ok
+test ignore_engine::tests::stats_bytes_saturate_instead_of_overflow ... ok
+test scorer::tests::empty_query_scores_one ... ok
+test scorer::tests::exact_and_subsequence_match ... ok
+test scorer::tests::filename_beats_deep_path_extension_bonus_and_smart_case ... ok
+test fff_engine::tests::drop_closes_index_like_close ... ok
+test fff_engine::tests::watch_handle_drop_unregisters_sender ... ok
+test tests::open_best_over_cap_reports_ignore_engine_w9l4 ... ok
+test tests::storage_paths_are_versioned_and_distinct ... ok
+test scorer::tests::scorer_agrees_with_reference_subsequence ... ok
+test watch::tests::create_then_delete_drops ... ok
+test watch::tests::created_at_rename_source_is_kept ... ok
+test watch::tests::delete_then_create_is_modified ... ok
+test watch::tests::modified_after_removed_stays_removed ... ok
+test watch::tests::modified_at_rename_source_is_created ... ok
+test watch::tests::preexisting_intermediate_destroyed_by_chain_and_delete_w12m4 ... ok
+test watch::tests::rename_back_is_modified_not_self_rename_w9h2 ... ok
+test watch::tests::rename_chain_collapses ... ok
+test watch::tests::rename_of_created_stays_created_and_plain_rename_kept ... ok
+test watch::tests::rename_overwrite_pending_destination_keeps_source_removed_w9h2 ... ok
+test watch::tests::renamed_then_destination_removed_leaves_source_removed ... ok
+test watch::tests::create_delete_burst_is_linear_w9h2 ... ok
+test fff_engine::tests::record_open_does_not_block_on_picker_read_lock ... ok
+test tests::watch_handle_drop_disconnects ... ok
+test fff_engine::tests::watch_registration_retries_transient_failure_with_backoff ... ok
+test fff_engine::tests::w34_watch_registration_retries_transient_failure_through_seam ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/grep_rule.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-index/d375eb97ecc15fa2/out/grep_rule-d375eb97ecc15fa2)
+
+running 1 test
+test fff_hook_installers_never_appear_in_src_code ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/hooks.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-index/be8a44d2db81ae30/out/hooks-be8a44d2db81ae30)
+
+running 1 test
+test hooks_unchanged_after_fff_init ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/index_integration.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-index/b5a9bf0a8f1f321a/out/index_integration-b5a9bf0a8f1f321a)
+
+running 19 tests
+test fff_pre_count_counts_skipped_name_files_w12l4 ... ok
+test fff_stats_bytes_refresh_after_ttl_w14l1 ... ignored, end-to-end variant of picker_stats_cache_fresh_follows_key_and_ttl: relies on fff-search's own watcher delivering an in-place modify event, which it does not reliably under parallel test load (W16 L3: never within 60 s in 1/8 runs at 32 threads). The TTL contract itself is unit-tested deterministically.
+test fff_search_excludes_skipped_dir_hits_w12l8 ... ok
+test fff_search_record_open_and_empty_query ... ok
+test fff_search_finds_dotfiles_and_skips_dotgit ... ok
+test ignore_index_respects_gitignore ... ok
+test ignore_search_determinism_and_frecency ... ok
+test ignore_search_finds_dotfiles_and_skips_dotgit ... ok
+test lowered_cap_sets_capped_and_still_answers ... ok
+test garbage_lmdb_is_destroyed_and_reset_deletes_envs ... ok
+test open_best_picks_an_engine_and_matches_stats ... ok
+test ranking_is_deterministic_across_opens ... ok
+test ignore_watch_new_dir_immediate_file_w14m1 ... ok
+test fff_paging_over_many_skipped_hits_is_fast_w14m2 ... ok
+test watch_fff_create_rename_delete ... ok
+test watch_ignore_create_rename_delete ... ok
+test fff_cap_monitor_bounds_scan ... ok
+test ignore_watch_subscribe_does_not_snapshot_tree ... ok
+test parity_ignore_results_are_subset_of_fff_over_200_queries ... ok
+
+test result: ok. 18 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 23.98s
+
+     Running tests/rss.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-index/bb80829c89e3ed2c/out/rss-bb80829c89e3ed2c)
+
+running 1 test
+test rss_200k_within_80mb ... ignored, 200k fixture; run explicitly --ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/w31b_perf.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-index/be3314d4ab6c274a/out/w31b_perf-be3314d4ab6c274a)
+
+running 2 tests
+test w31b_x2b_settled_idle_switches_and_watch_index_freshness ... ok
+test w31b_x3_spawned_thread_names_visible_in_comm ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.34s
+
+     Running tests/watch_idle.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-index/0d26da99e2f3274f/out/watch_idle-0d26da99e2f3274f)
+
+running 1 test
+test ignore_watch_threads_block_when_idle_and_exit_on_drop ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.28s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-languages/af2649725f547f44/out/scode_languages-af2649725f547f44)
+
+running 3 tests
+test tests::builtin_grammar_abis_accepted_by_tree_sitter ... ok
+test tests::builtin_packs_metadata ... ok
+test tests::register_all_finds_builtin_packs ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/acceptance.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-languages/b3352ae2c7c79689/out/acceptance-b3352ae2c7c79689)
+
+running 51 tests
+test edited_is_record_only_then_reparse_matches_fresh ... ok
+test broken_query_disables_only_that_aspect ... ok
+test brackets_cache_invalidated_on_reparse ... ok
+test brackets_query_path_and_string_ancestry ... ok
+test folds_in_viewport_subset_and_whole_equals_folds ... ok
+test h1_multi_call_edited_at_evolving_eof_all_recorded ... ok
+test folds_normalised_rust_and_json_folds_only ... ok
+test folds_spanning_multiple_segments_returned ... ok
+test engine_replace_drops_cache_on_language_change ... ok
+test engine_cache_revision_and_prune ... ok
+test incremental_p95_probe ... ignored, timing probe: run explicitly with --release --ignored --nocapture
+test json_highlight_kinds ... ok
+test golden_rust_tokens ... ok
+test m1_brackets_at_unclosed_code_skips_missing_nodes ... ok
+test h3_engine_does_not_cache_incomplete_batches ... ok
+test registry_first_line_variants ... ok
+test reparse_changed_ranges_noop_and_edit ... ok
+test unknown_language_is_none_and_open_is_not_found ... ok
+test highlight_slicing_progresses_and_concatenates_to_full ... ok
+test w10_high1_highlight_bounded_deep_unclosed_json ... ok
+test l1_duration_max_budget_completes ... ok
+test m2_reparse_rejects_length_desync_with_pending_edits ... ok
+test w10_high1_highlight_bounded_pure_deep_json ... ok
+test h2_highlight_budget_bounded_on_huge_first_line ... ok
+test w10_medium1_folds_in_bounded_on_deep_json ... ok
+test w10_medium1_folds_bounded_on_deep_rust ... ok
+test w10_medium1_brackets_bounded_on_nested_rust_blocks ... ok
+test w13_low1_pending_brackets_at_returns_none_until_reparse ... ok
+test w13_low1_pending_folds_return_empty_until_reparse ... ok
+test w13_medium1_brackets_at_deep_json_caret_bounded ... ok
+test w13_medium1_brackets_at_deep_rust_caret_bounded ... ok
+test w13_medium2_error_edit_passes_incremental_oracle ... ok
+test w30_o4_full_compile_fast ... ok
+test w30_o5_clean_reparse_discarding_ranges_fast ... ok
+test w12_low1_tiny_budget_slicing_deep_closed_progresses ... ok
+test w12_medium1_bracket_seam_priority_rust ... ok
+test w34_o2_characterization_changed_block_highlight_equals_clipped_full ... ok
+test w34_o3_highlights_only_compile_beats_hc_style ... ok
+test w34_highlight_inside_multibyte_char_clips_to_char_boundaries ... ok
+test w67_sl1_register_pack_fast ... ok
+test w67_sl2_first_highlight_probe ... ignored, timing probe: run explicitly with --release --ignored --nocapture
+test w30_o5_skip_changed_ranges_matches_requested_tree ... ok
+test w67_sl1_lazy_compile_differential_tokens ... ok
+test w67_sl3_concurrent_first_highlight_and_typing ... ok
+test w67_sl2_prewarm_and_prewarm_all_for ... ok
+test w8_error_tree_replay_passes_incremental_oracle ... ok
+test w67_sl4_language_switch_drops_old_pack ... ok
+test w67_sl4_unregister_drops_pack_and_reregister_compiles_once ... ok
+test w10_medium1_brackets_bounded_on_deep_rust_parens ... ok
+test incremental_equals_full_after_100_random_edits ... ok
+test w10_high1_highlight_bounded_deep_rust_parens ... ok
+
+test result: ok. 49 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 6.42s
+
+     Running tests/w67_packs.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-languages/520bd29748068ab3/out/w67_packs-520bd29748068ab3)
+
+running 4 tests
+test w67_folds_and_brackets_for_promised_packs ... ok
+test w67_new_packs_token_class_snapshots ... ok
+test w67_six_p0_packs_registered_resolve_and_highlight ... ok
+test w67_incremental_equals_fresh_after_100_edits_all_packs ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+
+     Running tests/w70_alloc.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-languages/117653229db0826b/out/w70_alloc-117653229db0826b)
+
+running 1 test
+test w70_reparse_shared_makes_zero_full_text_copies ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/w70_incremental.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-languages/9f07922cdb3c5b1f/out/w70_incremental-9f07922cdb3c5b1f)
+
+running 4 tests
+test w70_changed_ranges_cover_every_edit_of_a_revision_gap ... ok
+test w70_changed_ranges_after_error_state_edit_cover_edit_and_stay_in_text ... ok
+test w70_views_after_200_error_state_edits_equal_fresh ... ok
+test w70_seeded_tree_oracle_holds_over_20000_random_multi_edits ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 37.26s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-lsp/e527d15e77f75b8f/out/scode_lsp-e527d15e77f75b8f)
+
+running 66 tests
+test client::tests::w14_m1_flush_timer_rearm_requires_progress_or_new_work ... ok
+test client::tests::w14_m1_flush_timer_sleep_floors_overdue_and_backs_off ... ok
+test features::tests::apply_response_guards ... ok
+test client::tests::decode_prepare_rename_null_is_not_renameable ... ok
+test features::tests::f2_memory_rename_refuses_existing_target ... ok
+test features::tests::f7_unmirrored_diagnostics_and_hover_ranges_dropped ... ok
+test features::tests::f2_rollback_never_deletes_unapplied_create_target ... ok
+test features::tests::h2_execute_plan_revalidates_version_and_is_atomic ... ok
+test client::tests::decode_prepare_rename_bare_bool_and_default_behavior ... ok
+test features::tests::f9_duplicate_text_uri_and_overlap_rejected_at_plan_time ... ok
+test features::tests::outside_root_rejected ... ok
+test features::tests::m1_convert_diagnostics_drops_oob_and_inverted_for_mirrored_doc ... ok
+test client::tests::m3_on_ready_only_touches_primary_docs ... ok
+test features::tests::w32_g18_convert_completion_decodes_both_optional_fields ... ok
+test positions::tests::inverted_lsp_range_rejected ... ok
+test positions::tests::batch_matches_per_item ... ok
+test positions::tests::out_of_bounds_is_error_not_panic ... ok
+test features::tests::l1_cross_op_uri_reuse_rejected_at_plan_time ... ok
+test features::tests::plan_version_mismatch_conflicts_and_descending_order ... ok
+test positions::tests::utf16_passthrough_and_utf8_differs_on_unicode ... ok
+test positions::tests::utf16_offset_fast_path_matches_checked_chain_and_bounds ... ok
+test features::tests::w14_l1_variant_uri_spellings_rejected_at_plan_time ... ok
+test router::tests::breaker_degrades_after_three_in_window ... ok
+test router::tests::builtin_routing_order ... ok
+test router::tests::cancel_hook_runs_once ... ok
+test router::tests::coalesce_supersedes_previous ... ok
+test router::tests::h3_pending_drop_runs_cleanup ... ok
+test server::tests::l1_cancel_wire_releases_exactly_once ... ok
+test router::tests::recipes_from_json_and_status ... ok
+test server::tests::l6_filtered_env_includes_toolchain_vars ... ok
+test server::tests::m2_parse_capabilities_false_means_absent ... ok
+test server::tests::l2_unversioned_publish_does_not_reset_version_filter ... ok
+test server::tests::opt4_publish_diagnostics_gate_scans_frame_head_only ... ok
+test server::tests::w14_generation_bumps_on_every_accepted_publish ... ok
+test sync::tests::c1_minimal_multi_edit_matches_sequential_server ... ok
+test sync::tests::change_for_closed_doc_errors_and_close_drops_pending ... ok
+test sync::tests::f1_full_kind_late_commit_keeps_newer_pending ... ok
+test sync::tests::f1_late_commit_drops_only_peeked_prefix ... ok
+test sync::tests::full_kind_sends_full_text_rate_limited ... ok
+test sync::tests::h1_flush_due_is_peek_until_commit ... ok
+test server::tests::m4_watchdog_wakes_even_if_signal_precedes_polling ... ok
+test positions::tests::roundtrip_random_line_col_utf16 ... ok
+test sync::tests::large_file_gate ... ok
+test sync::tests::m1_any_pending_false_when_no_pending_changes ... ok
+test sync::tests::m2_adjacent_edits_at_cr_boundary_match_sequential_server ... ok
+test sync::tests::open_change_flush_versions_increase ... ok
+test positions::tests::utf8_roundtrip_ascii ... ok
+test sync::tests::revision_gap_is_conflict ... ok
+test sync::tests::over_200_changes_collapses_to_full ... ok
+test sync::tests::w14_m1_overdue_pending_reports_debounce_not_zero ... ok
+test sync::tests::w15_m4_rename_uri_conflict_leaves_state_unchanged ... ok
+test sync::tests::w50_h01_rejected_did_change_leaves_installed_coords_unchanged ... ok
+test transport::tests::h4_non_utf8_header_is_malformed_not_io ... ok
+test transport::tests::h4_preamble_junk_is_bounded ... ok
+test transport::tests::missing_length_is_malformed_and_bad_length_rejected ... ok
+test transport::tests::oversized_rejected_before_body_read ... ok
+test transport::tests::parse_message_shapes ... ok
+test transport::tests::req_queue_register_complete_cancel ... ok
+test transport::tests::response_fast_path_shapes ... ok
+test transport::tests::roundtrip_frame ... ok
+test transport::tests::typed_didchange_encode_matches_legacy_value_wire ... ok
+test sync::tests::c1_multi_edit_text_oracle ... ok
+test sync::tests::l8_debounce_counts_from_last_edit ... ok
+test sync::tests::sync_versions ... ok
+test features::tests::stale_apply ... ok
+test sync::tests::l5_gated_branch_validates_full_len_utf16 ... ok
+
+test result: ok. 66 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+     Running tests/frame_caps.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-lsp/36e9758e372c4b84/out/frame_caps-36e9758e372c4b84)
+
+running 3 tests
+test oversized_claim_allocates_nothing_proportional ... ok
+test huge_header_line_allocates_nothing_proportional ... ok
+test frame_at_cap_boundary_reads ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/integration.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-lsp/f9d4c6a098a29056/out/integration-f9d4c6a098a29056)
+
+running 33 tests
+test definition_outside_workspace_location_skipped ... ok
+test f2_execute_plan_preserves_existing_binary_target ... ok
+test eleventh_malformed_frame_stops_server ... ok
+test crash_restart_clears_diagnostics_preserves_versions ... ok
+test diagnostics_roundtrip_version_filtered ... ok
+test f5_shutdown_then_restart_reopens_documents ... ok
+test f7_f8_definition_skips_outside_and_garbage_keeps_valid ... ok
+test features_smoke_hover_definition_references_format_codeaction ... ok
+test completion_cancel_midflight_never_applied ... ok
+test full_sync_kind_sends_full_text ... ok
+test l2_definition_references_use_negotiated_utf8_encoding ... ok
+test l3_client_fileops_rejects_outside_root ... ok
+test l8_debounce_timer_flushes_without_manual_poll ... ok
+test f3_concurrent_starts_spawn_once ... ok
+test m2_capability_routing_skips_server_without_completion ... ok
+test f4_slow_primary_no_didchange_to_unopened_secondary ... ok
+test m5_supervisor_start_without_attach_self_reaches_ready ... ok
+test five_crashes_gave_up ... ok
+test m7_dropping_client_shuts_down_servers ... ok
+test malformed_frame_ignored_server_survives ... ok
+test mock_server_entry ... ok
+test no_shell_and_secrets_stripped_from_child_env ... ok
+test over_200_changes_sends_full_text ... ok
+test oversized_frame_rejected_and_recovers ... ok
+test position_encoding_utf8_request_reaches_mock_in_bytes ... ok
+test rename_prepare_and_plan_version_checked ... ok
+test m6_servers_spawn_lazily_on_first_open ... ok
+test m4_manual_restart_after_give_up_resets_failures ... ok
+test leak_10k_requests_bounded_queue_and_memory ... ok
+test untrusted_workspace_zero_spawns ... ok
+test superseded_completion_dropped_as_stale ... ok
+test capture_rev_before_params_stale_after_midflight_edit ... ok
+test f6_didopen_survives_queue_full_and_precedes_didchange ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.61s
+
+     Running tests/real_server.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-lsp/251b24ade17e8055/out/real_server-251b24ade17e8055)
+
+running 1 test
+test real_server_rust_analyzer_first_diagnostics ... ignored, real rust-analyzer server; run with --ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/w30_regressions.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-lsp/b40c282cdc58aee6/out/w30_regressions-b40c282cdc58aee6)
+
+running 26 tests
+test mock_server_entry ... ok
+test o11_generation_lookup_allocs_zero ... ok
+test o11_diagnostics_debounced_switches ... ok
+test o1_idle_client_switches ... ok
+test o3_completion_1000_allocs ... ok
+test o2_did_change_allocs_on_1mb_doc ... ok
+test o4_didchange_flush_200_allocs ... ok
+test o5_flush_peek_shares_change_text ... ok
+test o6_utf16_offset_to_lsp_unicode_fast ... ok
+test o7_large_frame_read_time_min ... ok
+test o9_frame_header_line_allocs ... ok
+test w34_client_invalid_uri_fails_at_open_and_untitled_flushes ... ok
+test w34_invalid_document_uri_fails_at_open ... ok
+test w34_watchdog_recovers_from_spawn_failure_degraded ... ok
+test w36_client_open_change_close_use_canonical_uri ... ok
+test w36_client_rename_to_held_uri_fails_and_both_docs_keep_syncing ... ok
+test w36_client_rename_to_invalid_uri_fails_before_notifying ... ok
+test w36_did_open_normalizes_parseable_uri ... ok
+test w36_rename_uri_rejects_invalid_and_normalizes ... ok
+test w38_r1_close_rename_watchdog_no_deadlock ... ok
+test w38_r2_rename_race_no_stale_didchange ... ok
+test w38_r3_did_open_duplicate_canonical_uri_conflicts ... ok
+test w38_r5_diagnostics_lookup_canonicalizes_uri ... ok
+test w39_r1_client_file_ops_canonicalizes_alias_uri ... ok
+test w39_r2_diagnostics_generation_canonicalizes_uri ... ok
+test w47_did_change_10mib_touches_few_lines_and_allocs_little ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.66s
+
+     Running tests/w31b_x11.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-lsp/d30eea141fc4c254/out/w31b_x11-d30eea141fc4c254)
+
+running 1 test
+test w31b_x11_convert_diagnostics_allocations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-proto/dbdc8c5a809d9d0c/out/scode_proto-dbdc8c5a809d9d0c)
+
+running 49 tests
+test config::tests::wholesale_patch_from_full_sections ... ok
+test config::tests::editor_defaults_and_validation ... ok
+test config::tests::document_defaults_match_brief_and_030 ... ok
+test config::tests::merge_override_applies_only_some_fields ... ok
+test config::tests::document_validation_rejects_zero_and_disordered_caps ... ok
+test config::tests::workspace_defaults_and_validation ... ok
+test document::tests::byte_change_constructors_validate_order ... ok
+test document::tests::edit_batch_validate_revision_rules ... ok
+test document::tests::subscription_unsubscribes_exactly_once ... ok
+test document::tests::text_snapshot_delegates_to_backend ... ok
+test edit::tests::byte_edit_mirrors_text_edit ... ok
+test edit::tests::coalesce_merges_adjacent_runs ... ok
+test document::tests::edit_batch_round_trips_through_json_with_named_fields ... ok
+test config::tests::configs_round_trip_and_partial_json_uses_defaults ... ok
+test edit::tests::coalesce_handles_empty_pieces_and_mixed_runs ... ok
+test edit::tests::coalesce_leaves_non_adjacent_overlapping_and_inverted_alone ... ok
+test edit::tests::delta_coalesce_method_and_smallvec_inline ... ok
+test edit::tests::delta_is_empty_and_edits_slice ... ok
+test edit::tests::delta_validate_edits_rules ... ok
+test edit::tests::delta_validate_monotonic_rules ... ok
+test edit::tests::range_on_inverted_edits_never_panics ... ok
+test edit::tests::edits_and_delta_round_trip_through_json ... ok
+test edit::tests::text_edit_lengths_ascii_cjk_and_emoji ... ok
+test edit::tests::text_edit_noop_range_and_validate ... ok
+test error::tests::constructors_and_builders ... ok
+test error::tests::display_includes_code_and_message ... ok
+test edit::tests::text_edit_constructors ... ok
+test error::tests::error_code_as_str_matches_all_11_stable_codes ... ok
+test error::tests::error_code_from_str_lenient_names_and_rejects_unknown ... ok
+test error::tests::error_code_serializes_to_stable_string ... ok
+test error::tests::io_error_maps_to_stable_codes ... ok
+test id::tests::doc_id_display_and_accessors ... ok
+test error::tests::json_round_trip_uses_source_key ... ok
+test id::tests::ids_are_ordered_and_hashable ... ok
+test id::tests::ids_round_trip_through_json_numbers ... ok
+test id::tests::revision_zero_next_and_ordering ... ok
+test id::tests::request_id_next_display_and_accessors ... ok
+test position::tests::byte_range_from_unordered_swaps ... ok
+test id::tests::revision_next_at_max_wraps_without_panicking ... ok
+test position::tests::byte_range_len_empty_contains_overlaps_half_open ... ok
+test position::tests::byte_range_new_accepts_ordered_rejects_inverted ... ok
+test position::tests::byte_range_validate_never_panics ... ok
+test position::tests::linecol_ordering_is_document_order ... ok
+test position::tests::eol_kind_sequences_names_and_parse ... ok
+test position::tests::offsets_wrap_and_convert ... ok
+test position::tests::linecol_range_new_contains_overlaps ... ok
+test position::tests::utf16_range_mirrors_byte_range ... ok
+test position::tests::ranges_round_trip_through_json ... ok
+test edit::tests::utf16_len_matches_std_on_long_and_boundary_strings ... ok
+
+test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/proto_props.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-proto/fc9e3a77254c3f99/out/proto_props-fc9e3a77254c3f99)
+
+running 16 tests
+test byte_range_validate_never_panics ... ok
+test byte_edit_validate_never_panics ... ok
+test byte_range_contains_is_half_open ... ok
+test byte_range_new_never_panics ... ok
+test error_codes_match_prd_030_section_7_exactly ... ok
+test public_api_emoji_edit_round_trips ... ok
+test config_merge_only_touches_patched_fields ... ok
+test coalesce_adjacent_inserts_concatenates ... ok
+test request_id_next_increments_below_max ... ok
+test linecol_range_validate_never_panics ... ok
+test ranges_and_ids_round_trip_through_json ... ok
+test revision_next_is_strictly_newer_below_max ... ok
+test delta_validate_monotonic_matches_model ... ok
+test utf16_range_validate_never_panics ... ok
+test text_edit_validate_never_panics ... ok
+test text_edit_new_len_utf16_matches_std_encoding ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/51239251bd73dd08/out/scode_search-51239251bd73dd08)
+
+running 17 tests
+test cancel::tests::cancel_bumps_generation_once ... ok
+test cancel::tests::acknowledge_is_sticky ... ok
+test cancel::tests::child_shares_state ... ok
+test palette::tests::empty_query_lists_in_order_capped ... ok
+test palette::tests::subsequence_and_smart_case ... ok
+test palette::tests::ranking_prefers_word_starts_and_shorter ... ok
+test structural::tests::overlapping_matches_conflict ... ok
+test structural::tests::lang_filter_extension_matches_case_insensitively ... ok
+test structural::tests::apply_plan_edits_equal_diff_strs ... ok
+test structural::tests::w34_cancel_inside_final_on_match_suppresses_on_file_done ... ok
+test text::tests::utf16_mapper_offsets_match_reference_forward_and_backward ... ok
+test text::tests::w34_cancel_inside_final_on_match_suppresses_on_file_done_slice ... ok
+test text::tests::w34_cancel_inside_final_on_match_suppresses_on_file_done_disk ... ok
+test palette::tests::scorer_agrees_with_char_subsequence_reference ... ok
+test palette::tests::scorer_agrees_with_subsequence_reference ... ok
+test text::tests::prefilter_first_send_waits_only_for_first_subchunk ... ok
+test pool::tests::sink_panic_joins_all_pool_threads ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+
+     Running tests/cancel_props.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/6ca63e029c5d5b1f/out/cancel_props-6ca63e029c5d5b1f)
+
+running 5 tests
+test stale_results_dropped ... ok
+test cancel_at_1k_no_emission_after_and_fast_join ... ok
+test esc_cancel_100mb_single_line_latency ... ok
+test l1_concurrent_cancel_all_return_generation_one ... ok
+test cancel_props ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+     Running tests/rg_parity.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/27877a78af62ff6a/out/rg_parity-27877a78af62ff6a)
+
+running 1 test
+test rg_parity_five_queries_two_corpora ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/structural_search.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/8b00031e1aba2b4b/out/structural_search-8b00031e1aba2b4b)
+
+running 23 tests
+test invalid_rule_inputs_are_parse_errors ... ok
+test l5_max_results_zero_structural ... ok
+test l6_not_only_vars_rejected_for_constraints_and_fix ... ok
+test fuel_budget_stops_catastrophic_rule ... ok
+test captures_and_ranges ... ok
+test canonical_pattern_json ... ok
+test language_resolution_errors ... ok
+test l2_structural_done_prefix_and_false_suppresses ... ok
+test l7_walker_uses_registry_extension_case ... ok
+test m3_regex_alias_filters_node_text ... ok
+test m2_structural_follow_symlinks_opt_in ... ok
+test m3_field_relation_restricts_edge ... ok
+test m2_structural_index_skips_symlink_files ... ok
+test m3_stopby_rule_object_is_parse_error_not_silent ... ok
+test m3_unknown_yaml_fields_rejected ... ok
+test rewrite_plan_matches_expected_fixed_text ... ok
+test m3_stopby_neighbor_default_has ... ok
+test m3_stopby_neighbor_default_inside ... ok
+test structural_cancel_via_sink ... ok
+test yaml_rule_inside_has_not_constraints_fix ... ok
+test m4_fuel_counts_relational_has ... ok
+test canonical_patterns_rust ... ok
+test large_file_skip_and_opt_in ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/text_search.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/b5f07a695f486b97/out/text_search-b5f07a695f486b97)
+
+running 31 tests
+test already_cancelled_token_returns_cancelled ... ok
+test gitignore_honoured_without_git_dir ... ok
+test h1_crlf_regex_span_includes_cr ... ok
+test h1_non_utf8_absolute_ranges_in_lossy_coordinates ... ok
+test h1_literal_metachars_are_fixed_strings ... ok
+test h2_cap_bounds_per_file_work_and_done_slice ... ok
+test include_exclude_globs ... ok
+test invalid_inputs_are_parse_errors_not_panics ... ok
+test h1_regex_whole_word_span_matches_rg ... ok
+test l4_palette_non_ascii_chars ... ok
+test binary_and_large_files_skipped ... ok
+test l5_max_results_zero_text ... ok
+test l8_binary_skipped_counter ... ok
+test m2_explicit_symlink_file_root_searched ... ok
+test literal_matches_and_coordinates ... ok
+test l2_sink_false_suppresses_on_file_done ... ok
+test index_supplied_skips_walk ... ok
+test case_modes ... ok
+test m6_partial_flag_surfaces_incomplete_index ... ok
+test m2_index_path_skips_file_symlinks_by_default ... ok
+test m6_index_path_skips_hidden_files_like_walker ... ok
+test m2_text_walker_skips_file_symlinks_by_default ... ok
+test max_results_truncates ... ok
+test single_file_root_and_unicode_line ... ok
+test sink_false_stops ... ok
+test w14_search_slice_matches_on_disk_search ... ok
+test symlink_policy ... ok
+test whole_word ... ok
+test workers_give_same_results ... ok
+test m5_prefilter_preserves_matches_large_index ... ok
+test regex_query ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/w12_regressions.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/48e1ea0b7132f8a8/out/w12_regressions-48e1ea0b7132f8a8)
+
+running 9 tests
+test n1_case_insensitive_resolved_matches_grep_ast_analysis ... ok
+test n3_any_branch_only_fix_var_rejected ... ok
+test n3_any_branch_only_constraint_var_rejected ... ok
+test n1_smart_case_regex_spans_escaped_uppercase_literal ... ok
+test n3_var_defined_in_every_any_branch_and_by_pattern_accepted ... ok
+test n4_index_follow_symlinks_misses_dirlink_descendants_documented ... ok
+test n1_smart_case_regex_spans_uppercase_only_in_property_class ... ok
+test n2_field_sibling_scans_charged_to_fuel ... ok
+test n5_prefilter_scan_aborts_when_sink_panics ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+
+     Running tests/w14_regressions.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/a8c9e74d9aa15606/out/w14_regressions-a8c9e74d9aa15606)
+
+running 6 tests
+test l1_index_explicit_symlink_root_canonical_spelling_searched_text ... ok
+test l1_index_non_root_symlink_file_still_skipped_when_follow_false ... ok
+test l1_index_explicit_hidden_symlink_root_canonical_spelling_searched_text ... ok
+test l1_index_explicit_symlink_file_root_searched_text ... ok
+test l1_index_explicit_symlink_file_root_searched_structural ... ok
+test l1_index_dir_root_canonical_spelling_applies_hidden_and_symlink_policy ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/w15_regressions.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/1d6fcfaedb9635ca/out/w15_regressions-1d6fcfaedb9635ca)
+
+running 10 tests
+test l1_slice_cap_one_delivers_one_match_and_truncates ... ok
+test l1_slice_cap_100_delivers_100_matches_and_truncates ... ok
+test m1_slice_cancel_in_on_file_suppresses_done_and_acknowledges ... ok
+test m1_slice_cancel_and_false_on_fifth_match_counts_that_match ... ok
+test l3_index_same_name_same_target_symlink_in_other_dir_is_not_root ... ok
+test m1_slice_false_without_cancel_counts_match_and_suppresses_done ... ok
+test l2_index_mixed_spelling_entries_apply_hidden_and_dirlink_policy ... ok
+test m1_slice_cancel_on_first_match_returning_true_stops_delivery ... ok
+test l2_index_spelling_finds_root_after_70_outside_entries ... ok
+test l1_slice_exactly_at_cap_is_not_truncated ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/w30_regressions.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/8dfc45374bab7bd4/out/w30_regressions-8dfc45374bab7bd4)
+
+running 6 tests
+test o6_emit_allocs_beat_bound ... ok
+test o2_absent_slice_bytes_beat_bound ... ok
+test o3_regex_slice_compile_allocs_beat_bound ... ok
+test o7_structural_langfilter_allocs_beat_bound ... ok
+test o2_utf16_ranges_match_reference ... ok
+test o1_o5_sweep_bytes_beat_bound ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s
+
+     Running tests/w67_canonical_langs.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/d234d20e22bade9b/out/w67_canonical_langs-d234d20e22bade9b)
+
+running 1 test
+test w67_canonical_20_patterns_five_packs ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/w67_structural_langs.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-search/2cc621c63f9f2c55/out/w67_structural_langs-2cc621c63f9f2c55)
+
+running 1 test
+test w67_structural_search_works_for_six_p0_packs ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-syntax/6240af73210cbc59/out/scode_syntax-6240af73210cbc59)
+
+running 20 tests
+test document::tests::edited_ranges_follow_later_edits_and_merge ... ok
+test document::tests::fold_normalisation_whole_lines_crossing_duplicates ... ok
+test document::tests::input_edit_points_and_validation ... ok
+test document::tests::normalize_tokens_clips_overlaps_and_merges ... ok
+test document::tests::scanner_skips_strings_and_comments ... ok
+test engine::tests::empty_engine_paths ... ok
+test document::tests::w12_low2_brackets_cache_retained_bytes_counts_capacity ... ok
+test engine::tests::l2_batch_bytes_counts_capacity_not_just_len ... ok
+test engine::tests::l2_global_eviction_evicts_oldest_entry_not_largest_cache ... ok
+test engine::tests::w10_document_mut_prunes_idle_docs_opportunistically ... ok
+test pack::tests::basename_and_language_id ... ok
+test pack::tests::registry_empty_lookups_are_none ... ok
+test pack::tests::w34_lazy_folds_warning_is_logged_at_first_use ... ok
+test token::tests::capture_mapping_matches_nsh_from_scope ... ok
+test token::tests::token_kind_all_eight_in_nsh_order ... ok
+test document::tests::inside_string_or_comment_matches_parent_walk ... ok
+test document::tests::w10_brackets_cache_retained_bytes_bounded ... ok
+test document::tests::overlapping_node_count_caps_on_deep_tree ... ok
+test document::tests::w12_low2_bracket_cache_cap_unmatched_parens_not_retained ... ok
+test engine::tests::l3_insert_and_highlight_prune_idle_docs_opportunistically ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-workspace/b810e0d354a39daf/out/scode_workspace-b810e0d354a39daf)
+
+running 142 tests
+test encoding::tests::eol_matrix_and_dominant ... ok
+test encoding::tests::guessed_windows1252_punctuation ... ok
+test encoding::tests::invalid_bytes_lossy_and_checked_gate ... ok
+test encoding::tests::latin1_bytes_not_detected_as_utf16_w9h1 ... ok
+test encoding::tests::latin1_prose_not_stolen_by_utf16_w12m3 ... ok
+test encoding::tests::latin1_roundtrip ... ok
+test encoding::tests::proto_eol_mapping ... ok
+test encoding::tests::short_latin1_high_byte_is_not_lossy_utf8 ... ok
+test encoding::tests::sjis_ascii_mixed_not_stolen_by_utf16_w12m2 ... ok
+test encoding::tests::utf16_no_bom_ascii_heavy_with_wide_latin_roundtrip ... ok
+test encoding::tests::utf16_no_bom_cjk_emoji_roundtrip ... ok
+test encoding::tests::utf16_no_bom_pure_scripts_w9h1 ... ok
+test encoding::tests::utf16_no_bom_sniffed ... ok
+test encoding::tests::utf16le_be_bom_and_surrogates_roundtrip ... ok
+test encoding::tests::utf8_and_bom_roundtrip ... ok
+test backup::tests::backup_before_first_write_keeps_original_snapshot ... ok
+test fs::tests::dirs_rename_and_remove ... ok
+test backup::tests::same_tick_backup_still_detected_newer_on_content ... ok
+test backup::tests::removed_24h_after_save_with_injected_time ... ok
+test fs::tests::fault_after_rename_is_committed ... ok
+test fs::tests::metadata_dangling_symlink_reports_is_symlink_w9l5 ... ok
+test fs::tests::fault_disarm_then_write_succeeds ... ok
+test fs::tests::fault_child_aborts_after_temp_write ... ok
+test fs::tests::metadata_symlink_loop_reports_is_symlink_w12l5 ... ok
+test backup::tests::newer_backup_detected_and_missing_doc_counts ... ok
+test fs::tests::metadata_reports_symlink_flag ... ok
+test fs::tests::remove_trash_moves_directory ... ok
+test fs::tests::read_too_large_is_unsupported_and_exact_max_ok ... ok
+test fs::tests::trash_name_reservation_never_overwrites_existing ... ok
+test fs::tests::remove_trash_moves_with_timestamped_name ... ok
+test fs::tests::fault_steps_preserve_original_and_clean_temp ... ok
+test fs::tests::write_atomic_through_dangling_symlink_creates_target ... ok
+test backup::tests::older_backup_not_reported ... ok
+test fs::tests::write_preserves_permissions ... ok
+test fs::tests::write_read_roundtrip_and_replace ... ok
+test ops::tests::create_file_race_does_not_overwrite_racer ... ok
+test ops::tests::create_file_conflict_and_optimistic_rollback ... ok
+test fs::tests::read_dir_bounded_stops_at_the_bound_without_materialising_the_rest ... ok
+test ops::tests::delete_folder_refuses_project_root_without_confirm_w13 ... ok
+test fs::tests::write_through_symlink_updates_target_keeps_link ... ok
+test ops::tests::folder_rollback_keeps_nonempty ... ok
+test ops::tests::rollback_dir_replaced_after_create_keeps_replacement_w12l9 ... ok
+test ops::tests::rollback_nonempty_folder_retry_after_emptying_succeeds_w9l2 ... ok
+test ops::tests::rollback_race_does_not_delete_racer_file ... ok
+test ops::tests::validate_name_accepts_and_rejects ... ok
+test ops::tests::delete_goes_to_trash ... ok
+test save::tests::clean_external_write_reloads_and_deleted_states ... ok
+test ops::tests::rollback_file_already_gone_is_ok_w9l2 ... ok
+test ops::tests::rollback_file_replaced_after_create_keeps_replacement_w12l9 ... ok
+test save::tests::invariants_detect_corruption ... ok
+test save::tests::reload_when_clean_must_not_discard_edits ... ok
+test fs::tests::metadata_identity_preserved_by_rename_differs_after_recreate_w20l4 ... ok
+test ops::tests::rename_checked_inside_root_and_escape_rejected ... ok
+test save::tests::w15_l6_keep_mine_on_deleted_clears_view ... ok
+test save::w77_tests::w77_a_clean_deletion_repeated_leaves_the_conflict_and_consent_untouched ... ok
+test save::w77_tests::w77_deleted_on_disk_is_idempotent_and_keeps_a_recorded_keep_mine ... ok
+test session::tests::corrupt_file_moves_to_bak_and_starts_clean ... ok
+test save::tests::clean_deleted_then_type_keep_mine_allows_save_w9m2 ... ok
+test session::tests::missing_file_is_clean_default ... ok
+test session::tests::load_non_utf8_session_is_corrupt_not_lossy ... ok
+test save::tests::save_while_deleted_blocked_until_keep_mine ... ok
+test session::tests::v1_cursor_clamps_instead_of_wrapping ... ok
+test session::tests::v1_fixture_migrates_to_v2 ... ok
+test settings::tests::edit_validates_and_preserves ... ok
+test settings::tests::env_bool_eol_and_unknown ... ok
+test settings::tests::invalid_layer_revert_also_reverts_unknown_keys ... ok
+test settings::tests::invalid_layer_reverted_by_validation ... ok
+test settings::tests::jsonc_strips_comments_and_trailing_commas_keeps_strings ... ok
+test session::tests::save_load_roundtrip ... ok
+test settings::tests::layers_precedence_user_vscode_scode_env ... ok
+test session::tests::caps_enforced_on_save ... ok
+test settings::tests::load_warns_on_non_utf8_layer_bytes ... ok
+test settings::tests::strip_jsonc_is_idempotent_w12l7 ... ok
+test settings::tests::load_from_disk_layers ... ok
+test settings::tests::type_error_keeps_previous_and_warns ... ok
+test settings::tests::unknown_keys_preserved_with_one_warning_each ... ok
+test settings::tests::w68_01_settings_layers_precedence_jsonc_unknown_and_type_errors ... ok
+test settings::tests::w68_02_origin_per_key_for_all_five_layers ... ok
+test settings::tests::w68_03_untrusted_ignores_dangerous_workspace_keys ... ok
+test settings::tests::strip_jsonc_comma_bomb_is_linear_w14l3 ... ok
+test settings::tests::w68_07_layer_file_set_set_and_delete_nested ... ok
+test storage::tests::layout_and_hash ... ok
+test trust::tests::decision_for_returns_explicit_untrusted_and_none_without_decision ... ok
+test trust::tests::grant_through_future_symlink_applies_after_creation_w9m3 ... ok
+test trust::tests::conflicting_future_symlink_decisions_resolve_by_recency_w12m1 ... ok
+test trust::tests::prefix_is_componentwise_not_stringwise ... ok
+test trust::tests::load_recanonicalises_stored_keys_w9l6 ... ok
+test trust::tests::legacy_trust_collisions_fail_closed_w14l6 ... ok
+test save::tests::explicit_conflict_scenario ... ok
+test trust::tests::revoke_through_future_symlink_sticks_after_creation_w9m3 ... ok
+test trust::tests::trust_parent_grants_subfolders ... ok
+test trust::tests::untrusted_by_default_all_capabilities_false ... ok
+test trust::tests::trust_exact_and_parent_prefix_longest_wins ... ok
+test watch::tests::backup_rename_then_rewrite_at_source_keeps_rename_and_source_event ... ok
+test watch::tests::coalesce_create_delete_drops_both ... ok
+test trust::tests::revoke_through_symlink_before_target_exists_sticks ... ok
+test watch::tests::coalesce_create_modify_stays_created ... ok
+test watch::tests::coalesce_delete_create_becomes_modified ... ok
+test watch::tests::coalesce_distinct_paths_preserve_order ... ok
+test watch::tests::coalesce_limit_truncates_and_flags_rescan ... ok
+test watch::tests::coalesce_modify_delete_becomes_removed ... ok
+test watch::tests::coalesce_rename_pairs_and_chains ... ok
+test watch::tests::ignore_set_defaults_and_user_patterns ... ok
+test watch::tests::ignore_set_matches_string_oracle_on_differential_fixtures ... ok
+test watch::tests::preexisting_intermediate_destroyed_by_chain_and_delete_w12m4 ... ok
+test trust::tests::save_load_roundtrip_fails_closed_on_corrupt ... ok
+test watch::tests::rename_back_to_source_is_modified_not_self_rename_w9m1 ... ok
+test watch::tests::rename_chain_over_modified_intermediate_emits_removed_w9m1 ... ok
+test watch::tests::rename_overwrite_pending_destination_rename_keeps_source_removed_w9m1 ... ok
+test watch::tests::renamed_then_created_at_source_is_kept_w9m1 ... ok
+test session::tests::store_prune_keeps_newest ... ok
+test watch::tests::coalesce_create_delete_burst_is_not_quadratic ... ok
+test watch::tests::created_dir_immediate_files_are_synthesized_w14m1 ... ok
+test watch::tests::single_file_watcher_same_batch_rename_then_old_name_recreate_drops_old_noise ... ok
+test watch::tests::single_file_watcher_same_batch_rename_then_write_retargets_and_reports_new_name ... ok
+test watch::tests::w19_translate_drops_duplicate_from_to_of_both_rename ... ok
+test watch::tests::w24_l1_translate_second_from_to_of_both_endpoint_passes_through ... ok
+test watch::tests::w26_m1_convert_rename_overwrite_dest_exists_keeps_rename ... ok
+test watch::tests::w26_m1_convert_rename_then_delete_dest_absent_keeps_w12 ... ok
+test watch::tests::w26_m1_convert_unpaired_overwrite_controls ... ok
+test watch::tests::w26_m1_drop_overwritten_dest_removals_predicate_cases ... ok
+test watch::tests::w52_queue_overflow_demand_surfaces_as_rescan_needed ... ok
+test watch::tests::w62_03_single_file_created_only_sibling_fallback_does_not_hijack ... ok
+test watch::tests::w62_04_old_name_recreate_emits_no_synthetic_modified_at_new_name ... ok
+test watch::tests::w64_04_fallback_rejects_unrelated_sibling_overwrite_after_rename_delete ... ok
+test watch::tests::w71_single_file_chain_ending_in_removal_stays_on_the_watched_path ... ok
+test watch::tests::w71_single_file_never_retargets_without_an_explicit_rename ... ok
+test watch::tests::single_file_watcher_under_default_ignored_component_reports_changes ... ok
+test watch::tests::w71_single_file_old_name_recreate_without_rename_event_reports_the_watched_path ... ok
+test save::tests::conflict_props ... ok
+test watch::tests::w71_single_file_rename_reports_pre_rename_writes_and_in_batch_replaces ... ok
+test watch::tests::single_file_watcher_set_only_follows_a_rename ... ok
+test watch::tests::w73_coalesce_keeps_a_cookie_swap_and_still_collapses_a_rename_back ... ok
+test watch::tests::single_file_watcher_reports_only_its_file_and_survives_an_atomic_replace ... ok
+test watch::tests::w73_convert_reports_renames_across_the_ignore_boundary_as_facts ... ok
+test watch::tests::w73_convert_unpaired_from_plus_remove_is_never_synthesized_into_a_rename ... ok
+test watch::tests::w73_translate_pairs_unpaired_halves_by_kernel_cookie_only ... ok
+test watch::tests::real_tempdir_create_modify_rename_delete ... ok
+test watch::tests::w73_retarget_failure_keeps_the_old_watch ... ok
+test watch::tests::w71_single_file_retarget_moves_the_watch_to_the_new_parent ... ok
+test watch::tests::w71_single_file_old_name_recreate_after_replace_reports_the_watched_path_only ... ok
+test watch::tests::w71_single_file_rename_and_atomic_replace_in_one_window_is_a_rescan_not_a_guess ... ok
+
+test result: ok. 142 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.60s
+
+     Running tests/ignore_set_alloc.rs (/home/thragg/cache/w84-review-app-target/debug/build/scode-workspace/a9fe48d57d40d49e/out/ignore_set_alloc-a9fe48d57d40d49e)
+
+running 1 test
+test ignore_set_pattern_pass_allocates_nothing_per_path ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+   Doc-tests scode_app
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scode_doc
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scode_index
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scode_languages
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scode_lsp
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scode_proto
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scode_search
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scode_syntax
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scode_workspace
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[13:16:48] exit 0

@@ -1,0 +1,23 @@
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w53-review-app-base/crates/scode-proto)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w53-review-app-base/crates/scode-index)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
+     Running unittests src/lib.rs (/home/thragg/cache/w53-review-app-red-target/debug/build/scode-index/2af7b71f7d1a9780/out/scode_index-2af7b71f7d1a9780)
+
+running 1 test
+test fff_engine::tests::attack_list_dir_gitignore_negation_beats_info_exclude ... FAILED
+
+failures:
+
+---- fff_engine::tests::attack_list_dir_gitignore_negation_beats_info_exclude stdout ----
+
+thread 'fff_engine::tests::attack_list_dir_gitignore_negation_beats_info_exclude' (1679224) panicked at crates/scode-index/src/fff_engine.rs:2019:9:
+attack-list-dir-gitignore-negation-beats-info-exclude: root builder ignored deep.txt
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    fff_engine::tests::attack_list_dir_gitignore_negation_beats_info_exclude
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p scode-index --lib`

@@ -1,0 +1,7 @@
+id = "python"
+extensions = ["py", "pyi"]
+filenames = []
+line_comment = "#"
+lsp = "pyright-langserver"
+grammar = "tree-sitter-python"
+version = 1

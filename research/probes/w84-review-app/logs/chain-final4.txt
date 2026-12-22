@@ -1,0 +1,2 @@
+synced -> /home/thragg/cache/w84-review-app-head/research/probes/w84-review-app (0a98c19)
+[15:35:13] w82 w80 exit 0 -> done

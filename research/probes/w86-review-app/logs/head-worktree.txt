@@ -1,0 +1,5 @@
+Preparing worktree (detached HEAD 52f3bc3)
+Updating files:  84% (3543/4211)Updating files:  85% (3580/4211)Updating files:  86% (3622/4211)Updating files:  87% (3664/4211)Updating files:  88% (3706/4211)Updating files:  89% (3748/4211)Updating files:  90% (3790/4211)Updating files:  91% (3833/4211)Updating files:  92% (3875/4211)Updating files:  93% (3917/4211)Updating files:  94% (3959/4211)Updating files:  95% (4001/4211)Updating files:  96% (4043/4211)Updating files:  97% (4085/4211)Updating files:  98% (4127/4211)Updating files:  99% (4169/4211)Updating files: 100% (4211/4211)Updating files: 100% (4211/4211), done.
+HEAD is now at 52f3bc3 docs: W85 note/probes + W86 final confirmation audit brief
+head=52f3bc3 (52f3bc34b40e2903fa943a5407411b05bf3ef03c)
+head worktree removed 05:00:52

@@ -1,0 +1,126 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling serde_derive v1.0.230
+   Compiling thiserror-impl v2.0.21
+    Checking getrandom v0.4.4
+    Checking tempfile v3.27.0
+    Checking aho-corasick v1.1.5
+    Checking thiserror v2.0.21
+   Compiling num-traits v0.2.19
+    Checking regex-automata v0.4.19
+    Checking serde v1.0.230
+    Checking smallvec v1.16.6
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode/crates/scode-proto)
+    Checking wait-timeout v0.2.1
+    Checking serde_json v1.0.157
+    Checking rusty-fork v0.3.1
+    Checking chacha20 v0.10.2
+    Checking rand v0.10.5
+   Compiling tracing-attributes v0.1.32
+    Checking mio v1.2.6
+   Compiling divan-macros v0.1.21
+    Checking proptest v1.12.0
+    Checking tracing v0.1.44
+    Checking divan v0.1.21
+    Checking lock_api v0.5.0
+    Checking parking_lot_core v0.10.0
+    Checking parking_lot v0.13.0
+    Checking bstr v1.14.0
+    Checking regex v1.13.2
+    Checking inotify-sys v0.1.8
+    Checking inotify v0.11.5
+   Compiling phf_macros v0.11.3
+    Checking globset v0.4.22
+    Checking ignore v0.4.35
+    Checking ropey v1.6.1
+    Checking notify v9.0.0-rc.8
+   Compiling phf v0.11.3
+    Checking imara-diff v0.2.0
+   Compiling ptr_meta_derive v0.3.2
+   Compiling doxygen-rs v0.4.2
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode/crates/scode-doc)
+   Compiling lmdb-master-sys v0.2.6
+    Checking ptr_meta v0.3.2
+    Checking rancor v0.1.3
+    Checking notify-debouncer-full v0.8.0-rc.3
+   Compiling bytecheck_derive v0.8.3
+   Compiling ahash v0.8.17
+    Checking bytecheck v0.8.3
+   Compiling zerofrom-derive v0.1.8
+    Checking tracing-log v0.2.0
+    Checking matchers v0.2.0
+    Checking bincode v1.3.3
+   Compiling blake3 v1.8.9
+   Compiling munge_macro v0.4.7
+    Checking thread_local v1.1.10
+    Checking heed-types v0.21.0
+    Checking dirs-sys v0.4.1
+    Checking tracing-subscriber v0.3.23
+    Checking munge v0.4.7
+    Checking zerofrom v0.1.8
+    Checking rend v0.5.4
+    Checking parking_lot_core v0.9.12
+   Compiling yoke-derive v0.8.4
+    Checking memmap2 v0.9.12
+    Checking page_size v0.6.0
+   Compiling rkyv_derive v0.8.18
+    Checking yoke v0.8.4
+    Checking tracing-appender v0.2.5
+    Checking heed v0.22.1
+    Checking parking_lot v0.12.5
+    Checking rkyv v0.8.18
+    Checking dirs v5.0.1
+    Checking fff-notify-debouncer-full v0.9.4
+    Checking fff-grep v0.12.0
+   Compiling tree-sitter v0.27.3
+   Compiling zerovec-derive v0.11.7
+    Checking encoding_rs v0.8.44
+    Checking fff-search v0.12.0
+    Checking zerovec v0.11.9
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-json v0.24.8
+   Compiling displaydoc v0.2.7
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode/crates/scode-index)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode/crates/scode-syntax)
+    Checking tinystr v0.8.5
+    Checking icu_locale_core v2.4.0
+    Checking zerotrie v0.2.5
+    Checking potential_utf v0.1.6
+    Checking icu_collections v2.4.0
+    Checking icu_provider v2.4.0
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode/crates/scode-languages)
+    Checking encoding_rs_io v0.1.8
+    Checking icu_properties v2.4.0
+    Checking icu_normalizer v2.4.0
+    Checking grep-matcher v0.1.10
+    Checking annotate-snippets v0.12.18
+    Checking granit-parser v3.1.0
+    Checking idna_adapter v1.2.2
+    Checking ast-grep-core v0.51.4
+    Checking serde-saphyr v3.1.0
+    Checking idna v1.1.0
+    Checking ast-grep-language v0.51.4
+    Checking url v2.5.9
+    Checking grep-regex v0.1.15
+    Checking grep-searcher v0.1.18
+   Compiling serde_repr v0.1.21
+   Compiling tokio-macros v2.7.2
+    Checking lsp-types v0.95.1
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode/crates/scode-search)
+    Checking tokio v1.54.2
+    Checking chardetng v1.0.0
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode/crates/scode-workspace)
+    Checking predicates v3.1.4
+    Checking globwalk v0.9.1
+    Checking assert_fs v1.1.4
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+    Checking scode-bench v0.1.0 (/home/thragg/nsh/scode/crates/scode-bench)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 16.21s

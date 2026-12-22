@@ -1,0 +1,98 @@
+[11:12:57] start: cargo test --offline -p scode-app --lib w83_transplant --manifest-path /home/thragg/cache/w83-fix-base/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w83-fix-base/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w83-fix-base/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w83-fix-base/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w83-fix-base/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w83-fix-base/crates/scode-search)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w83-fix-base/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w83-fix-base/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w83-fix-base/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w83-fix-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.45s
+     Running unittests src/lib.rs (/home/thragg/cache/w83-fix-red-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 7 tests
+test poll::w83_transplant::w83_reconcile_moves_leaves_a_loser_marked_deleted_in_place_deleted_while_the_keeper_holds_the_path ... FAILED
+test poll::w83_transplant::w83_a_consent_save_from_a_loser_marked_deleted_in_place_is_refused_and_leaves_the_keepers_file ... FAILED
+test poll::w83_transplant::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order ... FAILED
+test poll::w83_transplant::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice ... FAILED
+test poll::w83_transplant::w83_open_document_at_the_path_of_a_loser_marked_deleted_in_place_returns_the_live_keeper ... FAILED
+test poll::w83_transplant::w83_follow_move_onto_a_path_holding_a_loser_and_its_keeper_closes_the_keeper_and_leaves_the_loser_deleted ... FAILED
+test poll::w83_transplant::w83_random_rename_batches_land_the_same_under_any_permutation ... FAILED
+
+failures:
+
+---- poll::w83_transplant::w83_reconcile_moves_leaves_a_loser_marked_deleted_in_place_deleted_while_the_keeper_holds_the_path stdout ----
+
+thread 'poll::w83_transplant::w83_reconcile_moves_leaves_a_loser_marked_deleted_in_place_deleted_while_the_keeper_holds_the_path' (3052488) panicked at crates/scode-app/src/poll.rs:9086:9:
+assertion `left == right` failed: the UI's reconcile on the release's RescanNeeded healed the loser with the keeper's bytes
+  left: DocState { path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842394597/proj/p.txt", view: Clean, text: "X\n", deleted: false }
+ right: DocState { path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842394597/proj/p.txt", view: DeletedOnDisk, text: "Y\n", deleted: true }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w83_transplant::w83_a_consent_save_from_a_loser_marked_deleted_in_place_is_refused_and_leaves_the_keepers_file stdout ----
+
+thread 'poll::w83_transplant::w83_a_consent_save_from_a_loser_marked_deleted_in_place_is_refused_and_leaves_the_keepers_file' (3052483) panicked at crates/scode-app/src/poll.rs:9159:9:
+assertion `left == right` failed: a consented save from a loser marked deleted in place must not write over the keeper's file
+  left: None
+ right: Some(Conflict)
+
+---- poll::w83_transplant::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order stdout ----
+
+thread 'poll::w83_transplant::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order' (3052484) panicked at crates/scode-app/src/poll.rs:8707:13:
+disk-order: the closed chains behind a document carried twice are not admitted: ["a.txt not on b.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/a.txt\", view: Clean, text: \"B\\n\", deleted: false }", "b.txt not on a.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/b.txt\", view: Clean, text: \"A\\n\", deleted: false }", "c.txt not on d.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/c.txt\", view: Clean, text: \"D\\n\", deleted: false }", "d.txt not on c.txt: DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/d.txt\", view: Clean, text: \"C\\n\", deleted: false }"] [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/p.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/x.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/x.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/q.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/b.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/a.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/d.txt" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj/c.txt" }, DocumentReloaded { doc: DocHandle(4), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(5), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(6), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(7), rev: Revision(1) }, DocumentReloaded { doc: DocHandle(8), rev: Revision(1) }, Conflict { doc: DocHandle(1), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(1), candidates: [] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj" }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj" }, Conflict { doc: DocHandle(3), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(3), candidates: [] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-3052482-1797761591842272092/proj" }]
+
+---- poll::w83_transplant::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice stdout ----
+
+thread 'poll::w83_transplant::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice' (3052744) panicked at crates/scode-app/src/poll.rs:8743:9:
+the search returns the swap behind the cross edge, not nothing: None
+
+---- poll::w83_transplant::w83_open_document_at_the_path_of_a_loser_marked_deleted_in_place_returns_the_live_keeper stdout ----
+
+thread 'poll::w83_transplant::w83_open_document_at_the_path_of_a_loser_marked_deleted_in_place_returns_the_live_keeper' (3052486) panicked at crates/scode-app/src/poll.rs:9140:9:
+open_document at the keeper's path did not return the keeper: ["project 5: returned document 2 DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761592248987771/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }", "project 6: returned document 2 DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761592303617461/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }", "project 11: returned document 2 DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761592622869756/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }", "project 12: returned document 2 DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761592686973470/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }", "project 14: returned document 2 DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761592817589765/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }", "project 15: returned document 2 DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761592890719686/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }"]
+
+---- poll::w83_transplant::w83_follow_move_onto_a_path_holding_a_loser_and_its_keeper_closes_the_keeper_and_leaves_the_loser_deleted stdout ----
+
+thread 'poll::w83_transplant::w83_follow_move_onto_a_path_holding_a_loser_and_its_keeper_closes_the_keeper_and_leaves_the_loser_deleted' (3052485) panicked at crates/scode-app/src/poll.rs:9231:9:
+follow_move onto a path holding a loser and its keeper: ["project 2: (0, false, false, 2, DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761593080270610/proj/p.txt\", view: Clean, text: \"X\\n\", deleted: false }) loser DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761593080270610/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }", "project 8: (0, false, false, 2, DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761596682623347/proj/p.txt\", view: Clean, text: \"X\\n\", deleted: false }) loser DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761596682623347/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }", "project 11: (0, false, false, 2, DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761598401145980/proj/p.txt\", view: Clean, text: \"X\\n\", deleted: false }) loser DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761598401145980/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }", "project 15: (0, false, false, 2, DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761600751383426/proj/p.txt\", view: Clean, text: \"X\\n\", deleted: false }) loser DocState { path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761600751383426/proj/p.txt\", view: DeletedOnDisk, text: \"Y\\n\", deleted: true }"]
+
+---- poll::w83_transplant::w83_random_rename_batches_land_the_same_under_any_permutation stdout ----
+proptest: Aborting shrinking after the PROPTEST_MAX_SHRINK_ITERS environment variable or ProptestConfig.max_shrink_iters iterations (set 256 to a large(r) value to shrink more; current configuration: 256 iterations)
+
+thread 'poll::w83_transplant::w83_random_rename_batches_land_the_same_under_any_permutation' (3052487) panicked at crates/scode-app/src/poll.rs:9001:13:
+Test failed: the reversed order lands differently: open_mask=100110 ops=[Shift(5, 3), Rotate(0, 2, 3)] events=[(Renamed, "d.txt", Some("f.txt")), (Renamed, "t1.txt", Some("a.txt")), (Renamed, "a.txt", Some("d.txt")), (Renamed, "d.txt", Some("c.txt")), (Renamed, "c.txt", Some("t1.txt"))] order=[("d.txt", Some("f.txt")), ("t1.txt", Some("a.txt")), ("a.txt", Some("d.txt")), ("d.txt", Some("c.txt")), ("c.txt", Some("t1.txt"))] placement={"b.txt": ("b.txt", false, Clean, "c1\n"), "c.txt": ("c.txt", false, Clean, "c0\n"), "f.txt": ("d.txt", false, Clean, "c2\n")} bad=[] out=["FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/t1.txt\"", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/a.txt\" ", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/d.txt\" ", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/c.txt\" ", "DocumentReloaded { doc: DocHandle(3), rev: Revision(1) }", "DocumentReloaded { doc: DocHandle(2), rev: Revision(1) }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/d.txt\" "] | open_mask=100110 ops=[Shift(5, 3), Rotate(0, 2, 3)] events=[(Renamed, "d.txt", Some("f.txt")), (Renamed, "t1.txt", Some("a.txt")), (Renamed, "a.txt", Some("d.txt")), (Renamed, "d.txt", Some("c.txt")), (Renamed, "c.txt", Some("t1.txt"))] order=[("c.txt", Some("t1.txt")), ("d.txt", Some("c.txt")), ("a.txt", Some("d.txt")), ("t1.txt", Some("a.txt")), ("d.txt", Some("f.txt"))] placement={"b.txt": ("b.txt", false, Clean, "c1\n"), "c.txt": ("d.txt", false, Clean, "c2\n"), "f.txt": ("f.txt", true, DeletedOnDisk, "c5\n")} bad=[] out=["FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/c.txt\" ", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/a.txt\" ", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/t1.txt\"", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/d.txt\" ", "Conflict { doc: DocHandle(6), view: DeletedOnDisk }", "MoveCandidates { doc: DocHandle(6), candidates: [MoveCandidate { path: \"/home/thragg/cache/tmp/w26-poll-3052482-17977616", "RescanNeeded { project: ProjectHandle(1), root: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj\" }", "FileChanged { project: ProjectHandle(1), path: \"/home/thragg/cache/tmp/w26-poll-3052482-1797761611391918273/proj/d.txt\" "] at crates/scode-app/src/poll.rs:8951.
+minimal failing input: (
+    38,
+    [
+        Shift(
+            5,
+            3,
+        ),
+        Rotate(
+            0,
+            2,
+            3,
+        ),
+    ],
+    17489127544728514220,
+)
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+
+
+
+failures:
+    poll::w83_transplant::w83_a_consent_save_from_a_loser_marked_deleted_in_place_is_refused_and_leaves_the_keepers_file
+    poll::w83_transplant::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order
+    poll::w83_transplant::w83_follow_move_onto_a_path_holding_a_loser_and_its_keeper_closes_the_keeper_and_leaves_the_loser_deleted
+    poll::w83_transplant::w83_open_document_at_the_path_of_a_loser_marked_deleted_in_place_returns_the_live_keeper
+    poll::w83_transplant::w83_random_rename_batches_land_the_same_under_any_permutation
+    poll::w83_transplant::w83_reconcile_moves_leaves_a_loser_marked_deleted_in_place_deleted_while_the_keeper_holds_the_path
+    poll::w83_transplant::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice
+
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 122 filtered out; finished in 19.91s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[11:13:31] exit 101

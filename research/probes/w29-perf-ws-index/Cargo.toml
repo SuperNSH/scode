@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "w29-perf-ws-index-probe"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "w29probe"
+path = "src/main.rs"
+
+[dependencies]
+scode-index = { path = "/home/thragg/nsh/scode/crates/scode-index" }
+scode-workspace = { path = "/home/thragg/nsh/scode/crates/scode-workspace" }
+scode-app = { path = "/home/thragg/nsh/scode/crates/scode-app" }
+ignore = "=0.4.35"
+notify = "=9.0.0-rc.8"
+notify-debouncer-full = "=0.8.0-rc.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

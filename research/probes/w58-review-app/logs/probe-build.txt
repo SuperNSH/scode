@@ -1,0 +1,633 @@
+[16:08:07] start: cargo build --release --offline --manifest-path research/probes/w58-review-app/probe/Cargo.toml
+error: failed to load manifest for dependency `scode-app-seam`
+
+Caused by:
+  failed to read `/home/thragg/nsh/scode/research/probes/w58-review-app/seam/Cargo.toml`
+
+Caused by:
+  No such file or directory (os error 2)
+[16:08:08] exit 101
+[16:08:36] start: cargo build --release --offline --manifest-path research/probes/w58-review-app/probe/Cargo.toml
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.230
+   Compiling memchr v2.8.4
+   Compiling libc v0.2.191
+   Compiling serde v1.0.230
+   Compiling syn v3.0.10
+   Compiling find-msvc-tools v0.1.18
+   Compiling shlex v2.0.1
+   Compiling cc v1.14.0
+   Compiling serde_derive v1.0.230
+   Compiling aho-corasick v1.1.5
+   Compiling regex-syntax v0.8.12
+   Compiling smallvec v1.16.6
+   Compiling synstructure v0.14.0
+   Compiling cfg-if v1.0.5
+   Compiling regex-automata v0.4.19
+   Compiling log v0.4.35
+   Compiling rustversion v1.0.23
+   Compiling zerofrom-derive v0.1.8
+   Compiling crossbeam-utils v0.8.23
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling stable_deref_trait v1.2.1
+   Compiling scopeguard v1.2.0
+   Compiling yoke v0.8.4
+   Compiling thiserror v2.0.21
+   Compiling thiserror-impl v2.0.21
+   Compiling zerovec-derive v0.11.7
+   Compiling syn v2.0.119
+   Compiling tree-sitter-language v0.1.9
+   Compiling zerovec v0.11.9
+   Compiling displaydoc v0.2.7
+   Compiling bitflags v2.13.2
+   Compiling simdutf8 v0.1.5
+   Compiling siphasher v1.0.5
+   Compiling zmij v1.0.23
+   Compiling rand_core v0.6.4
+   Compiling phf_shared v0.11.3
+   Compiling rand v0.8.8
+   Compiling serde_json v1.0.157
+   Compiling phf_generator v0.11.3
+   Compiling same-file v1.0.6
+   Compiling inotify-sys v0.1.8
+   Compiling crossbeam-epoch v0.9.21
+   Compiling pin-project-lite v0.2.19
+   Compiling tracing-core v0.1.37
+   Compiling phf_macros v0.11.3
+   Compiling walkdir v2.5.1
+   Compiling tinystr v0.8.5
+   Compiling bstr v1.14.0
+   Compiling mio v1.2.6
+   Compiling tracing-attributes v0.1.32
+   Compiling utf_types v1.0.0
+   Compiling itoa v1.0.19
+   Compiling crossbeam-deque v0.8.8
+   Compiling once_cell v1.21.4
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling tracing v0.1.45
+   Compiling icu_locale_core v2.4.0
+   Compiling utf8_iter v1.1.0
+   Compiling phf v0.11.3
+   Compiling zerotrie v0.2.5
+   Compiling potential_utf v0.1.6
+   Compiling encoding_rs v0.8.44
+   Compiling regex v1.13.2
+   Compiling ptr_meta_derive v0.3.2
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+   Compiling notify v9.0.0-rc.8
+   Compiling ptr_meta v0.3.2
+   Compiling icu_provider v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling doxygen-rs v0.4.2
+   Compiling inotify v0.11.5
+   Compiling notify-types v2.3.1
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode/crates/scode-proto)
+   Compiling tree-sitter v0.27.3
+   Compiling multiversion_no_op v1.0.0
+   Compiling core_detect v1.0.0
+   Compiling getrandom v0.4.4
+   Compiling xxhash-rust v0.8.21
+   Compiling lmdb-master-sys v0.2.6
+   Compiling rancor v0.1.3
+   Compiling constant_time_eq v0.6.2
+   Compiling errno v0.3.15
+   Compiling bytecheck_derive v0.8.3
+   Compiling rustix v1.1.6
+   Compiling rustc-hash v2.1.5
+   Compiling cpufeatures v0.3.2
+   Compiling parking_lot_core v0.9.12
+   Compiling zerocopy v0.8.66
+   Compiling lazy_static v1.5.1
+   Compiling streaming-iterator v0.1.9
+   Compiling file-id v0.2.3
+   Compiling rayon-core v1.13.0
+   Compiling version_check v0.9.5
+   Compiling ahash v0.8.17
+   Compiling sharded-slab v0.1.7
+   Compiling icu_properties v2.4.0
+   Compiling bytecheck v0.8.3
+   Compiling signal-hook-registry v1.4.9
+   Compiling icu_normalizer v2.4.0
+   Compiling tracing-log v0.2.0
+   Compiling globset v0.4.22
+   Compiling munge_macro v0.4.7
+   Compiling lock_api v0.5.0
+   Compiling crossbeam-queue v0.3.14
+   Compiling matchers v0.2.0
+   Compiling thread_local v1.1.10
+   Compiling parking_lot_core v0.10.0
+   Compiling bincode v1.3.3
+   Compiling blake3 v1.8.9
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-json v0.24.8
+   Compiling foldhash v0.1.5
+   Compiling byteorder v1.5.1
+   Compiling nu-ansi-term v0.50.3
+   Compiling num-conv v0.2.2
+   Compiling heed v0.22.1
+   Compiling powerfmt v0.2.1
+   Compiling time-core v0.1.9
+   Compiling option-ext v0.2.0
+   Compiling deranged v0.5.9
+   Compiling heed-traits v0.20.0
+   Compiling linux-raw-sys v0.12.1
+   Compiling autocfg v1.5.2
+   Compiling time v0.3.55
+   Compiling num-traits v0.2.19
+   Compiling heed-types v0.21.0
+   Compiling dirs-sys v0.4.1
+   Compiling tracing-subscriber v0.3.24
+   Compiling hashbrown v0.15.5
+   Compiling parking_lot v0.13.0
+   Compiling munge v0.4.7
+   Compiling synchronoise v1.0.1
+   Compiling ignore v0.4.35
+   Compiling idna_adapter v1.2.2
+   Compiling rend v0.5.4
+   Compiling lock_api v0.4.14
+   Compiling crossbeam-channel v0.5.17
+   Compiling page_size v0.6.0
+   Compiling memmap2 v0.9.12
+   Compiling rkyv_derive v0.8.18
+   Compiling arrayvec v0.7.9
+   Compiling hashbrown v0.17.2
+   Compiling fastrand v2.5.0
+   Compiling percent-encoding v2.3.2
+   Compiling str_indices v0.4.4
+   Compiling either v1.19.0
+   Compiling symlink v0.1.0
+   Compiling fff-search v0.12.0
+   Compiling bit-vec v0.10.2
+   Compiling tracing-appender v0.2.6
+   Compiling bit-set v0.11.1
+   Compiling rkyv v0.8.18
+   Compiling rayon v1.12.0
+   Compiling ropey v1.6.1
+   Compiling form_urlencoded v1.2.3
+   Compiling tempfile v3.27.0
+   Compiling parking_lot v0.12.5
+   Compiling idna v1.1.0
+   Compiling imara-diff v0.2.0
+   Compiling dirs v5.0.1
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling encoding_rs_io v0.1.8
+   Compiling fff-grep v0.12.1
+   Compiling grep-matcher v0.1.10
+   Compiling glidesort v0.1.2
+   Compiling unicode-width v0.2.3
+   Compiling neo_frizbee v0.13.3
+   Compiling winnow v1.0.5
+   Compiling fff-query-parser v0.12.1
+   Compiling pathdiff v0.2.3
+   Compiling anstyle v1.0.15
+   Compiling arraydeque v0.5.1
+   Compiling annotate-snippets v0.12.18
+   Compiling granit-parser v3.1.0
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode/crates/scode-doc)
+   Compiling url v2.5.9
+   Compiling ast-grep-core v0.51.4
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode/crates/scode-syntax)
+   Compiling serde_repr v0.1.21
+   Compiling tokio-macros v2.7.2
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling serde_spanned v1.1.3
+   Compiling bytes v1.12.2
+   Compiling nohash-hasher v0.2.0
+   Compiling base64 v0.23.1
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling bitflags v1.3.2
+   Compiling serde-saphyr v3.1.0
+   Compiling lsp-types v0.95.1
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling tokio v1.54.2
+   Compiling ast-grep-language v0.51.4
+   Compiling grep-regex v0.1.15
+   Compiling grep-searcher v0.1.18
+   Compiling chardetng v1.0.0
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode/crates/scode-workspace)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode/crates/scode-languages)
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode/crates/scode-search)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/nsh/scode/research/probes/w58-review-app/seam)
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w58-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w58-review-app/probe)
+error: 5 positional arguments in format string, but there are 4 arguments
+   --> src/w58.rs:611:40
+    |
+611 |             format!("fired={fired} res={:?} dirty={} text={text:?} target_disk={:?} path_after={:?} message={:?}",
+    |                                        ^^^^       ^^                           ^^^^            ^^^^         ^^^^
+612 |                 res.as_ref().err().map(|(c, m)| (*c, m.chars().take(110).collect::<String>())),
+    |                 ------------------------------------------------------------------------------
+613 |                 info.dirty, disk_text(&target), info.path.file_name().unwrap().to_string_lossy()),
+    |                 ----------  ------------------  ------------------------------------------------
+
+warning: unused import: `TextEdit`
+  --> src/main.rs:16:19
+   |
+16 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0369]: binary operation `==` cannot be applied to type `&IgnoreSet`
+   --> src/w58.rs:429:32
+    |
+429 |         let empty = w.ignore() == &IgnoreSet::empty();
+    |                     ---------- ^^ ------------------- &IgnoreSet
+    |                     |
+    |                     &IgnoreSet
+    |
+note: `IgnoreSet` does not implement `PartialEq`
+   --> /proc/self/cwd/src/watch.rs:217:0
+    |
+    = note: `IgnoreSet` is defined in another crate
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `src`
+   --> src/w58.rs:113:19
+    |
+113 |     for (i, (doc, src, dest)) in docs.iter().enumerate() {
+    |                   ^^^ help: if this is intentional, prefix it with an underscore: `_src`
+
+For more information about this error, try `rustc --explain E0369`.
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 10 warnings
+error: could not compile `w55-review-app-probe` (bin "w55-review-app-probe") due to 2 previous errors; 10 warnings emitted
+[16:10:25] exit 101
+[16:12:06] start: cargo build --release --offline --manifest-path research/probes/w58-review-app/probe/Cargo.toml
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w58-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w58-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:16:19
+   |
+16 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `src`
+   --> src/w58.rs:113:19
+    |
+113 |     for (i, (doc, src, dest)) in docs.iter().enumerate() {
+    |                   ^^^ help: if this is intentional, prefix it with an underscore: `_src`
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 10 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 10 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 09s
+[16:13:15] exit 0
+[16:13:28] start: cargo build --release --offline --manifest-path research/probes/w58-review-app/probe/Cargo.toml
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w58-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w58-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:16:19
+   |
+16 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `src`
+   --> src/w58.rs:113:19
+    |
+113 |     for (i, (doc, src, dest)) in docs.iter().enumerate() {
+    |                   ^^^ help: if this is intentional, prefix it with an underscore: `_src`
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 10 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 10 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 15s
+[16:14:44] exit 0
+[16:16:17] start: cargo build --release --offline --manifest-path research/probes/w58-review-app/probe/Cargo.toml
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w58-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w58-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:16:19
+   |
+16 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `src`
+   --> src/w58.rs:113:19
+    |
+113 |     for (i, (doc, src, dest)) in docs.iter().enumerate() {
+    |                   ^^^ help: if this is intentional, prefix it with an underscore: `_src`
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 10 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 10 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 13s
+[16:17:30] exit 0
+[16:18:20] start: cargo build --release --offline --manifest-path research/probes/w58-review-app/probe/Cargo.toml
+   Compiling scode-app-seam v0.1.0 (/home/thragg/nsh/scode/research/probes/w58-review-app/seam)
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w58-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w58-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:16:19
+   |
+16 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `src`
+   --> src/w58.rs:113:19
+    |
+113 |     for (i, (doc, src, dest)) in docs.iter().enumerate() {
+    |                   ^^^ help: if this is intentional, prefix it with an underscore: `_src`
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 10 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 10 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.21s
+[16:18:21] exit 0

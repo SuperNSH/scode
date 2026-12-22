@@ -1,0 +1,48 @@
+[05:40:48] start: cargo test --offline -p scode-app --lib w81_tests -- --test-threads=1
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.11s
+     Running unittests src/lib.rs (/home/thragg/cache/w81-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 6 tests
+test project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries ... FAILED
+test project::w81_tests::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries ... ok
+test project::w81_tests::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window ... ok
+test project::w81_tests::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window ... ok
+test project::w81_tests::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window ... ok
+test project::w81_tests::w81_rename_file_with_a_slow_willrename_and_nothing_opened_at_the_target_completes ... ok
+
+failures:
+
+---- project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries stdout ----
+
+thread 'project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries' (2090375) panicked at crates/scode-app/src/project.rs:2542:13:
+assertion `left == right` failed: held=false: [Conflict { doc: DocHandle(1), view: DeletedOnDisk }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w81-fx-2090374-1797741654841345468/proj" }, FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w81-fx-2090374-1797741654841345468/proj/sub3/a.txt" }]
+  left: 1
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries
+
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 114 filtered out; finished in 6.27s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[05:41:01] exit 101
+[05:43:59] start: cargo test --offline -p scode-app --lib w81_tests -- --test-threads=1
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.81s
+     Running unittests src/lib.rs (/home/thragg/cache/w81-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 7 tests
+test project::w81_tests::w81_a_watcher_folder_rename_that_carries_a_live_offer_or_a_held_prompt_reobserves_it_with_one_rescan ... ok
+test project::w81_tests::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries ... ok
+test project::w81_tests::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries ... ok
+test project::w81_tests::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window ... ok
+test project::w81_tests::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window ... ok
+test project::w81_tests::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window ... ok
+test project::w81_tests::w81_rename_file_with_a_slow_willrename_and_nothing_opened_at_the_target_completes ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 114 filtered out; finished in 6.44s
+
+[05:44:12] exit 0

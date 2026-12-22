@@ -1,0 +1,21 @@
+run 01: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 65.40s
+run 02: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 65.14s
+run 03: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 63.67s
+run 04: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 64.02s
+run 05: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 67.84s
+run 06: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 69.64s
+run 07: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 69.10s
+run 08: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 70.20s
+run 09: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 68.15s
+run 10: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 69.24s
+run 11: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 71.39s
+run 12: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 73.68s
+run 13: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 70.63s
+run 14: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 72.40s
+run 15: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 73.70s
+run 16: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 70.75s
+run 17: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 71.79s
+run 18: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 73.62s
+run 19: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 73.10s
+run 20: PASS test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 73.76s
+pass=20 fail=0

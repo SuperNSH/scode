@@ -1,0 +1,14 @@
+seam rebuilt from /home/thragg/cache/w85-fix-base/crates/scode-app/src at b34a9b4
+Files /home/thragg/cache/w85-fix-base/crates/scode-app/src/lib.rs and /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src/lib.rs differ
+Files /home/thragg/cache/w85-fix-base/crates/scode-app/src/poll.rs and /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src/poll.rs differ
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w55_seam.rs
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w74_seam.rs
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w75_seam.rs
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w76_seam.rs
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w77_seam.rs
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w78_seam.rs
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w79_seam.rs
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w80_seam.rs
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w82_seam.rs
+Only in /home/thragg/cache/w85-fix-base/research/probes/w85-fix/seam/src: w84_seam.rs
+watch seam rebuilt from /home/thragg/cache/w85-fix-base/crates/scode-workspace/src/watch.rs

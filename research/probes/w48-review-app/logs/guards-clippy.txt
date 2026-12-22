@@ -1,0 +1,47 @@
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode/crates/scode-proto)
+    Checking zmij v1.0.23
+    Checking walkdir v2.5.1
+    Checking xxhash-rust v0.8.21
+    Checking serde_json v1.0.157
+    Checking ignore v0.4.35
+    Checking notify v9.0.0-rc.8
+    Checking notify-debouncer-full v0.8.0-rc.3
+    Checking heed-types v0.21.0
+    Checking zerofrom v0.1.8
+    Checking zerocopy v0.8.66
+    Checking yoke v0.8.4
+    Checking heed v0.22.1
+    Checking fff-notify-debouncer-full v0.9.4
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode/crates/scode-doc)
+    Checking ahash v0.8.17
+    Checking zerovec v0.11.9
+    Checking winnow v1.0.5
+    Checking fff-search v0.12.0
+    Checking tinystr v0.8.5
+    Checking toml_parser v1.1.7+spec-1.1.0
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode/crates/scode-syntax)
+    Checking writeable v0.6.4
+    Checking toml v1.2.3+spec-1.1.0
+    Checking icu_locale_core v2.4.0
+    Checking potential_utf v0.1.6
+    Checking zerotrie v0.2.5
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode/crates/scode-index)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode/crates/scode-languages)
+    Checking icu_collections v2.4.0
+    Checking icu_provider v2.4.0
+    Checking serde-saphyr v3.1.0
+    Checking icu_normalizer v2.4.0
+    Checking icu_properties v2.4.0
+    Checking ast-grep-language v0.51.4
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode/crates/scode-workspace)
+    Checking idna_adapter v1.2.2
+    Checking globwalk v0.9.1
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode/crates/scode-search)
+    Checking assert_fs v1.1.4
+    Checking idna v1.1.0
+    Checking url v2.5.9
+   Compiling scode-bench v0.1.0 (/home/thragg/nsh/scode/crates/scode-bench)
+    Checking lsp-types v0.95.1
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.78s

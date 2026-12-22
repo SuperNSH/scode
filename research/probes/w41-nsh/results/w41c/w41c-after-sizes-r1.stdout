@@ -1,0 +1,16 @@
+== w41c-after-sizes-r1 rc=0
+head=390e80a3225268a65e81ea0fa78a304f97e0948a dirty= M crates/nsh-base/tests/base/main.rs;?? crates/nsh-base/tests/base/w41_replay.rs;
+uptime_before:  09:33:16 up 39 days, 22:40,  3 users,  load average: 2.78, 4.84, 5.11
+load_avg_before=2.64 4.78 5.08 2/694 1230357
+W41RESULT fixture=edit-131072-64.js mode=2 pos=mid pairs=200 edits=400 cpu_per_1000_s=3.9750 wall_per_1000_s=2.4701 p50_ms=2.312 p95_ms=3.173 acc_bytes_per_edit=131072.5 acc_items_per_edit=1.00 mount_items_per_edit=10.0 changes=400 sel_events=0 rss_mb=50.7 label=sizes bytes=131072
+W41RESULT fixture=edit-1048576-64.js mode=2 pos=first pairs=200 edits=400 cpu_per_1000_s=4.4000 wall_per_1000_s=2.9726 p50_ms=2.317 p95_ms=4.512 acc_bytes_per_edit=1048576.5 acc_items_per_edit=1.00 mount_items_per_edit=10.0 changes=400 sel_events=0 rss_mb=60.0 label=sizes bytes=1048576
+W41RESULT fixture=edit-1048576-64.js mode=2 pos=mid pairs=200 edits=400 cpu_per_1000_s=6.4250 wall_per_1000_s=3.1986 p50_ms=2.747 p95_ms=5.071 acc_bytes_per_edit=1048576.5 acc_items_per_edit=1.00 mount_items_per_edit=10.0 changes=400 sel_events=0 rss_mb=66.6 label=sizes bytes=1048576
+W41RESULT fixture=edit-1048576-64.js mode=2 pos=last pairs=200 edits=400 cpu_per_1000_s=5.9500 wall_per_1000_s=2.7413 p50_ms=2.297 p95_ms=3.301 acc_bytes_per_edit=1048576.5 acc_items_per_edit=1.00 mount_items_per_edit=10.1 changes=400 sel_events=0 rss_mb=70.0 label=sizes bytes=1048576
+W41RESULT fixture=edit-1048576-64.js mode=0 pos=mid pairs=200 edits=400 cpu_per_1000_s=6.8250 wall_per_1000_s=3.2450 p50_ms=3.047 p95_ms=4.504 acc_bytes_per_edit=1048576.5 acc_items_per_edit=1.00 mount_items_per_edit=10.0 changes=0 sel_events=0 rss_mb=70.0 label=sizes-none bytes=1048576
+W41RESULT fixture=edit-10485760-1024.js mode=2 pos=first pairs=200 edits=400 cpu_per_1000_s=29.8750 wall_per_1000_s=17.7818 p50_ms=16.216 p95_ms=25.939 acc_bytes_per_edit=10485760.5 acc_items_per_edit=1.00 mount_items_per_edit=10.0 changes=400 sel_events=0 rss_mb=180.0 label=sizes bytes=10485760
+W41RESULT fixture=edit-10485760-1024.js mode=2 pos=mid pairs=200 edits=400 cpu_per_1000_s=23.9750 wall_per_1000_s=12.1926 p50_ms=11.677 p95_ms=16.067 acc_bytes_per_edit=10485760.5 acc_items_per_edit=1.00 mount_items_per_edit=10.0 changes=400 sel_events=0 rss_mb=167.2 label=sizes bytes=10485760
+W41RESULT fixture=edit-10485760-1024.js mode=2 pos=last pairs=200 edits=400 cpu_per_1000_s=30.1250 wall_per_1000_s=12.1505 p50_ms=11.259 p95_ms=16.801 acc_bytes_per_edit=10485760.5 acc_items_per_edit=1.00 mount_items_per_edit=117.5 changes=400 sel_events=0 rss_mb=178.0 label=sizes bytes=10485760
+W41RESULT fixture=edit-10485760-10485760.js mode=2 pos=mid pairs=200 edits=400 cpu_per_1000_s=583.7250 wall_per_1000_s=352.5343 p50_ms=308.439 p95_ms=597.534 acc_bytes_per_edit=10485760.5 acc_items_per_edit=1.00 mount_items_per_edit=18.5 changes=400 sel_events=0 rss_mb=306.7 label=sizes bytes=10485760
+load_avg_after=7.38 5.94 5.46 3/714 1232869
+exit_code=0
+uptime_after:  09:36:05 up 39 days, 22:42,  3 users,  load average: 7.38, 5.94, 5.46

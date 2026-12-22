@@ -1,0 +1,18 @@
+[package]
+name = "scode-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+scode-app.workspace = true
+scode-lsp = { workspace = true, features = ["mock-server"] }
+scode-proto.workspace = true
+scode-doc.workspace = true
+scode-syntax.workspace = true
+scode-languages.workspace = true
+scode-index.workspace = true
+scode-workspace.workspace = true
+serde.workspace = true
+serde_json.workspace = true

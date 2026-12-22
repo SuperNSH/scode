@@ -1,0 +1,30 @@
+uptime:  20:40:23 up 39 days,  9:47,  2 users,  load average: 2.87, 5.67, 7.17
+=== ropey-nosimd ===
+ropey simd feature: false
+Rope::from_str 10 MiB              p50=14.7336 ms  min=13.7730 ms  p95=16.2924 ms  (0.66 GiB/s at p50)
+len_lines (cached)                 p50=0.0000 ms  min=0.0000 ms  p95=0.0002 ms  (325520.83 GiB/s at p50)
+byte_to_char mid (1 chunk)         p50=0.0448 ms  min=0.0447 ms  p95=0.0602 ms  (1.36 GiB/s at p50)
+chunks() full scan                 p50=0.0920 ms  min=0.0872 ms  p95=0.1267 ms  (106.14 GiB/s at p50)
+lines() full scan                  p50=6.4572 ms  min=6.1621 ms  p95=6.8054 ms  (1.51 GiB/s at p50)
+=== ropey-simd ===
+ropey simd feature: true
+Rope::from_str 10 MiB              p50=12.5956 ms  min=12.0247 ms  p95=14.2876 ms  (0.78 GiB/s at p50)
+len_lines (cached)                 p50=0.0000 ms  min=0.0000 ms  p95=0.0001 ms  (325520.83 GiB/s at p50)
+byte_to_char mid (1 chunk)         p50=0.0318 ms  min=0.0317 ms  p95=0.0428 ms  (1.92 GiB/s at p50)
+chunks() full scan                 p50=0.1040 ms  min=0.0920 ms  p95=0.1609 ms  (93.87 GiB/s at p50)
+lines() full scan                  p50=5.5571 ms  min=5.2805 ms  p95=7.5307 ms  (1.76 GiB/s at p50)
+=== ropey-nosimd (2nd) ===
+ropey simd feature: false
+Rope::from_str 10 MiB              p50=14.6860 ms  min=13.7675 ms  p95=15.7116 ms  (0.66 GiB/s at p50)
+len_lines (cached)                 p50=0.0000 ms  min=0.0000 ms  p95=0.0000 ms  (325520.83 GiB/s at p50)
+byte_to_char mid (1 chunk)         p50=0.0473 ms  min=0.0469 ms  p95=0.0669 ms  (1.29 GiB/s at p50)
+chunks() full scan                 p50=0.0948 ms  min=0.0937 ms  p95=0.1477 ms  (103.02 GiB/s at p50)
+lines() full scan                  p50=6.4082 ms  min=6.1735 ms  p95=7.0184 ms  (1.52 GiB/s at p50)
+=== ropey-simd (2nd) ===
+ropey simd feature: true
+Rope::from_str 10 MiB              p50=12.8130 ms  min=12.0686 ms  p95=15.5054 ms  (0.76 GiB/s at p50)
+len_lines (cached)                 p50=0.0000 ms  min=0.0000 ms  p95=0.0000 ms  (325520.83 GiB/s at p50)
+byte_to_char mid (1 chunk)         p50=0.0307 ms  min=0.0304 ms  p95=0.0484 ms  (1.99 GiB/s at p50)
+chunks() full scan                 p50=0.0879 ms  min=0.0842 ms  p95=0.1076 ms  (111.06 GiB/s at p50)
+lines() full scan                  p50=5.6670 ms  min=5.4083 ms  p95=10.1548 ms  (1.72 GiB/s at p50)
+uptime:  20:40:25 up 39 days,  9:47,  2 users,  load average: 2.80, 5.61, 7.14

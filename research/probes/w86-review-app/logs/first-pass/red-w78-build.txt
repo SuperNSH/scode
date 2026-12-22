@@ -1,0 +1,113 @@
+[03:49:35] start: cargo build --release --offline --features w71,w83 --manifest-path /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/probe/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-workspace)
+   Compiling scode-app-seam v0.1.0 (/home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam)
+error[E0425]: cannot find function `document_at` in module `crate::poll`
+  --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/w84_seam.rs:55:18
+   |
+55 |     crate::poll::document_at(&app.state.lock(), project, path, None)
+   |                  ^^^^^^^^^^^ not found in `crate::poll`
+
+error[E0599]: no method named `enter_chunk` found for struct `poll::FsBatch` in the current scope
+    --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/poll.rs:6530:15
+     |
+1064 | pub(crate) struct FsBatch {
+     | ------------------------- method `enter_chunk` not found for this struct
+...
+6530 |         batch.enter_chunk(events);
+     |               ^^^^^^^^^^^ method not found in `poll::FsBatch`
+
+error[E0609]: no field `contested` on type `poll::FsBatch`
+    --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/poll.rs:6531:60
+     |
+6531 |         let mut contested: Vec<(PathBuf, PathBuf)> = batch.contested.into_iter().collect();
+     |                                                            ^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `project`, `snapshot`, `repathed`, `carried`, `renames` ... and 6 others
+
+error[E0599]: no method named `enter_chunk` found for struct `poll::FsBatch` in the current scope
+    --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/poll.rs:6546:19
+     |
+1064 | pub(crate) struct FsBatch {
+     | ------------------------- method `enter_chunk` not found for this struct
+...
+6546 |             batch.enter_chunk(chunk);
+     |                   ^^^^^^^^^^^ method not found in `poll::FsBatch`
+
+error[E0609]: no field `group` on type `&BatchRename`
+    --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/poll.rs:6566:28
+     |
+6566 |                     rename.group,
+     |                            ^^^^^ unknown field
+     |
+     = note: available fields are: `from`, `to`, `pending`
+
+error[E0609]: no field `announced` on type `&BatchRename`
+    --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/poll.rs:6567:28
+     |
+6567 |                     rename.announced,
+     |                            ^^^^^^^^^ unknown field
+     |
+     = note: available fields are: `from`, `to`, `pending`
+
+error[E0599]: no method named `enter_chunk` found for struct `poll::FsBatch` in the current scope
+    --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/poll.rs:6583:19
+     |
+1064 | pub(crate) struct FsBatch {
+     | ------------------------- method `enter_chunk` not found for this struct
+...
+6583 |             batch.enter_chunk(chunk);
+     |                   ^^^^^^^^^^^ method not found in `poll::FsBatch`
+
+error[E0061]: this method takes 2 arguments but 3 arguments were supplied
+    --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/poll.rs:6595:35
+     |
+6595 |         if let Some(work) = batch.plan(&mut state, true, &mut out) {
+     |                                   ^^^^                   -------- unexpected argument #3 of type `&mut Vec<types::AppEvent>`
+     |
+note: method defined here
+    --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/poll.rs:1373:8
+     |
+1373 |     fn plan(self, state: &mut AppState, sweep: bool) -> Option<FsBatchWork> {
+     |        ^^^^
+help: remove the extra argument
+     |
+6595 -         if let Some(work) = batch.plan(&mut state, true, &mut out) {
+6595 +         if let Some(work) = batch.plan(&mut state, true) {
+     |
+
+error[E0609]: no field `detached_origin` on type `&&DocEntry`
+  --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/w84_seam.rs:11:72
+   |
+11 |         entry.project == project && !entry.file_state.deleted && entry.detached_origin.is_none()
+   |                                                                        ^^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `handle`, `doc_id`, `project`, `path`, `doc` ... and 23 others
+
+error[E0609]: no field `detached_origin` on type `&&DocEntry`
+  --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/w84_seam.rs:29:59
+   |
+29 |         .filter(|entry| entry.project == project && entry.detached_origin.is_none())
+   |                                                           ^^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `handle`, `doc_id`, `project`, `path`, `doc` ... and 23 others
+
+error[E0609]: no field `detached_origin` on type `&&DocEntry`
+  --> /home/thragg/cache/w86-review-app-base/research/probes/w86-review-app/seam/src/w79_seam.rs:12:59
+   |
+12 |         .filter(|entry| entry.project == project && entry.detached_origin.is_none())
+   |                                                           ^^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `handle`, `doc_id`, `project`, `path`, `doc` ... and 23 others
+
+Some errors have detailed explanations: E0061, E0425, E0599, E0609.
+For more information about an error, try `rustc --explain E0061`.
+error: could not compile `scode-app-seam` (lib) due to 11 previous errors
+warning: build failed, waiting for other jobs to finish...
+[03:49:51] exit 101

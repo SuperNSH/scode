@@ -1,0 +1,44 @@
+[20:56:25] start: cargo test --offline -p scode-app --lib poll::w62_tests
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-app)
+warning: unused import: `crate::types::ConflictResolution`
+    --> crates/scode-app/src/poll.rs:2764:9
+     |
+2764 |     use crate::types::ConflictResolution;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app` (lib test) generated 1 warning (run `cargo fix --lib -p scode-app --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.05s
+     Running unittests src/lib.rs (/home/thragg/cache/w64-review-app-red-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 2 tests
+test poll::w62_tests::w62_01_multi_component_backup_ancestor_holds_clean_and_dirty ... FAILED
+test poll::w62_tests::w62_02_backup_hold_blocks_later_backup_dir_and_file_renames ... FAILED
+
+failures:
+
+---- poll::w62_tests::w62_01_multi_component_backup_ancestor_holds_clean_and_dirty stdout ----
+
+thread 'poll::w62_tests::w62_01_multi_component_backup_ancestor_holds_clean_and_dirty' (2472642) panicked at crates/scode-app/src/poll.rs:2825:13:
+assertion `left == right` failed: dirty=false
+  left: "/home/thragg/cache/tmp/w62-multi-false-2472641-1797450989973091194/proj/e/sub~/f.txt"
+ right: "/home/thragg/cache/tmp/w62-multi-false-2472641-1797450989973091194/proj/d/sub/f.txt"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w62_tests::w62_02_backup_hold_blocks_later_backup_dir_and_file_renames stdout ----
+
+thread 'poll::w62_tests::w62_02_backup_hold_blocks_later_backup_dir_and_file_renames' (2472643) panicked at crates/scode-app/src/poll.rs:2871:13:
+assertion `left == right` failed: dirty=false
+  left: "/home/thragg/cache/tmp/w62-hold-dir-false-2472641-1797450989973088600/proj/e/f.txt"
+ right: "/home/thragg/cache/tmp/w62-hold-dir-false-2472641-1797450989973088600/proj/d/f.txt"
+
+
+failures:
+    poll::w62_tests::w62_01_multi_component_backup_ancestor_holds_clean_and_dirty
+    poll::w62_tests::w62_02_backup_hold_blocks_later_backup_dir_and_file_renames
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 45 filtered out; finished in 0.11s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[20:56:30] exit 101

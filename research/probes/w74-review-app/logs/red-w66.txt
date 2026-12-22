@@ -1,0 +1,41 @@
+PASS w66-pair-identical-copy-decoy-refused path=a.txt view=DeletedOnDisk text="secret\n" decoy="secret\n" rescan=true
+PASS w66-pair-identical-copy-decoy-with-real-move-not-followed path=a.txt view=DeletedOnDisk text="secret\n" decoy="secret\n" rescan=true
+PASS w66-pair-trunc-variant-refused path=a.txt view=DeletedOnDisk text="alpha\n" disk="alph" rescan=true
+PASS w66-pair-pad-variant-refused path=a.txt view=DeletedOnDisk text="alpha\n" disk="alpha\n\n" rescan=true
+PASS w66-pair-encoding-change-across-rename-refused path=a.txt view=DeletedOnDisk text="héllo\n" rescan=true
+PASS w66-pair-encoding-change-observed-then-rename-not-followed enc=Some(Utf16Le) path=a.txt view=DeletedOnDisk text="héllo\n" rescan=true
+PASS w66-pair-after-edit-save-unpaired-rename-not-followed saved=Ok("/home/thragg/cache/tmp/w55-w66-pair-save-move-3998006-1797693649684594121/proj/a.txt") path=a.txt view=DeletedOnDisk text="SAVED EDIT\n" decoy="v1\n" rescan=true
+PASS w66-pair-fnv64-short-file-collision-does-not-pair path=a.txt view=DeletedOnDisk dirty=false text="BtxMR?\\-! " disk="8bNWV1%r\"{" rescan=true
+PASS w66-pair-exact-rename-changed-content-not-stale-clean path=b.txt view=Clean dirty=false text="v2\n" disk="v2\n" events=[Reloaded(rev=Revision(1)), FileChanged(b.txt)]
+PASS w66-pair-hardlink-decoy-ambiguity-rescans path=a.txt view=DeletedOnDisk text="v1\n" rescan=true
+PASS w66-hold-copied-backup-bytes-refused-dirtyfalse path=d/f.txt view=DeletedOnDisk dirty=false text="v1\n" copied="v1\n" rescan=false
+PASS w66-hold-copied-backup-bytes-refused-dirtytrue path=d/f.txt view=DeletedOnDisk dirty=true text="USER EDITS\n" copied="v1\n" rescan=false
+PASS w66-hold-dir-copied-backup-tree-refused path=d/f.txt view=DeletedOnDisk text="v1\n" copied="v1\n" rescan=false
+PASS w66-hold-copied-backup-bytes-late-pair-refused path=d/f.txt view=DeletedOnDisk text="v1\n" copied="v1\n" rescan=true
+PASS w66-hold-genuine-new-same-bytes-refused-dirtyfalse path=d/f.txt view=DeletedOnDisk text="v1\n" new="v1\n" rescan=false
+PASS w66-hold-genuine-new-same-bytes-refused-dirtytrue path=d/f.txt view=DeletedOnDisk text="USER EDITS\n" new="v1\n" rescan=false
+PASS w66-hold-source-removal-does-not-unlock-backup-move-dirtyfalse path=d/f.txt followed_backup=false view=DeletedOnDisk dirty=false text="v1\n" moved="v1\n" events=[FileChanged(f.txt)]
+PASS w66-hold-source-removal-does-not-unlock-backup-move-dirtytrue path=d/f.txt followed_backup=false view=DeletedOnDisk dirty=true text="USER EDITS\n" moved="v1\n" events=[FileChanged(f.txt)]
+PASS w66-hold-dir-source-removal-does-not-unlock-backup-move path=d/f.txt followed_backup=false view=DeletedOnDisk text="v1\n"
+PASS w66-hold-source-removal-copied-backup-still-refused path=d/f.txt view=DeletedOnDisk text="v1\n" rescan=true
+PASS w66-hold-source-reappearance-clears-reloads path=d/f.txt view=Clean text="v2\n"
+PASS w66-pred-depth-increase-nested-backup-dir expect_hold=true path=d/sub/f.txt followed=false view=DeletedOnDisk text="v1\n" dest="v1\n"
+PASS w66-pred-depth-increase-own-backup-component expect_hold=true path=d/sub~/f.txt followed=false view=DeletedOnDisk text="v1\n" dest="v1\n"
+PASS w66-pred-dir-named-backup-of-basename expect_hold=true path=d/f.txt followed=false view=DeletedOnDisk text="v1\n" dest="v1\n"
+PASS w66-pred-own-backup-component-moved expect_hold=false path=e/a~/f.txt followed=true view=Clean text="v1\n" dest="v1\n"
+PASS w66-pred-own-backup-component-nested-outside expect_hold=true path=d/sub~/f.txt followed=false view=DeletedOnDisk text="v1\n" dest="v1\n"
+PASS w66-pred-shallower-move expect_hold=false path=e/f.txt followed=true view=Clean text="v1\n" dest="v1\n"
+FAIL w66-pred-cross-dir-backup-basename-held-per-w73 expect_hold=true path=e/a.txt~ followed=true view=Clean text="v1\n" dest="v1\n"
+PASS w66-pred-inserted-parent-control expect_hold=true path=d/sub/f.txt followed=false view=DeletedOnDisk text="v1\n" dest="v1\n"
+PASS w66-watch-old-name-recreate-same-content-without-rename-event-is-not-guessed only=Some("a.txt") followed_b=false rescan=false events=Batch([FsEvent { kind: Created, path: "/home/thragg/cache/tmp/w55-w66-watch-old-same-content-3998006-1797693650386814268/w/a.txt", old_path: None }])
+PASS w66-watch-missing-only-sibling-delete-create-diff-content-rescans only=Some("a.txt") followed_c=false rescan=true events=RescanNeeded
+PASS w66-watch-missing-only-sibling-delete-create-same-content-is-not-a-rename only=Some("a.txt") followed_c=false rescan=true events=RescanNeeded
+PASS w66-watch-missing-only-sibling-modified-diff-content-rescans only=Some("a.txt") followed_c=false rescan=true events=RescanNeeded
+PASS w66-watch-old-name-recreate-ambiguous-without-rename-event-is-not-guessed-control only=Some("a.txt") rescan=false events=Batch([FsEvent { kind: Created, path: "/home/thragg/cache/tmp/w55-w66-watch-old-ambiguous-3998006-1797693650388313602/w/a.txt", old_path: None }])
+PASS w66-watch-modify-then-rename-reports-write-at-new-path only=Some("b.txt") followed_b=true has_write=true events=Batch([FsEvent { kind: Renamed, path: "/home/thragg/cache/tmp/w55-w66-watch-modify-then-rename-3998006-1797693650388710491/w/b.txt", old_path: Some("/home/thragg/cache/tmp/w55-w66-watch-modify-then-rename-3998006-1797693650388710491/w/a.txt") }, FsEvent { kind: Modified, path: "/home/thragg/cache/tmp/w55-w66-watch-modify-then-rename-3998006-1797693650388710491/w/b.txt", old_path: None }])
+PASS w66-watch-content-stamp-fnv64-collision-does-not-retarget only=Some("a.txt") followed_c=false rescan=true events=RescanNeeded
+PASS w66-watch-ro-write-then-rename-reloads-new-content installed=true path="renamed.txt" view=Clean text="v2\n" disk="v2\n" events=[Reloaded(rev=Revision(1)), FileChanged(renamed.txt)]
+PASS w66-watch-ro-old-name-recreate-same-content-is-never-stale-clean installed=true path="watched.txt" view=Clean text="v1\n" disk="v1\n" disk_renamed="v2\n" old="v1\n" rescan=false events=[]
+PASS w66-watch-chain-rename-atomic-recreate-follows-final only=Some("c.txt") events=[Batch([FsEvent { kind: Renamed, path: "/home/thragg/cache/tmp/w55-w66-watch-chain-rename-3998006-1797693654704930520/w/c.txt", old_path: Some("/home/thragg/cache/tmp/w55-w66-watch-chain-rename-3998006-1797693654704930520/w/a.txt") }, FsEvent { kind: Modified, path: "/home/thragg/cache/tmp/w55-w66-watch-chain-rename-3998006-1797693654704930520/w/c.txt", old_path: None }])]
+FAILURES 1 ["w66-pred-cross-dir-backup-basename-held-per-w73"] (6 s)
+exit 1

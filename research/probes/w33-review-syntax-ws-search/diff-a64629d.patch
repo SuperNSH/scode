@@ -1,0 +1,1372 @@
+diff --git a/crates/scode-app/src/search.rs b/crates/scode-app/src/search.rs
+index 57a69f2..f93df28 100644
+--- a/crates/scode-app/src/search.rs
++++ b/crates/scode-app/src/search.rs
+@@ -8,7 +8,8 @@ use crate::types::{DocHandle, FindCase, FindMatch, FindQuery, ProjectHandle, Rep
+ use scode_proto::{ErrorCode, LineColRange, ScodeError, ScodeResult, TextEdit, Utf16Range};
+ use scode_search::{
+     CancelToken, CollectSink, FileMatch, PaletteMatcher, SearchReport, StructuralMatch,
+-    StructuralQuery, StructuralSink, TextQuery, search_slice, search_structural, search_text,
++    StructuralQuery, StructuralSink, TextQuery, search_slice_compiled, search_structural,
++    search_text,
+ };
+ use std::path::{Path, PathBuf};
+ 
+@@ -40,8 +41,8 @@ impl StructuralSink for CollectStructural {
+     fn on_file(&mut self, _path: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, m: StructuralMatch) -> bool {
+-        self.matches.push(m);
++    fn on_match(&mut self, m: &StructuralMatch) -> bool {
++        self.matches.push(m.clone());
+         true
+     }
+     fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
+@@ -239,16 +240,22 @@ impl App {
+         let mut matches = sink.matches;
+         matches.retain(|m| !dirty_paths.contains(&m.path));
+         if q.max_results > 0 {
++            let compiled = q.validate()?;
+             for (path, text) in &dirty {
+                 if matches.len() >= q.max_results {
+                     report.truncated = true;
+                     break;
+                 }
+-                let mut slice_q = q.clone();
+-                slice_q.max_results = q.max_results - matches.len();
++                let remaining = q.max_results - matches.len();
+                 let mut slice_sink = CollectSink::new();
+-                let slice_report =
+-                    search_slice(path, text.as_bytes(), &slice_q, &mut slice_sink, &cancel)?;
++                let slice_report = search_slice_compiled(
++                    path,
++                    text.as_bytes(),
++                    &compiled,
++                    remaining,
++                    &mut slice_sink,
++                    &cancel,
++                )?;
+                 if !disk_seen.contains(path) {
+                     report.files = report.files.saturating_add(1);
+                 }
+diff --git a/crates/scode-search/benches/search_bench.rs b/crates/scode-search/benches/search_bench.rs
+index 748177c..4b1eb05 100644
+--- a/crates/scode-search/benches/search_bench.rs
++++ b/crates/scode-search/benches/search_bench.rs
+@@ -167,7 +167,7 @@ impl MatchSink for CountingSink {
+         self.files += 1;
+         true
+     }
+-    fn on_match(&mut self, _m: FileMatch) -> bool {
++    fn on_match(&mut self, _m: &FileMatch) -> bool {
+         self.matches += 1;
+         true
+     }
+@@ -183,7 +183,7 @@ impl MatchSink for FirstSink {
+     fn on_file(&mut self, _p: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, _m: FileMatch) -> bool {
++    fn on_match(&mut self, _m: &FileMatch) -> bool {
+         if self.first.is_none() {
+             self.first = Some(self.started.elapsed());
+         }
+@@ -201,7 +201,7 @@ impl StructuralSink for CountingStructuralSink {
+     fn on_file(&mut self, _p: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, _m: StructuralMatch) -> bool {
++    fn on_match(&mut self, _m: &StructuralMatch) -> bool {
+         self.matches += 1;
+         true
+     }
+@@ -217,7 +217,7 @@ impl StructuralSink for FirstStructuralSink {
+     fn on_file(&mut self, _p: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, _m: StructuralMatch) -> bool {
++    fn on_match(&mut self, _m: &StructuralMatch) -> bool {
+         if self.first.is_none() {
+             self.first = Some(self.started.elapsed());
+         }
+@@ -509,7 +509,7 @@ impl MatchSink for StartedSink {
+         self.flag.store(true, Ordering::Release);
+         true
+     }
+-    fn on_match(&mut self, _m: FileMatch) -> bool {
++    fn on_match(&mut self, _m: &FileMatch) -> bool {
+         true
+     }
+     fn on_file_done(&mut self, _p: &Path, _m: &[FileMatch]) {}
+diff --git a/crates/scode-search/src/lib.rs b/crates/scode-search/src/lib.rs
+index 4eedf76..8b00062 100644
+--- a/crates/scode-search/src/lib.rs
++++ b/crates/scode-search/src/lib.rs
+@@ -40,7 +40,10 @@ pub use structural::{
+     ApplyPlan, LangId, RuleSpec, StopBy, StructuralMatch, StructuralQuery, StructuralSink,
+     build_apply_plan, search_structural, support_lang_for, support_lang_from_name,
+ };
+-pub use text::{Case, CollectSink, FileMatch, MatchSink, TextQuery, search_slice, search_text};
++pub use text::{
++    Case, CollectSink, CompiledTextQuery, FileMatch, MatchSink, TextQuery, search_slice,
++    search_slice_compiled, search_text,
++};
+ 
+ use std::path::PathBuf;
+ use std::time::Duration;
+diff --git a/crates/scode-search/src/structural.rs b/crates/scode-search/src/structural.rs
+index a03b3c0..58c7d74 100644
+--- a/crates/scode-search/src/structural.rs
++++ b/crates/scode-search/src/structural.rs
+@@ -375,7 +375,7 @@ pub trait StructuralSink {
+     /// `false` stops the search.
+     fn on_file(&mut self, path: &Path) -> bool;
+     /// Called per match. `false` stops the search.
+-    fn on_match(&mut self, m: StructuralMatch) -> bool;
++    fn on_match(&mut self, m: &StructuralMatch) -> bool;
+     /// Called after a file's emitted matches, with exactly the
+     /// matches delivered via `on_match` for this file. Not
+     /// called after `on_match` returns `false` or on cancel.
+@@ -1072,7 +1072,7 @@ impl EmitState<'_> {
+                 }
+                 counters.emitted += 1;
+             }
+-            if !self.sink.on_match(m.clone()) {
++            if !self.sink.on_match(m) {
+                 return false;
+             }
+         }
+@@ -1123,9 +1123,9 @@ impl LangFileFilter {
+             || self
+                 .files
+                 .contains(p.file_name().and_then(|n| n.to_str()).unwrap_or(""))
+-            || p.extension()
+-                .and_then(|e| e.to_str())
+-                .is_some_and(|e| self.exts.contains(&e.to_ascii_lowercase()))
++            || p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
++                self.exts.contains(e) || self.exts.iter().any(|key| key.eq_ignore_ascii_case(e))
++            })
+     }
+ }
+ 
+@@ -1421,4 +1421,21 @@ mod tests {
+         let err = build_apply_plan(path, source, &[mk(0, 5), mk(3, 8)]).expect_err("overlapping");
+         assert_eq!(err.code, ErrorCode::Conflict);
+     }
++
++    #[test]
++    fn lang_filter_extension_matches_case_insensitively() {
++        let filter = LangFileFilter {
++            lang: SupportLang::Json,
++            exts: Arc::new(HashSet::from(["rs".to_string(), "json".to_string()])),
++            files: Arc::new(HashSet::from(["exact.txt".to_string()])),
++        };
++        assert!(filter.allows(Path::new("a.rs")));
++        assert!(filter.allows(Path::new("a.RS")));
++        assert!(filter.allows(Path::new("a.Rs")));
++        assert!(filter.allows(Path::new("a.JSON")));
++        assert!(filter.allows(Path::new("exact.txt")));
++        assert!(!filter.allows(Path::new("a.txt")));
++        assert!(!filter.allows(Path::new("a.rs.bak")));
++        assert!(!filter.allows(Path::new("noext")));
++    }
+ }
+diff --git a/crates/scode-search/src/text.rs b/crates/scode-search/src/text.rs
+index 7d96c49..27cd644 100644
+--- a/crates/scode-search/src/text.rs
++++ b/crates/scode-search/src/text.rs
+@@ -57,6 +57,8 @@ use crate::pool;
+ use crate::{SearchReport, TextRange};
+ use scode_index::FileIndex;
+ use scode_proto::{ErrorCode, ScodeError, ScodeResult};
++use std::borrow::Cow;
++use std::cell::RefCell;
+ use std::io::Read;
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
+@@ -125,6 +127,32 @@ impl Default for TextQuery {
+     }
+ }
+ 
++/// A validated text query with its matcher and range regex compiled once.
++#[derive(Debug, Clone)]
++pub struct CompiledTextQuery {
++    matcher: Arc<grep_regex::RegexMatcher>,
++    range_regex: Arc<regex::Regex>,
++    case_insensitive: bool,
++}
++
++impl CompiledTextQuery {
++    /// Whether the compiled query resolves to case-insensitive matching.
++    #[must_use]
++    pub fn case_insensitive(&self) -> bool {
++        self.case_insensitive
++    }
++    /// The compiled grep matcher for this query.
++    #[must_use]
++    pub fn matcher(&self) -> &grep_regex::RegexMatcher {
++        &self.matcher
++    }
++    /// The compiled range regex mirroring the matcher.
++    #[must_use]
++    pub fn range_regex(&self) -> &regex::Regex {
++        &self.range_regex
++    }
++}
++
+ fn parse_err(message: String) -> ScodeError {
+     ScodeError::new(ErrorCode::Parse, message)
+ }
+@@ -188,7 +216,7 @@ impl TextQuery {
+     /// the audit size cap, compilable regex/literal matcher, and
+     /// compilable include/exclude globs. All failures are
+     /// `E_PARSE` with the offending text included; nothing panics.
+-    pub fn validate(&self) -> ScodeResult<()> {
++    pub fn validate(&self) -> ScodeResult<CompiledTextQuery> {
+         if self.pattern.is_empty() {
+             return Err(parse_err("search pattern must not be empty".to_string()));
+         }
+@@ -204,19 +232,15 @@ impl TextQuery {
+                 self.pattern
+             )));
+         }
+-        self.build_matcher()?;
+-        if self.is_regex {
+-            regex::RegexBuilder::new(&self.pattern)
+-                .case_insensitive(self.case_insensitive_resolved())
+-                .build()
+-                .map_err(|e| {
+-                    parse_err(format!("invalid search pattern {:?}: {e}", self.pattern))
+-                })?;
+-        }
+-        // Glob validation through the same overrides builder the
+-        // walk uses (root is irrelevant for syntax checking).
++        let matcher = self.build_matcher()?;
++        let resolved = self.case_insensitive_resolved();
++        let range_regex = range_regex_for_resolved(self, resolved)?;
+         build_overrides(Path::new("."), self)?;
+-        Ok(())
++        Ok(CompiledTextQuery {
++            matcher: Arc::new(matcher),
++            range_regex,
++            case_insensitive: resolved,
++        })
+     }
+ }
+ 
+@@ -738,7 +762,7 @@ pub trait MatchSink {
+     fn on_file(&mut self, path: &Path) -> bool;
+     /// Called per matching line, in file order within a file.
+     /// `false` stops the search.
+-    fn on_match(&mut self, m: FileMatch) -> bool;
++    fn on_match(&mut self, m: &FileMatch) -> bool;
+     /// Called after a file's emitted matches, with exactly the
+     /// matches delivered via `on_match` for this file (a prefix
+     /// of the worker's matches when the result cap fired).
+@@ -783,8 +807,8 @@ impl MatchSink for CollectSink {
+         true
+     }
+ 
+-    fn on_match(&mut self, m: FileMatch) -> bool {
+-        self.matches.push(m);
++    fn on_match(&mut self, m: &FileMatch) -> bool {
++        self.matches.push(m.clone());
+         true
+     }
+ 
+@@ -1180,7 +1204,7 @@ impl EmitState<'_> {
+                 self.emitted_atomic
+                     .store(counters.emitted, AtomicOrdering::Relaxed);
+             }
+-            if !self.sink.on_match(m.clone()) {
++            if !self.sink.on_match(m) {
+                 // No further sink calls after false (W9 L2).
+                 return false;
+             }
+@@ -1194,7 +1218,7 @@ impl EmitState<'_> {
+ /// patterns are escaped, regex patterns used as-is, both with
+ /// the resolved case mode and — for whole-word queries —
+ /// unicode word-half boundaries (grep-regex `into_word`).
+-fn range_regex_for(q: &TextQuery) -> ScodeResult<Arc<regex::Regex>> {
++fn range_regex_for_resolved(q: &TextQuery, resolved: bool) -> ScodeResult<Arc<regex::Regex>> {
+     let range_source = if q.is_regex {
+         q.pattern.clone()
+     } else {
+@@ -1207,7 +1231,7 @@ fn range_regex_for(q: &TextQuery) -> ScodeResult<Arc<regex::Regex>> {
+     };
+     Ok(Arc::new(
+         regex::RegexBuilder::new(&range_pattern)
+-            .case_insensitive(q.case_insensitive_resolved())
++            .case_insensitive(resolved)
+             .build()
+             .map_err(|e| parse_err(format!("invalid search pattern {:?}: {e}", q.pattern)))?,
+     ))
+@@ -1228,7 +1252,7 @@ pub fn search_text(
+     workers: usize,
+ ) -> ScodeResult<SearchReport> {
+     let started = Instant::now();
+-    q.validate()?;
++    let compiled = q.validate()?;
+     if !root.exists() {
+         return Err(ScodeError::new(
+             ErrorCode::NotFound,
+@@ -1261,8 +1285,8 @@ pub fn search_text(
+             elapsed: started.elapsed(),
+         });
+     }
+-    let matcher = Arc::new(q.build_matcher()?);
+-    let range_regex: Arc<regex::Regex> = range_regex_for(q)?;
++    let matcher = Arc::clone(&compiled.matcher);
++    let range_regex: Arc<regex::Regex> = Arc::clone(&compiled.range_regex);
+     let cap = q.max_results;
+ 
+     // Pre-enumerate index paths (no walk) or prepare the walker.
+@@ -1419,49 +1443,52 @@ pub fn search_text(
+     })
+ }
+ 
+-/// Monotonic byte-to-UTF-16 mapper for one file (W9 H1/H2).
+-/// Line starts are precomputed once; offsets then advance a
+-/// cursor instead of rescanning from the file start per match.
+-/// Offsets before the cursor fall back to the owning line start
+-/// plus a within-line scan. Lenient: clamped and adjusted down
+-/// to a char boundary.
+ pub(crate) struct Utf16Mapper<'a> {
+     source: &'a str,
+-    line_starts: Vec<(usize, u32)>,
+-    total_utf16: u32,
++    starts: Option<Vec<usize>>,
+     cursor_byte: usize,
+     cursor_utf16: u32,
+ }
+ 
+ impl<'a> Utf16Mapper<'a> {
+     pub(crate) fn new(source: &'a str) -> Self {
+-        let mut line_starts: Vec<(usize, u32)> = vec![(0, 0)];
+-        let mut utf16: u32 = 0;
+-        for (byte, ch) in source.char_indices() {
+-            if ch == '\n' {
+-                line_starts.push((byte + 1, utf16 + 1));
+-            }
+-            utf16 = utf16.saturating_add(ch.len_utf16() as u32);
+-        }
+         Self {
+             source,
+-            line_starts,
+-            total_utf16: utf16,
++            starts: None,
+             cursor_byte: 0,
+             cursor_utf16: 0,
+         }
+     }
+ 
+     fn utf16_len(s: &str) -> u32 {
+-        s.encode_utf16().count() as u32
++        if s.is_ascii() {
++            return s.len() as u32;
++        }
++        let mut units: u32 = 0;
++        for &b in s.as_bytes() {
++            if b & 0xC0 != 0x80 {
++                units = units.saturating_add(1);
++                if b >= 0xF0 {
++                    units = units.saturating_add(1);
++                }
++            }
++        }
++        units
+     }
+ 
+-    /// (byte start, UTF-16 start) of 0-based line.
+-    pub(crate) fn line_start(&self, line: usize) -> (usize, u32) {
+-        self.line_starts
+-            .get(line)
+-            .copied()
+-            .unwrap_or((self.source.len(), self.total_utf16))
++    pub(crate) fn line_start(&mut self, line: usize) -> (usize, u32) {
++        let byte = {
++            let starts = self.starts.get_or_insert_with(|| {
++                let mut starts = vec![0usize];
++                for pos in memchr::memchr_iter(b'\n', self.source.as_bytes()) {
++                    starts.push(pos + 1);
++                }
++                starts
++            });
++            starts.get(line).copied().unwrap_or(self.source.len())
++        };
++        let utf16 = self.utf16_at(byte);
++        (byte, utf16)
+     }
+ 
+     pub(crate) fn utf16_at(&mut self, byte_offset: usize) -> u32 {
+@@ -1473,20 +1500,13 @@ impl<'a> Utf16Mapper<'a> {
+             self.cursor_utf16 = self
+                 .cursor_utf16
+                 .saturating_add(Self::utf16_len(&self.source[self.cursor_byte..clamped]));
+-            self.cursor_byte = clamped;
+-            self.cursor_utf16
+         } else {
+-            let idx = self
+-                .line_starts
+-                .partition_point(|(b, _)| *b <= clamped)
+-                .saturating_sub(1);
+-            let (line_byte, line_utf16) = self.line_starts[idx];
+-            let result =
+-                line_utf16.saturating_add(Self::utf16_len(&self.source[line_byte..clamped]));
+-            self.cursor_byte = clamped;
+-            self.cursor_utf16 = result;
+-            result
++            self.cursor_utf16 = self
++                .cursor_utf16
++                .saturating_sub(Self::utf16_len(&self.source[clamped..self.cursor_byte]));
+         }
++        self.cursor_byte = clamped;
++        self.cursor_utf16
+     }
+ }
+ 
+@@ -1520,56 +1540,62 @@ where
+     }
+     let finder = memchr::memmem::Finder::new(needle.as_bytes());
+     let nthreads = workers.clamp(1, 64).min(paths.len());
+-    let chunk_size = paths.len().div_ceil(nthreads);
+-    let chunks: Vec<&[PathBuf]> = paths.chunks(chunk_size).collect();
+-    std::thread::scope(|scope| {
+-        let mut handles: Vec<(&[PathBuf], std::thread::ScopedJoinHandle<'_, Vec<PathBuf>>)> =
+-            Vec::with_capacity(chunks.len());
+-        for chunk in &chunks {
+-            let finder = finder.clone();
+-            handles.push((
+-                chunk,
+-                scope.spawn(move || {
+-                    chunk
+-                        .iter()
+-                        .filter(|p| {
+-                            cancel.is_current(generation)
+-                                && !stop()
+-                                && read_capped(p, crate::MAX_TEXT_FILE_BYTES)
+-                                    .is_some_and(|bytes| finder.find(&bytes).is_some())
+-                        })
+-                        .cloned()
+-                        .collect::<Vec<PathBuf>>()
+-                }),
+-            ));
+-        }
+-        let mut stopped = false;
+-        for (chunk, handle) in handles {
+-            if stopped {
+-                let _ = handle.join();
+-                continue;
++    const SUBCHUNK: usize = 128;
++    for batch in paths.chunks(SUBCHUNK * nthreads) {
++        let chunks: Vec<&[PathBuf]> = batch.chunks(SUBCHUNK).collect();
++        let stopped = std::thread::scope(|scope| {
++            let mut handles: Vec<(&[PathBuf], std::thread::ScopedJoinHandle<'_, Vec<PathBuf>>)> =
++                Vec::with_capacity(chunks.len());
++            for chunk in &chunks {
++                let finder = finder.clone();
++                handles.push((
++                    chunk,
++                    scope.spawn(move || {
++                        chunk
++                            .iter()
++                            .filter(|p| {
++                                cancel.is_current(generation)
++                                    && !stop()
++                                    && read_capped(p, crate::MAX_TEXT_FILE_BYTES, None)
++                                        .is_some_and(|bytes| finder.find(&bytes).is_some())
++                            })
++                            .cloned()
++                            .collect::<Vec<PathBuf>>()
++                    }),
++                ));
+             }
+-            match handle.join() {
+-                Ok(candidates) => {
+-                    for p in candidates {
+-                        if !send(p) {
+-                            stopped = true;
+-                            break;
++            let mut stopped = false;
++            for (chunk, handle) in handles {
++                if stopped {
++                    let _ = handle.join();
++                    continue;
++                }
++                match handle.join() {
++                    Ok(candidates) => {
++                        for p in candidates {
++                            if !send(p) {
++                                stopped = true;
++                                break;
++                            }
+                         }
+                     }
+-                }
+-                Err(_) => {
+-                    for p in chunk.iter().cloned() {
+-                        if !send(p) {
+-                            stopped = true;
+-                            break;
++                    Err(_) => {
++                        for p in chunk.iter().cloned() {
++                            if !send(p) {
++                                stopped = true;
++                                break;
++                            }
+                         }
+                     }
+                 }
+             }
++            stopped
++        });
++        if stopped || !cancel.is_current(generation) || stop() {
++            return true;
+         }
+-        true
+-    })
++    }
++    true
+ }
+ /// Searches one in-memory text slice for `q`, delivering matches
+ /// to `sink` attributed to `path` (W14 task 4). This is the
+@@ -1587,9 +1613,22 @@ pub fn search_slice(
+     q: &TextQuery,
+     sink: &mut dyn MatchSink,
+     cancel: &CancelToken,
++) -> ScodeResult<SearchReport> {
++    let compiled = q.validate()?;
++    search_slice_compiled(path, text, &compiled, q.max_results, sink, cancel)
++}
++
++/// Searches one in-memory slice with an already-validated compiled query; `max_results` is supplied per call.
++#[allow(clippy::too_many_arguments)]
++pub fn search_slice_compiled(
++    path: &Path,
++    text: &[u8],
++    compiled: &CompiledTextQuery,
++    max_results: usize,
++    sink: &mut dyn MatchSink,
++    cancel: &CancelToken,
+ ) -> ScodeResult<SearchReport> {
+     let started = Instant::now();
+-    q.validate()?;
+     let generation = cancel.generation();
+     if cancel.is_cancelled() {
+         cancel.acknowledge();
+@@ -1603,7 +1642,7 @@ pub fn search_slice(
+             elapsed: started.elapsed(),
+         });
+     }
+-    if q.max_results == 0 {
++    if max_results == 0 {
+         return Ok(SearchReport {
+             files: 0,
+             matches: 0,
+@@ -1614,8 +1653,6 @@ pub fn search_slice(
+             elapsed: started.elapsed(),
+         });
+     }
+-    let matcher = q.build_matcher()?;
+-    let range_regex = range_regex_for(q)?;
+     let emitted = AtomicUsize::new(0);
+     let binary_skipped = AtomicUsize::new(0);
+     // Collect before emitting, exactly as the disk worker +
+@@ -1631,9 +1668,9 @@ pub fn search_slice(
+         search_contents(
+             path,
+             text,
+-            &matcher,
+-            &range_regex,
+-            q.max_results,
++            &compiled.matcher,
++            &compiled.range_regex,
++            max_results,
+             &emitted,
+             &binary_skipped,
+             cancel,
+@@ -1676,14 +1713,14 @@ pub fn search_slice(
+             stopped = true;
+             break;
+         }
+-        if delivered >= q.max_results {
++        if delivered >= max_results {
+             truncated_by_cap = true;
+             sink.on_file_done(path, &collected[..delivered]);
+             stopped = true;
+             break;
+         }
+         delivered += 1;
+-        if !sink.on_match(m.clone()) {
++        if !sink.on_match(m) {
+             stopped = true;
+             break;
+         }
+@@ -1706,6 +1743,40 @@ pub fn search_slice(
+     })
+ }
+ 
++thread_local! {
++    static SEARCHER: RefCell<grep_searcher::Searcher> = RefCell::new(build_searcher());
++}
++
++fn build_searcher() -> grep_searcher::Searcher {
++    grep_searcher::SearcherBuilder::new()
++        .memory_map(grep_searcher::MmapChoice::never())
++        .binary_detection(grep_searcher::BinaryDetection::quit(0))
++        .line_number(true)
++        .multi_line(false)
++        .build()
++}
++
++struct FirstMatchSink<'a> {
++    found: bool,
++    cancel: &'a CancelToken,
++    generation: u64,
++}
++
++impl grep_searcher::Sink for FirstMatchSink<'_> {
++    type Error = std::io::Error;
++    fn matched(
++        &mut self,
++        _searcher: &grep_searcher::Searcher,
++        _mat: &grep_searcher::SinkMatch<'_>,
++    ) -> Result<bool, Self::Error> {
++        if !self.cancel.is_current(self.generation) {
++            return Ok(false);
++        }
++        self.found = true;
++        Ok(false)
++    }
++}
++
+ /// Slice search over already-read `contents` (shared by the
+ /// on-disk worker and `search_slice`): binary (NUL) contents are
+ /// counted and skipped; everything else goes through the same
+@@ -1726,7 +1797,22 @@ fn search_contents(
+         binary_skipped.fetch_add(1, AtomicOrdering::Relaxed);
+         return Vec::new();
+     }
+-    let source = String::from_utf8_lossy(contents);
++    let mut probe = FirstMatchSink {
++        found: false,
++        cancel,
++        generation,
++    };
++    SEARCHER.with(|cell| {
++        let mut searcher = cell.borrow_mut();
++        let _ = searcher.search_slice(matcher, contents, &mut probe);
++    });
++    if !probe.found {
++        return Vec::new();
++    }
++    let source: Cow<'_, str> = match std::str::from_utf8(contents) {
++        Ok(valid) => Cow::Borrowed(valid),
++        Err(_) => String::from_utf8_lossy(contents),
++    };
+     let mapper = Utf16Mapper::new(&source);
+     let mut collector = Collector {
+         path: path.to_path_buf(),
+@@ -1738,13 +1824,10 @@ fn search_contents(
+         generation,
+         out: Vec::new(),
+     };
+-    let mut searcher = grep_searcher::SearcherBuilder::new()
+-        .memory_map(grep_searcher::MmapChoice::never())
+-        .binary_detection(grep_searcher::BinaryDetection::quit(0))
+-        .line_number(true)
+-        .multi_line(false)
+-        .build();
+-    let _ = searcher.search_slice(matcher, contents, &mut collector);
++    SEARCHER.with(|cell| {
++        let mut searcher = cell.borrow_mut();
++        let _ = searcher.search_slice(matcher, contents, &mut collector);
++    });
+     collector.out
+ }
+ /// Searches one file, returning its matches in line order.
+@@ -1770,7 +1853,7 @@ fn search_one_file(
+     if !meta.is_file() || meta.len() > crate::MAX_TEXT_FILE_BYTES {
+         return Vec::new();
+     }
+-    let contents = match read_capped(path, crate::MAX_TEXT_FILE_BYTES) {
++    let contents = match read_capped(path, crate::MAX_TEXT_FILE_BYTES, Some(meta.len())) {
+         Some(c) => c,
+         None => return Vec::new(),
+     };
+@@ -1789,9 +1872,17 @@ fn search_one_file(
+     )
+ }
+ 
+-fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
++fn read_capped(path: &Path, cap: u64, known_len: Option<u64>) -> Option<Vec<u8>> {
++    let len = match known_len {
++        Some(len) => len,
++        None => std::fs::metadata(path).ok()?.len(),
++    };
++    if len > cap {
++        return None;
++    }
++    let capacity = usize::try_from(len).ok()?;
+     let mut file = std::fs::File::open(path).ok()?;
+-    let mut buf = Vec::new();
++    let mut buf = Vec::with_capacity(capacity);
+     let limit = cap.saturating_add(1);
+     file.by_ref().take(limit).read_to_end(&mut buf).ok()?;
+     if buf.len() as u64 > cap {
+@@ -1870,3 +1961,108 @@ impl grep_searcher::Sink for Collector<'_> {
+         Ok(self.out.len() <= self.cap)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn reference_utf16(source: &str, mut byte: usize) -> u32 {
++        byte = byte.min(source.len());
++        while byte > 0 && !source.is_char_boundary(byte) {
++            byte -= 1;
++        }
++        source[..byte].encode_utf16().count() as u32
++    }
++
++    fn reference_line_starts(source: &str) -> Vec<(usize, u32)> {
++        let mut starts = vec![(0, 0)];
++        let mut utf16: u32 = 0;
++        for (byte, ch) in source.char_indices() {
++            if ch == '\n' {
++                starts.push((byte + 1, utf16 + 1));
++            }
++            utf16 = utf16.saturating_add(ch.len_utf16() as u32);
++        }
++        starts
++    }
++
++    #[test]
++    fn utf16_mapper_offsets_match_reference_forward_and_backward() {
++        let sources = [
++            "",
++            "abc",
++            "a\nb\n",
++            "漢字🦀 abc\nplain 🦀\n",
++            "no newline 漢字",
++            "\n\n🦀",
++        ];
++        for source in sources {
++            let mut mapper = Utf16Mapper::new(source);
++            let mut offsets: Vec<usize> = (0..=source.len()).step_by(3).collect();
++            if offsets.last().copied() != Some(source.len()) {
++                offsets.push(source.len());
++            }
++            for offset in offsets.iter().copied().chain(offsets.iter().rev().copied()) {
++                assert_eq!(mapper.utf16_at(offset), reference_utf16(source, offset));
++            }
++            let starts = reference_line_starts(source);
++            for line in 0..starts.len() + 2 {
++                let expected = starts
++                    .get(line)
++                    .copied()
++                    .unwrap_or((source.len(), reference_utf16(source, source.len())));
++                assert_eq!(mapper.line_start(line), expected);
++            }
++        }
++    }
++
++    #[test]
++    fn prefilter_first_send_waits_only_for_first_subchunk() {
++        let dir = tempfile::tempdir().expect("tempdir");
++        let filler = "filler line alpha beta gamma delta epsilon zeta\n".repeat(700);
++        let mut paths = Vec::with_capacity(2000);
++        for i in 0..2000usize {
++            let path = dir.path().join(format!("f{i:04}.txt"));
++            let content = if i % 100 == 0 {
++                format!("{filler}needle_xyz here\n")
++            } else {
++                filler.clone()
++            };
++            std::fs::write(&path, content).expect("write fixture");
++            paths.push(path);
++        }
++        let token = CancelToken::new();
++        let generation = token.generation();
++        let started = Instant::now();
++        let mut first_send: Option<std::time::Duration> = None;
++        let mut sent: Vec<PathBuf> = Vec::new();
++        let handled = prefilter_dispatch(
++            &paths,
++            "needle_xyz",
++            &token,
++            generation,
++            1,
++            &|| false,
++            &mut |p| {
++                if first_send.is_none() {
++                    first_send = Some(started.elapsed());
++                }
++                sent.push(p);
++                true
++            },
++        );
++        assert!(handled);
++        let expected: Vec<PathBuf> = paths
++            .iter()
++            .enumerate()
++            .filter(|(i, _)| i % 100 == 0)
++            .map(|(_, p)| p.clone())
++            .collect();
++        assert_eq!(sent, expected);
++        let elapsed = first_send.expect("at least one candidate sent");
++        assert!(
++            elapsed < std::time::Duration::from_millis(80),
++            "O4 first prefilter send after {elapsed:?} (bound 80ms)"
++        );
++    }
++}
+diff --git a/crates/scode-search/tests/cancel_props.rs b/crates/scode-search/tests/cancel_props.rs
+index 3c9940e..15e7b95 100644
+--- a/crates/scode-search/tests/cancel_props.rs
++++ b/crates/scode-search/tests/cancel_props.rs
+@@ -27,7 +27,7 @@ impl MatchSink for CancelSink {
+     fn on_file(&mut self, _p: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, _m: FileMatch) -> bool {
++    fn on_match(&mut self, _m: &FileMatch) -> bool {
+         if self.token.is_cancelled() {
+             self.after_cancel += 1;
+         }
+diff --git a/crates/scode-search/tests/structural_search.rs b/crates/scode-search/tests/structural_search.rs
+index 977271e..ef5277c 100644
+--- a/crates/scode-search/tests/structural_search.rs
++++ b/crates/scode-search/tests/structural_search.rs
+@@ -29,8 +29,8 @@ impl StructuralSink for Collect {
+         self.files.push(path.to_path_buf());
+         true
+     }
+-    fn on_match(&mut self, m: StructuralMatch) -> bool {
+-        self.matches.push(m);
++    fn on_match(&mut self, m: &StructuralMatch) -> bool {
++        self.matches.push(m.clone());
+         true
+     }
+     fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
+@@ -387,7 +387,7 @@ fn structural_cancel_via_sink() {
+         fn on_file(&mut self, _p: &Path) -> bool {
+             true
+         }
+-        fn on_match(&mut self, _m: StructuralMatch) -> bool {
++        fn on_match(&mut self, _m: &StructuralMatch) -> bool {
+             if self.token.is_cancelled() {
+                 self.after += 1;
+             }
+@@ -710,7 +710,7 @@ impl StructuralSink for DoneLenStructuralSink {
+     fn on_file(&mut self, _path: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, _m: StructuralMatch) -> bool {
++    fn on_match(&mut self, _m: &StructuralMatch) -> bool {
+         self.seen += 1;
+         !self.false_on_first
+     }
+diff --git a/crates/scode-search/tests/text_search.rs b/crates/scode-search/tests/text_search.rs
+index 0f8a1eb..e46429b 100644
+--- a/crates/scode-search/tests/text_search.rs
++++ b/crates/scode-search/tests/text_search.rs
+@@ -161,7 +161,7 @@ impl MatchSink for StopAtFirst {
+     fn on_file(&mut self, _path: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, _m: FileMatch) -> bool {
++    fn on_match(&mut self, _m: &FileMatch) -> bool {
+         self.seen += 1;
+         false
+     }
+@@ -433,7 +433,7 @@ impl MatchSink for DoneLenSink {
+     fn on_file(&mut self, _path: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, _m: FileMatch) -> bool {
++    fn on_match(&mut self, _m: &FileMatch) -> bool {
+         self.seen += 1;
+         !self.false_on_first
+     }
+diff --git a/crates/scode-search/tests/w12_regressions.rs b/crates/scode-search/tests/w12_regressions.rs
+index b29fd67..b8a696e 100644
+--- a/crates/scode-search/tests/w12_regressions.rs
++++ b/crates/scode-search/tests/w12_regressions.rs
+@@ -52,8 +52,8 @@ impl StructuralSink for Collect {
+     fn on_file(&mut self, _path: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, m: StructuralMatch) -> bool {
+-        self.matches.push(m);
++    fn on_match(&mut self, m: &StructuralMatch) -> bool {
++        self.matches.push(m.clone());
+         true
+     }
+     fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
+@@ -393,7 +393,7 @@ impl scode_search::MatchSink for PanicSink {
+     fn on_file(&mut self, _path: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, _m: FileMatch) -> bool {
++    fn on_match(&mut self, _m: &FileMatch) -> bool {
+         panic!("w12 n5 sink panic");
+     }
+     fn on_file_done(&mut self, _path: &Path, _matches: &[FileMatch]) {}
+diff --git a/crates/scode-search/tests/w14_regressions.rs b/crates/scode-search/tests/w14_regressions.rs
+index 6c49b0a..76a73c2 100644
+--- a/crates/scode-search/tests/w14_regressions.rs
++++ b/crates/scode-search/tests/w14_regressions.rs
+@@ -93,8 +93,8 @@ impl StructuralSink for Collect {
+     fn on_file(&mut self, _path: &Path) -> bool {
+         true
+     }
+-    fn on_match(&mut self, m: StructuralMatch) -> bool {
+-        self.matches.push(m);
++    fn on_match(&mut self, m: &StructuralMatch) -> bool {
++        self.matches.push(m.clone());
+         true
+     }
+     fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
+diff --git a/crates/scode-search/tests/w15_regressions.rs b/crates/scode-search/tests/w15_regressions.rs
+index 93a0e83..36b0cc5 100644
+--- a/crates/scode-search/tests/w15_regressions.rs
++++ b/crates/scode-search/tests/w15_regressions.rs
+@@ -70,8 +70,8 @@ impl MatchSink for ScriptSink {
+         }
+         true
+     }
+-    fn on_match(&mut self, m: FileMatch) -> bool {
+-        self.delivered.push(m);
++    fn on_match(&mut self, m: &FileMatch) -> bool {
++        self.delivered.push(m.clone());
+         let n = self.delivered.len();
+         if self.cancel_on == Some(n) {
+             self.token.cancel();
+diff --git a/crates/scode-search/tests/w30_regressions.rs b/crates/scode-search/tests/w30_regressions.rs
+new file mode 100644
+index 0000000..25c7ca4
+--- /dev/null
++++ b/crates/scode-search/tests/w30_regressions.rs
+@@ -0,0 +1,362 @@
++use scode_search::{
++    CancelToken, Case, CollectSink, FileMatch, MatchSink, StructuralMatch, StructuralQuery,
++    StructuralSink, TextQuery, search_slice, search_structural, search_text,
++};
++use scode_syntax::LanguageId;
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::path::Path;
++use std::sync::atomic::{AtomicUsize, Ordering};
++use std::sync::{Mutex, MutexGuard};
++
++static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
++static REALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
++static BYTES_ALLOCATED: AtomicUsize = AtomicUsize::new(0);
++static SERIAL: Mutex<()> = Mutex::new(());
++
++struct Counting;
++
++#[global_allocator]
++static GLOBAL: Counting = Counting;
++
++unsafe impl GlobalAlloc for Counting {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        let ptr = unsafe { System.alloc(layout) };
++        if !ptr.is_null() {
++            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
++            BYTES_ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
++        }
++        ptr
++    }
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        unsafe { System.dealloc(ptr, layout) }
++    }
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
++        let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
++        if !new_ptr.is_null() {
++            REALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
++            if new_size > layout.size() {
++                BYTES_ALLOCATED.fetch_add(new_size - layout.size(), Ordering::Relaxed);
++            }
++        }
++        new_ptr
++    }
++}
++
++fn serial() -> MutexGuard<'static, ()> {
++    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++fn snapshot() -> (usize, usize, usize) {
++    (
++        ALLOC_COUNT.load(Ordering::Relaxed),
++        REALLOC_COUNT.load(Ordering::Relaxed),
++        BYTES_ALLOCATED.load(Ordering::Relaxed),
++    )
++}
++
++fn delta(before: (usize, usize, usize)) -> (usize, usize, usize) {
++    let now = snapshot();
++    (now.0 - before.0, now.1 - before.1, now.2 - before.2)
++}
++
++fn literal(pattern: &str) -> TextQuery {
++    TextQuery {
++        pattern: pattern.to_string(),
++        case: Case::Sensitive,
++        ..TextQuery::default()
++    }
++}
++
++struct CountingSink {
++    count: usize,
++    chars: usize,
++}
++
++impl MatchSink for CountingSink {
++    fn on_file(&mut self, _path: &Path) -> bool {
++        true
++    }
++    fn on_match(&mut self, m: &FileMatch) -> bool {
++        self.count += 1;
++        self.chars += m.line_text.len();
++        true
++    }
++    fn on_file_done(&mut self, _path: &Path, _matches: &[FileMatch]) {}
++}
++
++struct CountingStructuralSink {
++    count: usize,
++}
++
++impl StructuralSink for CountingStructuralSink {
++    fn on_file(&mut self, _path: &Path) -> bool {
++        true
++    }
++    fn on_match(&mut self, _m: &StructuralMatch) -> bool {
++        self.count += 1;
++        true
++    }
++    fn on_file_done(&mut self, _path: &Path, _matches: &[StructuralMatch]) {}
++}
++
++fn registry_rust() -> (scode_syntax::Registry, LanguageId) {
++    let mut reg = scode_syntax::Registry::new();
++    for spec in scode_languages::builtin_packs().expect("builtin packs") {
++        let (pack, _warnings) = scode_syntax::Pack::compile(spec).expect("compile pack");
++        reg.register(pack).expect("register pack");
++    }
++    let rust = reg.by_name("rust").expect("rust pack");
++    (reg, rust)
++}
++
++fn write_file(path: &Path, content: &str) {
++    if let Some(parent) = path.parent() {
++        std::fs::create_dir_all(parent).expect("mkdir");
++    }
++    std::fs::write(path, content).expect("write fixture");
++}
++
++fn sweep_content(with_needle: bool) -> String {
++    let mut content = String::with_capacity(1024);
++    for line in 0..28 {
++        if with_needle && line == 10 {
++            content.push_str("xx needle_xyz yy filler line here\n");
++        } else {
++            content.push_str(&format!("filler line {line} alpha beta gamma delta\n"));
++        }
++    }
++    content
++}
++
++#[test]
++fn o1_o5_sweep_bytes_beat_bound() {
++    let _guard = serial();
++    let dir = tempfile::tempdir().expect("tempdir");
++    for i in 0..2000usize {
++        let path = dir
++            .path()
++            .join(format!("sub{:02}", i % 20))
++            .join(format!("f{i:04}.txt"));
++        write_file(&path, &sweep_content(i % 100 == 0));
++    }
++    let q = literal("needle_xyz");
++    let mut warm = CollectSink::new();
++    let warm_report = search_text(None, dir.path(), &q, &mut warm, &CancelToken::new(), 1)
++        .expect("warmup search");
++    assert_eq!(warm_report.matches, 20);
++    let before = snapshot();
++    let mut sink = CollectSink::new();
++    let report =
++        search_text(None, dir.path(), &q, &mut sink, &CancelToken::new(), 1).expect("sweep search");
++    let (allocs, reallocs, bytes) = delta(before);
++    assert_eq!(report.matches, 20);
++    assert_eq!(sink.matches.len(), 20);
++    assert!(
++        bytes <= 6_000_000,
++        "O1/O5 2000-file sweep allocated {bytes} bytes (bound 6000000, allocs={allocs} reallocs={reallocs})"
++    );
++    assert!(
++        allocs <= 30_000,
++        "O1/O5 2000-file sweep allocated {allocs} times (bound 30000, reallocs={reallocs} bytes={bytes})"
++    );
++}
++
++#[test]
++fn o2_absent_slice_bytes_beat_bound() {
++    let _guard = serial();
++    let unit = b"the quick brown fox jumps over the lazy dog 0123456789 filler variance\n";
++    let mut text = Vec::with_capacity(5_000_000 + unit.len());
++    while text.len() < 5_000_000 {
++        text.extend_from_slice(unit);
++    }
++    text.truncate(5_000_000);
++    let q = literal("absent_xyz_qqq");
++    let mut warm = CollectSink::new();
++    let warm_report = search_slice(
++        Path::new("a.txt"),
++        &text,
++        &q,
++        &mut warm,
++        &CancelToken::new(),
++    )
++    .expect("warmup slice");
++    assert_eq!(warm_report.matches, 0);
++    let before = snapshot();
++    let mut sink = CollectSink::new();
++    let report = search_slice(
++        Path::new("a.txt"),
++        &text,
++        &q,
++        &mut sink,
++        &CancelToken::new(),
++    )
++    .expect("absent slice");
++    let (allocs, reallocs, bytes) = delta(before);
++    assert_eq!(report.matches, 0);
++    assert!(sink.matches.is_empty());
++    assert!(
++        bytes <= 1_200_000,
++        "O2 absent 5MB slice allocated {bytes} bytes (bound 1200000, allocs={allocs} reallocs={reallocs})"
++    );
++}
++
++#[test]
++fn o2_utf16_ranges_match_reference() {
++    let _guard = serial();
++    let content = "漢字🦀 abc needle_xyz tail\nplain line\n🦀漢字 needle_xyz end\n";
++    let q = literal("needle_xyz");
++    let mut sink = CollectSink::new();
++    let report = search_slice(
++        Path::new("a.txt"),
++        content.as_bytes(),
++        &q,
++        &mut sink,
++        &CancelToken::new(),
++    )
++    .expect("slice");
++    assert_eq!(report.matches, 2);
++    let first_byte = content.find("needle_xyz").expect("first");
++    let second_byte = content[first_byte + 1..]
++        .find("needle_xyz")
++        .map(|off| off + first_byte + 1)
++        .expect("second");
++    let utf16_prefix = |byte: usize| content[..byte].encode_utf16().count() as u32;
++    let second_line_byte = content
++        .match_indices('\n')
++        .nth(1)
++        .map(|(pos, _)| pos + 1)
++        .expect("second newline");
++    let expected = [
++        (0u32, utf16_prefix(first_byte)),
++        (2u32, utf16_prefix(second_byte)),
++    ];
++    for (idx, (line, start_utf16)) in expected.iter().enumerate() {
++        let m = &sink.matches[idx];
++        assert_eq!(m.line, *line);
++        assert_eq!(m.range.start, *start_utf16);
++        assert_eq!(m.range.end, start_utf16 + 10);
++    }
++    let second_line_start_utf16 = utf16_prefix(second_line_byte);
++    assert_eq!(
++        sink.matches[1].column_utf16,
++        sink.matches[1].range.start - second_line_start_utf16
++    );
++}
++
++#[test]
++fn o3_regex_slice_compile_allocs_beat_bound() {
++    let _guard = serial();
++    let q = TextQuery {
++        pattern: "fn\\s+\\w+\\(needle\\)".to_string(),
++        case: Case::Smart,
++        is_regex: true,
++        ..TextQuery::default()
++    };
++    let text = b"fn helper(needle)\nxx needle_xyz yy\nnothing\n";
++    for _ in 0..2 {
++        let mut sink = CollectSink::new();
++        let report = search_slice(Path::new("a.txt"), text, &q, &mut sink, &CancelToken::new())
++            .expect("warmup slice");
++        assert_eq!(report.matches, 1);
++    }
++    let before = snapshot();
++    let mut last_matches = 0usize;
++    for _ in 0..20 {
++        let mut sink = CollectSink::new();
++        let report = search_slice(Path::new("a.txt"), text, &q, &mut sink, &CancelToken::new())
++            .expect("regex slice");
++        last_matches = report.matches;
++    }
++    let (allocs, reallocs, bytes) = delta(before);
++    assert_eq!(last_matches, 1);
++    assert!(
++        allocs <= 200_000,
++        "O3 20 regex slices allocated {allocs} times (bound 200000, per-slice bound 10000, reallocs={reallocs} bytes={bytes})"
++    );
++}
++
++#[test]
++fn o6_emit_allocs_beat_bound() {
++    let _guard = serial();
++    let mut content = String::with_capacity(400_000);
++    for i in 0..10_000 {
++        content.push_str(&format!("line {i} needle_xyz filler\n"));
++    }
++    let q = TextQuery {
++        max_results: 1_000_000,
++        ..literal("needle_xyz")
++    };
++    let warm_sink = CountingSink { count: 0, chars: 0 };
++    let mut warm_sink = warm_sink;
++    let warm_report = search_slice(
++        Path::new("a.txt"),
++        content.as_bytes(),
++        &q,
++        &mut warm_sink,
++        &CancelToken::new(),
++    )
++    .expect("warmup slice");
++    assert_eq!(warm_report.matches, 10_000);
++    let before = snapshot();
++    let mut sink = CountingSink { count: 0, chars: 0 };
++    let report = search_slice(
++        Path::new("a.txt"),
++        content.as_bytes(),
++        &q,
++        &mut sink,
++        &CancelToken::new(),
++    )
++    .expect("emit slice");
++    let (allocs, reallocs, bytes) = delta(before);
++    assert_eq!(report.matches, 10_000);
++    assert_eq!(sink.count, 10_000);
++    assert!(
++        allocs <= 25_000,
++        "O6 10000 emitted matches allocated {allocs} times (bound 25000, reallocs={reallocs} bytes={bytes})"
++    );
++}
++
++#[test]
++fn o7_structural_langfilter_allocs_beat_bound() {
++    let _guard = serial();
++    let (reg, rust) = registry_rust();
++    let dir = tempfile::tempdir().expect("tempdir");
++    for i in 0..4000usize {
++        write_file(
++            &dir.path().join(format!("f{i:04}.txt")),
++            "fn f() { let x = 1; }\n",
++        );
++    }
++    let q = StructuralQuery::new(rust, "let $X = $Y;");
++    let mut warm = CountingStructuralSink { count: 0 };
++    let warm_report = search_structural(
++        None,
++        dir.path(),
++        &reg,
++        &q,
++        &mut warm,
++        &CancelToken::new(),
++        1,
++    )
++    .expect("warmup structural");
++    assert_eq!(warm_report.matches, 0);
++    let before = snapshot();
++    let mut sink = CountingStructuralSink { count: 0 };
++    let report = search_structural(
++        None,
++        dir.path(),
++        &reg,
++        &q,
++        &mut sink,
++        &CancelToken::new(),
++        1,
++    )
++    .expect("structural search");
++    let (allocs, reallocs, bytes) = delta(before);
++    assert_eq!(report.matches, 0);
++    assert_eq!(report.files, 0);
++    assert!(
++        allocs <= 14_000,
++        "O7 4000 langfilter checks allocated {allocs} times (bound 14000, reallocs={reallocs} bytes={bytes})"
++    );
++}
+diff --git a/research/notes/w30-fix-search.md b/research/notes/w30-fix-search.md
+new file mode 100644
+index 0000000..404fe72
+--- /dev/null
++++ b/research/notes/w30-fix-search.md
+@@ -0,0 +1,49 @@
++# W30 fix — scode-search (W29 measured rows)
++
++| Status | complete (7/7 rows shipped, 0 reverted) |
++| Owner | w30-fix-search agent for orchestrator (t5g) |
++| Last updated | 2026-12-15 |
++| Depends on | `research/briefs/W30-fix-search.md`; `research/notes/w29-perf-search.md` (+ probe `research/probes/w29-perf-search/`); `AGENTS.md` |
++
++Method: every row red-first in `crates/scode-search/tests/w30_regressions.rs` (counting global allocator + serial lock; existing public APIs only, so tests compiled and failed pre-fix) plus unit tests in `text.rs`/`structural.rs`. Probe = W29 probe copied to `$HOME/cache/w30-fix-search-probe`, path deps repointed at this worktree (sink signatures updated in the copy only). Loads (1-min, shared box): probe before 7.14→10.03, after runs 7.72→8.08 and 9.35→11.76 — alloc/byte counts are primary evidence, wall p50s are load-inflated. `--release` for every probe number.
++
++## Findings
++
++| row | fix (file:line) | test (file:line) | red assertion quoted (pre-fix) | before -> after | guards run |
++|---|---|---|---|---|---|
++| O1 | `text.rs:1746` thread-local `Searcher` (`build_searcher` :1750) reused by `search_contents` :1785 (one per worker/caller thread) | `w30_regressions.rs:132` | `O1/O5 2000-file sweep allocated 153950210 bytes (bound 6000000, allocs=20735 reallocs=22202)` | probe `ws_walker_w0_sparse` bytes/op 159,523,629 -> 6,244,601 (after2) / 6,241,795 (after3), allocs/op 21230 -> 13244; probe-internal replica sweep 4000 allocs/147.456 MB -> 2.14/73,736 B (replica rows unchanged by construction) | `rg_parity` exact, probe `SEARCHER_REUSE_EQUIV 20=20` |
++| O2 | `text.rs:1446` `Utf16Mapper`: O(1) `new`, `memchr` line starts on first `line_start`, fast ASCII/UTF-8 `utf16_len`, backward cursor subtraction; `text.rs:1759,1785` first-match probe defers source+mapper creation (fast `from_utf8` path, lossy fallback) | `w30_regressions.rs:165` (bytes), `:204` + `text.rs:1990` (equivalence) | `O2 absent 5MB slice allocated 2189374 bytes (bound 1200000, allocs=164 reallocs=43)` | probe `slice_absent_5mb` 17.775 ms/164/2,189,382 B -> 0.429 ms (after2) / 0.545 ms (after3), 119/13,369 B; `slice_cjk_matches_1mb` 24.70 ms -> 10.15/12.47 ms (load) | probe `MAPPER_EQUIV`/`MAPPER_FAST_EQUIV` true; unit mapper vs reference forward+backward incl. non-boundary offsets |
++| O3 | `text.rs:132` `CompiledTextQuery`; `validate` :219 returns the bundle (matcher + range regex + resolved case); `search_text` clones Arcs; `search_slice_compiled` :1623; app dirty loop builds once `crates/scode-app/src/search.rs:243,251` | `w30_regressions.rs:247` | `O3 20 regex slices allocated 301500 times (bound 200000, per-slice bound 10000, reallocs=20380 bytes=68787760)` | probe `compile_slice_regex_small_total` 5.864 ms/15075/3,439,396 B -> 3.208 ms (after2) / 2.801 ms (after3), 7603/1,794,254 B (target ≤3.5 ms/8000 met); `validate` alone now 7474 allocs = probe single-bundle 7472 | `rg_parity`, validate-error tests in crate suite |
++| O4 | `text.rs:1543` `prefilter_dispatch`: ordered 128-file sub-chunks (≤256 bound), batches of `workers` sub-chunks, join/send in order, per-file cancel/stop checks retained | `text.rs:2020` | `O4 first prefilter send after 566.834244ms (bound 80ms)` (workers=1, 2000×~35 KB files; earlier pre-fix run 421 ms) | unit passes <80 ms (debug); probe `ws_index_sensitive_prefilter` ttfirst 24.49 ms -> 19.75/22.40 ms p50 at 2000 files (index enumeration dominates there); 100k probe after-only ttfirst 164.1 ms vs W29 before 356 ms (run3)/936 ms (run4), loads differ | unit asserts sent candidates == expected in order; `cancel_props` proptest + w12 prefilter-abort test pass |
++| O5 | `text.rs:1875` `read_capped` reserves metadata len (`Some(meta.len())` from `search_one_file`, metadata inside prefilter path); cap+1 guard retained | `w30_regressions.rs:132` (shared sweep) | same red quote as O1 (bytes bound 6,000,000; read component alone 8.15 MB/sweep) | sweep test passes ≤6 MB post-fix; probe-internal replica `read_capacity` 4,059,468 B vs `read_current` 8,151,048 B per 2000-file sweep (unchanged replica rows); library ws bytes drop in O1 row includes this | oversize/binary tests in crate suite pass |
++| O6 | `text.rs:765,810` `on_match(&FileMatch)`, `structural.rs:378` `on_match(&StructuralMatch)`, emit sites pass `&` (no clone); retaining sinks clone (`CollectSink`, app `CollectStructural` at `search.rs:44`, test collects); all 19 workspace impls updated | `w30_regressions.rs:279` | `O6 10000 emitted matches allocated 40148 times (bound 25000, reallocs=52 bytes=1908453)` | non-retaining-sink test passes ≤25000 (from 40148); probe `slice_many_matches_1mb` with retaining `CollectSink` allocs 81787 -> 81748 (unchanged by design: retaining sinks clone); probe emit replicas clone 40002 vs move 20002 (unchanged probe-internal rows) | `on_file_done` prefix tests (w15, text_search, structural_search) pass |
++| O7 | `structural.rs:1121` `allows`: `exts.contains(e) \|\| exts.iter().any(eq_ignore_ascii_case)` (keys still lowered once at filter construction) | `w30_regressions.rs:320` + `structural.rs:1426` semantics unit | `O7 4000 langfilter checks allocated 16249 times (bound 14000, reallocs=4052 bytes=2334573)` | test passes ≤14000 (exactly one fewer alloc per ext-branch file by construction); probe `struct_w0_300files` allocs/op 4044.87 -> 3744.73 (after2) / 3745.27 (after3); probe-internal replica 100000 allocs -> 0.03 (unchanged row) | structural language-filter tests incl. `l7_walker_uses_registry_extension_case` pass |
++
++## Harness before/after
++
++No `scode-bench` scenario calls `scode-search` (verified by grep; `ALL_SCENARIOS` has no search row) — no harness row covers this path and none is claimed. Crate divan benches (release bench profile, load 11.6, after only): `search_text_100k_first_results` BENCH_PCT p50 0.696/0.738/0.745 ms (n=7, 3 divan samples); `search_text_100k_worst_index_first_results` p50 1220/1348/814 ms (unique needle in last file: prefilter must scan all 100k before first send by construction; bench asserts matches=1). The debug `--all-targets` run also executed all benches (first_results p50 1.410 ms, worst_index 1283 ms, load ~9) — debug numbers, not used for claims. Probe 100k after-only (load ~11): walker ttfirst/total p50 402/1565 ms, index-prefilter ttfirst/total 164/845 ms, allocs/op 618714/504264, bytes/op 133.7 MB/99.5 MB.
++
++## Fuzz + verify
++
++- Differential fuzz (scratch `$HOME/cache/w30-fuzz-search`, not committed): 65 s, 2043 episodes / 4051 queries vs `rg --json` sorted (path,line) sets plus 4051 slice-vs-disk exact `FileMatch` checks, 0 mismatches (unicode/CRLF/regex/case/whole-word corpus). A 5 s sanity run first caught a harness bug (rg nests path as `{text:…}`), fixed in the scratch only, reran clean.
++- `rg_parity`: 10/10 rows exact (e.g. many-small regex ours=96 rg=96; few-large include-glob ours=42 rg=42).
++- Crate: `cargo test -p scode-search --all-targets` pass (incl. benches); `-- --ignored` runs 0 tests (crate has no ignored tests); `cargo test -p scode-app --all-targets` 10 unit + 62 integration passed, 1 ignored (`real_server`).
++- Workspace: `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; `cargo test --workspace --no-fail-fast` = 683 passed / 0 failed / 5 ignored (674 baseline + 9 new: 6 in `w30_regressions.rs`, 2 in `text.rs`, 1 in `structural.rs`).
++- Scope: `crates/scode-search/**` plus `crates/scode-app/src/search.rs` (O3 loop + O6 sink) plus this note. No `docs/`, `specs/`, root pins; no new dependencies.
++
++## For the owner
++
++1. `docs/prd/100-performance.md §2: add "Text-search compile (regex, single bundle) ≤3 ms p50" (measured 2.80–3.21 ms probe slice total at load 7.7–9.4) and "Workspace search allocated bytes ≤4 KB/file amortized on the 2,000-file sparse fixture incl. read buffers" (measured 6.24 MB/search = 3.1 KB/file after; W29's ≤1 KB/file wording is unreachable on that fixture because content read buffers alone are ~2 KB/file).`
++2. `docs/prd/090-workspace-io.md §5: index prefilter dispatches ordered sub-chunks ≤256 files through a bounded ordered pipeline (no unbounded thread fan-out) — implemented as 128-file sub-chunks in batches of `workers`.`
++3. `scode-search (pre-1.0 breaking): MatchSink::on_match(&FileMatch), StructuralSink::on_match(&StructuralMatch), TextQuery::validate returns CompiledTextQuery (matcher + range regex + resolved case), new search_slice_compiled for reusing a bundle with per-call max_results; retaining sinks clone.`
++4. `No cross-search query-string compile cache until hit rate is measured on typing traces` — DEFER stands (D2 untouched).
++
++## Disagreements, with evidence
++
++- O2's time target was initially missed after the mapper-only change: `slice_absent_5mb` 3.44 ms at load 7.7 (bytes already 13 KB). Root cause measured by microbench (`rustc -O`, cache scratch): upfront `String::from_utf8_lossy` on 5 MB ASCII costs 3.32 ms p50 vs `str::from_utf8` 0.12 ms, `contains(&0)` 0.31 ms, grep oracle 0.11 ms. Resolved inside O2 by deferring source creation to the first match (probe sink) plus the fast valid-UTF-8 path; final 0.429/0.545 ms p50. Cost on matching files: probe scan stops at first match (worst case first match at EOF = two grep scans, ~0.22 ms/5 MB at oracle scale).
++- `validate()` is stricter in one exotic case: it now also builds the whole-word-wrapped range regex. `search_text`/`search_slice` always required that compile, so search entry-point behavior (same `E_PARSE`) is unchanged; `validate()` alone can now reject a pattern whose plain form compiles but whose wrapped form does not.
++- O4's gain at 2,000 files is small in the probe (index enumeration/policy filtering precedes the prefilter); the unit measurement (workers=1) and 100k arithmetic are the evidence. Worst-case needle-in-last-file ttfirst is unchanged by construction (release divan row above).
++- `specs/tla/SearchCancel.tla` was not run: `specs/tla/tla2tools.jar` is absent in this worktree. Behavior is covered by `cancel_props` proptest, the w12 prefilter-abort test, and the O4 unit ordering assertion; no spec files were touched.
++- Wall times across probe after-runs are not monotonic (e.g. `ws_walker_w0_sparse` total p50 25.8 ms after1 at load 7.7 vs 74.8 ms after3 at load 9.4–11.8) while alloc/byte counts are stable; counts are the claimed evidence.
++- The committed W29 probe under `research/probes/w29-perf-search/` still uses by-value `on_match` signatures and will not compile against the new traits; it is outside the Cargo workspace and outside this brief's scope (the cache copy used for measurement was updated). A follow-up docs/research commit should update it.
++- O1 retains one `Searcher` per thread: pool threads exit per search, but `search_slice` on a long-lived caller thread retains grep buffers sized to the largest slice searched under the 5 MB cap path.
+\ No newline at end of file

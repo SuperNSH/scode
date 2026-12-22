@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD cf12569)
+HEAD is now at cf12569 docs(briefs): W83 close W82-01..02
+base=cf12569 (cf12569eab2a1015976b9ef5a258ecfbe38c7d88) (docs(briefs): W83 close W82-01..02)
+worktree removed 14:34:23

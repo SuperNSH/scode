@@ -1,0 +1,5 @@
+[09:35:42] w79b probes
+w82 stripped from /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/probe/src/main.rs
+[09:40:10] w79b probes exit 0 -> w79b units
+w82 stripped from /home/thragg/cache/w82-review-app-base/research/probes/w82-review-app/probe/src/main.rs
+[09:40:23] w79b units exit 0 -> done

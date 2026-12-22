@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD c9168fb)
+HEAD is now at c9168fb docs(briefs): W79 close W78-01..02
+base=c9168fb (c9168fb85ed8d15ee229ac74af4cc9aa86eda606) (docs(briefs): W79 close W78-01..02)
+worktree removed 09:33:25

@@ -1,0 +1,17 @@
+[package]
+name = "probe-startup"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+scode-app = { path = "/home/thragg/nsh/scode/crates/scode-app" }
+scode-languages = { path = "/home/thragg/nsh/scode/crates/scode-languages" }
+scode-syntax = { path = "/home/thragg/nsh/scode/crates/scode-syntax" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,17 @@
+--- /home/thragg/nsh/scode/research/probes/w41-nsh/w41-replay.rs	2026-12-16 05:44:10.106884687 +0100
++++ w41-replay-w41c.rs	2026-12-16 08:33:27.178118476 +0100
+@@ -345,9 +345,13 @@
+             lines,
+         );
+         scenario("none", "edit-10485760-64.js", 0, "mid", pairs, &text, lines);
+-    } else if part == "headline" || part.is_empty() {
++    } else if part == "headline" || part == "modes" || part.is_empty() {
++        let only_pos = std::env::var("W41_HEADLINE_POS").unwrap_or_default();
+         for mode in [0u32, 1, 2, 3] {
+             for pos in ["first", "mid", "last"] {
++                if !only_pos.is_empty() && only_pos != pos {
++                    continue;
++                }
+                 scenario(
+                     "headline",
+                     "edit-10485760-64.js",

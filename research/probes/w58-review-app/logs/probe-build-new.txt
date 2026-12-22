@@ -1,0 +1,80 @@
+[16:29:23] waiting: sibling_cargo=1 rustc=0 avail_gib=6
+[16:30:23] waiting: sibling_cargo=1 rustc=1 avail_gib=5
+[16:30:59] start: cargo build --release --offline --manifest-path research/probes/w58-review-app/probe/Cargo.toml
+warning: unused import: `DocumentSource`
+ --> /home/thragg/nsh/scode/research/probes/w58-review-app/seam/src/w55_seam.rs:3:19
+  |
+3 | use scode_proto::{DocumentSource, Revision};
+  |                   ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app-seam` (lib) generated 1 warning
+   Compiling w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode/research/probes/w58-review-app/probe)
+warning: unused import: `TextEdit`
+  --> src/main.rs:16:19
+   |
+16 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fake`
+   --> src/w54.rs:420:14
+    |
+420 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:437:13
+    |
+437 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:470:14
+    |
+470 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:486:14
+    |
+486 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:500:14
+    |
+500 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:640:10
+    |
+640 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:737:10
+    |
+737 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:739:10
+    |
+739 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `src`
+   --> src/w58.rs:113:19
+    |
+113 |     for (i, (doc, src, dest)) in docs.iter().enumerate() {
+    |                   ^^^ help: if this is intentional, prefix it with an underscore: `_src`
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 10 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 10 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 15s
+[16:32:14] exit 0

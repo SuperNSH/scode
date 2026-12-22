@@ -1,0 +1,3 @@
+rename_sync invalid rename=Err(ScodeError { code: Lsp, message: "invalid document uri not a uri: relative URL without a base", detail: Some("relative URL without a base"), retryable: false, source_id: None }) uri_of=Some("file:///r.rs")
+rename_sync flush_due=Ok([DidChangeOut { uri: "file:///r.rs", version: 2, changes: [ContentChangeOut { range: Some(Range { start: Position { line: 1, character: 0 }, end: Position { line: 1, character: 0 } }), text: "x" }] }]) pending_uris=["file:///r.rs"]
+rename_sync space rename=Ok(()) uri_of=Some("file:///has%20space.rs")

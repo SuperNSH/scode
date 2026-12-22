@@ -1,0 +1,4 @@
+rename_client did_rename_files invalid -> Err(ScodeError { code: Lsp, message: "invalid document uri not a uri: relative URL without a base", detail: Some("relative URL without a base"), retryable: false, source_id: None })
+rename_client flush1=Ok(1) flush2=Ok(0)
+record: frame method=didOpen version=1 textlen=13 uri=file:///orig.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///orig.rs

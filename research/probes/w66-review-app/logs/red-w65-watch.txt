@@ -1,0 +1,39 @@
+[23:20:19] start: cargo test --offline -p scode-workspace --lib w64_0
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-proto)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w66-review-app-base/crates/scode-workspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.06s
+     Running unittests src/lib.rs (/home/thragg/cache/w66-review-app-red-target/debug/build/scode-workspace/c9409a0d1389f795/out/scode_workspace-c9409a0d1389f795)
+
+running 3 tests
+test watch::tests::w64_04_fallback_rejects_unrelated_sibling_overwrite_after_rename_delete ... FAILED
+test watch::tests::w64_03_old_name_recreate_with_ambiguous_overwrite_rescans ... FAILED
+test watch::tests::w64_03_old_name_recreate_with_atomic_replace_retargets_and_reports_write ... FAILED
+
+failures:
+
+---- watch::tests::w64_04_fallback_rejects_unrelated_sibling_overwrite_after_rename_delete stdout ----
+
+thread 'watch::tests::w64_04_fallback_rejects_unrelated_sibling_overwrite_after_rename_delete' (2657327) panicked at crates/scode-workspace/src/watch.rs:2975:22:
+W64-04 regression: sibling overwrite retargeted: Batch([FsEvent { kind: Renamed, path: "/home/thragg/cache/w5-workspace-tests/watch-w64-sibling-overwrite-2657324-1-1797459622110083110/sibling.txt", old_path: Some("/home/thragg/cache/w5-workspace-tests/watch-w64-sibling-overwrite-2657324-1-1797459622110083110/a.txt") }, FsEvent { kind: Modified, path: "/home/thragg/cache/w5-workspace-tests/watch-w64-sibling-overwrite-2657324-1-1797459622110083110/sibling.txt", old_path: None }])
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- watch::tests::w64_03_old_name_recreate_with_ambiguous_overwrite_rescans stdout ----
+
+thread 'watch::tests::w64_03_old_name_recreate_with_ambiguous_overwrite_rescans' (2657325) panicked at crates/scode-workspace/src/watch.rs:3023:22:
+W64-03 regression: ambiguous old-name overwrite guessed: Batch([FsEvent { kind: Created, path: "/home/thragg/cache/w5-workspace-tests/watch-w64-old-recreate-ambiguous-2657324-2-1797459622110083661/a.txt", old_path: None }])
+
+---- watch::tests::w64_03_old_name_recreate_with_atomic_replace_retargets_and_reports_write stdout ----
+
+thread 'watch::tests::w64_03_old_name_recreate_with_atomic_replace_retargets_and_reports_write' (2657326) panicked at crates/scode-workspace/src/watch.rs:2910:17:
+W64-03: timed out waiting for old-name recreate + atomic replace; only=Some("/home/thragg/cache/w5-workspace-tests/watch-w64-old-recreate-2657324-0-1797459622110082209/watched.txt") batch=[]
+
+
+failures:
+    watch::tests::w64_03_old_name_recreate_with_ambiguous_overwrite_rescans
+    watch::tests::w64_03_old_name_recreate_with_atomic_replace_retargets_and_reports_write
+    watch::tests::w64_04_fallback_rejects_unrelated_sibling_overwrite_after_rename_delete
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 127 filtered out; finished in 5.34s
+
+error: test failed, to rerun pass `-p scode-workspace --lib`
+[23:20:27] exit 101

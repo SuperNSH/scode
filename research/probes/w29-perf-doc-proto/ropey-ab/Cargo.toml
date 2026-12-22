@@ -1,0 +1,14 @@
+[package]
+name = "ropey-ab"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+ropey = { version = "=1.6.1", default-features = false, features = ["simd", "cr_lines"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

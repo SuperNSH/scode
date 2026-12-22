@@ -1,0 +1,7 @@
+[03:05:37] guards
+[03:11:36] guards exit 0 -> proptest x5
+[03:19:01] proptest exit 0 -> fuzz
+[03:31:01] fuzz exit 0 -> ignored
+[03:47:05] ignored exit 0 -> tla
+[03:47:26] tla exit 0 -> comments
+[03:47:26] comments exit 0 -> done

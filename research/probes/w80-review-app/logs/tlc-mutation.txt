@@ -1,0 +1,878 @@
+== mutation: unexplained removal leaves deleted flag clear (expect NoSilentStay violated)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 120 and seed -8502485354253092966 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 633869] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 03:16:01)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 03:16:01.
+Error: Invariant NoSilentStay is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 2: <UnexplainedRemoval line 144, col 3 to line 160, col 59 of module SaveWatchMoves>
+/\ removals = 1
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = TRUE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {"p1"}
+/\ diskRev = 0
+/\ firstOffers = 1
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+8 states generated, 7 distinct states found, 5 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-20 03:16:01)
+[03:16:01] exit 0
+== mutation: unexplained removal follows the first candidate (automatic pairing) (expect PathFollowsOnlyExplicitly violated)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 33 and seed 5362754210614107481 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 633906] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 03:16:02)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 03:16:02.
+Error: Invariant PathFollowsOnlyExplicitly is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 2: <UnexplainedRemoval line 144, col 3 to line 161, col 59 of module SaveWatchMoves>
+/\ removals = 1
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = TRUE
+/\ reOffers = 0
+/\ docPath = "p1"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {"p1"}
+/\ diskRev = 0
+/\ firstOffers = 1
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+8 states generated, 7 distinct states found, 5 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-20 03:16:02)
+[03:16:02] exit 0
+== mutation: unexplained removal emits no rescan (expect EveryUnexplainedRemovalRescans violated)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 128 and seed 2208082978555191743 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 633943] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 03:16:02)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 03:16:03.
+Error: Invariant EveryUnexplainedRemovalRescans is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 2: <UnexplainedRemoval line 144, col 3 to line 160, col 59 of module SaveWatchMoves>
+/\ removals = 1
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {"p1"}
+/\ diskRev = 0
+/\ firstOffers = 1
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+8 states generated, 7 distinct states found, 5 states left on queue.
+The depth of the complete state graph search is 2.
+Finished in 00s at (2026-12-20 03:16:03)
+[03:16:03] exit 0
+== mutation: follow accepts a backup-shaped destination (expect NeverFollowsBackup violated)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 73 and seed 6124534541292766299 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 633984] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 03:16:03)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 03:16:04.
+Error: Invariant NeverFollowsBackup is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 2: <ExplicitRenameToBackup line 125, col 3 to line 135, col 54 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = TRUE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 3: <Follow line 189, col 3 to line 200, col 69 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = TRUE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p2"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+63 states generated, 42 distinct states found, 35 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 7 (minimum is 4, the maximum 8 and the 95th percentile is 8).
+Finished in 00s at (2026-12-20 03:16:04)
+[03:16:04] exit 0
+== mutation: scan lists backup-shaped destinations (no Root bound) (expect CandidatesAreStructural violated)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 81 and seed 3641859958776465548 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 634020] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 03:16:04)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 03:16:05.
+Error: Invariant CandidatesAreStructural is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 2: <ExplicitRenameToBackup line 125, col 3 to line 135, col 54 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = TRUE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 3: <Reconcile line 165, col 3 to line 174, col 28 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 1
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = TRUE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {"p1", "p2"}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+60 states generated, 39 distinct states found, 32 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 7 (minimum is 4, the maximum 8 and the 95th percentile is 8).
+Finished in 00s at (2026-12-20 03:16:05)
+[03:16:05] exit 0
+== mutation: duplicate removal of an already-deleted document re-offers (expect OneFirstOfferPerRemoval violated)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 38 and seed -3549358509055720443 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 634056] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 03:16:06)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 03:16:06.
+Error: Invariant OneFirstOfferPerRemoval is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 2: <ExplicitRenameToBackup line 125, col 3 to line 135, col 54 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = TRUE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 3: <UnexplainedRemoval line 144, col 3 to line 161, col 59 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = TRUE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 1
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+59 states generated, 38 distinct states found, 31 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 7 (minimum is 4, the maximum 8 and the 95th percentile is 8).
+Finished in 00s at (2026-12-20 03:16:06)
+[03:16:06] exit 0
+== mutation: Save records lastConsented = FALSE even when the user consented (expect NoUnconsentedOverwrite violated)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 20 and seed 7902727517537709977 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 634093] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 03:16:07)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 03:16:07.
+Error: Invariant NoUnconsentedOverwrite is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 2: <SaveNext line 233, col 7 to line 233, col 33 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 3: <SaveNext line 251, col 7 to line 251, col 68 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = TRUE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 1
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 4: <SaveNext line 253, col 7 to line 253, col 37 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = TRUE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 1
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 5: <SaveNext line 234, col 6 to line 250, col 38 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 1
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 2
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = TRUE
+/\ baseRev = 2
+/\ lastConsented = FALSE
+
+657 states generated, 266 distinct states found, 204 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 4 (minimum is 0, the maximum 8 and the 95th percentile is 8).
+Finished in 00s at (2026-12-20 03:16:07)
+[03:16:07] exit 0
+== mutation: equal destination bytes leave a deleted document's conflict unchanged (W75 R-06) (expect NoStaleConflictAfterPureMoveFollow violated)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 68 and seed 5944952413874409181 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 634129] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 03:16:08)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 03:16:08.
+Error: Invariant NoStaleConflictAfterPureMoveFollow is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 2: <SaveNext line 233, col 7 to line 233, col 33 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 3: <ExplicitRenameToBackup line 125, col 3 to line 135, col 54 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = TRUE
+/\ backupHeld = TRUE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 4: <Follow line 189, col 3 to line 200, col 69 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = TRUE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p1"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = TRUE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+140 states generated, 75 distinct states found, 61 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 6 (minimum is 0, the maximum 8 and the 95th percentile is 8).
+Finished in 00s at (2026-12-20 03:16:08)
+[03:16:08] exit 0
+== mutation: re-observing the removal of a deleted dirty document revokes the consent (W77 R-08) (expect ConsentKeptWhileDeleted violated)
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Warning: Please run the Java VM which executes TLC with a throughput optimized garbage collector by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 77 and seed 7885120465686400581 with 1 worker on 6 cores with 2992MB heap and 64MB offheap memory [pid: 634171] (Linux 6.12.90+deb13-amd64 amd64, Debian 21.0.11 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatchMoves.tla
+Parsing file /home/thragg/nsh/scode/research/probes/w80-review-app/tla/SaveWatch.tla
+Parsing file /home/thragg/cache/tmp/Naturals.tla
+Parsing file /home/thragg/cache/tmp/TLC.tla
+Parsing file /home/thragg/cache/tmp/Sequences.tla
+Parsing file /home/thragg/cache/tmp/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module SaveWatch
+Semantic processing of module SaveWatchMoves
+Starting... (2026-12-20 03:16:08)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-20 03:16:09.
+Error: Action property ConsentKeptWhileDeleted is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 0
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 2: <SaveNext line 233, col 7 to line 233, col 33 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = FALSE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = FALSE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> TRUE, p1 |-> TRUE, p2 |-> FALSE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 3: <ExplicitRenameToBackup line 125, col 3 to line 135, col 54 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = TRUE
+/\ backupHeld = TRUE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 4: <SaveNext line 253, col 7 to line 253, col 37 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = FALSE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = TRUE
+/\ conflict = FALSE
+/\ backupHeld = TRUE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+State 5: <UnexplainedRemoval line 144, col 3 to line 160, col 59 of module SaveWatchMoves>
+/\ removals = 0
+/\ dismissed = FALSE
+/\ content = [p0 |-> "A", p1 |-> "A", p2 |-> "A"]
+/\ moved = FALSE
+/\ rescanEmitted = TRUE
+/\ reOffers = 0
+/\ docPath = "p0"
+/\ deleted = TRUE
+/\ savedRev = 0
+/\ consented = FALSE
+/\ conflict = TRUE
+/\ backupHeld = FALSE
+/\ diskPath = [p0 |-> FALSE, p1 |-> TRUE, p2 |-> TRUE]
+/\ offered = {}
+/\ diskRev = 0
+/\ firstOffers = 0
+/\ bufRev = 1
+/\ lastOverwrote = FALSE
+/\ baseRev = 0
+/\ lastConsented = FALSE
+
+777 states generated, 302 distinct states found, 231 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 4 (minimum is 0, the maximum 8 and the 95th percentile is 8).
+Finished in 00s at (2026-12-20 03:16:09)
+[03:16:09] exit 0

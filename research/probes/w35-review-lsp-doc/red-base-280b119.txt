@@ -1,0 +1,78 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling syn v3.0.10
+   Compiling mio v1.2.6
+   Compiling tracing-core v0.1.37
+   Compiling divan-macros v0.1.21
+   Compiling tracing v0.1.44
+   Compiling divan v0.1.21
+   Compiling proptest v1.12.0
+   Compiling synstructure v0.14.0
+   Compiling serde_derive v1.0.230
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling thiserror-impl v2.0.21
+   Compiling zerofrom v0.1.8
+   Compiling serde_repr v0.1.21
+   Compiling yoke v0.8.4
+   Compiling tokio-macros v2.7.2
+   Compiling thiserror v2.0.21
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling tokio v1.54.2
+   Compiling serde v1.0.230
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling icu_locale_core v2.4.0
+   Compiling smallvec v1.16.6
+   Compiling ropey v1.6.1
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w33-w35-review-lsp-doc-base/crates/scode-proto)
+   Compiling icu_provider v2.4.0
+   Compiling parking_lot_core v0.10.0
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w33-w35-review-lsp-doc-base/crates/scode-doc)
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling parking_lot v0.13.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.9
+   Compiling lsp-types v0.95.1
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w33-w35-review-lsp-doc-base/crates/scode-lsp)
+    Finished `release` profile [optimized] target(s) in 12.10s
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/7c67e97c2950e945/out/w30_regressions-7c67e97c2950e945)
+
+running 3 tests
+test w34_client_invalid_uri_fails_at_open_and_untitled_flushes ... 
+thread 'w34_client_invalid_uri_fails_at_open_and_untitled_flushes' (3264916) panicked at crates/scode-lsp/tests/w30_regressions.rs:737:19:
+W34 R2 regression: open_document accepted an invalid document uri: DidOpenOut { uri: "not a uri", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test w34_invalid_document_uri_fails_at_open ... 
+thread 'w34_invalid_document_uri_fails_at_open' (3264920) panicked at crates/scode-lsp/tests/w30_regressions.rs:704:22:
+W34 R2 regression: did_open accepted an invalid document uri: DidOpenOut { uri: "not a uri", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true }
+FAILED
+test w34_watchdog_recovers_from_spawn_failure_degraded ... 
+thread 'w34_watchdog_recovers_from_spawn_failure_degraded' (3264921) panicked at crates/scode-lsp/tests/w30_regressions.rs:665:9:
+W34 R1 regression: watchdog never reached Failed after spawn-failure Degraded: status=[ServerStatus { server_id: "garbage", state: Degraded, detail: "spawn failed", queue_len: 0, failures: 0 }] after 10.007163829s
+FAILED
+
+failures:
+
+failures:
+    w34_client_invalid_uri_fails_at_open_and_untitled_flushes
+    w34_invalid_document_uri_fails_at_open
+    w34_watchdog_recovers_from_spawn_failure_degraded
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 11 filtered out; finished in 10.01s
+
+error: test failed, to rerun pass `-p scode-lsp --test w30_regressions`

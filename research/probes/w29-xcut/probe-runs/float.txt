@@ -1,0 +1,26 @@
+uptime:  20:39:30 up 39 days,  9:46,  2 users,  load average: 5.30, 6.57, 7.53
+=== float-nofr ===
+float_roundtrip feature: false
+A lsp_diagnostics_5k (ints)        p50=2.8779 p95=2.9427 min=2.8393 ms (n=30)
+B Value parse 5k objs x3 floats    p50=2.1239 p95=2.9498 min=2.0234 ms (n=30)
+   payload bytes: 332278
+C1 samples ns/1e6              0/200000 values differ after print+parse 
+C2 ratios a/b (allocs_per_op)  0/200000 values differ after print+parse 
+C3 sqrt (stddev)               0/200000 values differ after print+parse 
+C4 random-bit finite f64       0/190000 values differ after print+parse 
+E Vec<f64> parse 100k floats       p50=6.5893 p95=7.6557 min=6.4715 ms (n=30)
+   payload bytes: 2343618, sanity sum -inf
+D Value parse LSP reply (ints)     p50=0.0006 p95=0.0007 min=0.0004 ms (n=30)
+=== float-fr ===
+float_roundtrip feature: true
+A lsp_diagnostics_5k (ints)        p50=2.9557 p95=3.1599 min=2.8817 ms (n=30)
+B Value parse 5k objs x3 floats    p50=2.0874 p95=2.2741 min=2.0293 ms (n=30)
+   payload bytes: 332278
+C1 samples ns/1e6              0/200000 values differ after print+parse 
+C2 ratios a/b (allocs_per_op)  0/200000 values differ after print+parse 
+C3 sqrt (stddev)               0/200000 values differ after print+parse 
+C4 random-bit finite f64       0/190000 values differ after print+parse 
+E Vec<f64> parse 100k floats       p50=6.6157 p95=6.9836 min=6.4274 ms (n=30)
+   payload bytes: 2343618, sanity sum -inf
+D Value parse LSP reply (ints)     p50=0.0004 p95=0.0005 min=0.0004 ms (n=30)
+uptime:  20:39:31 up 39 days,  9:46,  2 users,  load average: 5.03, 6.49, 7.50

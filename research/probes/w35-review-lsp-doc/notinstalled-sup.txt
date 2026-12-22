@@ -1,0 +1,4 @@
+notinstalledsup first start -> Err(ScodeError { code: NotFound, message: "server `ghost` binary `/home/thragg/cache/tmp/w35-probe-3283082/notinstalledsup/no-such-lsp-bin` not found on PATH", detail: None, retryable: false, source_id: None }) status=ServerStatus { server_id: "ghost", state: Failed, detail: "server binary not installed", queue_len: 0, failures: 0 }
+notinstalledsup after 1.2s no-install (watchdog retries?): ServerStatus { server_id: "ghost", state: Failed, detail: "server binary not installed", queue_len: 0, failures: 0 }
+notinstalledsup manual start after install -> Ok(()) status=ServerStatus { server_id: "ghost", state: Ready, detail: "ready", queue_len: 0, failures: 0 }
+notinstalledsup after shutdown: ServerStatus { server_id: "ghost", state: Stopped, detail: "stopped", queue_len: 0, failures: 0 }

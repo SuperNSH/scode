@@ -1,0 +1,4 @@
+[22:04:46] start: cargo build --release --offline --manifest-path research/probes/w77-fix/closure/w48-review-app/probe/Cargo.toml
+   Compiling w48-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w77-fix/research/probes/w77-fix/closure/w48-review-app/probe)
+    Finished `release` profile [optimized] target(s) in 1m 12s
+[22:05:59] exit 0

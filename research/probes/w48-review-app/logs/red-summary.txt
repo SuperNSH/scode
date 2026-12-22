@@ -1,0 +1,9 @@
+red-w46 exit=101
+test attack_eol_reopen_guessed_utf16le_keeps_crlf_bytes ... FAILED
+test attack_ext_delete_clean_doc_in_renamed_folder_marks_deleted_on_disk ... FAILED
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.26s
+red-w44 exit=101
+test trust_state_after_revoke_is_untrusted ... FAILED
+test close_project_delivers_streamed_terminal_done ... FAILED
+test result: FAILED. 0 passed; 13 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.31s
+REDDONE

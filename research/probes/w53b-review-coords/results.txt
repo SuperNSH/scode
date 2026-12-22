@@ -1,0 +1,58 @@
+G lsp_retained_generations steps=400 gens=401 checks=118400 mismatches=0 first=None final_compare_all_mm=0 snapshot_ok=true
+H1 entries_retag warm_comps=10 new_hit_delta=0 (want 0) new_value_ok=true old_miss_delta=1 (want 1) old_value_ok=true new_again_delta=1 (ping-pong 1) new_again_ok=true
+H2 memo_shift c0_memo_comps=1 (want 1) memo_hit_delta=0 (want 0) new_value_ok=true memo_old_delta=1 (want 1) old_value_ok=true memo_again_delta=1 (want 1) new_again_ok=true
+H3 memo_on_touched_line primed=LineCol { line: 1, column_utf16: 1 } want=Some(LineCol { line: 1, column_utf16: 1 }) dropped_delta=1 (want 1) new_value_ok=true old_delta=1 (want 1: the memo is shared and dropped) old_value_ok=true compare_all_mm=0+0
+H4 wide_no_retag old_delta=0 (want 0: untouched survivors still hit) old_value_ok=true new_delta=1 (want 1) new_value_ok=true old_again_delta=1 (want 1: ping-pong) old_again_ok=true
+H5 clone_after_mixed_epochs mixed_insert=1 (want 1) clone_hit=0 (want 0) clone_hit_ok=true clone_miss=1 (want 1) clone_miss_ok=true old1_hit=0 (want 0) old1_ok=true old0_hit=0 (want 0) old0_ok=true retained_inner_ok=true
+H6 concurrent_apply_edit_same_parent attempts=20000 aliased=0 wrong_values=0
+I1 cycle=0 shrink_mm=0 shrink_values_ok=true shrink_first_pass=4 (want 4: stale-epoch survivors miss) shrink_second_pass=0 (want 0) grow_first_pass=100000 (want 100000) grow_second_pass=0 (want 0) live_after_grow_bytes=5598352
+I1 cycle=1 shrink_mm=0 shrink_values_ok=true shrink_first_pass=4 (want 4: stale-epoch survivors miss) shrink_second_pass=0 (want 0) grow_first_pass=100000 (want 100000) grow_second_pass=0 (want 0) live_after_grow_bytes=5598352
+I1 cycle=2 shrink_mm=0 shrink_values_ok=true shrink_first_pass=4 (want 4: stale-epoch survivors miss) shrink_second_pass=0 (want 0) grow_first_pass=100000 (want 100000) grow_second_pass=0 (want 0) live_after_grow_bytes=5598352
+I1 cycle=3 shrink_mm=0 shrink_values_ok=true shrink_first_pass=4 (want 4: stale-epoch survivors miss) shrink_second_pass=0 (want 0) grow_first_pass=100000 (want 100000) grow_second_pass=0 (want 0) live_after_grow_bytes=5598352
+I1 bound_proxy new_bytes=224384 first_warm_bytes=5373968 per_entry_bytes=53 max_live_bytes=5598352 cap_200k_entries_at_33B=6600000
+I2 retained_large_plus_small warm_100k_ns=36254299 small_miss_ns_with_100k_stale_entries=[8438781, 8372, 5319, 4867] small_hit_ns=122 fresh_small_miss_ns=[1062, 451, 410, 1022] values_ok=true large_recomputes_after_eviction=99994 rewarm_ns=39161001
+I3 narrow_edit_cost lines=1000 warm_entries=0 inner_clone_holder=false per_edit_ns=639 allocs_per_edit=4
+I3 narrow_edit_cost lines=1000 warm_entries=0 inner_clone_holder=true per_edit_ns=501 allocs_per_edit=5
+I3 narrow_edit_cost lines=1000 warm_entries=100 inner_clone_holder=false per_edit_ns=748 allocs_per_edit=4
+I3 narrow_edit_cost lines=1000 warm_entries=100 inner_clone_holder=true per_edit_ns=812 allocs_per_edit=6
+I3 narrow_edit_cost lines=1000 warm_entries=1000 inner_clone_holder=false per_edit_ns=2889 allocs_per_edit=4
+I3 narrow_edit_cost lines=1000 warm_entries=1000 inner_clone_holder=true per_edit_ns=4913 allocs_per_edit=6
+I3 narrow_edit_cost lines=10000 warm_entries=0 inner_clone_holder=false per_edit_ns=734 allocs_per_edit=5
+I3 narrow_edit_cost lines=10000 warm_entries=0 inner_clone_holder=true per_edit_ns=854 allocs_per_edit=6
+I3 narrow_edit_cost lines=10000 warm_entries=1000 inner_clone_holder=false per_edit_ns=3756 allocs_per_edit=5
+I3 narrow_edit_cost lines=10000 warm_entries=1000 inner_clone_holder=true per_edit_ns=5457 allocs_per_edit=7
+I3 narrow_edit_cost lines=10000 warm_entries=10000 inner_clone_holder=false per_edit_ns=30848 allocs_per_edit=5
+I3 narrow_edit_cost lines=10000 warm_entries=10000 inner_clone_holder=true per_edit_ns=47000 allocs_per_edit=7
+I3 narrow_edit_cost lines=100000 warm_entries=0 inner_clone_holder=false per_edit_ns=3227 allocs_per_edit=6
+I3 narrow_edit_cost lines=100000 warm_entries=0 inner_clone_holder=true per_edit_ns=725 allocs_per_edit=7
+I3 narrow_edit_cost lines=100000 warm_entries=10000 inner_clone_holder=false per_edit_ns=27570 allocs_per_edit=6
+I3 narrow_edit_cost lines=100000 warm_entries=10000 inner_clone_holder=true per_edit_ns=43624 allocs_per_edit=8
+I3 narrow_edit_cost lines=100000 warm_entries=100000 inner_clone_holder=false per_edit_ns=403850 allocs_per_edit=6
+I3 narrow_edit_cost lines=100000 warm_entries=100000 inner_clone_holder=true per_edit_ns=442346 allocs_per_edit=8
+J lsp_edge_sweep retain_all=true cases=10395 skipped=0 mismatches=0
+J2 lsp_edge_sweep retain_all=false cases=10395 skipped=0 mismatches=0
+K step edits=2 text_len=558 computations_delta_during_edit=3 pending=2 roundtrip_ok=true
+K step edits=2 text_len=576 computations_delta_during_edit=0 pending=4 roundtrip_ok=true
+K step edits=1 text_len=577 computations_delta_during_edit=0 pending=5 roundtrip_ok=true
+K step edits=1 text_len=576 computations_delta_during_edit=0 pending=6 roundtrip_ok=true
+K step edits=2 text_len=576 computations_delta_during_edit=0 pending=7 roundtrip_ok=true
+K step edits=2 text_len=576 computations_delta_during_edit=0 pending=8 roundtrip_ok=true
+K undo_batches generations=7 mismatches=0 text_back_ok=true text3_back_ok=true
+L did_change_cost lines=1000 warm_entries=0 none_allocs=9 none_bytes=3745 none_ns=1442 | arc_holder_allocs=9 bytes=3745 ns=1292 | inner_clone_allocs=11 bytes=4053 ns=1343
+L did_change_cost lines=1000 warm_entries=1000 none_allocs=8 none_bytes=3565 none_ns=5248 | arc_holder_allocs=8 bytes=3565 ns=4657 | inner_clone_allocs=10 bytes=87677 ns=6289
+L did_change_cost lines=10000 warm_entries=0 none_allocs=10 none_bytes=4769 none_ns=1783 | arc_holder_allocs=10 bytes=4769 ns=1742 | inner_clone_allocs=12 bytes=5077 ns=1733
+L did_change_cost lines=10000 warm_entries=10000 none_allocs=9 none_bytes=4589 none_ns=49696 | arc_holder_allocs=9 bytes=4589 ns=50757 | inner_clone_allocs=11 bytes=676477 ns=79379
+L did_change_cost lines=100000 warm_entries=0 none_allocs=11 none_bytes=5793 none_ns=4046 | arc_holder_allocs=11 bytes=5793 ns=2684 | inner_clone_allocs=13 bytes=6101 ns=3115
+L did_change_cost lines=100000 warm_entries=100000 none_allocs=10 none_bytes=5613 none_ns=329570 | arc_holder_allocs=10 bytes=5613 ns=315319 | inner_clone_allocs=12 bytes=5379709 ns=845524
+L ping_pong alternating_computations=2000 (2000 = every alternation recomputes) alternating_ns=353467 installed_only_computations=1 installed_only_ns=21072
+W49 probe re-run on HEAD (research/probes/w49-review-coords):
+
+A snapshot_isolation warm_mm=0 new_mm=0 retained_old_mm=0 c0_after_mm=0 retained_line2col2=Ok(14) want=Ok(14) new_line2col2=Ok(15) want_new=Ok(15)
+B failed_did_change warm_mm=0 bad_is_err=true bad_code=Some("E_CONFLICT") after_mm=0 retained_mm=0 after_line2col2=Ok(14) retained_line2col2=Ok(14) want=Ok(14)
+B2 successful_did_change warm_mm=0 good_is_ok=true new_mm=0 retained_old_mm=0 retained_line2col2=Ok(14) want=Ok(14) snapshot_ok=true
+C single_sweep cases=4590 warm_mm=0 new_mm=0 retained_mm=0 retained_bad_cases=0
+C2 multi cases=1076 new_mm=0 retained_mm=0 undo_cases=687 undo_mm=0 warm_mm_total=0
+D chunk_boundary cases=26003 mismatches=0
+E concurrent_retained warm_mm=0 checks=2109530 mismatches=0 first=None
+F flush_full warm_mm=0 did_change_ok=true snapshot_ok=true flush_full_text_ok=true new_mm=0 flush_batches=1
+F2 collapse_full ok=true batches=1

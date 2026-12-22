@@ -1,0 +1,7 @@
+red done 21:37:19
+head done 21:45:59
+Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+AssertionError: ("  /\\ deleted' = TRUE\n  /\\ (dirty => (conflict' = TRUE /\\ consented' = FALSE))\n  /\\ (~dirty => UNCHANGED <<conflict, consented>>)\n  /\\ backupHeld' = FALSE\n  /\\ rescanEmitted' = TRUE", 0)
+tla done 21:46:23
+all done 22:06:06

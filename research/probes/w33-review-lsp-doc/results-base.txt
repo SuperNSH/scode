@@ -1,0 +1,16 @@
+watchdog t=3.515µs [(Stopped, 0)]
+watchdog t=100.116656ms [(Degraded, 2)]
+watchdog t=200.252682ms [(Degraded, 4)]
+watchdog t=400.548479ms [(Failed, 5)]
+watchdog after lazy start: [(Failed, 5)]
+watchdog manual restart_server -> Err(ScodeError { code: Io, message: "Exec format error (os error 8)", detail: None, retryable: false, source_id: None }) state=[(Degraded, 5)]
+watchdog after manual restart +2s: [(Failed, 5)]
+===URI===
+uri invalid uri="not a uri" flush1=Ok(1) flush2=Ok(0)
+uri untitled uri="untitled:Untitled-1" flush1=Ok(1) flush2=Ok(0)
+record: frame method=didOpen version=1 textlen=13 uri=not a uri
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=not a uri
+record: frame method=didClose uri=not a uri
+record: frame method=didOpen version=1 textlen=13 uri=untitled:Untitled-1
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=untitled:Untitled-1
+record: frame method=didClose uri=untitled:Untitled-1

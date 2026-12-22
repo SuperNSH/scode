@@ -1,0 +1,35 @@
+[20:55:45] start: cargo test --offline -p scode-app --test w62_fix_app
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-proto)
+   Compiling fff-search v0.12.0
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-doc)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-lsp)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-workspace)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-index)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-search)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w64-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 30.23s
+     Running tests/w62_fix_app.rs (/home/thragg/cache/w64-review-app-red-target/debug/build/scode-app/4df6481af7ab4750/out/w62_fix_app-4df6481af7ab4750)
+
+running 1 test
+test w62_03_detached_ro_unrelated_sibling_create_does_not_repath_doc ... FAILED
+
+failures:
+
+---- w62_03_detached_ro_unrelated_sibling_create_does_not_repath_doc stdout ----
+
+thread 'w62_03_detached_ro_unrelated_sibling_create_does_not_repath_doc' (2472542) panicked at crates/scode-app/tests/w62_fix_app.rs:93:5:
+assertion `left == right` failed
+  left: "/home/thragg/cache/tmp/w62-ro-hijack-gfVyZK/sibling.txt"
+ right: "/home/thragg/cache/tmp/w62-ro-hijack-gfVyZK/watched.txt"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    w62_03_detached_ro_unrelated_sibling_create_does_not_repath_doc
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.11s
+
+error: test failed, to rerun pass `-p scode-app --test w62_fix_app`
+[20:56:25] exit 101

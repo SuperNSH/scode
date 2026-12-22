@@ -1,0 +1,2 @@
+[20:06:50] start fmt check
+exit 0

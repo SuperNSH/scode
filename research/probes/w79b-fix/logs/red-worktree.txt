@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD aa128b4)
+HEAD is now at aa128b4 merge: opt/w79-fix (W79: closes W78-01..02 — one open document per path invariant, follow_move close-if-clean / refuse-dirty, rename_file onto open doc refused, answered removals stay answered; 1054 tests)
+base=aa128b4 (aa128b419522bb9a33a1d4c942a4b8a25d46ad1c) (merge: opt/w79-fix (W79: closes W78-01..02 — one open document per path invariant, follow_move close-if-clean / refuse-dirty, rename_file onto open doc refused, answered removals stay answered; 1054 tests))
+worktree removed

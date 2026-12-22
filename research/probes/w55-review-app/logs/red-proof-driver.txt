@@ -1,0 +1,11 @@
+Preparing worktree (detached HEAD 8ce4a92)
+worktree /home/thragg/cache/w55-review-app-base at 8ce4a92 (merge^1 of 7909e1c = 8ce4a92)
+transplanted poll.rs w54_tests (w53_06_* only)
+transplanted client.rs null-prepare test
+w54 app tests: test result: FAILED. 6 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.14s
+w54 poll tests: test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.11s
+w54 lsp tests: test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 64 filtered out; finished in 0.00s
+w53 probe on the parent: build     Finished `release` profile [optimized] target(s) in 1m 38s
+w53 probe on the parent: FAILURES 12 ["attack-w51-save-marks-a-revision-saved-that-was-never-written-when-typing-lands-between-text-and-revision-read", "attack-w51-clean-reload-marks-a-revision-saved-that-was-never-written-when-typing-lands-after-the-sink-edit", "attack-w51-shared-open-over-dirty-headless-with-equal-text-keeps-dirty", "attack-w51-keepmine-save-after-refused-clean-reload-reports-the-overwrite", "attack-w51-detached-ro-sees-atomic-replace-and-later-writes", "attack-w51-rename-stops-on-not-renameable-prepare-no-frame", "attack-w51-null-preparerename-stops-rename-no-frame", "attack-missed-fresh-shared-open-over-a-clean-editor-buffer-that-differs-from-disk", "attack-missed-keepmine-save-after-fresh-shared-conflict-reports-the-overwrite", "attack-w52-rename-of-the-project-root-does-not-repath-docs-outside-the-root", "attack-w51-refused-clean-reload-keeps-base-revision-behind-so-the-consented-save-reports-overwrite", "attack-w52-late-pair-bounded-on-100k-entry-directory"] (112 s)
+prepnull on the parent: 
+worktree removed: 1 worktree(s)

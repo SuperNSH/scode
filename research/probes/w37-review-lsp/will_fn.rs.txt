@@ -1,0 +1,23 @@
+pub fn scenario_willrename_alias() {
+    let (record, client, rt) = mock_setup_script("willalias2", "will_rename_edit");
+    let root = crate::tmpdir().join("willalias2");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("other.rs"), "fn sibling() {}\n").unwrap();
+    let doc = DocId::new(9981);
+    let space_uri = format!("file://{}/my file.rs", root.display());
+    let canon_uri = format!("file://{}/my%20file.rs", root.display());
+    let space_new = format!("file://{}/new name.rs", root.display());
+    let canon_new = format!("file://{}/new%20name.rs", root.display());
+    client.open_document(doc, &space_uri, "rust", "fn main() {}\n").unwrap();
+    wait_ready(&client, "mock");
+    std::thread::sleep(Duration::from_millis(200));
+    let res = rt.block_on(client.will_rename_files("rust", &space_uri, &space_new));
+    println!("willalias2 will_rename_files(space-old, space-new) = {res:?}");
+    let res2 = rt.block_on(client.will_rename_files("rust", &canon_uri, &canon_new));
+    println!("willalias2 will_rename_files(canon-old, canon-new) = {res2:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    print_record(&record);
+    drop(client);
+    rt.shutdown_timeout(Duration::from_secs(2));
+}
+

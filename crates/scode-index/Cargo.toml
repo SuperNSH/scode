@@ -1,0 +1,34 @@
+[package]
+name = "scode-index"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# fff-search is the default engine (ADR-0010). It requires the whole graph on
+# one notify release: the workspace root pins notify =9.0.0-rc.8 and
+# notify-debouncer-full =0.8.0-rc.3 because fff-search 0.12.0 and its fork
+# fff-notify-debouncer-full 0.9.4 are written against the rc API and break on
+# notify 9.0.0 stable (research/notes/W5-index.md, "Resolution"). Disable with
+# `--no-default-features` to build without fff (trait + IgnoreIndex only).
+default = ["fff"]
+fff = ["dep:fff-search"]
+
+[dependencies]
+scode-proto.workspace = true
+fff-search = { workspace = true, optional = true }
+ignore.workspace = true
+memchr.workspace = true
+notify.workspace = true
+notify-debouncer-full.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+divan.workspace = true
+
+[[bench]]
+name = "index_bench"
+harness = false

@@ -1,0 +1,229 @@
+[16:23:23] start: cargo test --offline -p scode-app --lib w74_transplant --manifest-path /home/thragg/cache/w74-review-app-base/Cargo.toml
+   Compiling syn v3.0.10
+   Compiling serde_core v1.0.230
+   Compiling cc v1.14.0
+   Compiling libc v0.2.191
+   Compiling regex-syntax v0.8.12
+   Compiling aho-corasick v1.1.5
+   Compiling serde_derive v1.0.230
+   Compiling regex-automata v0.4.19
+   Compiling synstructure v0.14.0
+   Compiling bitflags v2.13.2
+   Compiling zerofrom-derive v0.1.8
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling syn v2.0.119
+   Compiling serde v1.0.230
+   Compiling smallvec v1.16.6
+   Compiling yoke v0.8.4
+   Compiling zerovec-derive v0.11.7
+   Compiling thiserror-impl v2.0.21
+   Compiling thiserror v2.0.21
+   Compiling zerovec v0.11.9
+   Compiling displaydoc v0.2.7
+   Compiling rustix v1.1.6
+   Compiling tinystr v0.8.5
+   Compiling bstr v1.14.0
+   Compiling mio v1.2.6
+   Compiling tracing-attributes v0.1.32
+   Compiling serde_json v1.0.157
+   Compiling icu_locale_core v2.4.0
+   Compiling tracing v0.1.44
+   Compiling phf_macros v0.11.3
+   Compiling getrandom v0.4.4
+   Compiling inotify-sys v0.1.8
+   Compiling zerotrie v0.2.5
+   Compiling phf v0.11.3
+   Compiling potential_utf v0.1.6
+   Compiling regex v1.13.2
+   Compiling ptr_meta_derive v0.3.2
+   Compiling icu_collections v2.4.0
+   Compiling ptr_meta v0.3.2
+   Compiling icu_provider v2.4.0
+   Compiling doxygen-rs v0.4.2
+   Compiling inotify v0.11.5
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-proto)
+   Compiling notify-types v2.3.1
+   Compiling tree-sitter v0.27.3
+   Compiling multiversion_no_op v1.0.0
+   Compiling encoding_rs v0.8.44
+   Compiling notify v9.0.0-rc.8
+   Compiling lmdb-master-sys v0.2.6
+   Compiling rancor v0.1.3
+   Compiling bytecheck_derive v0.8.3
+   Compiling errno v0.3.15
+   Compiling tempfile v3.27.0
+   Compiling signal-hook-registry v1.4.9
+   Compiling bytecheck v0.8.3
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling munge_macro v0.4.7
+   Compiling globset v0.4.22
+   Compiling parking_lot_core v0.10.0
+   Compiling bincode v1.3.3
+   Compiling matchers v0.2.0
+   Compiling tree-sitter-go v0.25.0
+   Compiling tree-sitter-json v0.24.8
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling blake3 v1.8.9
+   Compiling tree-sitter-md v0.5.4
+   Compiling tree-sitter-python v0.25.0
+   Compiling tree-sitter-rust v0.24.2
+   Compiling deranged v0.5.9
+   Compiling dirs-sys v0.4.1
+   Compiling tracing-subscriber v0.3.23
+   Compiling heed-types v0.21.0
+   Compiling parking_lot v0.13.0
+   Compiling ignore v0.4.35
+   Compiling munge v0.4.7
+   Compiling idna_adapter v1.2.2
+   Compiling rend v0.5.4
+   Compiling zerocopy v0.8.66
+   Compiling time v0.3.55
+   Compiling parking_lot_core v0.9.12
+   Compiling rkyv_derive v0.8.18
+   Compiling page_size v0.6.0
+   Compiling memmap2 v0.9.12
+   Compiling tracing-appender v0.2.5
+   Compiling rkyv v0.8.18
+   Compiling ropey v1.6.1
+   Compiling ahash v0.8.17
+   Compiling rayon v1.12.0
+   Compiling heed v0.22.1
+   Compiling parking_lot v0.12.5
+   Compiling idna v1.1.0
+   Compiling dirs v5.0.1
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling encoding_rs_io v0.1.8
+   Compiling fff-grep v0.12.0
+   Compiling terminal_size v0.4.4
+   Compiling neo_frizbee v0.13.3
+   Compiling annotate-snippets v0.12.18
+   Compiling granit-parser v3.1.0
+   Compiling clap_builder v4.6.10
+   Compiling fff-search v0.12.0
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-doc)
+   Compiling url v2.5.9
+   Compiling ast-grep-core v0.51.4
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-syntax)
+   Compiling tokio-macros v2.7.2
+   Compiling serde_repr v0.1.21
+   Compiling wait-timeout v0.2.1
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling serde_spanned v1.1.3
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling lsp-types v0.95.1
+   Compiling tokio v1.54.2
+   Compiling serde-saphyr v3.1.0
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-index)
+   Compiling rusty-fork v0.3.1
+   Compiling ast-grep-language v0.51.4
+   Compiling clap v4.6.10
+   Compiling grep-searcher v0.1.18
+   Compiling grep-regex v0.1.15
+   Compiling chardetng v1.0.0
+   Compiling rand v0.10.5
+   Compiling divan-macros v0.1.21
+   Compiling regex-lite v0.1.9
+   Compiling proptest v1.12.0
+   Compiling divan v0.1.21
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-workspace)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-search)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-lsp)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-languages)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w74-review-app-base/crates/scode-app)
+warning: unused import: `scode_proto::ErrorCode`
+    --> crates/scode-app/src/poll.rs:4593:9
+     |
+4593 |     use scode_proto::ErrorCode;
+     |         ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `assert_held_then_source_rewrite` is never used
+    --> crates/scode-app/src/poll.rs:4512:8
+     |
+4512 |     fn assert_held_then_source_rewrite(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `write_tree` is never used
+    --> crates/scode-app/src/poll.rs:4936:8
+     |
+4936 |     fn write_tree(root: &Path, dirs: usize, files_per_dir: usize) {
+     |        ^^^^^^^^^^
+
+warning: `scode-app` (lib test) generated 3 warnings (run `cargo fix --lib -p scode-app --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 47.30s
+     Running unittests src/lib.rs (/home/thragg/cache/w74-review-app-target/debug/build/scode-app/7b93ac5c1a300839/out/scode_app-7b93ac5c1a300839)
+
+running 8 tests
+test poll::w74_transplant_w60_tests::w73_cross_directory_backup_shaped_basename_is_held ... FAILED
+test poll::w74_transplant_w52_tests::w71_replay_of_missing_edited_doc_stays_deleted_until_follow ... FAILED
+test poll::w74_transplant_w71_tests::w71_single_file_rescan_reobserves_the_watched_file_and_follow_retargets_the_watch ... FAILED
+test poll::w74_transplant_w71_tests::w71_backup_predicate_holds_depth_increases_and_dir_named_after_the_basename ... FAILED
+test poll::w74_transplant_w52_tests::w71_split_emission_dirty_doc_keeps_text_and_conflicts_at_the_followed_path ... FAILED
+test poll::w74_transplant_w71_tests::w71_dismiss_move_candidates_suppresses_the_prompt_until_the_file_reappears ... ok
+test poll::w74_transplant_w71_tests::w71_keep_mine_dismisses_the_prompt ... ok
+test poll::w74_transplant_w71_tests::w71_follow_move_dirty_doc_keeps_text_and_shows_changed_on_disk ... FAILED
+
+failures:
+
+---- poll::w74_transplant_w60_tests::w73_cross_directory_backup_shaped_basename_is_held stdout ----
+
+thread 'poll::w74_transplant_w60_tests::w73_cross_directory_backup_shaped_basename_is_held' (4005909) panicked at crates/scode-app/src/poll.rs:4571:9:
+assertion `left == right` failed
+  left: "/home/thragg/cache/tmp/w60-cross-dir-hold-4005906-1797693850580959473/proj/other/a.txt~"
+ right: "/home/thragg/cache/tmp/w60-cross-dir-hold-4005906-1797693850580959473/proj/cd/a.txt"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w74_transplant_w52_tests::w71_replay_of_missing_edited_doc_stays_deleted_until_follow stdout ----
+
+thread 'poll::w74_transplant_w52_tests::w71_replay_of_missing_edited_doc_stays_deleted_until_follow' (4005907) panicked at crates/scode-app/src/poll.rs:4964:9:
+assertion `left == right` failed: W73 R-09: a pure move (same bytes) of a dirty document is no external write
+  left: ChangedOnDisk
+ right: Clean
+
+---- poll::w74_transplant_w71_tests::w71_single_file_rescan_reobserves_the_watched_file_and_follow_retargets_the_watch stdout ----
+
+thread 'poll::w74_transplant_w71_tests::w71_single_file_rescan_reobserves_the_watched_file_and_follow_retargets_the_watch' (4006135) panicked at crates/scode-app/src/poll.rs:4795:9:
+assertion `left == right` failed: W73 R-07d: the watcher has not yet delivered the new directory, so the tree revision is the one the last scan covered
+  left: 1
+ right: 0
+
+---- poll::w74_transplant_w71_tests::w71_backup_predicate_holds_depth_increases_and_dir_named_after_the_basename stdout ----
+
+thread 'poll::w74_transplant_w71_tests::w71_backup_predicate_holds_depth_increases_and_dir_named_after_the_basename' (4005910) panicked at crates/scode-app/src/poll.rs:4668:13:
+assertion `left == right` failed: d/a.txt -> e/a.txt~ is backup-shaped
+  left: "/home/thragg/cache/tmp/w71-pred-hold-4005906-1797693850827366232/proj/e/a.txt~"
+ right: "/home/thragg/cache/tmp/w71-pred-hold-4005906-1797693850827366232/proj/d/a.txt"
+
+---- poll::w74_transplant_w52_tests::w71_split_emission_dirty_doc_keeps_text_and_conflicts_at_the_followed_path stdout ----
+
+thread 'poll::w74_transplant_w52_tests::w71_split_emission_dirty_doc_keeps_text_and_conflicts_at_the_followed_path' (4005908) panicked at crates/scode-app/src/poll.rs:4995:9:
+assertion `left == right` failed: W73 R-09: the followed file carries the document's own bytes
+  left: ChangedOnDisk
+ right: Clean
+
+---- poll::w74_transplant_w71_tests::w71_follow_move_dirty_doc_keeps_text_and_shows_changed_on_disk stdout ----
+
+thread 'poll::w74_transplant_w71_tests::w71_follow_move_dirty_doc_keeps_text_and_shows_changed_on_disk' (4005912) panicked at crates/scode-app/src/poll.rs:4713:9:
+assertion `left == right` failed: W73 R-09: the followed file carries the document's own bytes: no conflict
+  left: ChangedOnDisk
+ right: Clean
+
+
+failures:
+    poll::w74_transplant_w52_tests::w71_replay_of_missing_edited_doc_stays_deleted_until_follow
+    poll::w74_transplant_w52_tests::w71_split_emission_dirty_doc_keeps_text_and_conflicts_at_the_followed_path
+    poll::w74_transplant_w60_tests::w73_cross_directory_backup_shaped_basename_is_held
+    poll::w74_transplant_w71_tests::w71_backup_predicate_holds_depth_increases_and_dir_named_after_the_basename
+    poll::w74_transplant_w71_tests::w71_follow_move_dirty_doc_keeps_text_and_shows_changed_on_disk
+    poll::w74_transplant_w71_tests::w71_single_file_rescan_reobserves_the_watched_file_and_follow_retargets_the_watch
+
+test result: FAILED. 2 passed; 6 failed; 0 ignored; 0 measured; 71 filtered out; finished in 1.12s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[16:24:11] exit 101

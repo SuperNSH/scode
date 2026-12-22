@@ -1,0 +1,41 @@
+[01:49:32] start: cargo build --release --offline --manifest-path research/probes/w79-fix/fuzz/Cargo.toml
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/crates/scode-app)
+   Compiling w55-fuzz v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/fuzz)
+error[E0277]: can't compare `&String` with `String`
+   --> src/main.rs:171:48
+    |
+171 |             .any(|p| paths.iter().filter(|q| q == p).count() > 1)
+    |                                                ^^ no implementation for `&String == String`
+    |
+    = help: the trait `PartialEq<String>` is not implemented for `&String`
+    = note: required for `&&String` to implement `PartialEq<&String>`
+help: consider dereferencing here
+    |
+171 |             .any(|p| paths.iter().filter(|q| *q == p).count() > 1)
+    |                                              +
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `w55-fuzz` (bin "w55-fuzz") due to 1 previous error
+[01:49:52] exit 101
+[02:04:15] start: cargo build --release --offline --manifest-path research/probes/w79-fix/fuzz/Cargo.toml
+   Compiling w55-fuzz v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/fuzz)
+error[E0277]: can't compare `&String` with `String`
+   --> src/main.rs:171:48
+    |
+171 |             .any(|p| paths.iter().filter(|q| q == p).count() > 1)
+    |                                                ^^ no implementation for `&String == String`
+    |
+    = help: the trait `PartialEq<String>` is not implemented for `&String`
+    = note: required for `&&String` to implement `PartialEq<&String>`
+help: consider dereferencing here
+    |
+171 |             .any(|p| paths.iter().filter(|q| *q == p).count() > 1)
+    |                                              +
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `w55-fuzz` (bin "w55-fuzz") due to 1 previous error
+[02:04:16] exit 101
+[02:14:55] start: cargo build --release --offline --manifest-path research/probes/w79-fix/fuzz/Cargo.toml
+   Compiling w55-fuzz v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/fuzz)
+    Finished `release` profile [optimized] target(s) in 1m 09s
+[02:16:05] exit 0

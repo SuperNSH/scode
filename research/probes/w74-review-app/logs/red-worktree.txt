@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD f1ed6fe)
+HEAD is now at f1ed6fe docs(briefs): W73 close W72-01..18
+base=38fd507^1 (f1ed6fe1c9b24d7d4553122d34de4f5f656f0984) (docs(briefs): W73 close W72-01..18)
+worktree removed

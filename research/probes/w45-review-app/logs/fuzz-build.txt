@@ -1,0 +1,14 @@
+   Compiling tracing v0.1.44
+   Compiling tracing-subscriber v0.3.23
+   Compiling fff-grep v0.12.0
+   Compiling fff-query-parser v0.12.0
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode/crates/scode-syntax)
+   Compiling tracing-appender v0.2.5
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode/crates/scode-lsp)
+   Compiling fff-search v0.12.0
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode/crates/scode-index)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode/crates/scode-languages)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode/crates/scode-search)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+   Compiling w32-fuzz v0.1.0 (/home/thragg/cache/w45-fuzz)
+    Finished `release` profile [optimized] target(s) in 1m 33s

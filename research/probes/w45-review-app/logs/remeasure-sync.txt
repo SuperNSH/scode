@@ -1,0 +1,43 @@
+loadavg_start=2.85
+doc: 10000 lines, 537780 bytes (UTF-8), 537780 UTF-16 units
+ORACLE memcpy(doc bytes)                     p50       11.7 us  min       11.3 us  p95       13.4 us  allocs/op     0.0  bytes/op          0
+ORACLE memchr(b'\n', doc)                    p50        0.0 us  min        0.0 us  p95        0.0 us  allocs/op     0.0  bytes/op          0
+App::new (packs registered, runtime)         p50    17506.6 us  min    16970.7 us  p95    18467.8 us  allocs/op  1422.0  bytes/op     530173
+open_project(untrusted, 41 files)->ret       p50    10574.3 us  min     8570.7 us  p95    11434.8 us  allocs/op  4225.8  bytes/op    1088193
+open_document(10k lines) [close+open]        p50    55280.7 us  min    50430.9 us  p95    61666.8 us  allocs/op   672.9  bytes/op    4379200
+document_edited 1-char toggle at END         p50       69.5 us  min       67.6 us  p95       86.0 us  allocs/op    10.0  bytes/op     538554
+document_edited no-op echo (same value)      p50       30.4 us  min       30.0 us  p95       39.7 us  allocs/op     3.1  bytes/op     537918
+document_text (whole text clone)             p50       15.3 us  min       15.1 us  p95       19.3 us  allocs/op     2.0  bytes/op     537849
+document (DocumentInfo)                      p50        0.1 us  min        0.1 us  p95        0.1 us  allocs/op     2.0  bytes/op         83
+documents(project) [1 doc]                   p50        0.1 us  min        0.1 us  p95        0.1 us  allocs/op     4.0  bytes/op        283
+undo_boundary                                p50        0.0 us  min        0.0 us  p95        0.1 us  allocs/op     0.0  bytes/op          0
+diagnostics (no client: cache path)          p50       25.1 us  min       24.8 us  p95       35.4 us  allocs/op     4.0  bytes/op        272
+has_diagnostics                              p50       12.6 us  min       12.5 us  p95       12.9 us  allocs/op     2.0  bytes/op        136
+lsp_status(project)                          p50       12.5 us  min       12.4 us  p95       15.4 us  allocs/op     4.0  bytes/op        214
+capabilities(root)                           p50       31.3 us  min       31.0 us  p95       38.1 us  allocs/op     5.0  bytes/op        340
+find_in_document literal 'value'             p50     2215.6 us  min     2111.7 us  p95     2934.6 us  allocs/op 20513.5  bytes/op    1464876
+find_in_document regex 'fn function_\d+'     p50     2449.1 us  min     2356.4 us  p95     2579.1 us  allocs/op 21044.0  bytes/op    1999932
+quick_open 'func' limit 50 (41 files)        p50       46.4 us  min       46.0 us  p95       57.0 us  allocs/op    27.0  bytes/op      19385
+palette 200 commands, 'fmt'                  p50        9.4 us  min        9.0 us  p95       15.9 us  allocs/op   203.0  bytes/op      10632
+poll_events(ZERO) idle                       p50       32.6 us  min       31.5 us  p95       45.0 us  allocs/op     5.0  bytes/op       2284
+document_edited END, plain .txt (no syntax)  p50       34.5 us  min       33.2 us  p95       38.8 us  allocs/op     7.0  bytes/op        489
+utf16_to_byte_in_str(text, len) [features.rs:58] p50      151.2 us  min      151.1 us  p95      167.7 us  allocs/op     0.0  bytes/op          0
+pre_text clone + to_string (features.rs:45)  p50       23.8 us  min       22.9 us  p95       31.8 us  allocs/op     2.0  bytes/op    1075560
+ShadowDoc::observe END edit (scode-doc alone) p50      214.8 us  min      210.5 us  p95      240.7 us  allocs/op   599.5  bytes/op     607817
+document_edited 1-char toggle at MIDDLE      p50       64.2 us  min       60.7 us  p95       75.8 us  allocs/op    10.0  bytes/op     538573
+apply_edits insert 1 line at END + echo      p50       48.7 us  min       48.1 us  p95       56.2 us  allocs/op    13.0  bytes/op     538356
+replace_in_document One + echo               p50     2773.5 us  min     2673.7 us  p95     2907.3 us  allocs/op 21565.8  bytes/op    3796253
+folds                                        p50        0.1 us  min        0.1 us  p95        0.1 us  allocs/op     0.0  bytes/op          0
+bracket_at(mid byte)                         p50        0.1 us  min        0.1 us  p95        0.1 us  allocs/op     1.0  bytes/op         16
+highlight steady (no edit since last), budget 4ms p50     3691.3 us  min     1603.0 us  p95     4112.2 us  allocs/op     8.8  bytes/op    2215154
+edit(MIDDLE)+highlight reparse, budget 4ms   p50     9133.4 us  min     7768.4 us  p95    11936.4 us  allocs/op    32.8  bytes/op    1794414
+highlight viewport 60 lines, budget 4ms      p50       12.2 us  min       11.7 us  p95       13.2 us  allocs/op     2.0  bytes/op       9756
+edit(MIDDLE)+highlight viewport 60 lines     p50     5086.8 us  min     4582.3 us  p95     6828.5 us  allocs/op    19.0  bytes/op    1636149
+1k lines: folds                              p50        0.1 us  min        0.1 us  p95        0.1 us  allocs/op     0.0  bytes/op          0
+1k lines: highlight whole doc, budget 4ms    p50      159.9 us  min      159.5 us  p95      182.5 us  allocs/op     3.0  bytes/op     221280
+1k lines: edit END + highlight whole doc     p50     4294.9 us  min     4044.7 us  p95     4576.5 us  allocs/op    34.6  bytes/op     345685
+1k lines: document_edited END (syntax doc)   p50       25.0 us  min       23.8 us  p95       28.5 us  allocs/op    10.0  bytes/op      53862
+save_document (10k lines, dirty)             p50     4472.9 us  min     4025.1 us  p95     5506.5 us  allocs/op   235.9  bytes/op    3790299
+reload_document (read + recreate)            p50    54511.3 us  min    53163.2 us  p95    58530.0 us  allocs/op   681.7  bytes/op    4381279
+poll_events(1 ms timeout) idle               p50     1120.6 us  min     1099.6 us  p95     1139.9 us  allocs/op    12.4  bytes/op      58633
+loadavg_end=2.79

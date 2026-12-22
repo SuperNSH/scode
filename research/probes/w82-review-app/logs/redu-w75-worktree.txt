@@ -1,0 +1,4 @@
+Preparing worktree (detached HEAD 301fd58)
+HEAD is now at 301fd58 docs(briefs): W75 close W74-01..08
+base=301fd58 (301fd581d74ef1fd0bee6769361919c453550dab) (docs(briefs): W75 close W74-01..08)
+worktree removed 09:34:19

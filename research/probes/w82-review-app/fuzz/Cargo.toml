@@ -1,0 +1,16 @@
+[package]
+name = "w55-fuzz"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+scode-app = { path = "../../../../crates/scode-app" }
+scode-proto = { path = "../../../../crates/scode-proto" }
+scode-workspace = { path = "../../../../crates/scode-workspace" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

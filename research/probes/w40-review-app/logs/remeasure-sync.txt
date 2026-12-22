@@ -1,0 +1,56 @@
+DIFFTEST pass=300 fail=0
+HASH siphash_std get_ns_op=13.03 sum=1000848590 sink_prep=1000848590
+HASH fxhash_rustc get_ns_op=2.35 sum=1000848590 sink_prep=1000848590
+HASH ahash get_ns_op=3.81 sum=1000848590 sink_prep=1000848590
+FIXTURE text10k_bytes=537780 lines=10000
+FIXTURE edit_byte=267820 brace_byte=267806 text_bytes=537780
+BENCH document_edited_10k n=50 p50_us=64.8 p95_us=105.7 min_us=62.9 allocs_op=14.78 bytes_op=539368.7 sink=50
+BENCH apply_edits_1char_10k n=50 p50_us=48.0 p95_us=69.8 min_us=45.7 allocs_op=12.86 bytes_op=538510.7 sink=50
+BENCH edit_plus_highlight_10k n=50 p50_us=4707.6 p95_us=5502.6 min_us=4174.3 allocs_op=19.48 bytes_op=1623138.5 sink=4575
+BENCH highlight_steady_10k n=50 p50_us=3.6 p95_us=6.6 min_us=3.5 allocs_op=2.16 bytes_op=2668.3 sink=4550
+BENCH edit_plus_folds_10k n=30 p50_us=38546.4 p95_us=56727.2 min_us=33738.2 allocs_op=17.87 bytes_op=1799045.1 sink=0
+BENCH edit_plus_bracket_10k n=30 p50_us=4856.9 p95_us=5799.6 min_us=4252.0 allocs_op=16.03 bytes_op=1624095.0 sink=30
+BENCH document_text_10k_clone n=50 p50_us=20.2 p95_us=40.4 min_us=15.9 allocs_op=2.02 bytes_op=537860.0 sink=26889000
+BENCH memcpy_oracle_10k n=50 p50_us=12.0 p95_us=14.9 min_us=11.8 allocs_op=1.02 bytes_op=537796.0 sink=26889000
+BENCH document_info_10k n=50 p50_us=0.1 p95_us=0.1 min_us=0.1 allocs_op=2.02 bytes_op=74.0 sink=26889000
+BENCH undo_boundary_10k n=50 p50_us=0.0 p95_us=0.1 min_us=0.0 allocs_op=0.02 bytes_op=16.0 sink=50
+BENCH poll_zero_10k n=50 p50_us=33.4 p95_us=46.0 min_us=33.1 allocs_op=5.02 bytes_op=2225.0 sink=0
+BENCH input_edits_v0_1edit_10k_realpath n=50 p50_us=340.4 p95_us=462.0 min_us=320.2 allocs_op=3.02 bytes_op=1075864.0 sink=50
+BENCH input_edits_v1_moved_1edit_10k n=50 p50_us=319.7 p95_us=346.8 min_us=305.1 allocs_op=2.02 bytes_op=538084.0 sink=50
+BENCH input_edits_v3_noclone_1edit_10k n=50 p50_us=22.3 p95_us=31.4 min_us=22.1 allocs_op=1.02 bytes_op=304.0 sink=50
+BENCH input_edits_v4_singlepass_1edit_10k n=50 p50_us=246.1 p95_us=291.5 min_us=233.7 allocs_op=1.02 bytes_op=304.0 sink=50
+FIXTURE batch_edits=99
+BENCH input_edits_v0_batch99_10k_realpath n=30 p50_us=32858.2 p95_us=37747.0 min_us=30336.3 allocs_op=3.03 bytes_op=1084792.0 sink=2970
+BENCH input_edits_v1_moved_batch99_10k n=30 p50_us=30945.5 p95_us=33164.7 min_us=29242.7 allocs_op=2.03 bytes_op=547012.0 sink=2970
+BENCH input_edits_v3_noclone_batch99_10k n=30 p50_us=2563.2 p95_us=3186.9 min_us=2241.5 allocs_op=1.03 bytes_op=9232.0 sink=2970
+BENCH input_edits_v4_singlepass_batch99_10k n=30 p50_us=2007.1 p95_us=2292.1 min_us=1569.7 allocs_op=1.03 bytes_op=9232.0 sink=2970
+BENCH shadow_snapshot_10k n=50 p50_us=0.0 p95_us=0.0 min_us=0.0 allocs_op=0.02 bytes_op=16.0 sink=26889000
+BENCH docsnapshot_clone_10k n=50 p50_us=0.0 p95_us=0.0 min_us=0.0 allocs_op=0.02 bytes_op=16.0 sink=26889000
+BENCH shadow_text_10k n=50 p50_us=15.6 p95_us=17.2 min_us=15.4 allocs_op=2.02 bytes_op=537860.0 sink=26889000
+BENCH docsnapshot_text_10k n=50 p50_us=15.6 p95_us=16.0 min_us=15.4 allocs_op=2.02 bytes_op=537860.0 sink=26889000
+BENCH shadow_coords_utf16_linecol_10k n=50 p50_us=0.2 p95_us=0.2 min_us=0.2 allocs_op=0.02 bytes_op=16.0 sink=50
+INDEX10K complete=false files=0
+POLL_IDLE500 rep=0 elapsed_ms=500.3 events=0 voluntary_delta=1 allocs=11 bytes_alloc=6466
+POLL_IDLE500 rep=1 elapsed_ms=500.3 events=0 voluntary_delta=1 allocs=11 bytes_alloc=6466
+POLL_IDLE500 rep=2 elapsed_ms=500.2 events=0 voluntary_delta=1 allocs=11 bytes_alloc=6466
+BENCH save_clean_10k n=30 p50_us=4079.2 p95_us=5247.7 min_us=3525.8 allocs_op=232.10 bytes_op=2173023.9 sink=16133400
+SAVE_CLEAN_IO x10 write_bytes_delta=5529600 allocs=2330 bytes_alloc=21735080
+BENCH save_dirty_10k_edit_plus_save n=30 p50_us=6389.0 p95_us=8350.1 min_us=5321.3 allocs_op=314.23 bytes_op=4333074.7 sink=16133400
+FIXTURE text10mb_bytes=10485764 lines~249780
+BENCH find_literal_10mb n=30 p50_us=1979.3 p95_us=2975.0 min_us=1716.8 allocs_op=5101.20 bytes_op=11470994.8 sink=74940
+BENCH find_regex_10mb n=30 p50_us=2241.7 p95_us=2988.4 min_us=1973.8 allocs_op=5430.03 bytes_op=11117717.0 sink=74940
+BENCH find_absent_literal_10mb n=30 p50_us=978.2 p95_us=1294.6 min_us=814.7 allocs_op=63.03 bytes_op=10492676.0 sink=0
+BENCH memcpy_oracle_10mb n=30 p50_us=367.0 p95_us=446.1 min_us=314.0 allocs_op=1.03 bytes_op=10485780.0 sink=314572920
+BENCH regex_build_only n=50 p50_us=39.9 p95_us=48.1 min_us=37.7 allocs_op=381.02 bytes_op=377270.0 sink=450
+BENCH regex_scan_only_held_text_10mb n=30 p50_us=337.3 p95_us=436.2 min_us=317.6 allocs_op=1.03 bytes_op=32.0 sink=74940
+BENCH find_coords_only_10mb n=30 p50_us=2153.2 p95_us=2429.6 min_us=1935.5 allocs_op=2499.03 bytes_op=40000.0 sink=74940
+FIND_INC_VERIFY equal=true n=2498
+BENCH find_incremental_coords_10mb n=30 p50_us=1223.0 p95_us=1818.0 min_us=1063.9 allocs_op=2500.03 bytes_op=138304.0 sink=74940
+BENCH replace_all_10mb_toggle n=20 p50_us=5194.3 p95_us=7046.1 min_us=4141.7 allocs_op=10071.55 bytes_op=11321330.7 sink=49960
+SESSION_OPENS n=120 first_us=5648 avg0_10_us=597 avg50_60_us=35 avg110_120_us=53 allocs_per_open=15.4 bytes_per_open=8966 max_session_json=/home/thragg/cache/w29-perf-app/fixsess/storage/sessions/1af82e84c5263701.json bytes=757
+BENCH search_workspace_200files n=20 p50_us=2984.1 p95_us=4012.7 min_us=2590.6 allocs_op=9603.25 bytes_op=2042945.8 sink=4000
+BENCH retain_contains_50k_dirty2 n=30 p50_us=5038.7 p95_us=5564.9 min_us=4898.0 allocs_op=50282.77 bytes_op=4360963.9 sink=1485000
+BENCH retain_hashset_50k_dirty2 n=30 p50_us=5499.4 p95_us=6173.8 min_us=5207.2 allocs_op=50002.03 bytes_op=4272568.0 sink=1485000
+QUICKOPEN_WAIT complete=true files=100001 waited_ms=454
+BENCH quick_open_100k_main_rs_20 n=30 p50_us=6917.9 p95_us=8962.2 min_us=6049.4 allocs_op=6848.53 bytes_op=17945608.2 sink=600
+SYNC_DONE

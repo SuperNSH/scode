@@ -1,0 +1,21 @@
+test attack_shared_open_over_readonly_headless_attaches ... FAILED
+test attack_shared_nonexistent_crlf_open_save_keeps_crlf_bytes ... FAILED
+test attack_shared_open_over_shared_different_source_conflicts ... FAILED
+test attack_shared_open_over_headless_mismatched_snapshot_conflicts ... FAILED
+test attack_shared_open_over_editable_headless_attaches ... FAILED
+test attack_shared_reopen_guessed_utf16le_keeps_bytes ... FAILED
+test attack_shared_resync_retry_preserves_concurrent_typing ... FAILED
+test attack_shared_watcher_resync_keeps_editor_crlf_text ... FAILED
+test attack_shared_watcher_sink_rejection_surfaces_conflict ... FAILED
+test attack_detached_ro_external_change_surfaces_conflict ... FAILED
+thread 'attack_shared_open_over_readonly_headless_attaches' (1678950) panicked at crates/scode-app/tests/w51_fix_app.rs:234:5:
+thread 'attack_shared_nonexistent_crlf_open_save_keeps_crlf_bytes' (1678947) panicked at crates/scode-app/tests/w51_fix_app.rs:381:5:
+thread 'attack_shared_open_over_shared_different_source_conflicts' (1678951) panicked at crates/scode-app/tests/w51_fix_app.rs:287:5:
+thread 'attack_shared_open_over_headless_mismatched_snapshot_conflicts' (1678949) panicked at crates/scode-app/tests/w51_fix_app.rs:265:5:
+thread 'attack_shared_open_over_editable_headless_attaches' (1678948) panicked at crates/scode-app/tests/w51_fix_app.rs:210:5:
+thread 'attack_shared_reopen_guessed_utf16le_keeps_bytes' (1679043) panicked at crates/scode-app/tests/w51_fix_app.rs:359:5:
+thread 'attack_shared_resync_retry_preserves_concurrent_typing' (1679066) panicked at crates/scode-app/tests/w51_fix_app.rs:181:5:
+thread 'attack_shared_watcher_resync_keeps_editor_crlf_text' (1679067) panicked at crates/scode-app/tests/w51_fix_app.rs:331:5:
+thread 'attack_shared_watcher_sink_rejection_surfaces_conflict' (1679068) panicked at crates/scode-app/tests/w51_fix_app.rs:308:5:
+thread 'attack_detached_ro_external_change_surfaces_conflict' (1678946) panicked at crates/scode-app/tests/w51_fix_app.rs:405:5:
+test result: FAILED. 0 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.11s

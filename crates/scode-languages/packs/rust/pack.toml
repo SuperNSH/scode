@@ -1,0 +1,8 @@
+id = "rust"
+extensions = ["rs"]
+filenames = []
+line_comment = "//"
+block_comment = ["/*", "*/"]
+lsp = "rust-analyzer"
+grammar = "tree-sitter-rust"
+version = 1

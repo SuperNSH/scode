@@ -1,0 +1,155 @@
+[10:45:43] start: cargo test -p scode-app -p scode-index -p scode-workspace -p scode-lsp --tests --offline -- --ignored
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/lib.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/7b93ac5c1a300839/out/scode_app-7b93ac5c1a300839)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 71 filtered out; finished in 0.00s
+
+     Running tests/app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/9c056e6dc09e4cf2/out/app-9c056e6dc09e4cf2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 62 filtered out; finished in 0.00s
+
+     Running tests/real_server.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/6a95de62ffc9959c/out/real_server-6a95de62ffc9959c)
+
+running 1 test
+test real_rust_analyzer_diagnostics_and_definition ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.83s
+
+     Running tests/w31_perf.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/e8720fd27c24213e/out/w31_perf-e8720fd27c24213e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w31b_x3.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/ae65ce1d9d508fb7/out/w31b_x3-ae65ce1d9d508fb7)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/w32_gaps.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/016235d6c5221887/out/w32_gaps-016235d6c5221887)
+
+running 1 test
+test w32_g1_list_dir_root_of_100k_tree_within_20ms ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 5.45s
+
+     Running tests/w32_intel.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/e894df61f08e0931/out/w32_intel-e894df61f08e0931)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
+
+     Running tests/w43_shared_doc.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/4a83abd9d33dd374/out/w43_shared_doc-4a83abd9d33dd374)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w44_fix_app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/86ba92a6fa51859b/out/w44_fix_app-86ba92a6fa51859b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests/w46_fix_app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/4ef51fe7461485c6/out/w46_fix_app-4ef51fe7461485c6)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests/w51_fix_app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/e0a0f311547e0628/out/w51_fix_app-e0a0f311547e0628)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+
+     Running tests/w54_fix_app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/2474f23fb1986d73/out/w54_fix_app-2474f23fb1986d73)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s
+
+     Running tests/w57_fix_app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/9ea0d066e41782d9/out/w57_fix_app-9ea0d066e41782d9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+     Running tests/w59_fix_app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/fdc9b6c227334018/out/w59_fix_app-fdc9b6c227334018)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests/w60_fix_app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/ce347eb3ab7cf398/out/w60_fix_app-ce347eb3ab7cf398)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/w62_fix_app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/66245e0fd2a50ac6/out/w62_fix_app-66245e0fd2a50ac6)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/w64_fix_app.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/a2bf21d806c397d8/out/w64_fix_app-a2bf21d806c397d8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/w67_formatting.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/7e013aaf7dcb16df/out/w67_formatting-7e013aaf7dcb16df)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/w67_parity.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/c55ba5562ad4dd77/out/w67_parity-c55ba5562ad4dd77)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests/w67_structural.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/0690e1415c4c9589/out/w67_structural-0690e1415c4c9589)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/w68_settings.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/4301a5dae5d3f35b/out/w68_settings-4301a5dae5d3f35b)
+
+running 1 test
+test w68_real_rust_analyzer_workspace_args_reach_server ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.94s
+
+     Running tests/w69_listdir.rs (/home/thragg/cache/w72-review-app-target/debug/build/scode-app/55a351273f787efe/out/w69_listdir-55a351273f787efe)
+
+running 1 test
+test w69_perf_cold_1k_10k_100k_and_warm_100k ... FAILED
+
+failures:
+
+---- w69_perf_cold_1k_10k_100k_and_warm_100k stdout ----
+w69 cold flat-1000: p50 2.946 ms min 2.343 ms
+w69 cold flat-10000: p50 16.302 ms min 13.299 ms
+w69 cold flat-100000: p50 131.092 ms min 127.900 ms
+
+thread 'w69_perf_cold_1k_10k_100k_and_warm_100k' (3680974) panicked at crates/scode-app/tests/w69_listdir.rs:537:9:
+cold flat-100000 p50 131.092 ms > 100 ms
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    w69_perf_cold_1k_10k_100k_and_warm_100k
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 8.58s
+
+error: test failed, to rerun pass `-p scode-app --test w69_listdir`
+[10:46:02] exit 101

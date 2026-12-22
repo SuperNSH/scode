@@ -1,0 +1,86 @@
+SECTION start
+SECTION positions_didchange
+RESULT oracle_memcpy_190k p50_us=4.4 p95_us=4.7 min_us=4.2 n=50 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT coords_new_190k p50_us=118.4 p95_us=152.8 min_us=115.3 n=30 allocs_per_op=212.00 bytes_per_op=247872.0
+RESULT coords_new_1mb_lines p50_us=1364.4 p95_us=1580.1 min_us=1225.4 n=30 allocs_per_op=1103.00 bytes_per_op=1258560.0
+RESULT coords_new_1mb_1line p50_us=1041.4 p95_us=1183.8 min_us=998.1 n=30 allocs_per_op=1103.00 bytes_per_op=1127492.0
+RESULT oracle_clone_string_1mb p50_us=21.9 p95_us=31.9 min_us=21.6 n=30 allocs_per_op=1.00 bytes_per_op=1000001.0
+RESULT apply_edits_insert0_1mb_lines p50_us=47.5 p95_us=48.5 min_us=46.8 n=30 allocs_per_op=2.00 bytes_per_op=2000034.0
+RESULT apply_edits_insert_end_1mb_lines p50_us=47.3 p95_us=47.9 min_us=46.8 n=30 allocs_per_op=2.00 bytes_per_op=2000034.0
+RESULT rope_proposal_edit_insert_end_1mb_1line p50_us=53.8 p95_us=79.9 min_us=52.6 n=30 allocs_per_op=6.00 bytes_per_op=4164.0
+RESULT rope_proposal_edit_insert_end_1mb_lines p50_us=217.1 p95_us=237.5 min_us=215.2 n=30 allocs_per_op=6.00 bytes_per_op=135232.0
+RESULT didchange_current_1mb_lines_insert0_utf16sync p50_us=224.5 p95_us=273.0 min_us=216.9 n=30 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT didchange_current_190k_insert0 p50_us=46.3 p95_us=55.0 min_us=42.1 n=50 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT conv_current_utf16_ascii p50_us=0.3 p95_us=0.4 min_us=0.3 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT conv_proposed_utf16_ascii p50_us=0.2 p95_us=0.2 min_us=0.2 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT conv_current_utf8_ascii p50_us=0.3 p95_us=0.4 min_us=0.3 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT conv_proposed_utf8_ascii p50_us=0.2 p95_us=0.2 min_us=0.2 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT conv_current_utf16_unicode p50_us=1.4 p95_us=1.8 min_us=1.1 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT conv_proposed_utf16_unicode p50_us=0.7 p95_us=1.0 min_us=0.6 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT conv_current_utf8_unicode p50_us=1.2 p95_us=1.7 min_us=1.0 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT conv_proposed_utf8_unicode p50_us=0.3 p95_us=0.5 min_us=0.3 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT batch_byte_to_lsp_positions_5k_utf16 p50_us=19.6 p95_us=31.1 min_us=19.2 n=200 allocs_per_op=1.00 bytes_per_op=40000.0
+RESULT flush_due_peek_clone_100docs_x200_1char p50_us=166.3 p95_us=180.6 min_us=164.7 n=30 allocs_per_op=201.00 bytes_per_op=808036.0
+RESULT peek_clone_replica_boxstr_200x4k p50_us=24.0 p95_us=24.4 min_us=23.5 n=200 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT peek_clone_replica_arcstr_200x4k p50_us=0.9 p95_us=1.0 min_us=0.9 n=200 allocs_per_op=0.00 bytes_per_op=0.0
+SECTION framing
+RESULT next_frame_small_current_per_frame p50_us=0.1 p95_us=0.2 min_us=0.1 n=200 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT next_frame_diag5k_current_per_frame p50_us=18.2 p95_us=37.1 min_us=17.4 n=10 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT body_resize_zero_650k p50_us=6.2 p95_us=8.0 min_us=6.1 n=100 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT oracle_memcpy_650k p50_us=17.3 p95_us=19.2 min_us=17.1 n=100 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT body_resize_then_copy_650k p50_us=26.5 p95_us=33.1 min_us=26.0 n=100 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT body_extend_copy_650k p50_us=17.4 p95_us=17.6 min_us=17.0 n=100 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT header_parse_current_tostring p50_us=0.1 p95_us=0.1 min_us=0.0 n=2000 allocs_per_op=1.00 bytes_per_op=24.0
+RESULT header_parse_proposed_borrowed p50_us=0.0 p95_us=0.1 min_us=0.0 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT scan_position_iter_8k_no_newline p50_us=1.5 p95_us=1.8 min_us=1.4 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT scan_memchr_8k_no_newline p50_us=0.1 p95_us=0.1 min_us=0.1 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT scan_position_iter_8k_nl_at_end p50_us=1.4 p95_us=1.4 min_us=1.4 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT scan_memchr_8k_nl_at_end p50_us=0.1 p95_us=0.1 min_us=0.1 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT scan_position_iter_short_line p50_us=0.0 p95_us=0.0 min_us=0.0 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT scan_memchr_short_line p50_us=0.0 p95_us=0.0 min_us=0.0 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT oracle_memcpy_8k p50_us=0.0 p95_us=0.0 min_us=0.0 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+SECTION json
+RESULT diag_parse_typed_params_5k p50_us=2425.9 p95_us=2985.6 min_us=2340.2 n=30 allocs_per_op=10003.00 bytes_per_op=2356626.0
+RESULT diag_parse_envelope_typed_5k p50_us=2435.9 p95_us=3015.9 min_us=2338.3 n=30 allocs_per_op=10004.00 bytes_per_op=2356657.0
+RESULT diag_parse_value_route_5k p50_us=33896.7 p95_us=41198.5 min_us=17120.9 n=20 allocs_per_op=160021.00 bytes_per_op=28788687.0
+RESULT diag_convert_5k_utf8 p50_us=1117.2 p95_us=1205.9 min_us=1074.9 n=50 allocs_per_op=10003.00 bytes_per_op=1873908.0
+RESULT completion_current_value_plus_fromvalue_plus_convert_1000 p50_us=1420.4 p95_us=1782.7 min_us=1271.2 n=50 allocs_per_op=21010.00 bytes_per_op=2332318.0
+RESULT completion_typed_direct_plus_convert_matchkind_1000 p50_us=533.3 p95_us=580.5 min_us=516.6 n=50 allocs_per_op=5003.00 bytes_per_op=844328.0
+RESULT completion_typed_result_slice_plus_convert_current_1000 p50_us=537.3 p95_us=647.6 min_us=525.6 n=50 allocs_per_op=5003.00 bytes_per_op=844328.0
+RESULT completion_convert_current_1000_only p50_us=40.9 p95_us=58.0 min_us=32.6 n=200 allocs_per_op=1001.00 bytes_per_op=36890.0
+RESULT completion_convert_matchkind_1000_only p50_us=39.8 p95_us=45.7 min_us=33.0 n=200 allocs_per_op=1001.00 bytes_per_op=36890.0
+RESULT didchange_encode_current_n1 p50_us=2.0 p95_us=2.8 min_us=1.9 n=2000 allocs_per_op=43.00 bytes_per_op=8087.0
+RESULT didchange_encode_typed_n1 p50_us=0.6 p95_us=0.7 min_us=0.6 n=2000 allocs_per_op=6.00 bytes_per_op=1002.0
+RESULT didchange_encode_current_n200 p50_us=329.3 p95_us=374.2 min_us=320.2 n=200 allocs_per_op=5217.00 bytes_per_op=1111020.0
+RESULT didchange_encode_typed_n200 p50_us=34.1 p95_us=39.7 min_us=33.4 n=200 allocs_per_op=205.00 bytes_per_op=73422.0
+RESULT oracle_memcpy_floatpayload p50_us=29.2 p95_us=36.9 min_us=29.0 n=30 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT json_parse_floats_100k_with_floatroundtrip p50_us=2724.0 p95_us=2794.4 min_us=2658.0 n=20 allocs_per_op=1.00 bytes_per_op=1048576.0
+RESULT json_parse_ints_100k_with_floatroundtrip p50_us=1230.3 p95_us=1314.5 min_us=1180.6 n=20 allocs_per_op=1.00 bytes_per_op=524288.0
+RESULT json_parse_diag_envelope_ints_only_with_floatroundtrip p50_us=10638.4 p95_us=12689.3 min_us=8117.1 n=30 allocs_per_op=80012.00 bytes_per_op=13397390.0
+SECTION routing_diagstore_uri
+RESULT router_servers_for_rust p50_us=0.1 p95_us=0.1 min_us=0.1 n=2000 allocs_per_op=3.00 bytes_per_op=61.0
+RESULT router_next_request_id p50_us=0.0 p95_us=0.0 min_us=0.0 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT reqmap_cycle512_std_siphash p50_us=29.8 p95_us=36.5 min_us=28.9 n=200 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT reqmap_cycle512_btreemap p50_us=22.6 p95_us=30.6 min_us=21.8 n=200 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT reqmap_cycle512_fxhash p50_us=7.9 p95_us=10.8 min_us=7.3 n=200 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT diagstore_publish_existing_key_1diag p50_us=0.2 p95_us=0.2 min_us=0.2 n=2000 allocs_per_op=4.00 bytes_per_op=168.0
+RESULT diagstore_generation_allocating_key p50_us=0.1 p95_us=0.1 min_us=0.1 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT diagstore_snapshot_shared_single_entry p50_us=0.2 p95_us=0.2 min_us=0.1 n=2000 allocs_per_op=1.00 bytes_per_op=32.0
+RESULT diagstore_last_update_scan_single p50_us=0.1 p95_us=0.1 min_us=0.0 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT diagstore_snapshot_shared_1among501 p50_us=0.2 p95_us=0.2 min_us=0.1 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT diagstore_last_update_1among501 p50_us=0.1 p95_us=0.1 min_us=0.0 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT diagstore_uri_generation_1among501 p50_us=0.1 p95_us=0.1 min_us=0.0 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT diagstore_nested_lookup_proposal p50_us=0.1 p95_us=0.1 min_us=0.1 n=2000 allocs_per_op=0.00 bytes_per_op=0.0
+RESULT uri_to_path_current_plain p50_us=0.1 p95_us=0.2 min_us=0.1 n=2000 allocs_per_op=2.00 bytes_per_op=60.0
+RESULT path_to_file_uri_current_plain p50_us=0.2 p95_us=0.2 min_us=0.1 n=2000 allocs_per_op=1.00 bytes_per_op=56.0
+RESULT uri_to_path_current_percent p50_us=0.1 p95_us=0.1 min_us=0.1 n=2000 allocs_per_op=2.00 bytes_per_op=80.0
+RESULT uri_to_path_proposed_fastpath_plain p50_us=0.1 p95_us=0.1 min_us=0.1 n=2000 allocs_per_op=1.00 bytes_per_op=30.0
+SECTION idle_replicas
+RESULT idle_pollreplica_current_2s polls=77 voluntary_switches=107
+RESULT idle_pollreplica_fixed_2s polls=0 voluntary_switches=2
+RESULT idle_runtime2workers_no_tasks_2s voluntary_switches=6
+RESULT idle_runtime2workers_with_current_watchdogpoll_2s voluntary_switches=109
+SECTION idle_real_client
+RESULT idle_real_client_ready=true
+RESULT idle_real_client_ready_10s voluntary_switches=3 per_sec=0.3
+SECTION done

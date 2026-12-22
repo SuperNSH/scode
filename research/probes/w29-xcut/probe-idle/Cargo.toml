@@ -1,0 +1,16 @@
+[package]
+name = "probe-idle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+scode-app = { path = "/home/thragg/nsh/scode/crates/scode-app" }
+scode-lsp = { path = "/home/thragg/nsh/scode/crates/scode-lsp", features = ["mock-server"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,581 @@
+[00:42:43] start: cargo check --release --offline --features w71 --manifest-path research/probes/w79-fix/probe/Cargo.toml
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.230
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling cc v1.14.0
+   Compiling syn v3.0.10
+    Checking memchr v2.8.4
+   Compiling serde v1.0.230
+   Compiling libc v0.2.191
+   Compiling tree-sitter-language v0.1.9
+    Checking aho-corasick v1.1.5
+    Checking regex-syntax v0.8.12
+    Checking log v0.4.35
+    Checking cfg-if v1.0.5
+   Compiling rustversion v1.0.23
+   Compiling crossbeam-utils v0.8.23
+   Compiling synstructure v0.14.0
+    Checking stable_deref_trait v1.2.1
+    Checking regex-automata v0.4.19
+    Checking scopeguard v1.2.0
+   Compiling thiserror v2.0.21
+   Compiling syn v2.0.119
+   Compiling serde_derive v1.0.230
+   Compiling zerofrom-derive v0.1.8
+    Checking zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+    Checking smallvec v1.16.6
+   Compiling zerovec-derive v0.11.7
+   Compiling thiserror-impl v2.0.21
+    Checking yoke v0.8.4
+   Compiling displaydoc v0.2.7
+    Checking zerovec v0.11.9
+    Checking bitflags v2.13.2
+   Compiling zmij v1.0.23
+    Checking simdutf8 v0.1.5
+   Compiling rand_core v0.6.4
+   Compiling siphasher v1.0.5
+   Compiling rand v0.8.8
+   Compiling phf_shared v0.11.3
+    Checking tracing-core v0.1.37
+   Compiling inotify-sys v0.1.8
+   Compiling serde_json v1.0.157
+   Compiling phf_generator v0.11.3
+   Compiling crossbeam-epoch v0.9.21
+    Checking pin-project-lite v0.2.19
+    Checking same-file v1.0.6
+   Compiling phf_macros v0.11.3
+    Checking tinystr v0.8.5
+    Checking walkdir v2.5.1
+    Checking bstr v1.14.0
+   Compiling tracing-attributes v0.1.32
+    Checking mio v1.2.6
+    Checking once_cell v1.21.4
+    Checking itoa v1.0.19
+   Compiling crossbeam-deque v0.8.8
+    Checking utf_types v1.0.0
+    Checking litemap v0.8.3
+    Checking writeable v0.6.4
+    Checking utf8_iter v1.1.0
+    Checking icu_locale_core v2.4.0
+    Checking tracing v0.1.45
+   Compiling phf v0.11.3
+    Checking potential_utf v0.1.6
+    Checking zerotrie v0.2.5
+    Checking regex v1.13.2
+   Compiling ptr_meta_derive v0.3.2
+   Compiling encoding_rs v0.8.44
+   Compiling notify v9.0.0-rc.8
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+    Checking ptr_meta v0.3.2
+    Checking icu_provider v2.4.0
+    Checking icu_collections v2.4.0
+    Checking inotify v0.11.5
+   Compiling doxygen-rs v0.4.2
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/crates/scode-proto)
+    Checking notify-types v2.3.1
+   Compiling tree-sitter v0.27.3
+   Compiling multiversion_no_op v1.0.0
+    Checking core_detect v1.0.0
+    Checking xxhash-rust v0.8.21
+   Compiling getrandom v0.4.4
+   Compiling lmdb-master-sys v0.2.6
+    Checking rancor v0.1.3
+   Compiling bytecheck_derive v0.8.3
+   Compiling constant_time_eq v0.6.2
+    Checking errno v0.3.15
+    Checking file-id v0.2.3
+    Checking streaming-iterator v0.1.9
+   Compiling rustix v1.1.6
+   Compiling version_check v0.9.5
+   Compiling parking_lot_core v0.9.12
+    Checking rustc-hash v2.1.5
+   Compiling cpufeatures v0.3.2
+    Checking lazy_static v1.5.1
+   Compiling zerocopy v0.8.66
+   Compiling rayon-core v1.13.0
+    Checking sharded-slab v0.1.7
+   Compiling ahash v0.8.17
+    Checking bytecheck v0.8.3
+    Checking signal-hook-registry v1.4.9
+    Checking icu_normalizer v2.4.0
+    Checking icu_properties v2.4.0
+    Checking tracing-log v0.2.0
+    Checking globset v0.4.22
+   Compiling munge_macro v0.4.7
+    Checking parking_lot_core v0.10.0
+    Checking bincode v1.3.3
+    Checking matchers v0.2.0
+    Checking lock_api v0.5.0
+    Checking crossbeam-queue v0.3.14
+    Checking thread_local v1.1.10
+   Compiling blake3 v1.8.9
+   Compiling tree-sitter-md v0.5.4
+   Compiling tree-sitter-python v0.25.0
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-go v0.25.0
+   Compiling tree-sitter-json v0.24.8
+    Checking option-ext v0.2.0
+    Checking linux-raw-sys v0.12.1
+   Compiling autocfg v1.5.2
+    Checking nu-ansi-term v0.50.3
+    Checking num-conv v0.2.2
+    Checking heed-traits v0.20.0
+    Checking powerfmt v0.2.1
+    Checking foldhash v0.1.5
+    Checking time-core v0.1.9
+    Checking byteorder v1.5.1
+   Compiling heed v0.22.1
+    Checking deranged v0.5.9
+    Checking heed-types v0.21.0
+    Checking hashbrown v0.15.5
+    Checking tracing-subscriber v0.3.24
+    Checking time v0.3.55
+   Compiling num-traits v0.2.19
+    Checking dirs-sys v0.4.1
+    Checking synchronoise v1.0.1
+    Checking parking_lot v0.13.0
+    Checking munge v0.4.7
+    Checking ignore v0.4.35
+    Checking idna_adapter v1.2.2
+    Checking rend v0.5.4
+   Compiling rkyv_derive v0.8.18
+    Checking lock_api v0.4.14
+    Checking crossbeam-channel v0.5.17
+    Checking page_size v0.6.0
+    Checking memmap2 v0.9.12
+   Compiling fff-search v0.12.0
+    Checking percent-encoding v2.3.2
+    Checking str_indices v0.4.4
+    Checking hashbrown v0.17.2
+    Checking arrayvec v0.7.9
+    Checking fastrand v2.5.0
+    Checking either v1.19.0
+    Checking symlink v0.1.0
+    Checking bit-vec v0.10.2
+    Checking tracing-appender v0.2.6
+    Checking bit-set v0.11.1
+    Checking rayon v1.12.0
+    Checking rkyv v0.8.18
+    Checking tempfile v3.27.0
+    Checking ropey v1.6.1
+    Checking form_urlencoded v1.2.3
+    Checking parking_lot v0.12.5
+    Checking idna v1.1.0
+    Checking dirs v5.0.1
+    Checking imara-diff v0.2.0
+    Checking notify-debouncer-full v0.8.0-rc.3
+    Checking fff-notify-debouncer-full v0.9.4
+    Checking encoding_rs_io v0.1.8
+    Checking fff-grep v0.12.1
+    Checking grep-matcher v0.1.10
+    Checking anstyle v1.0.15
+    Checking fff-query-parser v0.12.1
+    Checking arraydeque v0.5.1
+    Checking unicode-width v0.2.3
+    Checking glidesort v0.1.2
+    Checking pathdiff v0.2.3
+    Checking neo_frizbee v0.13.3
+    Checking winnow v1.0.5
+    Checking annotate-snippets v0.12.18
+    Checking toml_parser v1.1.7+spec-1.1.0
+    Checking granit-parser v3.1.0
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/crates/scode-doc)
+    Checking url v2.5.9
+    Checking ast-grep-core v0.51.4
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/crates/scode-syntax)
+   Compiling serde_repr v0.1.21
+   Compiling tokio-macros v2.7.2
+    Checking serde_spanned v1.1.3
+    Checking toml_datetime v1.1.3+spec-1.1.0
+    Checking toml_writer v1.2.0+spec-1.1.0
+    Checking bitflags v1.3.2
+    Checking nohash-hasher v0.2.0
+    Checking base64 v0.23.1
+    Checking bytes v1.12.2
+    Checking serde-saphyr v3.1.0
+    Checking tokio v1.54.2
+    Checking toml v1.2.3+spec-1.1.0
+    Checking lsp-types v0.95.1
+    Checking ast-grep-language v0.51.4
+    Checking grep-regex v0.1.15
+    Checking grep-searcher v0.1.18
+    Checking chardetng v1.0.0
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/crates/scode-index)
+    Checking tinyvec v1.13.3
+    Checking unicode-normalization v0.1.26
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/crates/scode-search)
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/crates/scode-workspace)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/crates/scode-languages)
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/crates/scode-lsp)
+    Checking scode-app-seam v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/seam)
+error[E0382]: borrow of moved value: `selected`
+    --> /home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/seam/src/poll.rs:1349:12
+     |
+1275 |         let selected = self.rename_candidates(state, &old_c);
+     |             -------- move occurs because `selected` has type `Vec<(DocHandle, PathBuf)>`, which does not implement the `Copy` trait
+...
+1278 |         for (doc, pre_path) in selected {
+     |                                -------- `selected` moved due to this implicit call to `.into_iter()`
+...
+1349 |         if selected.is_empty() {
+     |            ^^^^^^^^ value borrowed here after move
+     |
+note: the `for` loop is desugared into a call to `std::iter::IntoIterator::into_iter`, which takes ownership of the receiver `self`, which moves `selected`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/traits/collect.rs:312:18
+     |
+ 312 |     fn into_iter(self) -> Self::IntoIter;
+     |                  ^^^^
+help: consider iterating over a slice of the `Vec<(DocHandle, PathBuf)>`'s content to avoid moving into the `for` loop
+     |
+1278 |         for (doc, pre_path) in &selected {
+     |                                +
+
+error[E0596]: cannot borrow `batch.removed_events` as mutable, as `batch` is not declared as mutable
+    --> /home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/seam/src/poll.rs:1467:13
+     |
+1467 |         let batch = self;
+     |             ^^^^^ not mutable
+...
+1481 |                 batch.touch(doc, Touch::Remove);
+     |                 ----- cannot borrow as mutable
+...
+1500 |             std::mem::take(&mut batch.removed_events),
+     |                            ------------------------- cannot borrow as mutable
+1501 |             std::mem::take(&mut batch.tails),
+     |                            ---------------- cannot borrow as mutable
+     |
+help: consider changing this to be mutable
+     |
+1467 |         let mut batch = self;
+     |             +++
+
+Some errors have detailed explanations: E0382, E0596.
+For more information about an error, try `rustc --explain E0382`.
+error: could not compile `scode-app-seam` (lib) due to 2 previous errors
+[00:43:21] exit 101
+[00:43:29] start: cargo check --release --offline --features w71 --manifest-path research/probes/w79-fix/probe/Cargo.toml
+    Checking scode-app-seam v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/seam)
+    Checking w55-review-app-probe v0.1.0 (/home/thragg/nsh/scode-wt-w79-fix/research/probes/w79-fix/probe)
+warning: unused imports: `CreateKind` and `RemoveKind`
+ --> src/w74.rs:3:21
+  |
+3 | use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+  |                     ^^^^^^^^^^              ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `TextEdit`
+  --> src/main.rs:49:19
+   |
+49 |     Subscription, TextEdit, TextSnapshot,
+   |                   ^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> src/w78.rs:234:14
+    |
+234 |             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |r| r.checked_sub(1))
+    |              ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+234 -             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |r| r.checked_sub(1))
+234 +             .try_update(Ordering::SeqCst, Ordering::SeqCst, |r| r.checked_sub(1))
+    |
+
+warning: unused variable: `fake`
+   --> src/w54.rs:430:14
+    |
+430 |         let (fake, source, sink) = shared_pair(910, "fn a() { let x = 1; }\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `fs_before`
+   --> src/w54.rs:447:13
+    |
+447 |         let fs_before = seam::file_state(&app, doc);
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fs_before`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:480:14
+    |
+480 |         let (fake, source, sink) = shared_pair(913, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:496:14
+    |
+496 |         let (fake, source, sink) = shared_pair(914, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:510:14
+    |
+510 |         let (fake, source, sink) = shared_pair(915, "fn a() {}\n");
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:657:10
+    |
+657 |     let (fx, app, p, path) = quiet_project(label, "a.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w54.rs:754:10
+    |
+754 |     let (fx, app, p, path) = quiet_project("w54-eol-new", "new.txt", "x\n");
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fake`
+   --> src/w54.rs:756:10
+    |
+756 |     let (fake, source, sink) = shared_pair(953, "typed before the file existed\n");
+    |          ^^^^ help: if this is intentional, prefix it with an underscore: `_fake`
+
+warning: unused variable: `p`
+    --> src/w60.rs:1203:19
+     |
+1203 |     let (fx, app, p, docs) = settled_docs("w60-dir-real-watcher", &files, &[false]);
+     |                   ^ help: if this is intentional, prefix it with an underscore: `_p`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:341:10
+    |
+341 |     let (fx, src, backup, app, _p, doc) = hold_file_setup("w64-hold-reload-fail", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:364:10
+    |
+364 |     let (fx, src, backup, app, p, doc) = hold_file_setup("w64-hold-reopen", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `fx`
+   --> src/w64.rs:402:10
+    |
+402 |     let (fx, src, backup, app, _p, doc) = hold_file_setup("w64-hold-reload-resolve", false);
+    |          ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `backup`
+   --> src/w64.rs:472:19
+    |
+472 |     let (fx, src, backup, app, p, doc) = hold_file_setup("w64-genuine-dir", false);
+    |                   ^^^^^^ help: if this is intentional, prefix it with an underscore: `_backup`
+
+warning: unused variable: `has_write`
+   --> src/w66.rs:563:13
+    |
+563 |         let has_write = match &ev {
+    |             ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_has_write`
+
+warning: unused variable: `fx`
+   --> src/w71.rs:427:14
+    |
+427 |         let (fx, src, app, _p, doc) = quick_doc("w71-reconcile-vanished", "a.txt", false);
+    |              ^^ help: if this is intentional, prefix it with an underscore: `_fx`
+
+warning: unused variable: `d`
+   --> src/w72.rs:343:13
+    |
+343 |         let d = drain(&app, 1500);
+    |             ^ help: if this is intentional, prefix it with an underscore: `_d`
+
+warning: unused variable: `p`
+   --> src/w72.rs:367:35
+    |
+367 |         let Quick { fx, src, app, p, doc } = q;
+    |                                   ^ help: try ignoring the field: `p: _`
+
+warning: unused variable: `p`
+   --> src/w72.rs:386:35
+    |
+386 |         let Quick { fx, src, app, p, doc } = q;
+    |                                   ^ help: try ignoring the field: `p: _`
+
+warning: value assigned to `detail` is never read
+   --> src/w72.rs:671:26
+    |
+671 |         let mut detail = String::new();
+    |                          ^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+685 |             detail = format!("seam={} | ", evs(std::slice::from_ref(&ev)));
+    |             ------ `detail` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `root`
+   --> src/w72.rs:864:13
+    |
+864 |         let root = fx.root.clone();
+    |             ^^^^ help: if this is intentional, prefix it with an underscore: `_root`
+
+warning: unused variable: `doc`
+    --> src/w72.rs:1060:13
+     |
+1060 |         let doc = app.open_document(p, &src).expect("open");
+     |             ^^^ help: if this is intentional, prefix it with an underscore: `_doc`
+
+warning: unused variable: `doc`
+   --> src/w73.rs:489:13
+    |
+489 |         let doc = app.open_document(p, &src).expect("open");
+    |             ^^^ help: if this is intentional, prefix it with an underscore: `_doc`
+
+warning: unused variable: `out`
+   --> src/w74.rs:629:13
+    |
+629 |         let out = seam::inject_batch(&o.app, o.p, &[renamed(&from, &to)]);
+    |             ^^^ help: if this is intentional, prefix it with an underscore: `_out`
+
+warning: unused variable: `b`
+   --> src/w75.rs:162:13
+    |
+162 |         let b = open_doc(&o, "b.txt", None);
+    |             ^ help: if this is intentional, prefix it with an underscore: `_b`
+
+warning: unused variable: `deduped`
+   --> src/w76.rs:681:9
+    |
+681 |     let deduped = lists.last().is_some_and(|l| !l.contains(", "));
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_deduped`
+
+warning: unused variable: `original`
+    --> src/w76.rs:1040:13
+     |
+1040 |         let original = o.root.join(original_rel);
+     |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_original`
+
+warning: unused variable: `saved`
+   --> src/w78.rs:394:9
+    |
+394 |     let saved = o.app.save_document(a).expect("consented save");
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_saved`
+
+warning: unused variable: `stale_text`
+   --> src/w78.rs:881:9
+    |
+881 |     let stale_text = if stale == a { sa2.text.clone() } else { sb2.text.clone() };
+    |         ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_stale_text`
+
+warning: value assigned to `call_detail` is never read
+   --> src/w78.rs:968:27
+    |
+968 |     let mut call_detail = String::new();
+    |                           ^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+973 |             call_detail = "closed=g".to_string();
+    |             ----------- `call_detail` is overwritten here before the previous value is read
+
+warning: unused variable: `first`
+    --> src/w78.rs:1198:13
+     |
+1198 |         let first = drain(&o.app, 900);
+     |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_first`
+
+warning: unused variable: `first`
+    --> src/w78.rs:1396:9
+     |
+1396 |     let first = inject(&o.app, o.p, &[removed(&pa)]);
+     |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_first`
+
+warning: struct `CaseBad` is never constructed
+   --> src/w60.rs:136:8
+    |
+136 | struct CaseBad(String);
+    |        ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `modified` is never used
+   --> src/w72.rs:151:4
+    |
+151 | fn modified(paths: &[&Path]) -> DebouncedEvent {
+    |    ^^^^^^^^
+
+warning: field `dirty` is never read
+  --> src/w73.rs:17:5
+   |
+14 | struct Snap {
+   |        ---- field in this struct
+...
+17 |     dirty: bool,
+   |     ^^^^^
+   |
+   = note: `Snap` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `fx` is never read
+  --> src/w73.rs:84:5
+   |
+83 | struct Open {
+   |        ---- field in this struct
+84 |     fx: Fx,
+   |     ^^
+
+warning: function `real_events` is never used
+   --> src/w73.rs:116:4
+    |
+116 | fn real_events(events: &[RealWatchEvent]) -> String {
+    |    ^^^^^^^^^^^
+
+warning: field `fx` is never read
+  --> src/w75.rs:98:5
+   |
+97 | struct Open {
+   |        ---- field in this struct
+98 |     fx: Fx,
+   |     ^^
+
+warning: field `deleted` is never read
+  --> src/w77.rs:12:5
+   |
+ 7 | struct Snap {
+   |        ---- field in this struct
+...
+12 |     deleted: bool,
+   |     ^^^^^^^
+   |
+   = note: `Snap` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `coalesce` is never used
+   --> src/watch_seam.rs:887:8
+    |
+887 | pub fn coalesce(raw: &[FsEvent]) -> Vec<FsEvent> {
+    |        ^^^^^^^^
+
+warning: multiple methods are never used
+    --> src/watch_seam.rs:1052:12
+     |
+ 978 | impl Watcher {
+     | ------------ methods in this implementation
+...
+1052 |     pub fn root(&self) -> &Path {
+     |            ^^^^
+...
+1061 |     pub fn revision(&self) -> u64 {
+     |            ^^^^^^^^
+...
+1074 |     pub fn set_only(&mut self, path: impl AsRef<Path>) {
+     |            ^^^^^^^^
+...
+1083 |     pub fn retarget(&mut self, from: &Path, to: &Path) -> ScodeResult<()> {
+     |            ^^^^^^^^
+...
+1113 |     pub fn ignore(&self) -> &IgnoreSet {
+     |            ^^^^^^
+...
+1120 |     pub fn add_path(&mut self, path: impl AsRef<Path>) -> ScodeResult<()> {
+     |            ^^^^^^^^
+...
+1320 |     pub fn recv_timeout(&mut self, wait: Duration) -> ScodeResult<Option<WatchEvent>> {
+     |            ^^^^^^^^^^^^
+
+warning: `w55-review-app-probe` (bin "w55-review-app-probe") generated 43 warnings (run `cargo fix --bin "w55-review-app-probe" -p w55-review-app-probe` to apply 32 suggestions)
+    Finished `release` profile [optimized] target(s) in 4.01s
+[00:43:33] exit 0

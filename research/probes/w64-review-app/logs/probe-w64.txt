@@ -1,0 +1,44 @@
+PASS w64-outer-inner-outer-first-same-dirs dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-outer-first-same-perfile dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-outer-first-cross-dirs dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-outer-first-cross-perfile dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-inner-first-same-dirs dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n" held=[]
+PASS w64-outer-inner-inner-first-same-perfile dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-inner-first-cross-dirs dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n" held=[]
+PASS w64-outer-inner-inner-first-cross-perfile dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-outer-first-same-dirs dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-outer-first-same-perfile dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-outer-first-cross-dirs dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-outer-first-cross-perfile dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-inner-first-same-dirs dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=[]
+PASS w64-outer-inner-inner-first-same-perfile dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=["e/sub~/f.txt"]
+PASS w64-outer-inner-inner-first-cross-dirs dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=[]
+PASS w64-outer-inner-inner-first-cross-perfile dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=[]
+FAIL w64-attack-multi-component-inserted-parent-backup-dir-dirtyfalse path=e/inner/sub~/f.txt followed_backup=true view=Clean dirty_out=false text="v1\n" backup="v1\n"
+FAIL w64-attack-multi-component-inserted-parent-backup-dir-dirtytrue path=e/inner/sub~/f.txt followed_backup=true view=Clean dirty_out=true text="USER EDITS\n" backup="v1\n"
+FAIL w64-attack-backup-held-dir-then-unpaired-backup-dir-renamed-away-dirtyfalse path=e/f.txt followed_backup=true view=Clean dirty_out=false text="v1\n" backup="v1\n" held=[]
+PASS w64-attack-backup-held-dir-then-unpaired-backup-dir-renamed-away-dirtytrue path=d/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=["d~/f.txt"]
+FAIL w64-attack-backup-held-file-then-unpaired-backup-file-renamed-away-dirtyfalse path=other/f.txt followed_backup=true view=Clean dirty_out=false text="v1\n" backup="v1\n" held=[]
+PASS w64-attack-backup-held-file-then-unpaired-backup-file-renamed-away-dirtytrue path=d/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n" held=["d/f.txt~"]
+FAIL w64-attack-backup-held-dir-then-late-pair-scans-backup-dirtyfalse path=e/f.txt followed_backup=true view=Clean dirty_out=false text="v1\n" held=[]
+PASS w64-attack-backup-held-dir-then-late-pair-scans-backup-dirtytrue path=d/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" held=["d~/f.txt"]
+PASS w64-control-hold-survives-time-and-blocks-rename before=["d/f.txt~"] after=["d/f.txt~"] path=d/f.txt view=DeletedOnDisk
+PASS w64-control-refused-save-keeps-hold save=Err(Conflict) held=["d/f.txt~"] path=d/f.txt
+PASS w64-hold-clears-on-source-reappearance-created held=[] path=d/f.txt view=Clean text="v2\n"
+PASS w64-hold-clears-on-source-reappearance-modified held=[] path=d/f.txt view=Clean text="v3\n"
+PASS w64-hold-reload-failure-keeps-success-clears failed=Err(NotFound) old_present=false held_after=[]
+PASS w64-hold-reopen-clears-via-fresh-entry closed=Ok(()) reopened=Ok(DocHandle(2)) held=Some([])
+PASS w64-hold-clears-on-keepmine-and-save-succeeds-at-source resolved=Ok(DocHandle(1)) cleared=true saved=Ok("/home/thragg/cache/tmp/w55-w64-hold-keepmine-2473539-1797451118920894478/proj/d/f.txt") path=d/f.txt disk="USER EDITS\n" backup="v1\n" held=[]
+PASS w64-hold-clears-on-resolve-reload resolved=Ok(DocHandle(2)) held=Some([])
+PASS w64-held-doc-later-genuine-rename-exact-follows path=g/f.txt view=Clean text="v2\n" held=[]
+PASS w64-held-doc-later-genuine-rename-unpaired-follows path=g/f.txt view=Clean text="v1\n" held=[]
+PASS w64-held-doc-later-genuine-dir-rename-follows path=e/f.txt view=Clean text="v1\n" backup="v1\n" held=[]
+FAIL w64-watch-old-name-recreate-with-atomic-replace-dot only=Some("a.txt") events=[Batch([FsEvent { kind: Created, path: "/home/thragg/cache/tmp/w55-w64-watch-old-recreate-atomic-.b.tmp-2473539-1797451119112989905/w/a.txt", old_path: None }])]
+FAIL w64-watch-old-name-recreate-with-atomic-replace-plain only=Some("a.txt") events=[Batch([FsEvent { kind: Created, path: "/home/thragg/cache/tmp/w55-w64-watch-old-recreate-atomic-tmp.txt-2473539-1797451120790496304/w/a.txt", old_path: None }])]
+PASS w64-watch-created-only-sibling-no-guess only=Some("a.txt") events=[RescanNeeded]
+PASS w64-watch-ambiguous-two-overwrite-candidates-no-guess only=Some("a.txt") events=[Batch([FsEvent { kind: Removed, path: "/home/thragg/cache/tmp/w55-w64-watch-delete-two-overwrites-2473539-1797451124146538671/w/a.txt", old_path: None }])]
+FAIL w64-watch-rename-delete-then-unrelated-sibling-overwrite-no-guess only=Some("c.txt") events=[Batch([FsEvent { kind: Renamed, path: "/home/thragg/cache/tmp/w55-w64-watch-rename-delete-sibling-overwrite-2473539-1797451125824876098/w/c.txt", old_path: Some("/home/thragg/cache/tmp/w55-w64-watch-rename-delete-sibling-overwrite-2473539-1797451125824876098/w/a.txt") }, FsEvent { kind: Modified, path: "/home/thragg/cache/tmp/w55-w64-watch-rename-delete-sibling-overwrite-2473539-1797451125824876098/w/c.txt", old_path: None }])]
+FAIL w64-detached-ro-old-name-recreate-with-atomic-replace-follows-moved-file path="watched.txt" view=Clean text="old-recreated\n" events=[Reloaded(rev=Revision(1))]
+FAIL w64-detached-ro-rename-delete-unrelated-sibling-overwrite-no-repath path="sibling.txt" view=Clean text="sib2\n" sibling="sib2\n" events=[FileChanged(sibling.txt), Reloaded(rev=Revision(1))]
+FAILURES 10 ["w64-attack-multi-component-inserted-parent-backup-dir-dirtyfalse", "w64-attack-multi-component-inserted-parent-backup-dir-dirtytrue", "w64-attack-backup-held-dir-then-unpaired-backup-dir-renamed-away-dirtyfalse", "w64-attack-backup-held-file-then-unpaired-backup-file-renamed-away-dirtyfalse", "w64-attack-backup-held-dir-then-late-pair-scans-backup-dirtyfalse", "w64-watch-old-name-recreate-with-atomic-replace-dot", "w64-watch-old-name-recreate-with-atomic-replace-plain", "w64-watch-rename-delete-then-unrelated-sibling-overwrite-no-guess", "w64-detached-ro-old-name-recreate-with-atomic-replace-follows-moved-file", "w64-detached-ro-rename-delete-unrelated-sibling-overwrite-no-repath"] (15 s)
+exit 1

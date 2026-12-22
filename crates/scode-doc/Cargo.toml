@@ -1,0 +1,21 @@
+[package]
+name = "scode-doc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+scode-proto.workspace = true
+ropey.workspace = true
+imara-diff.workspace = true
+memchr.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+divan.workspace = true
+
+[[bench]]
+name = "doc_bench"
+harness = false

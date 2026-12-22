@@ -1,0 +1,5 @@
+rename_client did_rename_files invalid -> Ok(true)
+rename_client flush1=Ok(1) flush2=Ok(0)
+record: frame method=didOpen version=1 textlen=13 uri=file:///orig.rs
+record: frame method=didRenameFiles
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=not a uri

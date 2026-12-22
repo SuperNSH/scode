@@ -1,0 +1,10 @@
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-app)
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-lsp)
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-search)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-syntax)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-languages)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-index)
+    Checking scode-bench v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-bench)
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-doc)
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w59-fix-app/crates/scode-proto)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.29s

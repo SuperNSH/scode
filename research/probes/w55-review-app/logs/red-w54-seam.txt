@@ -1,0 +1,8 @@
+seam rebuilt from /home/thragg/cache/w55-review-app-base/crates/scode-app/src at 8ce4a92
+diff vs crates (expected: only lib.rs tail + new file):
+Files /home/thragg/cache/w55-review-app-base/crates/scode-app/src/lib.rs and /home/thragg/cache/w55-review-app-base/research/probes/w55-review-app/closure/w53-review-app/seam/src/lib.rs differ
+Only in /home/thragg/cache/w55-review-app-base/research/probes/w55-review-app/closure/w53-review-app/seam/src: w53_seam.rs
+623a624,626
+> 
+> #[doc(hidden)]
+> pub mod w53_seam;

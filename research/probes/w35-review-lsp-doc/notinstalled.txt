@@ -1,0 +1,2 @@
+notinstalled after lazy start: [(Stopped, 0, "not installed; install: not installed")]
+notinstalled manual restart after install -> Err(ScodeError { code: NotFound, message: "unknown server ghost", detail: None, retryable: false, source_id: None }) status=[(Stopped, 0)]

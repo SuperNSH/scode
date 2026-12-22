@@ -1,0 +1,23 @@
+[package]
+name = "w29-perf-search-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+scode-search = { path = "/home/thragg/nsh/scode/crates/scode-search" }
+scode-index = { path = "/home/thragg/nsh/scode/crates/scode-index" }
+scode-syntax = { path = "/home/thragg/nsh/scode/crates/scode-syntax" }
+scode-languages = { path = "/home/thragg/nsh/scode/crates/scode-languages" }
+scode-proto = { path = "/home/thragg/nsh/scode/crates/scode-proto" }
+memchr = "=2.8.4"
+grep-searcher = "=0.1.18"
+regex = "=1.13.2"
+ast-grep-core = "=0.51.4"
+ast-grep-language = { version = "=0.51.4", default-features = false, features = ["tree-sitter-rust", "tree-sitter-json"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

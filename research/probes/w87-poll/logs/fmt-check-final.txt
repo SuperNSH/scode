@@ -1,0 +1,2 @@
+[07:12:19] start: cargo fmt -p scode-app -- --check
+[07:12:20] exit 0

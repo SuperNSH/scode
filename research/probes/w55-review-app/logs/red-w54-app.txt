@@ -1,0 +1,20 @@
+test w53_03_control_shared_open_over_dirty_headless_with_dirty_editor_converts ... ok
+test w53_03_shared_open_over_dirty_headless_with_equal_text_keeps_dirty_and_mutates_nothing ... FAILED
+test w53_01_save_marks_saved_the_revision_it_wrote_not_one_typed_during_the_write ... FAILED
+test w53_01_control_shared_save_and_reload_without_a_keystroke_mark_the_written_revision_clean ... ok
+test w53_01_clean_reload_marks_saved_the_revision_it_loaded_not_one_typed_after_the_sink_edit ... FAILED
+test w53_05_fresh_shared_open_of_a_crlf_file_with_an_lf_editor_buffer_is_clean ... ok
+test w53_05_control_fresh_shared_open_over_equal_disk_text_is_clean ... ok
+test w53_05_fresh_shared_open_over_a_buffer_differing_from_disk_shows_the_conflict_and_refuses_the_silent_overwrite ... FAILED
+test w53_04_keepmine_save_after_refused_clean_reload_reports_the_overwrite ... FAILED
+test w53_02_control_detached_ro_in_place_change_reloads_exactly_once ... ok
+test w53_04_refused_clean_reload_keeps_the_conflict_view_and_the_buffer ... ok
+test w53_02_detached_ro_sees_atomic_replace_and_later_writes ... FAILED
+thread 'w53_03_shared_open_over_dirty_headless_with_equal_text_keeps_dirty_and_mutates_nothing' (1850264) panicked at crates/scode-app/tests/w54_fix_app.rs:421:5:
+thread 'w53_01_save_marks_saved_the_revision_it_wrote_not_one_typed_during_the_write' (1850196) panicked at crates/scode-app/tests/w54_fix_app.rs:259:5:
+thread 'w53_01_clean_reload_marks_saved_the_revision_it_loaded_not_one_typed_after_the_sink_edit' (1850194) panicked at crates/scode-app/tests/w54_fix_app.rs:303:5:
+thread 'w53_05_fresh_shared_open_over_a_buffer_differing_from_disk_shows_the_conflict_and_refuses_the_silent_overwrite' (1850489) panicked at crates/scode-app/tests/w54_fix_app.rs:505:5:
+thread 'w53_04_keepmine_save_after_refused_clean_reload_reports_the_overwrite' (1850365) panicked at crates/scode-app/tests/w54_fix_app.rs:487:5:
+thread 'w53_02_detached_ro_sees_atomic_replace_and_later_writes' (1850198) panicked at crates/scode-app/tests/w54_fix_app.rs:359:5:
+test result: FAILED. 6 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.14s
+error: test failed, to rerun pass `-p scode-app --test w54_fix_app`

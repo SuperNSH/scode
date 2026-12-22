@@ -1,0 +1,14 @@
+[package]
+name = "w33-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+scode-syntax = { path = "../../../../crates/scode-syntax" }
+scode-languages = { path = "../../../../crates/scode-languages" }
+scode-workspace = { path = "../../../../crates/scode-workspace" }
+scode-search = { path = "../../../../crates/scode-search" }
+scode-index = { path = "../../../../crates/scode-index" }
+scode-proto = { path = "../../../../crates/scode-proto" }

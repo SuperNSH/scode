@@ -1,0 +1,29 @@
+[08:03:24] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/fuzz/Cargo.toml
+     Locking 4 packages to highest compatible versions
+      Adding tree-sitter-go v0.25.0
+      Adding tree-sitter-md v0.5.4
+      Adding tree-sitter-python v0.25.0
+      Adding tree-sitter-typescript v0.23.2
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+   Compiling w55-fuzz v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/fuzz)
+error: let chains are only allowed in Rust 2024 or later
+   --> src/main.rs:126:20
+    |
+126 |                 if let AppEvent::MoveCandidates { doc, candidates } = &ev
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: could not compile `w55-fuzz` (bin "w55-fuzz") due to 1 previous error
+[08:03:45] exit 101
+[08:07:48] waiting: sibling_cargo=1 rustc=3 avail_gib=6
+[08:08:49] waiting: sibling_cargo=1 rustc=1 avail_gib=5
+[08:09:44] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/fuzz/Cargo.toml
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+   Compiling w55-fuzz v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/fuzz)
+    Finished `release` profile [optimized] target(s) in 1m 40s
+[08:11:25] exit 0
+[09:31:51] start: cargo build --release --offline --manifest-path research/probes/w71-pairing/fuzz/Cargo.toml
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/crates/scode-app)
+   Compiling w55-fuzz v0.1.0 (/home/thragg/nsh/scode-wt-w71-pairing/research/probes/w71-pairing/fuzz)
+    Finished `release` profile [optimized] target(s) in 1m 31s
+[09:33:23] exit 0

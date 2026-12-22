@@ -1,0 +1,46 @@
+[18:13:42] start: cargo test --offline -p scode-app --lib w59_tests
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w60-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
+     Running unittests src/lib.rs (/home/thragg/cache/w60-review-app-red-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 5 tests
+test poll::w59_tests::w58_01_find_late_pair_skips_backup_destination_clean_and_dirty ... FAILED
+test poll::w59_tests::w58_01_unpaired_same_batch_backup_keeps_source_clean_and_dirty ... FAILED
+test poll::w59_tests::w58_01_unpaired_cross_batch_backup_keeps_source_clean_and_dirty ... FAILED
+test poll::w59_tests::w58_01_exact_backup_rename_keeps_source_clean_and_dirty ... ok
+test poll::w59_tests::w58_02_genuine_rename_to_backup_shape_stays_deleted_at_source_clean_and_dirty ... ok
+
+failures:
+
+---- poll::w59_tests::w58_01_find_late_pair_skips_backup_destination_clean_and_dirty stdout ----
+
+thread 'poll::w59_tests::w58_01_find_late_pair_skips_backup_destination_clean_and_dirty' (2213830) panicked at crates/scode-app/src/poll.rs:2430:13:
+assertion `left == right` failed: dirty=false
+  left: "/home/thragg/cache/tmp/w59-late-pair-clean-2213828-1797441222946052361/proj/a.txt~"
+ right: "/home/thragg/cache/tmp/w59-late-pair-clean-2213828-1797441222946052361/proj/a.txt"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w59_tests::w58_01_unpaired_same_batch_backup_keeps_source_clean_and_dirty stdout ----
+
+thread 'poll::w59_tests::w58_01_unpaired_same_batch_backup_keeps_source_clean_and_dirty' (2213832) panicked at crates/scode-app/src/poll.rs:2375:13:
+assertion `left == right` failed: dirty=false
+  left: "/home/thragg/cache/tmp/w59-unpaired-same-clean-2213828-1797441222946052301/proj/a.txt~"
+ right: "/home/thragg/cache/tmp/w59-unpaired-same-clean-2213828-1797441222946052301/proj/a.txt"
+
+---- poll::w59_tests::w58_01_unpaired_cross_batch_backup_keeps_source_clean_and_dirty stdout ----
+
+thread 'poll::w59_tests::w58_01_unpaired_cross_batch_backup_keeps_source_clean_and_dirty' (2213831) panicked at crates/scode-app/src/poll.rs:2403:13:
+assertion `left == right` failed: dirty=false
+  left: "/home/thragg/cache/tmp/w59-unpaired-cross-clean-2213828-1797441222946052331/proj/a.txt~"
+ right: "/home/thragg/cache/tmp/w59-unpaired-cross-clean-2213828-1797441222946052331/proj/a.txt"
+
+
+failures:
+    poll::w59_tests::w58_01_find_late_pair_skips_backup_destination_clean_and_dirty
+    poll::w59_tests::w58_01_unpaired_cross_batch_backup_keeps_source_clean_and_dirty
+    poll::w59_tests::w58_01_unpaired_same_batch_backup_keeps_source_clean_and_dirty
+
+test result: FAILED. 2 passed; 3 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.44s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[18:13:43] exit 101

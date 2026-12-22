@@ -4,10 +4,10 @@ EXTENDS Naturals, TLC
 CONSTANTS MaxRev
 
 VARIABLES bufRev, savedRev, diskRev, baseRev, conflict, consented,
-          lastOverwrote, lastConsented
+          lastOverwrote, lastConsented, deleted
 
 vars == <<bufRev, savedRev, diskRev, baseRev, conflict, consented,
-         lastOverwrote, lastConsented>>
+         lastOverwrote, lastConsented, deleted>>
 
 TypeOK ==
   /\ bufRev \in 0..MaxRev
@@ -18,6 +18,7 @@ TypeOK ==
   /\ consented \in BOOLEAN
   /\ lastOverwrote \in BOOLEAN
   /\ lastConsented \in BOOLEAN
+  /\ deleted \in BOOLEAN
 
 Init ==
   /\ bufRev = 0
@@ -28,6 +29,7 @@ Init ==
   /\ consented = FALSE
   /\ lastOverwrote = FALSE
   /\ lastConsented = FALSE
+  /\ deleted = FALSE
 
 dirty == bufRev # savedRev
 
@@ -35,11 +37,12 @@ Type ==
   /\ bufRev < MaxRev
   /\ bufRev' = bufRev + 1
   /\ UNCHANGED <<savedRev, diskRev, baseRev, conflict, consented,
-                 lastOverwrote, lastConsented>>
+                 lastOverwrote, lastConsented, deleted>>
 
 \* A save records whether it overwrote an external change and whether the user consented.
 Save ==
   /\ ~conflict
+  /\ ~(deleted /\ ~consented)
   /\ diskRev < MaxRev
   /\ lastOverwrote' = (diskRev # baseRev)
   /\ lastConsented' = consented
@@ -48,6 +51,7 @@ Save ==
   /\ baseRev' = diskRev + 1
   /\ conflict' = FALSE
   /\ consented' = FALSE
+  /\ deleted' = FALSE
   /\ bufRev' = bufRev
 
 ExternalWriteDirty ==
@@ -58,7 +62,7 @@ ExternalWriteDirty ==
   /\ consented' = FALSE
   /\ lastOverwrote' = lastOverwrote
   /\ lastConsented' = lastConsented
-  /\ UNCHANGED <<bufRev, savedRev, baseRev>>
+  /\ UNCHANGED <<bufRev, savedRev, baseRev, deleted>>
 
 ExternalWriteClean ==
   /\ diskRev < MaxRev
@@ -70,30 +74,42 @@ ExternalWriteClean ==
   /\ conflict' = FALSE
   /\ lastOverwrote' = lastOverwrote
   /\ lastConsented' = lastConsented
+  /\ deleted' = FALSE
   /\ UNCHANGED <<consented>>
 
+\* The file was deleted on disk (watcher Remove). Dirty buffers gain
+\* a visible conflict and lose consent; clean buffers only record
+\* the deletion (save then requires KeepMine consent).
+Deleted ==
+  /\ deleted' = TRUE
+  /\ (dirty => (conflict' = TRUE /\ consented' = FALSE))
+  /\ (~dirty => UNCHANGED <<conflict, consented>>)
+  /\ UNCHANGED <<bufRev, savedRev, diskRev, baseRev,
+                 lastOverwrote, lastConsented>>
+
 KeepMine ==
-  /\ conflict
+  /\ (conflict \/ deleted)
   /\ consented' = TRUE
   /\ conflict' = FALSE
   /\ lastOverwrote' = lastOverwrote
   /\ lastConsented' = lastConsented
-  /\ UNCHANGED <<bufRev, savedRev, diskRev, baseRev>>
+  /\ UNCHANGED <<bufRev, savedRev, diskRev, baseRev, deleted>>
 
 Reload ==
-  /\ conflict
+  /\ (conflict \/ deleted)
   /\ bufRev' = diskRev
   /\ savedRev' = diskRev
   /\ baseRev' = diskRev
   /\ conflict' = FALSE
   /\ consented' = FALSE
+  /\ deleted' = FALSE
   /\ lastOverwrote' = lastOverwrote
   /\ lastConsented' = lastConsented
   /\ UNCHANGED <<diskRev>>
 
 Stutter == UNCHANGED vars
 
-Next == Type \/ Save \/ ExternalWriteDirty \/ ExternalWriteClean \/ KeepMine \/ Reload \/ Stutter
+Next == Type \/ Save \/ ExternalWriteDirty \/ ExternalWriteClean \/ Deleted \/ KeepMine \/ Reload \/ Stutter
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 

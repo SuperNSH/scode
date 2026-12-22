@@ -1,0 +1,5 @@
+closedheld rename closed->held-uri = Ok(true)
+closedheld rename closed(space)->other = Ok(true)
+record: frame method=didOpen version=1 textlen=13 uri=file:///held.rs
+record: frame method=didRenameFiles
+record: frame method=didRenameFiles

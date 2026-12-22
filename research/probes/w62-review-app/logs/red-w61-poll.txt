@@ -1,0 +1,47 @@
+[19:11:34] start: cargo test --offline -p scode-app --lib w60_tests
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w62-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.82s
+     Running unittests src/lib.rs (/home/thragg/cache/w62-review-app-red-target/debug/build/scode-app/3d4c99fe73f82ff4/out/scode_app-3d4c99fe73f82ff4)
+
+running 6 tests
+test poll::w60_tests::w60_01_exact_dir_backup_rename_with_per_file_events_keeps_doc_at_source ... FAILED
+test poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_cross_batch_keeps_doc_at_source ... FAILED
+test poll::w60_tests::w60_01_cross_directory_backup_shaped_basename_still_follows ... ok
+test poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_same_batch_keeps_doc_at_source ... FAILED
+test poll::w60_tests::w60_01_genuine_dir_rename_to_backup_shape_stays_deleted_at_source ... ok
+test poll::w60_tests::w60_01_find_late_pair_dir_backup_rename_skips_backup_clean_and_dirty ... ok
+
+failures:
+
+---- poll::w60_tests::w60_01_exact_dir_backup_rename_with_per_file_events_keeps_doc_at_source stdout ----
+
+thread 'poll::w60_tests::w60_01_exact_dir_backup_rename_with_per_file_events_keeps_doc_at_source' (2321588) panicked at crates/scode-app/src/poll.rs:2543:9:
+assertion `left == right` failed
+  left: "/home/thragg/cache/tmp/w60-exact-dir-false-dir-first-2321586-1797444699702469818/proj/d~/a.txt"
+ right: "/home/thragg/cache/tmp/w60-exact-dir-false-dir-first-2321586-1797444699702469818/proj/d/a.txt"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_cross_batch_keeps_doc_at_source stdout ----
+
+thread 'poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_cross_batch_keeps_doc_at_source' (2321591) panicked at crates/scode-app/src/poll.rs:2543:9:
+assertion `left == right` failed
+  left: "/home/thragg/cache/tmp/w60-unpaired-cross-false-2321586-1797444699702589861/proj/d~/a.txt"
+ right: "/home/thragg/cache/tmp/w60-unpaired-cross-false-2321586-1797444699702589861/proj/d/a.txt"
+
+---- poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_same_batch_keeps_doc_at_source stdout ----
+
+thread 'poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_same_batch_keeps_doc_at_source' (2321592) panicked at crates/scode-app/src/poll.rs:2543:9:
+assertion `left == right` failed
+  left: "/home/thragg/cache/tmp/w60-unpaired-same-false-2321586-1797444699702621739/proj/d~/a.txt"
+ right: "/home/thragg/cache/tmp/w60-unpaired-same-false-2321586-1797444699702621739/proj/d/a.txt"
+
+
+failures:
+    poll::w60_tests::w60_01_exact_dir_backup_rename_with_per_file_events_keeps_doc_at_source
+    poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_cross_batch_keeps_doc_at_source
+    poll::w60_tests::w60_01_unpaired_dir_backup_rename_per_file_events_same_batch_keeps_doc_at_source
+
+test result: FAILED. 3 passed; 3 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.24s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[19:11:39] exit 101

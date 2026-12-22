@@ -1,0 +1,699 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w40-base-w32a/crates/scode-proto)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w40-base-w32a/crates/scode-doc)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w40-base-w32a/crates/scode-syntax)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w40-base-w32a/crates/scode-index)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w40-base-w32a/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w40-base-w32a/crates/scode-workspace)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w40-base-w32a/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w40-base-w32a/crates/scode-search)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w40-base-w32a/crates/scode-app)
+error[E0432]: unresolved imports `scode_app::DirEntry`, `scode_app::ListOpts`, `scode_app::OpenOpts`, `scode_app::RecentProject`, `scode_app::ShutdownReport`, `scode_app::TabState`, `scode_app::TrustState`
+ --> crates/scode-app/tests/w32_gaps.rs:2:31
+  |
+2 |     App, AppConfig, AppEvent, DirEntry, DocHandle, ListOpts, OpenOpts, ProjectHandle,
+  |                               ^^^^^^^^             ^^^^^^^^  ^^^^^^^^ no `OpenOpts` in the root
+  |                               |                    |
+  |                               |                    no `ListOpts` in the root
+  |                               no `DirEntry` in the root
+3 |     RecentProject, ShutdownReport, TabState, TrustDecision, TrustState,
+  |     ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^                 ^^^^^^^^^^ no `TrustState` in the root
+  |     |              |               |
+  |     |              |               no `TabState` in the root
+  |     |              no `ShutdownReport` in the root
+  |     no `RecentProject` in the root
+  |
+  = help: consider importing this struct instead:
+          std::fs::DirEntry
+help: a similar name exists in the module
+  |
+2 -     App, AppConfig, AppEvent, DirEntry, DocHandle, ListOpts, OpenOpts, ProjectHandle,
+2 +     App, AppConfig, AppEvent, DocEntry, DocHandle, ListOpts, OpenOpts, ProjectHandle,
+  |
+help: a similar name exists in the module
+  |
+3 -     RecentProject, ShutdownReport, TabState, TrustDecision, TrustState,
+3 +     RecentProject, ShutdownReport, TabState, TrustDecision, TrustStore,
+  |
+
+error[E0599]: no method named `list_dir` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:153:10
+    |
+152 |     let all = app
+153 |         .list_dir(
+    |          ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `list_dir` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:195:10
+    |
+194 |     let no_hidden = app
+195 |         .list_dir(
+    |          ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `list_dir` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:209:10
+    |
+208 |     let ignored = app
+209 |         .list_dir(
+    |          ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `list_dir` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:227:10
+    |
+226 |     let sub = app
+227 |         .list_dir(project, Path::new("adir"), &ListOpts::default())
+    |          ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `list_dir` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:231:10
+    |
+230 |     let missing = app
+231 |         .list_dir(project, Path::new("missing-dir"), &ListOpts::default())
+    |          ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `list_dir` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:236:10
+    |
+235 |     let outside_err = app
+236 |         .list_dir(project, &outside, &ListOpts::default())
+    |          ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `list_dir` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:240:10
+    |
+239 |     let bad_project = app
+240 |         .list_dir(ProjectHandle::new(9999), &fx.root, &ListOpts::default())
+    |          ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `list_dir` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:260:10
+    |
+259 |     let warm = app
+260 |         .list_dir(project, Path::new(""), &opts)
+    |          ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `list_dir` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:265:10
+    |
+264 |     let timed = app
+265 |         .list_dir(project, Path::new(""), &opts)
+    |          ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `byte_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:289:14
+    |
+288 |         let u16off = app
+289 |             .byte_to_utf16(doc, u32::try_from(boundary).expect("u32"))
+    |              ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `utf16_to_byte` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:296:24
+    |
+296 |         let back = app.utf16_to_byte(doc, u16off).expect("utf16_to_byte");
+    |                        ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `byte_to_line_col` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:305:10
+    |
+304 |     let line1 = app
+305 |         .byte_to_line_col(doc, u32::try_from(line1_start_byte).expect("u32"))
+    |          ^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `byte_to_line_col` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:309:10
+    |
+308 |     let end_line = app
+309 |         .byte_to_line_col(doc, u32::try_from(bytes.len()).expect("u32"))
+    |          ^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `line_col_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:313:13
+    |
+313 |         app.line_col_to_utf16(doc, LineCol::new(1, 0)).expect("lc1"),
+    |             ^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `line_col_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:317:13
+    |
+317 |         app.line_col_to_utf16(doc, LineCol::new(2, 4))
+    |             ^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `byte_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:319:13
+    |
+319 |         app.byte_to_utf16(doc, u32::try_from(bytes.len()).expect("u32"))
+    |             ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `byte_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:323:10
+    |
+322 |     let surrogate_split = app
+323 |         .byte_to_utf16(
+    |          ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `utf16_to_byte` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:330:10
+    |
+329 |     let split_err = app
+330 |         .utf16_to_byte(doc, surrogate_split)
+    |          ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `byte_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:334:10
+    |
+333 |     let len16 = app
+334 |         .byte_to_utf16(doc, u32::try_from(bytes.len()).expect("u32"))
+    |          ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `utf16_to_byte` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:337:13
+    |
+337 |         app.utf16_to_byte(doc, len16 + 1).expect_err("beyond utf16"),
+    |             ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `byte_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:338:13
+    |
+338 |         app.byte_to_utf16(doc, u32::try_from(bytes.len() + 1).expect("u32"))
+    |             ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `line_col_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:340:13
+    |
+340 |         app.line_col_to_utf16(doc, LineCol::new(99, 0))
+    |             ^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `line_col_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:342:13
+    |
+342 |         app.line_col_to_utf16(doc, LineCol::new(0, 999))
+    |             ^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `byte_to_line_col` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:344:13
+    |
+344 |         app.byte_to_line_col(doc, u32::try_from(bytes.len() + 1).expect("u32"))
+    |             ^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `utf16_to_byte` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:351:10
+    |
+350 |     let bad_doc = app
+351 |         .utf16_to_byte(DocHandle::new(9999), 0)
+    |          ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `byte_to_line_col` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:360:10
+    |
+359 |     let big_last = app
+360 |         .byte_to_line_col(big_doc, u32::try_from(big.len()).expect("u32"))
+    |          ^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `line_col_to_utf16` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:364:13
+    |
+364 |         app.line_col_to_utf16(big_doc, big_last)
+    |             ^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `save_as` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_gaps.rs:382:10
+     |
+ 381 |     let conflict = app
+ 382 |         .save_as(project, doc, &fx.root.join("taken.txt"), false)
+     |          ^^^^^^^
+     |
+help: there is a method `save_all` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1434:5
+     |
+1434 |     pub fn save_all(&self, p: ProjectHandle) -> ScodeResult<SaveAllReport> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `save_as` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_gaps.rs:392:10
+     |
+ 391 |     let report = app
+ 392 |         .save_as(project, doc, &dest, false)
+     |          ^^^^^^^
+     |
+help: there is a method `save_all` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1434:5
+     |
+1434 |     pub fn save_all(&self, p: ProjectHandle) -> ScodeResult<SaveAllReport> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `save_as` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_gaps.rs:407:10
+     |
+ 406 |     let outside_err = app
+ 407 |         .save_as(project, doc, &outside, true)
+     |          ^^^^^^^
+     |
+help: there is a method `save_all` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1434:5
+     |
+1434 |     pub fn save_all(&self, p: ProjectHandle) -> ScodeResult<SaveAllReport> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `save_as` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_gaps.rs:411:9
+     |
+ 411 |     app.save_as(project, doc, &fx.root.join("taken.txt"), true)
+     |         ^^^^^^^
+     |
+help: there is a method `save_all` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1434:5
+     |
+1434 |     pub fn save_all(&self, p: ProjectHandle) -> ScodeResult<SaveAllReport> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `reopen_with_encoding` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:447:10
+    |
+446 |     let same = app
+447 |         .reopen_with_encoding(project, doc, Encoding::Latin1)
+    |          ^^^^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `reopen_with_encoding` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:468:10
+    |
+467 |     let dirty_err = app
+468 |         .reopen_with_encoding(project, doc, Encoding::Utf8)
+    |          ^^^^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `reopen_with_encoding` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:478:10
+    |
+477 |     let u16_same = app
+478 |         .reopen_with_encoding(project, u16doc, Encoding::Utf16Le)
+    |          ^^^^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `reopen_with_encoding` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:487:10
+    |
+486 |     let enc_err = app
+487 |         .reopen_with_encoding(project, u16doc, Encoding::Utf8)
+    |          ^^^^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_eol` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:514:21
+    |
+514 |     let edits = app.set_eol(project, doc, Eol::Lf).expect("set lf");
+    |                     ^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_eol` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:527:22
+    |
+527 |     let edits2 = app.set_eol(project, doc2, Eol::Crlf).expect("set crlf");
+    |                      ^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_eol` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:541:22
+    |
+541 |     let edits3 = app.set_eol(project, doc3, Eol::Lf).expect("set mixed lf");
+    |                      ^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_eol` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:549:10
+    |
+548 |     let noop = app
+549 |         .set_eol(project, doc4, Eol::Crlf)
+    |          ^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_eol` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:554:23
+    |
+554 |     let already = app.set_eol(project, doc4, Eol::Crlf).expect("already crlf");
+    |                       ^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `disk_text` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:565:20
+    |
+565 |     assert_eq!(app.disk_text(project, doc).expect("disk text"), "before\n");
+    |                    ^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `disk_text` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:568:13
+    |
+568 |         app.disk_text(project, doc).expect("disk text2"),
+    |             ^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `reopen_with_encoding` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:573:9
+    |
+573 |     app.reopen_with_encoding(project, ldoc, Encoding::Latin1)
+    |         ^^^^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `disk_text` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:577:13
+    |
+577 |         app.disk_text(project, ldoc).expect("disk latin"),
+    |             ^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `disk_text` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:582:10
+    |
+581 |     let err = app
+582 |         .disk_text(project, doc)
+    |          ^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `disk_text` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:586:10
+    |
+585 |     let bad = app
+586 |         .disk_text(ProjectHandle::new(9999), doc)
+    |          ^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `restore_backup` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:610:9
+    |
+610 |     app.restore_backup(project, doc).expect("restore clean");
+    |         ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `restore_backup` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:626:10
+    |
+625 |     let second = app
+626 |         .restore_backup(project, doc)
+    |          ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `restore_backup` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:635:10
+    |
+634 |     let dirty_err = app
+635 |         .restore_backup(project, doc)
+    |          ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `discard_backup` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:641:9
+    |
+641 |     app.discard_backup(project, doc).expect("discard backup");
+    |         ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `discard_backup` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:646:10
+    |
+645 |     let gone = app
+646 |         .discard_backup(project, doc)
+    |          ^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0609]: no field `binary` on type `DocumentInfo`
+   --> crates/scode-app/tests/w32_gaps.rs:682:54
+    |
+682 |     assert!(!app.document(ok8192).expect("info8192").binary);
+    |                                                      ^^^^^^ unknown field
+    |
+    = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 10 others
+
+error[E0609]: no field `binary` on type `DocumentInfo`
+   --> crates/scode-app/tests/w32_gaps.rs:688:18
+    |
+688 |         !u16info.binary,
+    |                  ^^^^^^ unknown field
+    |
+    = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 10 others
+
+error[E0599]: no method named `open_document_with` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_gaps.rs:693:10
+     |
+ 692 |     let allowed = app
+ 693 |         .open_document_with(project, &p0, &OpenOpts { allow_binary: true })
+     |          ^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `open_document` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1325:5
+     |
+1325 |     pub fn open_document(&self, p: ProjectHandle, path: &Path) -> ScodeResult<DocHandle> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0609]: no field `binary` on type `DocumentInfo`
+   --> crates/scode-app/tests/w32_gaps.rs:696:26
+    |
+696 |     assert!(allowed_info.binary, "{allowed_info:?}");
+    |                          ^^^^^^ unknown field
+    |
+    = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 10 others
+
+error[E0599]: no method named `open_document_with` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_gaps.rs:703:10
+     |
+ 702 |     let denied = app
+ 703 |         .open_document_with(
+     |          ^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `open_document` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1325:5
+     |
+1325 |     pub fn open_document(&self, p: ProjectHandle, path: &Path) -> ScodeResult<DocHandle> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `open_document_with` found for struct `App` in the current scope
+    --> crates/scode-app/tests/w32_gaps.rs:723:10
+     |
+ 722 |     let doc = app
+ 723 |         .open_document_with(project, &bin, &OpenOpts { allow_binary: true })
+     |          ^^^^^^^^^^^^^^^^^^
+     |
+help: there is a method `open_document` with a similar name, but with different arguments
+    --> crates/scode-app/src/project.rs:1325:5
+     |
+1325 |     pub fn open_document(&self, p: ProjectHandle, path: &Path) -> ScodeResult<DocHandle> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0609]: no field `binary` on type `DocumentInfo`
+   --> crates/scode-app/tests/w32_gaps.rs:725:46
+    |
+725 |     assert!(app.document(doc).expect("info").binary);
+    |                                              ^^^^^^ unknown field
+    |
+    = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 10 others
+
+error[E0609]: no field `binary` on type `DocumentInfo`
+   --> crates/scode-app/tests/w32_gaps.rs:731:21
+    |
+731 |     assert!(docs[0].binary, "restored binary tab keeps flag: {docs:?}");
+    |                     ^^^^^^ unknown field
+    |
+    = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 10 others
+
+error[E0599]: no method named `tab_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:750:17
+    |
+750 |             app.tab_state(doc).expect("default tab"),
+    |                 ^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `window_layout` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:753:24
+    |
+753 |         assert_eq!(app.window_layout(project).expect("default layout"), None);
+    |                        ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_tab_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:754:13
+    |
+754 |         app.set_tab_state(project, doc, state.clone())
+    |             ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_tab_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:760:13
+    |
+760 |         app.set_tab_state(project, doc, newer.clone())
+    |             ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `tab_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:762:24
+    |
+762 |         assert_eq!(app.tab_state(doc).expect("tab"), newer);
+    |                        ^^^^^^^^^ method not found in `App`
+
+error[E0609]: no field `tab_state` on type `DocumentInfo`
+   --> crates/scode-app/tests/w32_gaps.rs:763:53
+    |
+763 |         assert_eq!(app.document(doc).expect("info").tab_state, newer);
+    |                                                     ^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 10 others
+
+error[E0599]: no method named `set_window_layout` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:764:13
+    |
+764 |         app.set_window_layout(project, "{\"split\":[0.5]}".to_string())
+    |             ^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_window_layout` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:768:14
+    |
+767 |         let cap_err = app
+768 |             .set_window_layout(project, big)
+    |              ^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `window_layout` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:772:17
+    |
+772 |             app.window_layout(project).expect("layout kept"),
+    |                 ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_tab_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:776:14
+    |
+775 |         let bad_doc = app
+776 |             .set_tab_state(project, DocHandle::new(9999), TabState::default())
+    |              ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_window_layout` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:780:14
+    |
+779 |         let bad_layout = app
+780 |             .set_window_layout(ProjectHandle::new(9999), "x".to_string())
+    |              ^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0026]: variant `SessionRestored` does not have a field named `tab_states`
+   --> crates/scode-app/tests/w32_gaps.rs:797:23
+    |
+797 |                 tabs, tab_states, ..
+    |                       ^^^^^^^^^^ variant `SessionRestored` does not have this field
+
+error[E0609]: no field `tab_state` on type `DocumentInfo`
+   --> crates/scode-app/tests/w32_gaps.rs:806:24
+    |
+806 |     assert_eq!(docs[0].tab_state, later);
+    |                        ^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `handle`, `doc_id`, `project`, `path`, `revision` ... and 10 others
+
+error[E0599]: no method named `tab_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:807:21
+    |
+807 |     assert_eq!(app2.tab_state(docs[0].handle).expect("restored tab"), later);
+    |                     ^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `window_layout` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:809:14
+    |
+809 |         app2.window_layout(project2).expect("restored layout"),
+    |              ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `set_window_layout` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:813:10
+    |
+813 |     app2.set_window_layout(project2, exact)
+    |          ^^^^^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `window_layout` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:816:14
+    |
+816 |         app2.window_layout(project2)
+    |              ^^^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `recent_projects` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:834:21
+    |
+834 |         assert!(app.recent_projects().is_empty());
+    |                     ^^^^^^^^^^^^^^^
+    |
+help: there is a method `open_project` with a similar name, but with different arguments
+   --> crates/scode-app/src/project.rs:341:5
+    |
+341 |     pub fn open_project(&self, root: &Path, trust: TrustDecision) -> ScodeResult<ProjectHandle> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `recent_projects` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:839:31
+    |
+839 |             let recents = app.recent_projects();
+    |                               ^^^^^^^^^^^^^^^
+    |
+help: there is a method `open_project` with a similar name, but with different arguments
+   --> crates/scode-app/src/project.rs:341:5
+    |
+341 |     pub fn open_project(&self, root: &Path, trust: TrustDecision) -> ScodeResult<ProjectHandle> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `recent_projects` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:846:27
+    |
+846 |         let recents = app.recent_projects();
+    |                           ^^^^^^^^^^^^^^^
+    |
+help: there is a method `open_project` with a similar name, but with different arguments
+   --> crates/scode-app/src/project.rs:341:5
+    |
+341 |     pub fn open_project(&self, root: &Path, trust: TrustDecision) -> ScodeResult<ProjectHandle> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `recent_projects` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:861:45
+    |
+861 |     let recents2: Vec<RecentProject> = app2.recent_projects();
+    |                                             ^^^^^^^^^^^^^^^
+    |
+help: there is a method `open_project` with a similar name, but with different arguments
+   --> crates/scode-app/src/project.rs:341:5
+    |
+341 |     pub fn open_project(&self, root: &Path, trust: TrustDecision) -> ScodeResult<ProjectHandle> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `trust_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:875:20
+    |
+875 |     assert_eq!(app.trust_state(&c), TrustState::Undecided);
+    |                    ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `trust_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:878:13
+    |
+878 |         app.trust_state(&c),
+    |             ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `trust_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:882:13
+    |
+882 |         app.trust_state(&a),
+    |             ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `trust_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:886:20
+    |
+886 |     assert_eq!(app.trust_state(&c), TrustState::Untrusted);
+    |                    ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `trust_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:888:13
+    |
+888 |         app.trust_state(&a),
+    |             ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `trust_state` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:893:13
+    |
+893 |         app.trust_state(&c),
+    |             ^^^^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `shutdown` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:915:40
+    |
+915 |     let report: ShutdownReport = plain.shutdown(Duration::from_secs(5));
+    |                                        ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `shutdown` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:930:23
+    |
+930 |     let stopped = app.shutdown(Duration::from_secs(10));
+    |                       ^^^^^^^^ method not found in `App`
+
+error[E0599]: no method named `shutdown` found for struct `App` in the current scope
+   --> crates/scode-app/tests/w32_gaps.rs:941:23
+    |
+941 |     let killed = app2.shutdown(Duration::ZERO);
+    |                       ^^^^^^^^ method not found in `App`
+
+Some errors have detailed explanations: E0026, E0432, E0599, E0609.
+For more information about an error, try `rustc --explain E0026`.
+error: could not compile `scode-app` (test "w32_gaps") due to 90 previous errors

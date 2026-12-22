@@ -1,0 +1,138 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.230
+   Compiling libc v0.2.191
+   Compiling stable_deref_trait v1.2.1
+   Compiling syn v3.0.10
+   Compiling serde v1.0.230
+   Compiling rustix v1.1.6
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling utf_types v1.0.0
+   Compiling utf8_iter v1.1.0
+   Compiling bitflags v2.13.2
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+   Compiling linux-raw-sys v0.12.1
+   Compiling cfg-if v1.0.5
+   Compiling rand_core v0.10.1
+   Compiling getrandom v0.4.4
+   Compiling thiserror v2.0.21
+   Compiling memchr v2.8.4
+   Compiling zmij v1.0.23
+   Compiling synstructure v0.14.0
+   Compiling percent-encoding v2.3.2
+   Compiling foldhash v0.1.5
+   Compiling cpufeatures v0.3.2
+   Compiling autocfg v1.5.2
+   Compiling serde_json v1.0.157
+   Compiling num-traits v0.2.19
+   Compiling hashbrown v0.15.5
+   Compiling form_urlencoded v1.2.3
+   Compiling terminal_size v0.4.4
+   Compiling errno v0.3.15
+   Compiling scopeguard v1.2.0
+   Compiling fastrand v2.5.0
+   Compiling itoa v1.0.19
+   Compiling pin-project-lite v0.2.19
+   Compiling clap_lex v1.1.2
+   Compiling anstyle v1.0.15
+   Compiling str_indices v0.4.4
+   Compiling once_cell v1.21.4
+   Compiling clap_builder v4.6.10
+   Compiling tempfile v3.27.0
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling zerofrom v0.1.8
+   Compiling serde_derive v1.0.230
+   Compiling yoke v0.8.4
+   Compiling zerovec-derive v0.11.7
+   Compiling zerovec v0.11.9
+   Compiling displaydoc v0.2.7
+   Compiling tinystr v0.8.5
+   Compiling icu_locale_core v2.4.0
+   Compiling smallvec v1.16.6
+   Compiling zerotrie v0.2.5
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling icu_provider v2.4.0
+   Compiling thiserror-impl v2.0.21
+   Compiling ropey v1.6.1
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w45-w45-review-lsp-base/crates/scode-proto)
+   Compiling parking_lot_core v0.10.0
+   Compiling serde_repr v0.1.21
+   Compiling tokio-macros v2.7.2
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling signal-hook-registry v1.4.9
+   Compiling lock_api v0.5.0
+   Compiling imara-diff v0.2.0
+   Compiling wait-timeout v0.2.1
+   Compiling url v2.5.9
+   Compiling mio v1.2.6
+   Compiling syn v2.0.119
+   Compiling tracing-core v0.1.37
+   Compiling quick-error v1.2.3
+   Compiling bit-vec v0.10.2
+   Compiling bytes v1.12.2
+   Compiling bitflags v1.3.2
+   Compiling fnv v1.0.7
+   Compiling rusty-fork v0.3.1
+   Compiling bit-set v0.11.1
+   Compiling lsp-types v0.95.1
+   Compiling tokio v1.54.2
+   Compiling divan-macros v0.1.21
+   Compiling tracing v0.1.44
+   Compiling chacha20 v0.10.2
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w45-w45-review-lsp-base/crates/scode-doc)
+   Compiling parking_lot v0.13.0
+   Compiling clap v4.6.10
+   Compiling rand v0.10.5
+   Compiling rand_xorshift v0.5.0
+   Compiling core_detect v1.0.0
+   Compiling regex-lite v0.1.9
+   Compiling unarray v0.1.4
+   Compiling regex-syntax v0.8.12
+   Compiling condtype v1.3.0
+   Compiling proptest v1.12.0
+   Compiling divan v0.1.21
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w45-w45-review-lsp-base/crates/scode-lsp)
+    Finished `release` profile [optimized] target(s) in 43.86s
+     Running tests/w30_regressions.rs (/home/thragg/cache/w45-review-lsp-target/release/build/scode-lsp/7c67e97c2950e945/out/w30_regressions-7c67e97c2950e945)
+
+running 2 tests
+
+thread 'w39_r1_client_file_ops_canonicalizes_alias_uri' (553129) panicked at crates/scode-lsp/tests/w30_regressions.rs:1489:9:
+assertion `left == right` failed: W39 R1 regression: version_of(space-form) missed the open document, got Ok(None)
+  left: Ok(None)
+ right: Ok(Some(1))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test w39_r1_client_file_ops_canonicalizes_alias_uri ... FAILED
+
+thread 'w39_r2_diagnostics_generation_canonicalizes_uri' (553130) panicked at crates/scode-lsp/tests/w30_regressions.rs:1564:9:
+assertion `left == right` failed: W39 R2 regression: generation(file:///my file.rs) missed canonical diagnostics, generation=0 uri_generation=1
+  left: 0
+ right: 1
+test w39_r2_diagnostics_generation_canonicalizes_uri ... FAILED
+
+failures:
+
+failures:
+    w39_r1_client_file_ops_canonicalizes_alias_uri
+    w39_r2_diagnostics_generation_canonicalizes_uri
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.21s
+
+error: test failed, to rerun pass `-p scode-lsp --test w30_regressions`

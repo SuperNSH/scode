@@ -232,6 +232,7 @@ Roadmap detail, demos and staffing: [130-roadmap.md](prd/130-roadmap.md).
 | [0010](adr/0010-file-index.md) | Quick-open index on `fff-search` (MIT); search is `grep-searcher`, not fff-grep | Proposed |
 | [0011](adr/0011-rust-core-crates.md) | ropey + imara-diff mirror, static tree-sitter 0.28, grep-searcher; nucleo-matcher M2 | Proposed |
 | [0012](adr/0012-ecosystem-dependencies.md) | Pin NSH, depend rust-i18n, gpui-fast indirect; longbridge reference; skia/webgpu deferred | Proposed |
+| [0013](adr/0013-shared-editor-document.md) | One document: shared `EditorDocument` in a pinned nsh-base fork, native `EditBatch` deltas, snapshots not copies; CPU over RAM | Accepted (owner, 2026-12-16) |
 
 ## 15. Documentation map
 

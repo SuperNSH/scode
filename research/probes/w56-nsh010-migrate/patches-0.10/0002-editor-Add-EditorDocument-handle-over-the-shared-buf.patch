@@ -1,0 +1,388 @@
+From e660452ce8794eadbe66d9bcd67a373d9f98f6bb Mon Sep 17 00:00:00 2001
+From: hmziqagent <hmziqagent@gmail.com>
+Date: Wed, 16 Dec 2026 04:57:11 +0100
+Subject: [PATCH 2/3] editor: Add EditorDocument handle over the shared buffer
+ (rebased on v0.10.0)
+
+EditorApi::document() hands out a cloneable EditorDocument over the editor buffer: stable id, revision, saved revision/dirty (Buffer tracks saved_version), text, edit/undo/redo and EditBatch subscription. Every handle shares the one buffer, its undo history and its consumers, so two handles (two panes services) edit and undo the same document; views keep their own selections, scroll, folds, wrap and IME state in their State/signals. Existing Editor/EditorApi behavior is unchanged.
+---
+ crates/nsh-base/src/editor/buffer.rs     |  39 +++++++++
+ crates/nsh-base/src/editor/controller.rs |  20 +++++
+ crates/nsh-base/src/editor/mod.rs        | 106 +++++++++++++++++++++++
+ crates/nsh-base/src/lib.rs               |  10 +--
+ crates/nsh-base/tests/base/editor.rs     |  98 ++++++++++++++++++++-
+ 5 files changed, 266 insertions(+), 7 deletions(-)
+
+diff --git a/crates/nsh-base/src/editor/buffer.rs b/crates/nsh-base/src/editor/buffer.rs
+index 0c30453..605a2c9 100644
+--- a/crates/nsh-base/src/editor/buffer.rs
++++ b/crates/nsh-base/src/editor/buffer.rs
+@@ -166,6 +166,7 @@ pub(crate) struct Buffer {
+     next_listener: u64,
+     rope: Rope,
+     version: u64,
++    saved_version: u64,
+     undo: VecDeque<Step>,
+     redo: Vec<Step>,
+     /// Whether the next edit may merge into the last undo step.
+@@ -210,6 +211,7 @@ impl Buffer {
+             next_listener: self.next_listener,
+             rope: self.rope.clone(),
+             version: self.version,
++            saved_version: self.saved_version,
+             undo: VecDeque::new(),
+             redo: Vec::new(),
+             open: false,
+@@ -227,6 +229,7 @@ impl Buffer {
+             next_listener: 1,
+             rope: Rope::new(),
+             version: 0,
++            saved_version: 0,
+             undo: VecDeque::new(),
+             redo: Vec::new(),
+             open: false,
+@@ -269,6 +272,24 @@ impl Buffer {
+         self.document_id
+     }
+ 
++    /// The revision last marked saved (`Self::mark_saved`).
++    pub(crate) fn saved_version(&self) -> u64 {
++        self.saved_version
++    }
++
++    /// Marks the current revision saved: the document is clean until
++    /// the next accepted edit.
++    pub(crate) fn mark_saved(&mut self) {
++        self.saved_version = self.version;
++    }
++
++    /// Whether the current revision differs from the saved one. The
++    /// revision grows on undo and redo too, so undoing back to the
++    /// saved text still reads dirty until saved again.
++    pub(crate) fn is_dirty(&self) -> bool {
++        self.version != self.saved_version
++    }
++
+     /// Registers a native consumer of `EditBatch`es, called at every
+     /// accepted edit (this buffer edit, undo and redo). Returns the
+     /// subscription id `Self::remove_edit_batch_listener` takes. The
+@@ -1397,6 +1418,24 @@ mod tests {
+         assert_eq!(batches[1].changes.len(), 1000);
+     }
+     #[test]
++    fn saved_revision_gates_dirty_until_marked_saved() {
++        let mut buffer = Buffer::new("hello");
++        assert_eq!(buffer.saved_version(), 0);
++        assert!(!buffer.is_dirty());
++        buffer.edit(
++            vec![(5..5, "!".into())],
++            &caret(5),
++            &caret(6),
++            EditKind::Other,
++        );
++        assert!(buffer.is_dirty());
++        buffer.mark_saved();
++        assert_eq!(buffer.saved_version(), buffer.version());
++        assert!(!buffer.is_dirty());
++        buffer.undo();
++        assert!(buffer.is_dirty());
++    }
++    #[test]
+     fn typing_groups_by_word() {
+         let mut buffer = Buffer::new("");
+         type_text(&mut buffer, 0, "foo bar");
+diff --git a/crates/nsh-base/src/editor/controller.rs b/crates/nsh-base/src/editor/controller.rs
+index 7d892f9..15eef49 100644
+--- a/crates/nsh-base/src/editor/controller.rs
++++ b/crates/nsh-base/src/editor/controller.rs
+@@ -1455,6 +1455,26 @@ impl Ed {
+         self.st.borrow().buffer.document_id()
+     }
+ 
++    pub(crate) fn revision(&self) -> u64 {
++        self.st.borrow().buffer.version()
++    }
++
++    pub(crate) fn saved_revision(&self) -> u64 {
++        self.st.borrow().buffer.saved_version()
++    }
++
++    pub(crate) fn is_dirty(&self) -> bool {
++        self.st.borrow().buffer.is_dirty()
++    }
++
++    pub(crate) fn mark_saved(&self) {
++        self.st.borrow_mut().buffer.mark_saved();
++    }
++
++    pub(crate) fn document(&self) -> super::EditorDocument {
++        super::EditorDocument { ed: self.clone() }
++    }
++
+     pub(crate) fn set_text(&self, text: &str) {
+         let changes = {
+             let mut st = self.st.borrow_mut();
+diff --git a/crates/nsh-base/src/editor/mod.rs b/crates/nsh-base/src/editor/mod.rs
+index c4c815f..8cd37a5 100644
+--- a/crates/nsh-base/src/editor/mod.rs
++++ b/crates/nsh-base/src/editor/mod.rs
+@@ -815,6 +815,105 @@ impl EditorApi {
+     }
+ }
+ 
++/// One open file's document: the shared rope, its stable id, its
++/// revision and its saved revision. Views (selections, scroll, folds,
++/// wrap, IME state) stay with their editor; every handle of one
++/// document shares the one buffer, its undo history and its
++/// `EditBatch` consumers, so an edit through any handle is the edit
++/// every handle sees. Get one from `EditorApi::document`; the editor
++/// keeps working exactly as before with or without one. Rust-only: the
++/// JS ref is unchanged.
++#[derive(Clone)]
++pub struct EditorDocument {
++    ed: Ed,
++}
++
++impl EditorDocument {
++    /// This document stable id (the `EditBatch::document_id` of its
++    /// batches).
++    pub fn id(&self) -> u64 {
++        self.ed.document_id()
++    }
++
++    /// The current revision: grows with every accepted edit, undo and
++    /// redo, and chains `EditBatch`es (a batch `new_revision` is the next
++    /// batch `base_revision`).
++    pub fn revision(&self) -> u64 {
++        self.ed.revision()
++    }
++
++    /// The revision last marked saved (`mark_saved`).
++    pub fn saved_revision(&self) -> u64 {
++        self.ed.saved_revision()
++    }
++
++    /// Whether the current revision differs from the saved one.
++    pub fn is_dirty(&self) -> bool {
++        self.ed.is_dirty()
++    }
++
++    /// Marks the current revision saved.
++    pub fn mark_saved(&self) {
++        self.ed.mark_saved();
++    }
++
++    /// The whole text. An explicit full read, like
++    /// `EditorApi::value`: edits publish `EditBatch`es instead, so services
++    /// that only need deltas never pay for this.
++    pub fn text(&self) -> String {
++        self.ed.text()
++    }
++
++    /// Applies `edits` (ranges of the text as it is, not overlapping)
++    /// as one edit undo takes back in one step, through the editor:
++    /// views, find and highlighting follow as they do for typing.
++    pub fn edit(&self, edits: Vec<EditorEdit>) {
++        self.ed.edit(&edits);
++    }
++
++    /// Undoes the last step, whoever made it.
++    pub fn undo(&self) {
++        self.ed.run_public(EditorCommand::Undo);
++    }
++
++    /// Redoes the last undone step.
++    pub fn redo(&self) {
++        self.ed.run_public(EditorCommand::Redo);
++    }
++
++    /// Whether an undo step is waiting.
++    pub fn can_undo(&self) -> bool {
++        self.ed.can_undo()
++    }
++
++    /// Whether a redo step is waiting.
++    pub fn can_redo(&self) -> bool {
++        self.ed.can_redo()
++    }
++
++    /// Registers a native consumer of `EditBatch`es (see
++    /// `EditorApi::on_edit_batch`).
++    pub fn on_edit_batch(&self, listener: EditBatchListener) -> u64 {
++        self.ed.on_edit_batch(listener)
++    }
++
++    /// Drops the `EditBatch` consumer `id`.
++    pub fn remove_edit_batch_listener(&self, id: u64) {
++        self.ed.remove_edit_batch_listener(id);
++    }
++}
++
++impl std::fmt::Debug for EditorDocument {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("EditorDocument")
++            .field("id", &self.id())
++            .field("revision", &self.revision())
++            .field("saved_revision", &self.saved_revision())
++            .field("dirty", &self.is_dirty())
++            .finish_non_exhaustive()
++    }
++}
++
+ impl EditorApi {
+     /// Registers a native consumer of `EditBatch`es for this editor
+     /// document: called at every accepted edit (typing, paste, an input
+@@ -838,6 +937,13 @@ impl EditorApi {
+     pub fn document_id(&self) -> u64 {
+         self.ed.document_id()
+     }
++
++    /// This editor document as a shared handle: every clone shares
++    /// the one buffer, undo history, revisions and `EditBatch` consumers.
++    /// Rust-only, as `on_edit_batch`.
++    pub fn document(&self) -> EditorDocument {
++        self.ed.document()
++    }
+ }
+ 
+ /// A code editor: the text drawn row by row with the built-in syntax
+diff --git a/crates/nsh-base/src/lib.rs b/crates/nsh-base/src/lib.rs
+index c21bc5f..7f6abf8 100644
+--- a/crates/nsh-base/src/lib.rs
++++ b/crates/nsh-base/src/lib.rs
+@@ -299,11 +299,11 @@ pub use crate::{
+         EditorBlockPlacement, EditorBounds, EditorClasses, EditorCommand, EditorContextMenuEvent,
+         EditorDecoration, EditorDiagnostic, EditorDiagnosticCodeDescription,
+         EditorDiagnosticRelatedInformation, EditorDiagnosticSeverity, EditorDiagnosticTag,
+-        EditorElement, EditorEvent, EditorFoldRange, EditorGutterMark, EditorGutterPlacement,
+-        EditorHoverEvent, EditorLocation, EditorOverviewRulerLane, EditorOverviewRulerMark,
+-        EditorPart, EditorPosition, EditorProps, EditorRange, EditorRect, EditorReplaceAll,
+-        EditorScrollBeyond, EditorSearch, EditorSearchResult, EditorSelection, EditorStyles,
+-        EditorTextPressEvent, EditorToken, editor,
++        EditorDocument, EditorElement, EditorEvent, EditorFoldRange, EditorGutterMark,
++        EditorGutterPlacement, EditorHoverEvent, EditorLocation, EditorOverviewRulerLane,
++        EditorOverviewRulerMark, EditorPart, EditorPosition, EditorProps, EditorRange, EditorRect,
++        EditorReplaceAll, EditorScrollBeyond, EditorSearch, EditorSearchResult, EditorSelection,
++        EditorStyles, EditorTextPressEvent, EditorToken, editor,
+     },
+ };
+ 
+diff --git a/crates/nsh-base/tests/base/editor.rs b/crates/nsh-base/tests/base/editor.rs
+index 7716c3a..a6a7851 100644
+--- a/crates/nsh-base/tests/base/editor.rs
++++ b/crates/nsh-base/tests/base/editor.rs
+@@ -13,8 +13,8 @@ use std::{
+ };
+ 
+ use nsh_base::editor::{
+-    EditBatch, Editor, EditorApi, EditorCommand, EditorEvent, EditorPosition, EditorSearch,
+-    EditorSearchResult, EditorSelection, editor,
++    EditBatch, Editor, EditorApi, EditorCommand, EditorEdit, EditorEvent, EditorPosition,
++    EditorRange, EditorSearch, EditorSearchResult, EditorSelection, editor,
+ };
+ use nsh_core::{
+     AccessibilityValue, MountItem, NodeId, PayloadValue, PointerEvents, Size,
+@@ -590,6 +590,100 @@ fn edits_publish_batches_to_native_consumers() {
+     assert!(inserted.contains(&"H"), "{inserted:?}");
+     assert!(inserted.contains(&"XY"), "{inserted:?}");
+ }
++
++/// What two handles of one document observed, in order.
++static DOC_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
++
++#[component]
++fn DocEditor() -> impl IntoElement {
++    let ed = component_ref::<Editor>();
++    let act_api = move |f: &dyn Fn(&EditorApi)| {
++        if let Some(api) = ed.api::<EditorApi>() {
++            f(&api);
++        }
++    };
++    view()
++        .child(
++            view().test_id("editor").w(px(600.0)).h(px(400.0)).child(
++                editor()
++                    .accessibility_label("Code")
++                    .default_value("hello")
++                    .component_ref(&ed)
++                    .size_full(),
++            ),
++        )
++        .child(
++            view()
++                .test_id("act")
++                .w(px(20.0))
++                .h(px(20.0))
++                .on_press(move || {
++                    act_api(&|a: &EditorApi| {
++                        let doc = a.document();
++                        let other = doc.clone();
++                        let mut log = DOC_LOG.lock().unwrap();
++                        log.push(format!(
++                            "same_id={}",
++                            doc.id() == other.id() && doc.id() != 0
++                        ));
++                        log.push(format!(
++                            "start_rev={} dirty={}",
++                            doc.revision(),
++                            doc.is_dirty()
++                        ));
++                        let at_end = EditorPosition::new(0, 5);
++                        other.edit(vec![EditorEdit::new(EditorRange::new(at_end, at_end), "!")]);
++                        log.push(format!(
++                            "edited_rev={} dirty={} text={}",
++                            doc.revision(),
++                            doc.is_dirty(),
++                            doc.text()
++                        ));
++                        other.undo();
++                        log.push(format!(
++                            "undone_rev={} can_redo={} text={}",
++                            doc.revision(),
++                            doc.can_redo(),
++                            doc.text()
++                        ));
++                        doc.redo();
++                        doc.mark_saved();
++                        log.push(format!(
++                            "saved_rev={} saved={} dirty={} value={}",
++                            doc.revision(),
++                            doc.saved_revision(),
++                            doc.is_dirty(),
++                            a.value()
++                        ));
++                    });
++                }),
++        )
++}
++
++#[test]
++fn two_document_handles_share_one_undo_history() {
++    DOC_LOG.lock().unwrap().clear();
++    let mut config = EngineConfig {
++        viewport: Size::new(px(800.0), px(900.0)),
++        ..EngineConfig::new(nsh_testing::windowed_root::<DocEditor>())
++    };
++    config.environment.os = Os::Linux;
++    config.environment.idiom = Idiom::Desktop;
++    let mut app = Headless::start(config).expect("the engine starts");
++    app.first_render().unwrap();
++    app.press("id:act").unwrap();
++    let log = DOC_LOG.lock().unwrap().clone();
++    assert_eq!(
++        log,
++        vec![
++            "same_id=true",
++            "start_rev=0 dirty=false",
++            "edited_rev=1 dirty=true text=hello!",
++            "undone_rev=2 can_redo=true text=hello",
++            "saved_rev=3 saved=3 dirty=false value=hello!",
++        ]
++    );
++}
+ #[test]
+ fn typing_an_auto_closed_bracket_reports_the_caret_move() {
+     let mut app = start(props(""));
+-- 
+2.47.3
+

@@ -1,0 +1,30 @@
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w53-review-app-base/crates/scode-proto)
+   Compiling globset v0.4.22
+   Compiling ignore v0.4.35
+   Compiling globwalk v0.9.1
+   Compiling assert_fs v1.1.4
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w53-review-app-base/crates/scode-workspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.22s
+     Running unittests src/lib.rs (/home/thragg/cache/w53-review-app-red-target/debug/build/scode-workspace/c9409a0d1389f795/out/scode_workspace-c9409a0d1389f795)
+
+running 1 test
+test watch::tests::w52_queue_overflow_demand_surfaces_as_rescan_needed ... FAILED
+
+failures:
+
+---- watch::tests::w52_queue_overflow_demand_surfaces_as_rescan_needed stdout ----
+
+thread 'watch::tests::w52_queue_overflow_demand_surfaces_as_rescan_needed' (1678467) panicked at crates/scode-workspace/src/watch.rs:2239:9:
+assertion `left == right` failed: W52 regression: an inotify queue-overflow demand was dropped by translate (silent miss)
+  left: None
+ right: Some(RescanNeeded)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    watch::tests::w52_queue_overflow_demand_surfaces_as_rescan_needed
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 115 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p scode-workspace --lib`

@@ -1,0 +1,6 @@
+uri invalid uri="not a uri" open=Err(ScodeError { code: Lsp, message: "invalid document uri not a uri: relative URL without a base", detail: Some("relative URL without a base"), retryable: false, source_id: None })
+uri untitled uri="untitled:Untitled-1" open=Ok(DidOpenOut { uri: "untitled:Untitled-1", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true })
+uri untitled uri="untitled:Untitled-1" flush1=Ok(1) flush2=Ok(0)
+record: frame method=didOpen version=1 textlen=13 uri=untitled:Untitled-1
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=untitled:Untitled-1
+record: frame method=didClose uri=untitled:Untitled-1

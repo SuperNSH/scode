@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 92f6e1021940e1d245d76aca54d9a9c10db7c6d208458657cae003f907a709a8 # shrinks to open_mask = 60, ops = [Rename(5, 3), Rename(4, 5), Rename(5, 2)], chunked = false, lead = 16995774381261906415

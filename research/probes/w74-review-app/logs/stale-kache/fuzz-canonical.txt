@@ -1,0 +1,10 @@
+[16:28:12] start: /home/thragg/cache/w74-review-app-target/release/w55-fuzz 20261215 17 34 0
+trial 0 violations=0 follows=0
+trial 1 violations=0 follows=0
+trial 2 violations=0 follows=0
+trial 3 violations=0 follows=0
+trial 4 violations=0 follows=0
+trial 5 violations=0 follows=0
+trial 6 violations=0 follows=0
+trial 7 violations=0 follows=0
+trial 8 violations=0 follows=0

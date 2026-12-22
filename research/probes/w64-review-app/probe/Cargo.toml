@@ -1,0 +1,17 @@
+[package]
+name = "w55-review-app-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+scode-app-seam = { path = "../seam" }
+scode-proto = { path = "../../../../crates/scode-proto" }
+scode-workspace = { path = "../../../../crates/scode-workspace" }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

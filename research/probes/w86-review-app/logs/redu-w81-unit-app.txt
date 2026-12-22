@@ -1,0 +1,73 @@
+[04:37:54] start: cargo test --offline -p scode-app --lib w81_transplant --manifest-path /home/thragg/cache/w86-review-app-base/Cargo.toml
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-proto)
+   Compiling scode-syntax v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-syntax)
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-doc)
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-index)
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-lsp)
+   Compiling scode-search v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-languages)
+   Compiling scode-workspace v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/cache/w86-review-app-base/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.07s
+     Running unittests src/lib.rs (/home/thragg/cache/w86-review-app-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 8 tests
+test project::w81_transplant::w81_perf_rename_file_of_a_folder_with_500_open_documents ... ignored, timing: cargo test -p scode-app --lib w81_perf -- --ignored --nocapture
+test project::w81_transplant::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries ... FAILED
+test project::w81_transplant::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries ... FAILED
+test project::w81_transplant::w81_a_watcher_folder_rename_that_carries_a_live_offer_or_a_held_prompt_reobserves_it_with_one_rescan ... ok
+test project::w81_transplant::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window ... FAILED
+test project::w81_transplant::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window ... FAILED
+test project::w81_transplant::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window ... FAILED
+test project::w81_transplant::w81_rename_file_with_a_slow_willrename_and_nothing_opened_at_the_target_completes ... ok
+
+failures:
+
+---- project::w81_transplant::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries stdout ----
+
+thread 'project::w81_transplant::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries' (2758840) panicked at crates/scode-app/src/project.rs:2417:13:
+assertion `left == right` failed: keepmine: W80-02: rename_file reset the answered prompt of the deleted document it carried
+  left: "none"
+ right: "dismissed"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- project::w81_transplant::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries stdout ----
+
+thread 'project::w81_transplant::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries' (2758839) panicked at crates/scode-app/src/project.rs:2516:13:
+assertion `left == right` failed: held=false: W80-02: rename_file reset the prompt of the deleted document it carried
+  left: "none"
+ right: "offered([copy.txt])"
+
+---- project::w81_transplant::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window stdout ----
+
+thread 'project::w81_transplant::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window' (2758841) panicked at crates/scode-app/src/project.rs:2706:9:
+assertion `left == right` failed: lib.rs: W80-03: a document opened at the rename target inside the willRenameFiles window must refuse the rename: Err((Io, "rename /home/thragg/cache/tmp/w81-folder-2758837-1797824287791027368/proj/sub: Directory not empty (os error 39) (os error 39)"))
+  left: Some(Io)
+ right: Some(Conflict)
+
+---- project::w81_transplant::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window stdout ----
+
+thread 'project::w81_transplant::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window' (2758843) panicked at crates/scode-app/src/project.rs:2706:9:
+assertion `left == right` failed: lib.rs: W80-03: a document opened at the rename target inside the willRenameFiles window must refuse the rename: Ok(RenameReport { from: Some("/home/thragg/cache/tmp/w81-plan-2758837-1797824287791066137/proj/main.rs"), to: Some("/home/thragg/cache/tmp/w81-plan-2758837-1797824287791066137/proj/lib.rs"), files_edited: [], open_edits: [(DocHandle(1), [TextEdit { start_utf16: 0, end_utf16: 0, new_text: "renamed-edit\n" }]), (DocHandle(2), [TextEdit { start_utf16: 0, end_utf16: 0, new_text: "sibling-edit\n" }])], edits_applied: 2, will_rename_ops: 2, did_rename_notified: false })
+  left: None
+ right: Some(Conflict)
+
+---- project::w81_transplant::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window stdout ----
+
+thread 'project::w81_transplant::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window' (2758842) panicked at crates/scode-app/src/project.rs:2706:9:
+assertion `left == right` failed: lib.rs: W80-03: a document opened at the rename target inside the willRenameFiles window must refuse the rename: Ok(RenameReport { from: Some("/home/thragg/cache/tmp/w81-window-2758837-1797824287790942421/proj/main.rs"), to: Some("/home/thragg/cache/tmp/w81-window-2758837-1797824287790942421/proj/lib.rs"), files_edited: [], open_edits: [], edits_applied: 0, will_rename_ops: 0, did_rename_notified: false })
+  left: None
+ right: Some(Conflict)
+
+
+failures:
+    project::w81_transplant::w81_rename_file_of_a_folder_keeps_a_live_offer_and_a_held_prompt_of_the_deleted_document_it_carries
+    project::w81_transplant::w81_rename_file_of_a_folder_keeps_the_answered_prompt_of_the_deleted_document_it_carries
+    project::w81_transplant::w81_rename_file_of_a_folder_refuses_when_a_document_is_opened_under_the_target_inside_the_willrename_window
+    project::w81_transplant::w81_rename_file_refuses_when_a_document_is_opened_at_the_target_inside_the_willrename_window
+    project::w81_transplant::w81_rename_file_rolls_the_willrename_plan_back_when_it_refuses_the_target_opened_in_the_window
+
+test result: FAILED. 2 passed; 5 failed; 1 ignored; 0 measured; 114 filtered out; finished in 1.68s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[04:38:09] exit 101

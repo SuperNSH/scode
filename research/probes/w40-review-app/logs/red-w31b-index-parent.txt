@@ -1,0 +1,84 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling syn v3.0.10
+   Compiling bitflags v2.13.2
+   Compiling regex-automata v0.4.19
+   Compiling rustix v1.1.6
+   Compiling inotify v0.11.5
+   Compiling serde_derive v1.0.230
+   Compiling ptr_meta_derive v0.3.2
+   Compiling thiserror-impl v2.0.21
+   Compiling ptr_meta v0.3.2
+   Compiling rancor v0.1.3
+   Compiling tracing-attributes v0.1.32
+   Compiling bytecheck_derive v0.8.3
+   Compiling serde v1.0.230
+   Compiling notify-types v2.3.1
+   Compiling mio v1.2.6
+   Compiling smallvec v1.16.6
+   Compiling bstr v1.14.0
+   Compiling serde_json v1.0.157
+   Compiling notify v9.0.0-rc.8
+   Compiling tracing v0.1.44
+   Compiling tempfile v3.27.0
+   Compiling bytecheck v0.8.3
+   Compiling bincode v1.3.3
+   Compiling thiserror v2.0.21
+   Compiling matchers v0.2.0
+   Compiling heed-types v0.21.0
+   Compiling rend v0.5.4
+   Compiling tracing-subscriber v0.3.23
+   Compiling parking_lot_core v0.9.12
+   Compiling globset v0.4.22
+   Compiling terminal_size v0.4.4
+   Compiling rkyv_derive v0.8.18
+   Compiling clap_builder v4.6.10
+   Compiling tracing-appender v0.2.5
+   Compiling heed v0.22.1
+   Compiling rkyv v0.8.18
+   Compiling parking_lot v0.12.5
+   Compiling ignore v0.4.35
+   Compiling ahash v0.8.17
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling fff-grep v0.12.0
+   Compiling parking_lot_core v0.10.0
+   Compiling regex v1.13.2
+   Compiling rusty-fork v0.3.1
+   Compiling parking_lot v0.13.0
+   Compiling clap v4.6.10
+   Compiling fff-search v0.12.0
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-proto)
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling divan v0.1.21
+   Compiling proptest v1.12.0
+   Compiling scode-index v0.1.0 (/home/thragg/cache/w40-base-w31b/crates/scode-index)
+    Finished `release` profile [optimized] target(s) in 1m 07s
+     Running tests/w31b_perf.rs (/home/thragg/cache/merge-target/release/build/scode-index/984a7bb4f39153e7/out/w31b_perf-984a7bb4f39153e7)
+
+running 2 tests
+test w31b_x2b_settled_idle_switches_and_watch_index_freshness ... 
+thread 'w31b_x2b_settled_idle_switches_and_watch_index_freshness' (277626) panicked at crates/scode-index/tests/w31b_perf.rs:99:5:
+w31b X2b regression: settled-idle voluntary context switches over 5s after fff open+watch: 199 (bound 20; pre-fix fff debouncer tick 25ms ~200)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test w31b_x3_spawned_thread_names_visible_in_comm ... 
+thread 'w31b_x3_spawned_thread_names_visible_in_comm' (278596) panicked at crates/scode-index/tests/w31b_perf.rs:197:5:
+w31b X3 regression: ignore build thread never appeared as comm scode-idx-ignb; comms=["w31b_perf-984a7", "fff-bg-0", "fff-bg-1", "fff-bg-2", "w31b_x3_spawned"]
+FAILED
+
+failures:
+
+failures:
+    w31b_x2b_settled_idle_switches_and_watch_index_freshness
+    w31b_x3_spawned_thread_names_visible_in_comm
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.18s
+
+error: test failed, to rerun pass `-p scode-index --test w31b_perf`

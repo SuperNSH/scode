@@ -1,0 +1,5 @@
+clientstress total=13939 delta=13939 edits=3925 renames=2214 rename_errs=0 opens=5045 closes=5045 diagloops=2755 saves=2755
+clientstress total=28075 delta=14136 edits=8067 renames=4405 rename_errs=0 opens=10197 closes=10196 diagloops=5406 saves=5406
+clientstress total=41728 delta=13653 edits=11969 renames=6667 rename_errs=0 opens=15157 closes=15157 diagloops=7935 saves=7935
+clientstress total=53812 delta=12084 edits=15359 renames=8752 rename_errs=0 opens=19486 closes=19486 diagloops=10215 saves=10215
+clientstress done edits=15359 renames=8752 rename_errs=0 opens=19487 closes=19487 didChange=15359 didRenameFiles=8752 violations=0 first=

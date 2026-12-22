@@ -1,0 +1,21 @@
+[package]
+name = "probe-feat"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+scode-doc = { path = "/home/thragg/nsh/scode/crates/scode-doc" }
+scode-proto = { path = "/home/thragg/nsh/scode/crates/scode-proto" }
+rustc-hash = "2.1"
+
+[[bin]]
+name = "interner"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

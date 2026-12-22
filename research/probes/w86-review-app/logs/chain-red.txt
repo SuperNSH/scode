@@ -1,0 +1,15 @@
+[04:14:04] w85 probes (W84 reviewer's group) exit 0 -> w85 units + w46 shape
+w46 shape at b34a9b4: runs=60 pass=59 fail=1 binary=/home/thragg/cache/w86-review-app-target/debug/build/scode-app/ad19a8542b606d81/out/w46_fix_app-ad19a8542b606d81 04:16:05
+[04:16:05] w85 units exit 0 -> w86w at the base
+[04:16:41] w86w at the base exit 1 -> w83
+[04:37:27] w83 probes exit 0 -> w83 units
+[04:37:36] w83 units exit 0 -> w81
+[04:37:54] w81 probes exit 1 -> w81 units
+[04:38:09] w81 units exit 0 -> w79b
+[04:38:27] w79b probes exit 1 -> w79b units
+[04:38:40] w79b units exit 0 -> w78
+[04:38:58] w78 probes exit 1 -> w78 units
+[04:39:08] w78 units exit 0 -> w76 units
+[04:39:34] w76 units exit 0 -> w74 units
+[04:39:51] w74 units exit 0 -> w72 units
+[04:40:05] w72 units exit 0 -> done

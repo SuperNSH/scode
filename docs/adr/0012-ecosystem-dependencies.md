@@ -39,3 +39,5 @@ Rules:
 - The UI stays NSH-native; the only GPUI code is the backend NSH already owns.
 - The component library is a reference until S7 proves it coexists with the Editor.
 - No code is copied from the unlicensed perf bench; only documented numbers and method.
+
+- 2026-12-16: NSH pin moves to `v0.10.0` (`138a434c0`) per owner decision; fork branch and measurement in ADR-0013 §Pin; bridge/toolchain deltas in `research/notes/w56-nsh010-platform.md`.

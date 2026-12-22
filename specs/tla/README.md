@@ -9,7 +9,7 @@ Specs for concurrency/persistence boundaries, written before the code. See the w
 | `SaveWatch.tla` | save vs external write vs conflict consent | TLC green (MaxRev=4) — 932 generated / 283 distinct |
 | `LspSync.tla` | open/change/request/cancel/apply, close | TLC green (MaxVer=3, 2 reqs) — 13,701 generated / 2,461 distinct |
 | `ExtRpc.tla` | host/extension calls, timeouts, restart | TLC green (MaxId=3) — 848 generated / 227 distinct |
-| `SearchCancel.tla` | search workers, cancellation, stale results | Planned (M2) |
+| `SearchCancel.tla` | search workers, cancellation, stale results | TLC green (MaxQueue=2, Workers=2, MaxGen=2) — 126 generated / 28 distinct |
 
 ## Run
 
@@ -43,3 +43,4 @@ CI: `tools/tla/run.sh` runs every `*.cfg` and fails on violations. Nightly uses 
 | `Apply` | `scode_lsp::features::apply_response` | `stale_apply` |
 | `Save`/`ExternalWrite` | `scode_workspace::save`, `watcher` | `conflict_props` |
 | `Issue`/`Timeout` | `scode_ext::host::call` | `at_most_once` |
+| `Cancel`/`DropStale` | `scode_search::cancel::CancelToken::cancel` / `text::search_text` sink check | `cancel_props` |

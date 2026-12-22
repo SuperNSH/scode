@@ -1,0 +1,5 @@
+fileopsalias open(space)=Ok(DidOpenOut { uri: "file:///home/thragg/cache/tmp/w35-probe-156519/fileopsalias/my%20file.rs", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true })
+fileopsalias version_of(canon)=Ok(Some(1)) version_of(space)=Ok(None)
+fileopsalias read_text(canon)=Ok("fn main() {}\n") read_text(space)=Err(ScodeError { code: NotFound, message: "No such file or directory (os error 2)", detail: None, retryable: false, source_id: None })
+fileopsalias write_text(space)=Ok(()) disk_file_exists=true disk_content=Some("written-through-alias\n")
+fileopsalias write_text(canon)=Err(ScodeError { code: Permission, message: "open documents are written through the editor, not FileOps", detail: None, retryable: false, source_id: None })

@@ -1,0 +1,15 @@
+o11_diagnostics_debounced_switches: spawns=1 serial_ok=True
+w38_r1_close_rename_watchdog_no_deadlock: spawns=2 serial_ok=True
+w38_r2_rename_race_no_stale_didchange: spawns=2 serial_ok=True
+total tests: 25
+heavy o3_completion_1000_allocs: serial=True
+heavy o4_didchange_flush_200_allocs: serial=True
+heavy o1_idle_client_switches: serial=True
+heavy o11_diagnostics_debounced_switches: serial=True
+heavy w34_client_invalid_uri_fails_at_open_and_untitled_flushes: serial=True
+heavy w36_client_open_change_close_use_canonical_uri: serial=True
+heavy w36_client_rename_to_held_uri_fails_and_both_docs_keep_syncing: serial=True
+heavy w36_client_rename_to_invalid_uri_fails_before_notifying: serial=True
+heavy w38_r5_diagnostics_lookup_canonicalizes_uri: serial=True
+heavy w38_r2_rename_race_no_stale_didchange: serial=True
+heavy w39_r1_client_file_ops_canonicalizes_alias_uri: serial=True

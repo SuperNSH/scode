@@ -1,0 +1,2 @@
+/home/thragg/nsh/scode-wt-w87-project/research/probes/w87-project/run.sh: line 30: /home/thragg/cache/w87-project-target/release/w87-project-probe-fix-rest: No such file or directory
+exit 127

@@ -1,0 +1,29 @@
+[05:41:01] start: cargo test --offline -p scode-app --test app rename
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.23s
+     Running tests/app.rs (/home/thragg/cache/w81-fix-target/debug/build/scode-app/75a5e65b38155e1f/out/app-75a5e65b38155e1f)
+
+running 19 tests
+test w14_will_rename_edit_applies_before_move ... ok
+test w14_will_rename_bad_plan_fails_without_moving_regression ... ok
+test w15_l8_rename_scoped_to_project_regression ... ok
+test w15_h3_folder_rename_repaths_descendants_regression ... ok
+test w14_fallback_rename_realign_without_did_rename_support ... ok
+test w15_m2_rename_partial_failure_rolls_back_regression ... ok
+test w16_m1_cancel_during_rename_apply_delivers_ok_regression ... ok
+test w18_l4_will_rename_move_failure_rolls_back_regression ... ok
+test w15_m3_fallback_rename_closes_old_uri_regression ... ok
+test files_new_create_rename_delete_policies ... ok
+test w24_m1_offer_cleared_on_api_rename_regression ... ok
+test w24_m1_offer_cleared_on_external_rename_regression ... ok
+test w16_l2_watcher_rename_persists_session_regression ... ok
+test w20_l2_api_plus_external_rename_same_window_repaths_regression ... ok
+test w19_unpaired_rename_after_save_repaths_regression ... ok
+test w18_m2_external_rename_at_index_ready_repaths_regression ... ok
+test w22_l1_external_move_plus_rename_repaths_regression ... ok
+test w26_l1_inflight_code_actions_external_rename_stale_dropped_regression ... ok
+test w26_m1_folder_rename_onto_existing_empty_dir_repaths_regression ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 43 filtered out; finished in 2.26s
+
+[05:41:09] exit 0

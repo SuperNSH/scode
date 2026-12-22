@@ -1,0 +1,23 @@
+[package]
+name = "w55-review-app-probe"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[features]
+w71 = ["scode-app-seam/w71"]
+
+[dependencies]
+scode-app-seam = { path = "../seam" }
+scode-proto = { path = "../../../../crates/scode-proto" }
+scode-workspace = { path = "../../../../crates/scode-workspace" }
+scode-lsp = { path = "../../../../crates/scode-lsp" }
+libc = "0.2"
+notify = "=9.0.0-rc.8"
+notify-debouncer-full = "=0.8.0-rc.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

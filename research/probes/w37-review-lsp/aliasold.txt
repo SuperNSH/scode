@@ -1,0 +1,36 @@
+alias[0] open="file:///orig1.rs" canon="file:///orig1.rs" old="file://localhost/orig1.rs" canon="file:///orig1.rs"
+alias[0] did_rename_files("file://localhost/orig1.rs"->"file:///dest1.rs") = Ok(true)
+alias[0] post-rename flush=Ok(1)
+record: frame method=didOpen version=1 textlen=13 uri=file:///orig1.rs
+record: frame method=didRenameFiles
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///dest1.rs
+alias[1] open="file:///orig2.rs" canon="file:///orig2.rs" old="file:///x/../orig2.rs" canon="file:///orig2.rs"
+alias[1] did_rename_files("file:///x/../orig2.rs"->"file:///dest2.rs") = Ok(true)
+alias[1] post-rename flush=Ok(1)
+record: frame method=didOpen version=1 textlen=13 uri=file:///orig2.rs
+record: frame method=didRenameFiles
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///dest2.rs
+alias[2] open="file:///orig3.rs" canon="file:///orig3.rs" old="file:///orig3%2ers" canon="file:///orig3%2ers"
+alias[2] did_rename_files("file:///orig3%2ers"->"file:///dest3.rs") = Ok(true)
+alias[2] post-rename flush=Ok(1)
+record: frame method=didOpen version=1 textlen=13 uri=file:///orig3.rs
+record: frame method=didRenameFiles
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///orig3.rs
+alias[3] open="file:///orig4.rs" canon="file:///orig4.rs" old="FILE:///orig4.rs" canon="file:///orig4.rs"
+alias[3] did_rename_files("FILE:///orig4.rs"->"file:///dest4.rs") = Ok(true)
+alias[3] post-rename flush=Ok(1)
+record: frame method=didOpen version=1 textlen=13 uri=file:///orig4.rs
+record: frame method=didRenameFiles
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///dest4.rs
+alias[4] open="file:///my file.rs" canon="file:///my%20file.rs" old="file:///my file.rs" canon="file:///my%20file.rs"
+alias[4] did_rename_files("file:///my file.rs"->"file:///dest5.rs") = Ok(true)
+alias[4] post-rename flush=Ok(1)
+record: frame method=didOpen version=1 textlen=13 uri=file:///my%20file.rs
+record: frame method=didRenameFiles
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///dest5.rs
+alias[5] open="file:///orig6.rs" canon="file:///orig6.rs" old="file:///orig6.rs" canon="file:///orig6.rs"
+alias[5] did_rename_files("file:///orig6.rs"->"file:///dest 6.rs") = Ok(true)
+alias[5] post-rename flush=Ok(1)
+record: frame method=didOpen version=1 textlen=13 uri=file:///orig6.rs
+record: frame method=didRenameFiles
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///dest%206.rs

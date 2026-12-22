@@ -1,0 +1,4 @@
+[07:12:20] start: cargo check -p scode-app --offline
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-poll/crates/scode-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.88s
+[07:12:22] exit 0

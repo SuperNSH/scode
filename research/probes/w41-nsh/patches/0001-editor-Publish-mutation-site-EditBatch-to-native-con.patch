@@ -1,0 +1,671 @@
+From f7aac409bda8eaee1797a7eb14b0027edbcd9a53 Mon Sep 17 00:00:00 2001
+From: hmziqagent <hmziqagent@gmail.com>
+Date: Wed, 16 Dec 2026 04:43:36 +0100
+Subject: [PATCH 1/3] editor: Publish mutation-site EditBatch to native
+ consumers
+
+Every accepted edit (typing, paste, IME commit, EditorApi::edit/set_value, undo/redo) publishes one EditBatch { document_id, base_revision, new_revision, changes } in editor order, with inserted bytes captured at the mutation site and normalized like the buffer. Consumers register through EditorApi::on_edit_batch (Rust-only, no JS, no flatten); with no consumer an edit copies no inserted bytes. Multi-cursor grouping and undo transactions are unchanged: applying a batch in order turns the text at base_revision into the text at new_revision.
+---
+ crates/nsh-base/src/editor/buffer.rs     | 320 ++++++++++++++++++++++-
+ crates/nsh-base/src/editor/controller.rs |  15 ++
+ crates/nsh-base/src/editor/mod.rs        |  26 ++
+ crates/nsh-base/src/lib.rs               |  18 +-
+ crates/nsh-base/tests/base/editor.rs     |  89 ++++++-
+ 5 files changed, 457 insertions(+), 11 deletions(-)
+
+diff --git a/crates/nsh-base/src/editor/buffer.rs b/crates/nsh-base/src/editor/buffer.rs
+index 43ad5ac..0c30453 100644
+--- a/crates/nsh-base/src/editor/buffer.rs
++++ b/crates/nsh-base/src/editor/buffer.rs
+@@ -10,7 +10,16 @@
+ //! on; while the text holds one of those (rare: a form feed in old C
+ //! sources), the buffer keeps a line index of its own instead.
+ 
+-use std::{borrow::Cow, collections::VecDeque, fmt, ops::Range, sync::OnceLock};
++use std::{
++    borrow::Cow,
++    collections::VecDeque,
++    fmt,
++    ops::Range,
++    sync::{
++        OnceLock,
++        atomic::{AtomicU64, Ordering},
++    },
++};
+ 
+ use ropey::Rope;
+ 
+@@ -36,6 +45,65 @@ pub(crate) struct Change {
+     pub(crate) new_len: usize,
+ }
+ 
++/// One replacement of an `EditBatch`, as applied: in the text as the
++/// earlier changes of the batch left it, bytes
++/// `start_byte..end_byte_exclusive` became `inserted_utf8`. Applying a
++/// batch in order turns the text at `base_revision` into the text at
++/// `new_revision`. Offsets are byte offsets of the UTF-8 text, on char
++/// boundaries.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct EditChange {
++    /// Where the replaced bytes started.
++    pub start_byte: usize,
++    /// Where the replaced bytes ended (exclusive).
++    pub end_byte_exclusive: usize,
++    /// The bytes that took their place.
++    pub inserted_utf8: String,
++}
++
++/// Every accepted edit of a document, published at the mutation site to
++/// registered native consumers: typing, paste, an input method commit,
++/// an `EditorApi::edit` and undo/redo each publish one batch, in the
++/// editor order. No batch is published for an edit that changed
++/// nothing. A consumer whose last applied `new_revision` is not a batch
++/// `base_revision` has a gap and must resynchronize from a snapshot.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++#[non_exhaustive]
++pub struct EditBatch {
++    /// The document this batch belongs to (stable for its lifetime).
++    pub document_id: u64,
++    /// The document revision before this batch.
++    pub base_revision: u64,
++    /// The document revision after this batch.
++    pub new_revision: u64,
++    /// The replacements, in the editor order.
++    pub changes: Vec<EditChange>,
++}
++
++impl EditBatch {
++    pub(crate) fn new(
++        document_id: u64,
++        base_revision: u64,
++        new_revision: u64,
++        changes: Vec<EditChange>,
++    ) -> EditBatch {
++        EditBatch {
++            document_id,
++            base_revision,
++            new_revision,
++            changes,
++        }
++    }
++}
++
++/// A native consumer of `EditBatch`es.
++pub type EditBatchListener = Box<dyn Fn(&EditBatch) + Send>;
++
++/// The next document id to hand out. Ids are unique within a process and
++/// never reused.
++static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
++
+ /// How an edit groups into undo steps: runs of typing (or deleting) at one
+ /// place merge into one step.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -91,6 +159,11 @@ struct Step {
+ 
+ /// The text of an editor, with its undo history.
+ pub(crate) struct Buffer {
++    /// This document stable id (see `EditBatch::document_id`).
++    document_id: u64,
++    /// Native `EditBatch` consumers, by subscription id.
++    listeners: Vec<(u64, EditBatchListener)>,
++    next_listener: u64,
+     rope: Rope,
+     version: u64,
+     undo: VecDeque<Step>,
+@@ -110,6 +183,7 @@ pub(crate) struct Buffer {
+ impl fmt::Debug for Buffer {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("Buffer")
++            .field("document_id", &self.document_id)
+             .field("len", &self.len())
+             .field("lines", &self.line_count())
+             .field("version", &self.version)
+@@ -131,6 +205,9 @@ impl Buffer {
+     /// while the buffer itself is edited (the rope is shared, not copied).
+     pub(crate) fn snapshot(&self) -> Buffer {
+         Buffer {
++            document_id: self.document_id,
++            listeners: Vec::new(),
++            next_listener: self.next_listener,
+             rope: self.rope.clone(),
+             version: self.version,
+             undo: VecDeque::new(),
+@@ -145,6 +222,9 @@ impl Buffer {
+ 
+     pub(crate) fn new(text: &str) -> Buffer {
+         let mut buffer = Buffer {
++            document_id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
++            listeners: Vec::new(),
++            next_listener: 1,
+             rope: Rope::new(),
+             version: 0,
+             undo: VecDeque::new(),
+@@ -184,6 +264,37 @@ impl Buffer {
+         self.version
+     }
+ 
++    /// This document stable id.
++    pub(crate) fn document_id(&self) -> u64 {
++        self.document_id
++    }
++
++    /// Registers a native consumer of `EditBatch`es, called at every
++    /// accepted edit (this buffer edit, undo and redo). Returns the
++    /// subscription id `Self::remove_edit_batch_listener` takes. The
++    /// consumer runs on the thread that edits and must not edit this
++    /// document synchronously.
++    pub(crate) fn on_edit_batch(&mut self, listener: EditBatchListener) -> u64 {
++        let id = self.next_listener;
++        self.next_listener += 1;
++        self.listeners.push((id, listener));
++        id
++    }
++
++    /// Drops the `EditBatch` consumer `id` (unknown ids do nothing).
++    pub(crate) fn remove_edit_batch_listener(&mut self, id: u64) {
++        self.listeners.retain(|(l, _)| *l != id);
++    }
++
++    /// Publishes `batch` to every registered consumer, in registration
++    /// order. Callers build the batch only when a consumer exists, so an
++    /// edit without one copies no inserted bytes.
++    fn publish(&self, batch: &EditBatch) {
++        for (_, listener) in &self.listeners {
++            listener(batch);
++        }
++    }
++
+     /// How many lines there are (at least 1).
+     pub(crate) fn line_count(&self) -> usize {
+         match &self.line_starts {
+@@ -331,6 +442,8 @@ impl Buffer {
+         kind: EditKind,
+     ) -> Vec<Change> {
+         let len = self.len();
++        let base_revision = self.version;
++        let mut batch_changes: Vec<EditChange> = Vec::new();
+         let mut applied = Vec::with_capacity(edits.len());
+         let mut changes = Vec::with_capacity(edits.len());
+         let mut span = None;
+@@ -360,6 +473,13 @@ impl Buffer {
+             {
+                 word_break = true;
+             }
++            if !self.listeners.is_empty() {
++                batch_changes.push(EditChange {
++                    start_byte: start,
++                    end_byte_exclusive: end,
++                    inserted_utf8: new.clone(),
++                });
++            }
+             self.replace(start, &old, &new, &mut span);
+             delta += new.len() as isize - old.len() as isize;
+             floor = start + new.len();
+@@ -380,6 +500,11 @@ impl Buffer {
+         self.version += 1;
+         self.redo.clear();
+         self.record(applied, before, after, kind, word_break);
++        if !batch_changes.is_empty() {
++            let batch =
++                EditBatch::new(self.document_id, base_revision, self.version, batch_changes);
++            self.publish(&batch);
++        }
+         changes
+     }
+ 
+@@ -449,6 +574,17 @@ impl Buffer {
+     #[cfg(test)]
+     pub(crate) fn reset(&mut self, text: &str) {
+         let old_count = self.line_count();
++        let base_revision = self.version;
++        let old_len = self.len();
++        let batch_changes = if self.listeners.is_empty() {
++            Vec::new()
++        } else {
++            vec![EditChange {
++                start_byte: 0,
++                end_byte_exclusive: old_len,
++                inserted_utf8: normalize(text).into_owned(),
++            }]
++        };
+         self.load(text);
+         self.version += 1;
+         self.undo.clear();
+@@ -459,14 +595,28 @@ impl Buffer {
+             old_count,
+             new_count: self.line_count(),
+         });
++        if !batch_changes.is_empty() {
++            let batch =
++                EditBatch::new(self.document_id, base_revision, self.version, batch_changes);
++            self.publish(&batch);
++        }
+     }
+ 
+     /// Undoes the last step: the changes made and the selections to restore.
+     pub(crate) fn undo(&mut self) -> Option<(Vec<Change>, Selections)> {
+         let step = self.undo.pop_back()?;
++        let base_revision = self.version;
++        let mut batch_changes: Vec<EditChange> = Vec::new();
+         let mut span = None;
+         let mut changes = Vec::with_capacity(step.edits.len());
+         for edit in step.edits.iter().rev() {
++            if !self.listeners.is_empty() {
++                batch_changes.push(EditChange {
++                    start_byte: edit.offset,
++                    end_byte_exclusive: edit.offset + edit.new.len(),
++                    inserted_utf8: edit.old.clone(),
++                });
++            }
+             self.replace(edit.offset, &edit.new, &edit.old, &mut span);
+             changes.push(Change {
+                 range: edit.offset..edit.offset + edit.new.len(),
+@@ -476,6 +626,11 @@ impl Buffer {
+         self.version += 1;
+         self.last_span = span;
+         self.open = false;
++        if !batch_changes.is_empty() {
++            let batch =
++                EditBatch::new(self.document_id, base_revision, self.version, batch_changes);
++            self.publish(&batch);
++        }
+         let selections = step.before.clone();
+         self.redo.push(step);
+         Some((changes, selections))
+@@ -485,9 +640,18 @@ impl Buffer {
+     /// restore.
+     pub(crate) fn redo(&mut self) -> Option<(Vec<Change>, Selections)> {
+         let step = self.redo.pop()?;
++        let base_revision = self.version;
++        let mut batch_changes: Vec<EditChange> = Vec::new();
+         let mut span = None;
+         let mut changes = Vec::with_capacity(step.edits.len());
+         for edit in &step.edits {
++            if !self.listeners.is_empty() {
++                batch_changes.push(EditChange {
++                    start_byte: edit.offset,
++                    end_byte_exclusive: edit.offset + edit.old.len(),
++                    inserted_utf8: edit.new.clone(),
++                });
++            }
+             self.replace(edit.offset, &edit.old, &edit.new, &mut span);
+             changes.push(Change {
+                 range: edit.offset..edit.offset + edit.old.len(),
+@@ -497,6 +661,11 @@ impl Buffer {
+         self.version += 1;
+         self.last_span = span;
+         self.open = false;
++        if !batch_changes.is_empty() {
++            let batch =
++                EditBatch::new(self.document_id, base_revision, self.version, batch_changes);
++            self.publish(&batch);
++        }
+         let selections = step.after.clone();
+         self.undo.push_back(step);
+         Some((changes, selections))
+@@ -1078,6 +1247,155 @@ mod tests {
+         assert_eq!(text, "a b c");
+     }
+ 
++    fn apply_batch(text: &str, batch: &EditBatch) -> String {
++        let mut t = text.to_string();
++        for c in &batch.changes {
++            assert!(t.is_char_boundary(c.start_byte), "{c:?}");
++            assert!(t.is_char_boundary(c.end_byte_exclusive), "{c:?}");
++            t.replace_range(c.start_byte..c.end_byte_exclusive, &c.inserted_utf8);
++        }
++        t
++    }
++
++    fn collect_batches(buffer: &mut Buffer) -> std::sync::Arc<std::sync::Mutex<Vec<EditBatch>>> {
++        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
++        let sink = seen.clone();
++        buffer.on_edit_batch(Box::new(move |b| sink.lock().unwrap().push(b.clone())));
++        seen
++    }
++
++    #[test]
++    fn edit_batches_apply_in_order_and_carry_revisions() {
++        let mut buffer = Buffer::new("one two three");
++        let id = buffer.document_id();
++        assert_ne!(id, 0);
++        let seen = collect_batches(&mut buffer);
++        let before = buffer.text();
++        buffer.edit(
++            vec![
++                (0..3, "1".into()),
++                (4..4, "and ".into()),
++                (8..13, "3".into()),
++            ],
++            &caret(0),
++            &caret(0),
++            EditKind::Typing,
++        );
++        let batches = seen.lock().unwrap();
++        assert_eq!(batches.len(), 1);
++        let batch = &batches[0];
++        assert_eq!(batch.document_id, id);
++        assert_eq!(batch.base_revision, 0);
++        assert_eq!(batch.new_revision, 1);
++        assert_eq!(batch.changes.len(), 3);
++        assert_eq!(apply_batch(&before, batch), buffer.text());
++        assert_eq!(buffer.text(), "1 and two 3");
++    }
++
++    #[test]
++    fn edit_batches_cover_undo_redo_and_set_text() {
++        let mut buffer = Buffer::new("hello");
++        let seen = collect_batches(&mut buffer);
++        let mut model = buffer.text();
++        let mut expected = Vec::new();
++        buffer.edit(
++            vec![(5..5, " world".into())],
++            &caret(5),
++            &caret(11),
++            EditKind::Other,
++        );
++        expected.push(buffer.text());
++        buffer.set_text("hello brave world", &caret(0), &caret(0));
++        expected.push(buffer.text());
++        buffer.undo();
++        expected.push(buffer.text());
++        buffer.redo();
++        expected.push(buffer.text());
++        let batches = seen.lock().unwrap();
++        assert_eq!(batches.len(), 4, "{batches:?}");
++        let mut last_new = None;
++        for (batch, want) in batches.iter().zip(&expected) {
++            assert_eq!(batch.base_revision, last_new.unwrap_or(0));
++            last_new = Some(batch.new_revision);
++            model = apply_batch(&model, batch);
++            assert_eq!(&model, want);
++        }
++        assert_eq!(buffer.text(), "hello brave world");
++    }
++
++    #[test]
++    fn edit_batches_carry_normalized_inserted_bytes_on_boundaries() {
++        let mut buffer = Buffer::new("ab");
++        let seen = collect_batches(&mut buffer);
++        let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627}";
++        let zwj_family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
++        let inserted = format!("{arabic} {zwj_family}\r\nx");
++        buffer.edit(
++            vec![(1..1, inserted)],
++            &caret(1),
++            &caret(1),
++            EditKind::Typing,
++        );
++        let batches = seen.lock().unwrap();
++        assert_eq!(batches.len(), 1);
++        let batch = &batches[0];
++        assert_eq!(apply_batch("ab", batch), buffer.text());
++        assert!(!batch.changes[0].inserted_utf8.contains('\r'));
++        assert!(batch.changes[0].inserted_utf8.contains(arabic));
++        assert_eq!(batch.changes[0].inserted_utf8.len(), buffer.len() - 2);
++    }
++
++    #[test]
++    fn unchanged_edits_publish_nothing_and_removal_stops_delivery() {
++        let mut buffer = Buffer::new("same");
++        let seen = collect_batches(&mut buffer);
++        buffer.edit(
++            vec![(0..4, "same".into())],
++            &caret(0),
++            &caret(0),
++            EditKind::Other,
++        );
++        assert!(seen.lock().unwrap().is_empty());
++        let batches = seen.clone();
++        drop(batches);
++        buffer.remove_edit_batch_listener(1);
++        buffer.edit(
++            vec![(4..4, "!".into())],
++            &caret(4),
++            &caret(5),
++            EditKind::Other,
++        );
++        assert!(seen.lock().unwrap().is_empty());
++    }
++
++    #[test]
++    fn thousand_cursors_publish_one_batch_and_undo_as_one() {
++        let text: String = (0..1000).map(|i| format!("line {i}\n")).collect();
++        let mut buffer = Buffer::new(&text);
++        let seen = collect_batches(&mut buffer);
++        let mut edits = Vec::new();
++        let mut at = 0;
++        let mut carets_at = Vec::new();
++        for _ in 0..1000 {
++            edits.push((at..at, "x".to_string()));
++            carets_at.push(at);
++            at = buffer.line_start(carets_at.len());
++        }
++        let before = carets(&carets_at);
++        buffer.edit(edits, &before, &before, EditKind::Other);
++        {
++            let batches = seen.lock().unwrap();
++            assert_eq!(batches.len(), 1);
++            assert_eq!(batches[0].changes.len(), 1000);
++            assert_eq!(apply_batch(&text, &batches[0]), buffer.text());
++        }
++        buffer.undo();
++        assert_eq!(buffer.text(), text);
++        assert!(!buffer.can_undo());
++        let batches = seen.lock().unwrap();
++        assert_eq!(batches.len(), 2);
++        assert_eq!(batches[1].changes.len(), 1000);
++    }
+     #[test]
+     fn typing_groups_by_word() {
+         let mut buffer = Buffer::new("");
+diff --git a/crates/nsh-base/src/editor/controller.rs b/crates/nsh-base/src/editor/controller.rs
+index c46367b..43bba09 100644
+--- a/crates/nsh-base/src/editor/controller.rs
++++ b/crates/nsh-base/src/editor/controller.rs
+@@ -1419,6 +1419,21 @@ impl Ed {
+         self.st.borrow().buffer.text()
+     }
+ 
++    /// Registers a native `EditBatch` consumer on this editor document.
++    pub(crate) fn on_edit_batch(&self, listener: super::buffer::EditBatchListener) -> u64 {
++        self.st.borrow_mut().buffer.on_edit_batch(listener)
++    }
++
++    /// Drops the `EditBatch` consumer `id`.
++    pub(crate) fn remove_edit_batch_listener(&self, id: u64) {
++        self.st.borrow_mut().buffer.remove_edit_batch_listener(id);
++    }
++
++    /// This editor document stable id.
++    pub(crate) fn document_id(&self) -> u64 {
++        self.st.borrow().buffer.document_id()
++    }
++
+     pub(crate) fn set_text(&self, text: &str) {
+         let changes = {
+             let mut st = self.st.borrow_mut();
+diff --git a/crates/nsh-base/src/editor/mod.rs b/crates/nsh-base/src/editor/mod.rs
+index be5d8f3..c4c815f 100644
+--- a/crates/nsh-base/src/editor/mod.rs
++++ b/crates/nsh-base/src/editor/mod.rs
+@@ -41,6 +41,7 @@ mod touch;
+ mod types;
+ mod view;
+ 
++pub use buffer::{EditBatch, EditBatchListener, EditChange};
+ pub use completion::{
+     EditorCompletionAcceptEvent, EditorCompletionItem, EditorCompletionKind,
+     EditorCompletionRequest, EditorCompletionTrigger, EditorInlineCompletionRequest,
+@@ -814,6 +815,31 @@ impl EditorApi {
+     }
+ }
+ 
++impl EditorApi {
++    /// Registers a native consumer of `EditBatch`es for this editor
++    /// document: called at every accepted edit (typing, paste, an input
++    /// method commit, `edit` and undo/redo), with the inserted bytes
++    /// in editor order and no full text. Returns the subscription id
++    /// `remove_edit_batch_listener` takes. Rust-only: the JS ref is
++    /// unchanged. The consumer runs on the engine thread during the
++    /// edit and must not edit this document synchronously.
++    pub fn on_edit_batch(&self, listener: EditBatchListener) -> u64 {
++        self.ed.on_edit_batch(listener)
++    }
++
++    /// Drops the `EditBatch` consumer `id` (unknown ids do
++    /// nothing). Rust-only, as `on_edit_batch`.
++    pub fn remove_edit_batch_listener(&self, id: u64) {
++        self.ed.remove_edit_batch_listener(id);
++    }
++
++    /// This editor document stable id (the `EditBatch::document_id` of
++    /// its batches). Rust-only, as `on_edit_batch`.
++    pub fn document_id(&self) -> u64 {
++        self.ed.document_id()
++    }
++}
++
+ /// A code editor: the text drawn row by row with the built-in syntax
+ /// colors (or the app's decorations), a gutter of line numbers and fold
+ /// markers, carets and selections, with the keys and commands of code
+diff --git a/crates/nsh-base/src/lib.rs b/crates/nsh-base/src/lib.rs
+index 530105b..6ce8188 100644
+--- a/crates/nsh-base/src/lib.rs
++++ b/crates/nsh-base/src/lib.rs
+@@ -293,15 +293,15 @@ pub use crate::{
+         DiffViewEvent, DiffViewPart, DiffViewProps, DiffViewStyles, diff_view,
+     },
+     editor::{
+-        Editor, EditorApi, EditorBlock, EditorBlockPlacement, EditorBounds, EditorClasses,
+-        EditorCommand, EditorContextMenuEvent, EditorDecoration, EditorDiagnostic,
+-        EditorDiagnosticCodeDescription, EditorDiagnosticRelatedInformation,
+-        EditorDiagnosticSeverity, EditorDiagnosticTag, EditorElement, EditorEvent, EditorFoldRange,
+-        EditorGutterMark, EditorGutterPlacement, EditorHoverEvent, EditorLocation,
+-        EditorOverviewRulerLane, EditorOverviewRulerMark, EditorPart, EditorPosition, EditorProps,
+-        EditorRange, EditorRect, EditorReplaceAll, EditorScrollBeyond, EditorSearch,
+-        EditorSearchResult, EditorSelection, EditorStyles, EditorTextPressEvent, EditorToken,
+-        editor,
++        EditBatch, EditBatchListener, EditChange, Editor, EditorApi, EditorBlock,
++        EditorBlockPlacement, EditorBounds, EditorClasses, EditorCommand, EditorContextMenuEvent,
++        EditorDecoration, EditorDiagnostic, EditorDiagnosticCodeDescription,
++        EditorDiagnosticRelatedInformation, EditorDiagnosticSeverity, EditorDiagnosticTag,
++        EditorElement, EditorEvent, EditorFoldRange, EditorGutterMark, EditorGutterPlacement,
++        EditorHoverEvent, EditorLocation, EditorOverviewRulerLane, EditorOverviewRulerMark,
++        EditorPart, EditorPosition, EditorProps, EditorRange, EditorRect, EditorReplaceAll,
++        EditorScrollBeyond, EditorSearch, EditorSearchResult, EditorSelection, EditorStyles,
++        EditorTextPressEvent, EditorToken, editor,
+     },
+ };
+ 
+diff --git a/crates/nsh-base/tests/base/editor.rs b/crates/nsh-base/tests/base/editor.rs
+index fa2df74..6dbb12c 100644
+--- a/crates/nsh-base/tests/base/editor.rs
++++ b/crates/nsh-base/tests/base/editor.rs
+@@ -13,7 +13,7 @@ use std::{
+ };
+ 
+ use nsh_base::editor::{
+-    Editor, EditorApi, EditorCommand, EditorEvent, EditorSearch, EditorSearchResult,
++    EditBatch, Editor, EditorApi, EditorCommand, EditorEvent, EditorSearch, EditorSearchResult,
+     EditorSelection, editor,
+ };
+ use nsh_core::{
+@@ -491,6 +491,93 @@ fn typing_inserts_at_the_caret_and_reports_the_text() {
+     see(&mut app, &value("Hi hello!"));
+ }
+ 
++/// EditBatches a native consumer subscribed through the ref heard.
++static BATCHES: Mutex<Vec<EditBatch>> = Mutex::new(Vec::new());
++
++#[component]
++fn BatchEditor() -> impl IntoElement {
++    let ed = component_ref::<Editor>();
++    let api = move |f: &dyn Fn(&EditorApi)| {
++        if let Some(api) = ed.api::<EditorApi>() {
++            f(&api);
++        }
++    };
++    let subscribe_api = api.clone();
++    let undo_api = api.clone();
++    view()
++        .child(
++            view().test_id("editor").w(px(600.0)).h(px(400.0)).child(
++                editor()
++                    .accessibility_label("Code")
++                    .default_value("hello")
++                    .component_ref(&ed)
++                    .size_full(),
++            ),
++        )
++        .child(
++            view()
++                .test_id("subscribe")
++                .w(px(20.0))
++                .h(px(20.0))
++                .on_press(move || {
++                    subscribe_api(&|a: &EditorApi| {
++                        a.on_edit_batch(Box::new(|b: &EditBatch| {
++                            BATCHES.lock().unwrap().push(b.clone());
++                        }));
++                    });
++                }),
++        )
++        .child(
++            view()
++                .test_id("undo")
++                .w(px(20.0))
++                .h(px(20.0))
++                .on_press(move || {
++                    undo_api(&|a: &EditorApi| a.run(EditorCommand::Undo));
++                }),
++        )
++}
++
++#[test]
++fn edits_publish_batches_to_native_consumers() {
++    use nsh_core::PasteEvent;
++
++    BATCHES.lock().unwrap().clear();
++    let mut config = EngineConfig {
++        viewport: Size::new(px(800.0), px(900.0)),
++        ..EngineConfig::new(nsh_testing::windowed_root::<BatchEditor>())
++    };
++    config.environment.os = Os::Linux;
++    config.environment.idiom = Idiom::Desktop;
++    let mut app = Headless::start(config).expect("the engine starts");
++    app.first_render().unwrap();
++    app.press("id:subscribe").unwrap();
++    app.type_text("label:Code", "Hi").unwrap();
++    app.paste("label:Code", &PasteEvent::new("XY")).unwrap();
++    app.press("id:undo").unwrap();
++    let batches = std::mem::take(&mut *BATCHES.lock().unwrap());
++    assert!(batches.len() >= 3, "{batches:?}");
++    let mut text = String::from("hello");
++    let mut last_new = None;
++    for batch in &batches {
++        assert_ne!(batch.document_id, 0);
++        assert_eq!(batch.base_revision, last_new.unwrap_or(0));
++        last_new = Some(batch.new_revision);
++        for change in &batch.changes {
++            text.replace_range(
++                change.start_byte..change.end_byte_exclusive,
++                &change.inserted_utf8,
++            );
++        }
++    }
++    assert_eq!(text, "Hihello");
++    let inserted: Vec<&str> = batches
++        .iter()
++        .flat_map(|b| b.changes.iter().map(|c| c.inserted_utf8.as_str()))
++        .collect();
++    assert!(inserted.contains(&"H"), "{inserted:?}");
++    assert!(inserted.contains(&"XY"), "{inserted:?}");
++}
+ #[test]
+ fn typing_an_auto_closed_bracket_reports_the_caret_move() {
+     let mut app = start(props(""));
+-- 
+2.47.3
+

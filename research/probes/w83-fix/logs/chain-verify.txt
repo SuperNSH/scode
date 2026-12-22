@@ -1,0 +1,8 @@
+[11:13:38] head
+[11:28:23] head exit 0 -> tla
+[11:28:43] tla exit 0 -> guards
+[11:34:26] guards exit 0 -> workspace run 2
+[11:40:13] workspace2 exit 0 -> ignored
+[12:00:27] ignored exit 0 -> fuzz
+[12:12:44] fuzz exit 0 -> comments
+[12:12:44] comments exit 0 -> done

@@ -1,0 +1,34 @@
+[05:44:43] start: cargo test --offline -p scode-app --lib w81_perf -- --ignored --nocapture --test-threads=1
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w81-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.38s
+     Running unittests src/lib.rs (/home/thragg/cache/w81-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 1 test
+test project::w81_tests::w81_perf_rename_file_of_a_folder_with_500_open_documents ... rename_file of a folder carrying 500 open documents (debug): 121.931ms
+
+thread 'project::w81_tests::w81_perf_rename_file_of_a_folder_with_500_open_documents' (2093160) panicked at crates/scode-app/src/project.rs:2940:9:
+assertion failed: docs.iter().zip(&names).all(|(doc, name)|
+        app.document(*doc).unwrap().path == sub2.join(name))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    project::w81_tests::w81_perf_rename_file_of_a_folder_with_500_open_documents
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 121 filtered out; finished in 0.61s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[05:44:50] exit 101
+[06:38:27] start: cargo test --offline -p scode-app --lib w81_perf -- --ignored --nocapture --test-threads=1
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+     Running unittests src/lib.rs (/home/thragg/cache/w81-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 1 test
+test project::w81_tests::w81_perf_rename_file_of_a_folder_with_500_open_documents ... rename_file of a folder carrying 500 open documents (debug): 112.379177ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 121 filtered out; finished in 0.61s
+
+[06:38:28] exit 0

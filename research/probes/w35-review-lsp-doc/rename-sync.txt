@@ -1,0 +1,3 @@
+rename_sync invalid rename=Ok(()) uri_of=Some("not a uri")
+rename_sync flush_due=Ok([DidChangeOut { uri: "not a uri", version: 2, changes: [ContentChangeOut { range: Some(Range { start: Position { line: 1, character: 0 }, end: Position { line: 1, character: 0 } }), text: "x" }] }]) pending_uris=["not a uri"]
+rename_sync space rename=Ok(()) uri_of=Some("file:///has space.rs")

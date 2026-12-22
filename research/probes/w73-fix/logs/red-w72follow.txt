@@ -1,0 +1,13 @@
+PASS w72-follow-pure-move-on-a-dirty-document-shows-no-spurious-conflict-dirtyfalse follow: path=b.txt view=Clean save_before_keepmine=Ok("/home/thragg/cache/tmp/w55-w72-follow-pure-false-3877676-1797686862190265866/proj/b.txt") | explicit-rename path: view=Clean save=Ok("/home/thragg/cache/tmp/w55-w72-follow-pure-ctl-false-3877676-1797686862639319377/proj/b.txt")
+FAIL w72-follow-pure-move-on-a-dirty-document-shows-no-spurious-conflict-dirtytrue follow: path=b.txt view=ChangedOnDisk save_before_keepmine=Err(Conflict) | explicit-rename path: view=Clean save=Ok("/home/thragg/cache/tmp/w55-w72-follow-pure-ctl-true-3877676-1797686863422629708/proj/b.txt")
+FAIL w72-follow-keeps-the-recorded-consent-of-a-kept-mine-document before=Clean after=ChangedOnDisk save=Err(Conflict)
+FAIL w72-dismiss-while-present-does-not-suppress-the-next-removal late_keep=Ok(()) view=DeletedOnDisk offers=0 rescan=false candidates=[] reconcile=0 queued_offers=0 prompt=Some("dismissed")
+FAIL w72-reconcile-heals-a-deleted-document-whose-file-returned-without-an-event view=DeletedOnDisk prompt=Some("offered(0)") reconcile_changed=0 queued=[]
+FAIL w72-held-backup-rename-stays-explained-on-a-duplicate-removal after_rename=DeletedOnDisk offers_after_removed=1 rescan_after_removed=true prompt=Some("offered(0)")
+FAIL w72-follow-into-an-ignored-component-is-either-refused-or-stays-watched followed=Ok(()) path=node_modules/x.txt view=Clean text="v1\n" disk="IGNORED\n" reloaded=false
+PASS w72-follow-in-root-symlink-to-outside-is-refused-and-never-listed listed=[] refused=Err(Permission) path=a.txt
+FAIL w72-follow-then-save-writes-the-followed-path-without-keepmine save_before_keepmine=Err(Conflict) save_after_keepmine=Ok("/home/thragg/cache/tmp/w55-w72-follow-save-3877676-1797686870242608681/proj/b.txt") disk="USER EDITS\n"
+FAIL w72-scan-honours-the-50-ms-budget-against-same-length-large-files scan_took=132.953871ms budget=50ms (6 x 64 MiB same-length decoys) candidates=0
+INFO w72-scan-starved-by-a-2100-entry-non-ignored-sibling-dir listed=["lib/b.txt"] took=12.343973ms
+FAILURES 8 ["w72-follow-pure-move-on-a-dirty-document-shows-no-spurious-conflict-dirtytrue", "w72-follow-keeps-the-recorded-consent-of-a-kept-mine-document", "w72-dismiss-while-present-does-not-suppress-the-next-removal", "w72-reconcile-heals-a-deleted-document-whose-file-returned-without-an-event", "w72-held-backup-rename-stays-explained-on-a-duplicate-removal", "w72-follow-into-an-ignored-component-is-either-refused-or-stays-watched", "w72-follow-then-save-writes-the-followed-path-without-keepmine", "w72-scan-honours-the-50-ms-budget-against-same-length-large-files"] (10 s)
+exit 1

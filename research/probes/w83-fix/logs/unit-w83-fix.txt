@@ -1,0 +1,93 @@
+[10:38:59] start: cargo test --offline -p scode-app --lib w83
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w83-fix/crates/scode-app)
+error[E0382]: use of moved value: `from`
+    --> crates/scode-app/src/poll.rs:1255:17
+     |
+1251 |             let from = canon(old);
+     |                 ---- move occurs because `from` has type `std::path::PathBuf`, which does not implement the `Copy` trait
+1252 |             let index = self.renames.len();
+1253 |             let deferred = self.contested.contains(&(from, path_c));
+     |                                                      ---- value moved here
+1254 |             self.renames.push(BatchRename {
+1255 |                 from,
+     |                 ^^^^ value used here after move
+     |
+help: consider cloning the value if the performance cost is acceptable
+     |
+1253 |             let deferred = self.contested.contains(&(from.clone(), path_c));
+     |                                                          ++++++++
+
+error[E0382]: use of moved value: `path_c`
+    --> crates/scode-app/src/poll.rs:1256:21
+     |
+1242 |         let path_c = canon(path);
+     |             ------ move occurs because `path_c` has type `std::path::PathBuf`, which does not implement the `Copy` trait
+...
+1253 |             let deferred = self.contested.contains(&(from, path_c));
+     |                                                            ------ value moved here
+...
+1256 |                 to: path_c,
+     |                     ^^^^^^ value used here after move
+     |
+help: consider cloning the value if the performance cost is acceptable
+     |
+1253 |             let deferred = self.contested.contains(&(from, path_c.clone()));
+     |                                                                  ++++++++
+
+error[E0382]: use of moved value: `carry`
+    --> crates/scode-app/src/poll.rs:1591:33
+     |
+1587 |                 if let Step::Carry(carry) = planned.step {
+     |                                    -----
+     |                                    |
+     |                                    this reinitialization might get skipped
+     |                                    move occurs because `carry` has type `Carry`, which does not implement the `Copy` trait
+1588 |                     if carry.occupant.is_some() {
+1589 |                         roots.push((index, carry));
+     |                                            ----- value moved here
+1590 |                     }
+1591 |                     moves.entry(carry.doc).or_default().push((index, carry));
+     |                                 ^^^^^^^^^ value used here after move
+     |
+help: consider cloning the value if the performance cost is acceptable
+     |
+1589 |                         roots.push((index, carry.clone()));
+     |                                                 ++++++++
+
+For more information about this error, try `rustc --explain E0382`.
+error: could not compile `scode-app` (lib test) due to 3 previous errors
+[10:39:03] exit 101
+[10:39:22] start: cargo test --offline -p scode-app --lib w83
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w83-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.74s
+     Running unittests src/lib.rs (/home/thragg/cache/w83-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 7 tests
+test poll::w83_tests::w83_a_consent_save_from_a_loser_marked_deleted_in_place_is_refused_and_leaves_the_keepers_file ... ok
+test poll::w83_tests::w83_reconcile_moves_leaves_a_loser_marked_deleted_in_place_deleted_while_the_keeper_holds_the_path ... ok
+test poll::w83_tests::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice ... ok
+test poll::w83_tests::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order ... ok
+test poll::w83_tests::w83_open_document_at_the_path_of_a_loser_marked_deleted_in_place_returns_the_live_keeper ... ok
+test poll::w83_tests::w83_follow_move_onto_a_path_holding_a_loser_and_its_keeper_closes_the_keeper_and_leaves_the_loser_deleted ... ok
+test poll::w83_tests::w83_random_rename_batches_land_the_same_under_any_permutation ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 26.66s
+
+[10:39:55] exit 0
+[11:08:21] start: cargo test --offline -p scode-app --lib w83
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w83-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.50s
+     Running unittests src/lib.rs (/home/thragg/cache/w83-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 7 tests
+test poll::w83_tests::w83_reconcile_moves_leaves_a_loser_marked_deleted_in_place_deleted_while_the_keeper_holds_the_path ... ok
+test poll::w83_tests::w83_a_consent_save_from_a_loser_marked_deleted_in_place_is_refused_and_leaves_the_keepers_file ... ok
+test poll::w83_tests::w83_the_chain_search_finds_the_closed_chain_behind_a_document_carried_twice ... ok
+test poll::w83_tests::w83_a_swap_after_a_document_carried_twice_in_the_same_batch_is_admitted_in_every_order ... ok
+test poll::w83_tests::w83_open_document_at_the_path_of_a_loser_marked_deleted_in_place_returns_the_live_keeper ... ok
+test poll::w83_tests::w83_follow_move_onto_a_path_holding_a_loser_and_its_keeper_closes_the_keeper_and_leaves_the_loser_deleted ... ok
+test poll::w83_tests::w83_random_rename_batches_land_the_same_under_any_permutation ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 22.87s
+
+[11:08:53] exit 0

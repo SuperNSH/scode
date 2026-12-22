@@ -1,0 +1,32 @@
+[package]
+name = "scode-search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+scode-proto.workspace = true
+scode-doc.workspace = true
+scode-syntax.workspace = true
+scode-index.workspace = true
+serde.workspace = true
+grep-searcher.workspace = true
+grep-regex.workspace = true
+regex.workspace = true
+memchr.workspace = true
+ignore.workspace = true
+ast-grep-core.workspace = true
+ast-grep-language = { workspace = true, default-features = false, features = ["tree-sitter-rust", "tree-sitter-json", "tree-sitter-typescript", "tree-sitter-python", "tree-sitter-go", "tree-sitter-md"] }
+serde-saphyr.workspace = true
+
+[dev-dependencies]
+scode-languages.workspace = true
+tempfile.workspace = true
+proptest.workspace = true
+divan.workspace = true
+serde_json.workspace = true
+
+[[bench]]
+name = "search_bench"
+harness = false

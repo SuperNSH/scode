@@ -1,0 +1,7 @@
+seed=1 mu=95475021 lam=72737946 hash=d19be0c9fbf1440d
+M1=4274784d523f5c2d2120 text="BtxMR?\-! "
+M2=38624e5756312572227b text="8bNWV1%r"{"
+
+real	0m15.732s
+user	0m15.686s
+sys	0m0.012s

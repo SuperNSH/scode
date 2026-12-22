@@ -1,0 +1,100 @@
+warning: unused workspace dependency `scode-app`
+  --> Cargo.toml:34:1
+   |
+34 | scode-app = { path = "crates/scode-app" }
+   | ^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `scode-app`
+warning: workspace (manifest) generated 1 warning
+   Compiling syn v3.0.10
+   Compiling rustix v1.1.6
+   Compiling getrandom v0.4.4
+   Compiling num-traits v0.2.19
+   Compiling serde_json v1.0.157
+   Compiling synstructure v0.14.0
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling serde_derive v1.0.230
+   Compiling zerofrom v0.1.8
+   Compiling zerovec-derive v0.11.7
+   Compiling yoke v0.8.4
+   Compiling displaydoc v0.2.7
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling thiserror-impl v2.0.21
+   Compiling tinystr v0.8.5
+   Compiling icu_locale_core v2.4.0
+   Compiling potential_utf v0.1.6
+   Compiling serde v1.0.230
+   Compiling icu_collections v2.4.0
+   Compiling smallvec v1.16.6
+   Compiling thiserror v2.0.21
+   Compiling icu_provider v2.4.0
+   Compiling terminal_size v0.4.4
+   Compiling scode-proto v0.1.0 (/home/thragg/cache/w39-w39-review-lsp-base/crates/scode-proto)
+   Compiling clap_builder v4.6.10
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling ropey v1.6.1
+   Compiling parking_lot_core v0.10.0
+   Compiling tempfile v3.27.0
+   Compiling serde_repr v0.1.21
+   Compiling idna_adapter v1.2.2
+   Compiling tokio-macros v2.7.2
+   Compiling idna v1.1.0
+   Compiling wait-timeout v0.2.1
+   Compiling url v2.5.9
+   Compiling mio v1.2.6
+   Compiling syn v2.0.119
+   Compiling rusty-fork v0.3.1
+   Compiling tokio v1.54.2
+   Compiling lsp-types v0.95.1
+   Compiling divan-macros v0.1.21
+   Compiling tracing v0.1.44
+   Compiling chacha20 v0.10.2
+   Compiling scode-doc v0.1.0 (/home/thragg/cache/w39-w39-review-lsp-base/crates/scode-doc)
+   Compiling parking_lot v0.13.0
+   Compiling clap v4.6.10
+   Compiling rand v0.10.5
+   Compiling divan v0.1.21
+   Compiling proptest v1.12.0
+   Compiling scode-lsp v0.1.0 (/home/thragg/cache/w39-w39-review-lsp-base/crates/scode-lsp)
+    Finished `release` profile [optimized] target(s) in 28.99s
+     Running tests/w30_regressions.rs (/home/thragg/cache/merge-target/release/build/scode-lsp/7c67e97c2950e945/out/w30_regressions-7c67e97c2950e945)
+
+running 4 tests
+test w38_r1_close_rename_watchdog_no_deadlock ... 
+thread 'w38_r1_close_rename_watchdog_no_deadlock' (153473) panicked at crates/scode-lsp/tests/w30_regressions.rs:1144:17:
+W38 R1 regression: close/rename threads stalled (deadlock watchdog 15s, completed 4/8, ops=18756)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test w38_r2_rename_race_no_stale_didchange ... w38_r2 edits=7023 renames_ok=3624 rename_errs=0 flush_errs=0 didChange=7023 didRenameFiles=3624 violations=90 first=line=83 didChange uri=file:///w38-race2.rs expected-current=file:///w38-race1.rs :: frame method=didChange version=48 changes=1 full=0 range=1 uri=file:///w38-race2.rs
+
+thread 'w38_r2_rename_race_no_stale_didchange' (153797) panicked at crates/scode-lsp/tests/w30_regressions.rs:1425:5:
+assertion `left == right` failed: W38 R2 regression: stale-URI didChanges on mock wire violations=90 first: line=83 didChange uri=file:///w38-race2.rs expected-current=file:///w38-race1.rs :: frame method=didChange version=48 changes=1 full=0 range=1 uri=file:///w38-race2.rs edits=7023 renames_ok=3624 rename_errs=0 flush_errs=0
+  left: 90
+ right: 0
+FAILED
+test w38_r3_did_open_duplicate_canonical_uri_conflicts ... 
+thread 'w38_r3_did_open_duplicate_canonical_uri_conflicts' (154070) panicked at crates/scode-lsp/tests/w30_regressions.rs:1171:10:
+W38 R3 regression: did_open accepted a second DocId for the same canonical uri: DidOpenOut { uri: "file:///my%20file.rs", language_id: "rust", version: 1, text: "fn main() {}\n", enabled: true }
+FAILED
+test w38_r5_diagnostics_lookup_canonicalizes_uri ... 
+thread 'w38_r5_diagnostics_lookup_canonicalizes_uri' (154071) panicked at crates/scode-lsp/tests/w30_regressions.rs:1223:5:
+assertion `left == right` failed: W38 R5 regression: snapshot(space-form) missed canonical diagnostics
+  left: 0
+ right: 1
+FAILED
+
+failures:
+
+failures:
+    w38_r1_close_rename_watchdog_no_deadlock
+    w38_r2_rename_race_no_stale_didchange
+    w38_r3_did_open_duplicate_canonical_uri_conflicts
+    w38_r5_diagnostics_lookup_canonicalizes_uri
+
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 19 filtered out; finished in 19.72s
+
+error: test failed, to rerun pass `-p scode-lsp --test w30_regressions`

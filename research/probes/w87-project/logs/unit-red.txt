@@ -1,0 +1,395 @@
+[05:22:45] start: cargo test --offline -p scode-app --lib w87_tests (sibling_cargo=0 rustc=0 avail_gib=6.4)
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.230
+   Compiling syn v3.0.10
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling cc v1.14.0
+   Compiling libc v0.2.191
+   Compiling memchr v2.8.4
+   Compiling serde v1.0.230
+   Compiling serde_derive v1.0.230
+   Compiling cfg-if v1.0.5
+   Compiling tree-sitter-language v0.1.9
+   Compiling regex-syntax v0.8.12
+   Compiling smallvec v1.16.6
+   Compiling aho-corasick v1.1.5
+   Compiling synstructure v0.14.0
+   Compiling bitflags v2.13.2
+   Compiling log v0.4.35
+   Compiling rustversion v1.0.23
+   Compiling regex-automata v0.4.19
+   Compiling zerofrom-derive v0.1.8
+   Compiling crossbeam-utils v0.8.23
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling syn v2.0.119
+   Compiling stable_deref_trait v1.2.1
+   Compiling yoke v0.8.4
+   Compiling thiserror v2.0.21
+   Compiling scopeguard v1.2.0
+   Compiling zerovec-derive v0.11.7
+   Compiling thiserror-impl v2.0.21
+   Compiling zerovec v0.11.9
+   Compiling displaydoc v0.2.7
+   Compiling siphasher v1.0.5
+   Compiling rustix v1.1.6
+   Compiling zmij v1.0.23
+   Compiling rand_core v0.6.4
+   Compiling simdutf8 v0.1.5
+   Compiling rand v0.8.8
+   Compiling phf_shared v0.11.3
+   Compiling rand_core v0.10.1
+   Compiling linux-raw-sys v0.12.1
+   Compiling once_cell v1.21.4
+   Compiling phf_generator v0.11.3
+   Compiling pin-project-lite v0.2.19
+   Compiling tracing-core v0.1.37
+   Compiling crossbeam-epoch v0.9.21
+   Compiling inotify-sys v0.1.8
+   Compiling same-file v1.0.6
+   Compiling serde_json v1.0.157
+   Compiling getrandom v0.4.4
+   Compiling walkdir v2.5.1
+   Compiling phf_macros v0.11.3
+   Compiling tinystr v0.8.5
+   Compiling bstr v1.14.0
+   Compiling mio v1.2.6
+   Compiling tracing-attributes v0.1.32
+   Compiling itoa v1.0.19
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling crossbeam-deque v0.8.8
+   Compiling utf_types v1.0.0
+   Compiling tracing v0.1.44
+   Compiling utf8_iter v1.1.0
+   Compiling icu_locale_core v2.4.0
+   Compiling phf v0.11.3
+   Compiling zerotrie v0.2.5
+   Compiling potential_utf v0.1.6
+   Compiling regex v1.13.2
+   Compiling encoding_rs v0.8.44
+   Compiling ptr_meta_derive v0.3.2
+   Compiling icu_properties_data v2.4.0
+   Compiling cpufeatures v0.3.2
+   Compiling notify v9.0.0-rc.8
+   Compiling icu_normalizer_data v2.4.0
+   Compiling core_detect v1.0.0
+   Compiling ptr_meta v0.3.2
+   Compiling icu_provider v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling inotify v0.11.5
+   Compiling doxygen-rs v0.4.2
+   Compiling scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-proto)
+   Compiling notify-types v2.3.1
+   Compiling tree-sitter v0.27.3
+   Compiling xxhash-rust v0.8.21
+   Compiling multiversion_no_op v1.0.0
+   Compiling lmdb-master-sys v0.2.6
+   Compiling rancor v0.1.3
+   Compiling constant_time_eq v0.6.2
+   Compiling bytecheck_derive v0.8.3
+   Compiling errno v0.3.15
+   Compiling anstyle v1.0.15
+   Compiling fastrand v2.5.0
+   Compiling zerocopy v0.8.66
+   Compiling lazy_static v1.5.1
+   Compiling autocfg v1.5.2
+   Compiling rayon-core v1.13.0
+   Compiling streaming-iterator v0.1.9
+   Compiling rustc-hash v2.1.4
+   Compiling version_check v0.9.5
+   Compiling file-id v0.2.3
+   Compiling parking_lot_core v0.9.12
+   Compiling ahash v0.8.17
+   Compiling num-traits v0.2.19
+   Compiling sharded-slab v0.1.7
+   Compiling tempfile v3.27.0
+   Compiling bytecheck v0.8.3
+   Compiling signal-hook-registry v1.4.9
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling globset v0.4.22
+   Compiling tracing-log v0.2.0
+   Compiling munge_macro v0.4.7
+   Compiling lock_api v0.5.0
+   Compiling crossbeam-queue v0.3.14
+   Compiling matchers v0.2.0
+   Compiling parking_lot_core v0.10.0
+   Compiling bincode v1.3.3
+   Compiling thread_local v1.1.10
+   Compiling tree-sitter-md v0.5.4
+   Compiling tree-sitter-python v0.25.0
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-go v0.25.0
+   Compiling tree-sitter-json v0.24.8
+   Compiling blake3 v1.8.9
+   Compiling byteorder v1.5.1
+   Compiling bit-vec v0.10.2
+   Compiling heed v0.22.1
+   Compiling deranged v0.5.9
+   Compiling nu-ansi-term v0.50.3
+   Compiling num-conv v0.2.2
+   Compiling heed-traits v0.20.0
+   Compiling powerfmt v0.2.1
+   Compiling option-ext v0.2.0
+   Compiling time-core v0.1.9
+   Compiling foldhash v0.1.5
+   Compiling hashbrown v0.15.5
+   Compiling time v0.3.55
+   Compiling dirs-sys v0.4.1
+   Compiling heed-types v0.21.0
+   Compiling tracing-subscriber v0.3.23
+   Compiling bit-set v0.11.1
+   Compiling parking_lot v0.13.0
+   Compiling synchronoise v1.0.1
+   Compiling munge v0.4.7
+   Compiling ignore v0.4.35
+   Compiling idna_adapter v1.2.2
+   Compiling rend v0.5.4
+   Compiling lock_api v0.4.14
+   Compiling crossbeam-channel v0.5.17
+   Compiling rkyv_derive v0.8.18
+   Compiling page_size v0.6.0
+   Compiling memmap2 v0.9.12
+   Compiling symlink v0.1.0
+   Compiling fff-search v0.12.0
+   Compiling either v1.19.0
+   Compiling str_indices v0.4.4
+   Compiling arrayvec v0.7.9
+   Compiling hashbrown v0.17.2
+   Compiling percent-encoding v2.3.2
+   Compiling rkyv v0.8.18
+   Compiling form_urlencoded v1.2.3
+   Compiling ropey v1.6.1
+   Compiling rayon v1.12.0
+   Compiling tracing-appender v0.2.5
+   Compiling parking_lot v0.12.5
+   Compiling idna v1.1.0
+   Compiling dirs v5.0.1
+   Compiling imara-diff v0.2.0
+   Compiling notify-debouncer-full v0.8.0-rc.3
+   Compiling fff-notify-debouncer-full v0.9.4
+   Compiling encoding_rs_io v0.1.8
+   Compiling fff-grep v0.12.0
+   Compiling terminal_size v0.4.4
+   Compiling grep-matcher v0.1.10
+   Compiling unicode-width v0.2.3
+   Compiling fff-query-parser v0.12.0
+   Compiling winnow v1.0.5
+   Compiling glidesort v0.1.2
+   Compiling pathdiff v0.2.3
+   Compiling clap_lex v1.1.2
+   Compiling neo_frizbee v0.13.3
+   Compiling arraydeque v0.5.1
+   Compiling granit-parser v3.1.0
+   Compiling clap_builder v4.6.10
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling annotate-snippets v0.12.18
+   Compiling scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-doc)
+   Compiling url v2.5.9
+   Compiling ast-grep-core v0.51.4
+   Compiling scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-syntax)
+   Compiling tokio-macros v2.7.2
+   Compiling serde_repr v0.1.21
+   Compiling wait-timeout v0.2.1
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling serde_spanned v1.1.3
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling nohash-hasher v0.2.0
+   Compiling base64 v0.23.1
+   Compiling bytes v1.12.2
+   Compiling bitflags v1.3.2
+   Compiling fnv v1.0.7
+   Compiling quick-error v1.2.3
+   Compiling rusty-fork v0.3.1
+   Compiling lsp-types v0.95.1
+   Compiling tokio v1.54.2
+   Compiling serde-saphyr v3.1.0
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling ast-grep-language v0.51.4
+   Compiling scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-index)
+   Compiling clap v4.6.10
+   Compiling grep-searcher v0.1.18
+   Compiling grep-regex v0.1.15
+   Compiling chacha20 v0.10.2
+   Compiling chardetng v1.0.0
+   Compiling rand v0.10.5
+   Compiling rand_xorshift v0.5.0
+   Compiling divan-macros v0.1.21
+   Compiling regex-lite v0.1.9
+   Compiling tinyvec v1.13.3
+   Compiling unarray v0.1.4
+   Compiling condtype v1.3.0
+   Compiling divan v0.1.21
+   Compiling proptest v1.12.0
+   Compiling unicode-normalization v0.1.26
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-workspace)
+   Compiling scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-search)
+   Compiling scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-languages)
+   Compiling scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-lsp)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-app)
+error[E0027]: pattern does not mention field `project`
+    --> crates/scode-app/src/project.rs:3193:45
+     |
+3193 |                     |event| matches!(event, AppEvent::DocumentDetached { doc, origin }
+     |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing field `project`
+     |
+help: include the missing field in the pattern
+     |
+3193 |                     |event| matches!(event, AppEvent::DocumentDetached { doc, origin, project }
+     |                                                                                     +++++++++
+help: if you don't care about this missing field, you can explicitly ignore it
+     |
+3193 |                     |event| matches!(event, AppEvent::DocumentDetached { doc, origin, project: _ }
+     |                                                                                     ++++++++++++
+help: or always ignore missing fields here
+     |
+3193 |                     |event| matches!(event, AppEvent::DocumentDetached { doc, origin, .. }
+     |                                                                                     ++++
+
+error[E0716]: temporary value dropped while borrowed
+    --> crates/scode-app/src/project.rs:3060:36
+     |
+3060 |             let lines: Vec<&str> = read_record(record).lines().collect();
+     |                                    ^^^^^^^^^^^^^^^^^^^                  - temporary value is freed at the end of this statement
+     |                                    |
+     |                                    creates a temporary value which is freed while still in use
+3061 |             Self {
+3062 |                 initializers: lines
+     |                               ----- borrow later used here
+     |
+help: consider using a `let` binding to create a longer lived value
+     |
+3060 ~             let binding = read_record(record);
+3061 ~             let lines: Vec<&str> = binding.lines().collect();
+     |
+
+Some errors have detailed explanations: E0027, E0716.
+For more information about an error, try `rustc --explain E0027`.
+error: could not compile `scode-app` (lib test) due to 2 previous errors
+[05:24:18] exit 101
+[05:30:12] start: cargo test --offline -p scode-app --lib w87_tests (sibling_cargo=0 rustc=0 avail_gib=6.3)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-app)
+warning: variable does not need to be mutable
+    --> crates/scode-app/src/project.rs:3161:13
+     |
+3161 |         let mut f = Fixture {
+     |             ----^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app` (lib test) generated 1 warning (run `cargo fix --lib -p scode-app --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.12s
+     Running unittests src/lib.rs (/home/thragg/cache/w87-project-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 5 tests
+test project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document ... FAILED
+test project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone ... FAILED
+test project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path ... FAILED
+test project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard ... FAILED
+test project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document ... FAILED
+
+failures:
+
+---- project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document stdout ----
+
+thread 'project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document' (2790383) panicked at crates/scode-app/src/project.rs:3173:9:
+fixture: the document of main.rs is detached: DocumentInfo { handle: DocHandle(1), doc_id: DocId(1), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-trust-2790382-1797827420731710634/proj/main.rs", revision: Revision(1), dirty: false, language: Some("rust"), encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 12, len_utf16: 12, conflict: Clean, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [], detached_origin: None } [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-trust-2790382-1797827420731710634/proj/main.rs" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w87-trust-2790382-1797827420731710634/proj/main.rs", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w87-trust-2790382-1797827420731710634/proj" }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone stdout ----
+
+thread 'project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone' (2790386) panicked at crates/scode-app/src/project.rs:3173:9:
+fixture: the document of main.rs is detached: DocumentInfo { handle: DocHandle(1), doc_id: DocId(1), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-features-2790382-1797827420731768501/proj/main.rs", revision: Revision(1), dirty: false, language: Some("rust"), encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 12, len_utf16: 12, conflict: Clean, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [], detached_origin: None } [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-features-2790382-1797827420731768501/proj/main.rs" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w87-features-2790382-1797827420731768501/proj/main.rs", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w87-features-2790382-1797827420731768501/proj" }]
+
+---- project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path stdout ----
+
+thread 'project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path' (2790387) panicked at crates/scode-app/src/project.rs:3173:9:
+fixture: the document of main.rs is detached: DocumentInfo { handle: DocHandle(1), doc_id: DocId(1), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-read-only-2790382-1797827420731884036/proj/main.rs", revision: Revision(1), dirty: false, language: Some("rust"), encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 12, len_utf16: 12, conflict: Clean, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: true, large_file_mode: Normal, move_candidates: [], detached_origin: None } [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-read-only-2790382-1797827420731884036/proj/main.rs" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w87-read-only-2790382-1797827420731884036/proj/main.rs", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w87-read-only-2790382-1797827420731884036/proj" }]
+
+---- project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard stdout ----
+
+thread 'project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard' (2790385) panicked at crates/scode-app/src/project.rs:3173:9:
+fixture: the document of main.rs is detached: DocumentInfo { handle: DocHandle(1), doc_id: DocId(1), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-close-2790382-1797827420731710613/proj/main.rs", revision: Revision(1), dirty: false, language: Some("rust"), encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 12, len_utf16: 12, conflict: Clean, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [], detached_origin: None } [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-close-2790382-1797827420731710613/proj/main.rs" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w87-close-2790382-1797827420731710613/proj/main.rs", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w87-close-2790382-1797827420731710613/proj" }]
+
+---- project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document stdout ----
+
+thread 'project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document' (2790384) panicked at crates/scode-app/src/project.rs:3173:9:
+fixture: the document of main.rs is detached: DocumentInfo { handle: DocHandle(1), doc_id: DocId(1), project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-restart-2790382-1797827420731739999/proj/main.rs", revision: Revision(1), dirty: false, language: Some("rust"), encoding: Utf8, eol: Lf, lossy: false, bom: false, consented: false, len_bytes: 12, len_utf16: 12, conflict: Clean, binary: false, tab_state: TabState { cursor: None, anchor: None, scroll_top: None, language_override: None, preview: false }, read_only: false, large_file_mode: Normal, move_candidates: [], detached_origin: None } [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w87-restart-2790382-1797827420731739999/proj/main.rs" }, DocumentReloaded { doc: DocHandle(1), rev: Revision(1) }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w87-restart-2790382-1797827420731739999/proj/main.rs", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w87-restart-2790382-1797827420731739999/proj" }]
+
+
+failures:
+    project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document
+    project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document
+    project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard
+    project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone
+    project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 142 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[05:30:20] exit 101
+[05:36:55] start: cargo test --offline -p scode-app --lib w87_tests (sibling_cargo=0 rustc=0 avail_gib=6.4)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w87-project/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.28s
+     Running unittests src/lib.rs (/home/thragg/cache/w87-project-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 5 tests
+test project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone ... FAILED
+test project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard ... FAILED
+test project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path ... FAILED
+test project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document ... FAILED
+test project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document ... FAILED
+
+failures:
+
+---- project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone stdout ----
+
+thread 'project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone' (2791264) panicked at crates/scode-app/src/project.rs:3359:13:
+assertion `left == right` failed: reopen_with_encoding: ScodeError { code: NotFound, message: "read : No such file or directory (os error 2) (os error 2)", detail: None, retryable: false, source_id: Some("") }
+  left: NotFound
+ right: Conflict
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard stdout ----
+
+thread 'project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard' (2791263) panicked at crates/scode-app/src/project.rs:3295:13:
+Prompt: ScodeError { code: Conflict, message: "close_document : document is dirty (Prompt policy)", detail: None, retryable: false, source_id: None }
+
+---- project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path stdout ----
+
+thread 'project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path' (2791265) panicked at crates/scode-app/src/project.rs:3331:13:
+save_document: ScodeError { code: Permission, message: " is read-only", detail: None, retryable: false, source_id: None }
+
+---- project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document stdout ----
+
+thread 'project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document' (2791261) panicked at crates/scode-app/src/project.rs:3264:9:
+assertion `left == right` failed: the new server opens the project's live documents only: ServerTrace { initializers: 1, opens: ["file:///", "file:///home/thragg/cache/tmp/w87-trust-2791260-1797827823879789743/proj/main.rs"] }
+  left: ["file:///", "file:///home/thragg/cache/tmp/w87-trust-2791260-1797827823879789743/proj/main.rs"]
+ right: ["file:///home/thragg/cache/tmp/w87-trust-2791260-1797827823879789743/proj/main.rs"]
+
+---- project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document stdout ----
+
+thread 'project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document' (2791262) panicked at crates/scode-app/src/project.rs:3243:9:
+assertion `left == right` failed: the fresh server opens the project's live documents only: ServerTrace { initializers: 2, opens: ["file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/main.rs", "file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/lib.rs", "file:///", "file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/main.rs"] }
+  left: ["file:///", "file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/main.rs"]
+ right: ["file:///home/thragg/cache/tmp/w87-restart-2791260-1797827823879788711/proj/main.rs"]
+
+
+failures:
+    project::w87_tests::w87_a_trust_change_opens_the_projects_documents_in_the_new_server_and_never_the_detached_document
+    project::w87_tests::w87_an_lsp_restart_opens_the_projects_documents_in_the_fresh_server_and_never_the_detached_document
+    project::w87_tests::w87_close_of_a_detached_document_refuses_under_prompt_and_save_all_naming_the_former_path_and_closes_under_discard
+    project::w87_tests::w87_the_file_backed_features_refuse_a_detached_document_naming_its_former_path_and_leave_it_alone
+    project::w87_tests::w87_the_read_only_refusals_of_a_detached_read_only_document_name_its_former_path
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 142 filtered out; finished in 0.76s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[05:37:04] exit 101

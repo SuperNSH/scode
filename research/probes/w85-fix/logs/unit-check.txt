@@ -1,0 +1,438 @@
+[16:43:38] start: cargo check --offline -p scode-app --tests
+    Checking scode-proto v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-proto)
+    Checking scode-doc v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-doc)
+    Checking scode-syntax v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-syntax)
+    Checking scode-index v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-index)
+    Checking scode-languages v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-languages)
+    Checking scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-workspace)
+    Checking scode-lsp v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-lsp)
+    Checking scode-search v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-search)
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+warning: unused import: `std::collections::BTreeMap`
+    --> crates/scode-app/src/poll.rs:9480:9
+     |
+9480 |     use std::collections::BTreeMap;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0277]: the trait bound `&Path: Borrow<PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1133:23
+     |
+1133 |             named.get(from).is_some_and(|count| *count > 1)
+     |                   --- ^^^^ the trait `Borrow<PathBuf>` is not implemented for `&Path`
+     |                   |
+     |                   required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&Path: Borrow<PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1134:30
+     |
+1134 |                 || named.get(to).is_some_and(|count| *count > 1)
+     |                          --- ^^ the trait `Borrow<PathBuf>` is not implemented for `&Path`
+     |                          |
+     |                          required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&Path: Borrow<PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1150:35
+     |
+1150 |             match first_named.get(path) {
+     |                               --- ^^^^ the trait `Borrow<PathBuf>` is not implemented for `&Path`
+     |                               |
+     |                               required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&std::path::Path: Borrow<std::path::PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1133:23
+     |
+1133 |             named.get(from).is_some_and(|count| *count > 1)
+     |                   --- ^^^^ the trait `Borrow<std::path::PathBuf>` is not implemented for `&std::path::Path`
+     |                   |
+     |                   required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&std::path::Path: Borrow<std::path::PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1134:30
+     |
+1134 |                 || named.get(to).is_some_and(|count| *count > 1)
+     |                          --- ^^ the trait `Borrow<std::path::PathBuf>` is not implemented for `&std::path::Path`
+     |                          |
+     |                          required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&std::path::Path: Borrow<std::path::PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1150:35
+     |
+1150 |             match first_named.get(path) {
+     |                               --- ^^^^ the trait `Borrow<std::path::PathBuf>` is not implemented for `&std::path::Path`
+     |                               |
+     |                               required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: can't compare `std::string::String` with `&&str`
+    --> crates/scode-app/src/poll.rs:9680:88
+     |
+9680 |                 (s.path != *at || s.deleted || s.view != ConflictView::Clean || s.text != text)
+     |                                                                                        ^^ no implementation for `std::string::String == &&str`
+     |
+     = help: the trait `PartialEq<&&str>` is not implemented for `std::string::String`
+help: consider dereferencing here
+     |
+9680 |                 (s.path != *at || s.deleted || s.view != ConflictView::Clean || s.text != *text)
+     |                                                                                           +
+
+error[E0308]: mismatched types
+    --> crates/scode-app/src/poll.rs:9934:18
+     |
+9934 |                 (f1, &root.join("other/f.txt"), "F1\n"),
+     |                  ^^ expected `&DocHandle`, found `DocHandle`
+     |
+help: consider borrowing here
+     |
+9934 |                 (&f1, &root.join("other/f.txt"), "F1\n"),
+     |                  +
+
+error[E0308]: mismatched types
+    --> crates/scode-app/src/poll.rs:9935:18
+     |
+9935 |                 (g1, &root.join("h.txt"), "G1\n"),
+     |                  ^^ expected `&DocHandle`, found `DocHandle`
+     |
+help: consider borrowing here
+     |
+9935 |                 (&g1, &root.join("h.txt"), "G1\n"),
+     |                  +
+
+error[E0308]: mismatched types
+    --> crates/scode-app/src/poll.rs:9936:18
+     |
+9936 |                 (f2, &root.join("sub/f.txt"), "F2\n"),
+     |                  ^^ expected `&DocHandle`, found `DocHandle`
+     |
+help: consider borrowing here
+     |
+9936 |                 (&f2, &root.join("sub/f.txt"), "F2\n"),
+     |                  +
+
+error[E0308]: mismatched types
+    --> crates/scode-app/src/poll.rs:9937:18
+     |
+9937 |                 (g2, &root.join("sub/g.txt"), "G2\n"),
+     |                  ^^ expected `&DocHandle`, found `DocHandle`
+     |
+help: consider borrowing here
+     |
+9937 |                 (&g2, &root.join("sub/g.txt"), "G2\n"),
+     |                  +
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `scode-app` (lib) due to 3 previous errors
+warning: build failed, waiting for other jobs to finish...
+warning: variable does not need to be mutable
+     --> crates/scode-app/src/poll.rs:10120:13
+      |
+10120 |         let mut report = app.save_all(project).expect("save all");
+      |             ----^^^^^^
+      |             |
+      |             help: remove this `mut`
+      |
+      = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+Some errors have detailed explanations: E0277, E0308.
+For more information about an error, try `rustc --explain E0277`.
+warning: `scode-app` (lib test) generated 2 warnings
+error: could not compile `scode-app` (lib test) due to 8 previous errors; 2 warnings emitted
+[16:43:43] exit 101
+[16:43:56] start: cargo check --offline -p scode-app --tests
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+warning: unused import: `std::collections::BTreeMap`
+    --> crates/scode-app/src/poll.rs:9480:9
+     |
+9480 |     use std::collections::BTreeMap;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0277]: the trait bound `&Path: Borrow<PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1133:23
+     |
+1133 |             named.get(from).is_some_and(|count| *count > 1)
+     |                   --- ^^^^ the trait `Borrow<PathBuf>` is not implemented for `&Path`
+     |                   |
+     |                   required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&Path: Borrow<PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1134:30
+     |
+1134 |                 || named.get(to).is_some_and(|count| *count > 1)
+     |                          --- ^^ the trait `Borrow<PathBuf>` is not implemented for `&Path`
+     |                          |
+     |                          required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&Path: Borrow<PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1150:35
+     |
+1150 |             match first_named.get(path) {
+     |                               --- ^^^^ the trait `Borrow<PathBuf>` is not implemented for `&Path`
+     |                               |
+     |                               required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&std::path::Path: Borrow<std::path::PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1133:23
+     |
+1133 |             named.get(from).is_some_and(|count| *count > 1)
+     |                   --- ^^^^ the trait `Borrow<std::path::PathBuf>` is not implemented for `&std::path::Path`
+     |                   |
+     |                   required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&std::path::Path: Borrow<std::path::PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1134:30
+     |
+1134 |                 || named.get(to).is_some_and(|count| *count > 1)
+     |                          --- ^^ the trait `Borrow<std::path::PathBuf>` is not implemented for `&std::path::Path`
+     |                          |
+     |                          required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: the trait bound `&std::path::Path: Borrow<std::path::PathBuf>` is not satisfied
+    --> crates/scode-app/src/poll.rs:1150:35
+     |
+1150 |             match first_named.get(path) {
+     |                               --- ^^^^ the trait `Borrow<std::path::PathBuf>` is not implemented for `&std::path::Path`
+     |                               |
+     |                               required by a bound introduced by this call
+     |
+note: required by a bound in `HashMap::<K, V, S, A>::get`
+    --> /home/thragg/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:1036:12
+     |
+ 889 | impl<K, V, S, A> HashMap<K, V, S, A>
+...
+1034 |     pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+1035 |     where
+1036 |         K: Borrow<Q>,
+     |            ^^^^^^^^^ required by this bound in `HashMap::<K, V, S, A>::get`
+
+error[E0277]: can't compare `std::string::String` with `&&str`
+    --> crates/scode-app/src/poll.rs:9680:88
+     |
+9680 |                 (s.path != *at || s.deleted || s.view != ConflictView::Clean || s.text != text)
+     |                                                                                        ^^ no implementation for `std::string::String == &&str`
+     |
+     = help: the trait `PartialEq<&&str>` is not implemented for `std::string::String`
+help: consider dereferencing here
+     |
+9680 |                 (s.path != *at || s.deleted || s.view != ConflictView::Clean || s.text != *text)
+     |                                                                                           +
+
+error[E0308]: mismatched types
+    --> crates/scode-app/src/poll.rs:9934:18
+     |
+9934 |                 (f1, &root.join("other/f.txt"), "F1\n"),
+     |                  ^^ expected `&DocHandle`, found `DocHandle`
+     |
+help: consider borrowing here
+     |
+9934 |                 (&f1, &root.join("other/f.txt"), "F1\n"),
+     |                  +
+
+error[E0308]: mismatched types
+    --> crates/scode-app/src/poll.rs:9935:18
+     |
+9935 |                 (g1, &root.join("h.txt"), "G1\n"),
+     |                  ^^ expected `&DocHandle`, found `DocHandle`
+     |
+help: consider borrowing here
+     |
+9935 |                 (&g1, &root.join("h.txt"), "G1\n"),
+     |                  +
+
+error[E0308]: mismatched types
+    --> crates/scode-app/src/poll.rs:9936:18
+     |
+9936 |                 (f2, &root.join("sub/f.txt"), "F2\n"),
+     |                  ^^ expected `&DocHandle`, found `DocHandle`
+     |
+help: consider borrowing here
+     |
+9936 |                 (&f2, &root.join("sub/f.txt"), "F2\n"),
+     |                  +
+
+error[E0308]: mismatched types
+    --> crates/scode-app/src/poll.rs:9937:18
+     |
+9937 |                 (g2, &root.join("sub/g.txt"), "G2\n"),
+     |                  ^^ expected `&DocHandle`, found `DocHandle`
+     |
+help: consider borrowing here
+     |
+9937 |                 (&g2, &root.join("sub/g.txt"), "G2\n"),
+     |                  +
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `scode-app` (lib) due to 3 previous errors
+warning: build failed, waiting for other jobs to finish...
+warning: variable does not need to be mutable
+     --> crates/scode-app/src/poll.rs:10120:13
+      |
+10120 |         let mut report = app.save_all(project).expect("save all");
+      |             ----^^^^^^
+      |             |
+      |             help: remove this `mut`
+      |
+      = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+Some errors have detailed explanations: E0277, E0308.
+For more information about an error, try `rustc --explain E0277`.
+warning: `scode-app` (lib test) generated 2 warnings
+error: could not compile `scode-app` (lib test) due to 8 previous errors; 2 warnings emitted
+[16:43:58] exit 101
+[16:44:17] start: cargo check --offline -p scode-app --tests
+    Checking scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w85-fix/crates/scode-app)
+warning: field `deferred` is never read
+    --> crates/scode-app/src/poll.rs:1048:5
+     |
+1043 | struct BatchRename {
+     |        ----------- field in this struct
+...
+1048 |     deferred: bool,
+     |     ^^^^^^^^
+     |
+     = note: `BatchRename` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `scode-app` (lib) generated 1 warning
+warning: variable does not need to be mutable
+     --> crates/scode-app/src/poll.rs:10119:13
+      |
+10119 |         let mut report = app.save_all(project).expect("save all");
+      |             ----^^^^^^
+      |             |
+      |             help: remove this `mut`
+      |
+      = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `rel` is never used
+    --> crates/scode-app/src/poll.rs:9568:8
+     |
+9568 |     fn rel(root: &Path, path: &Path) -> String {
+     |        ^^^
+
+warning: fields `k` and `out` are never read
+    --> crates/scode-app/src/poll.rs:9966:9
+     |
+9962 |     struct Detached {
+     |            -------- fields in this struct
+...
+9966 |         k: PathBuf,
+     |         ^
+...
+9970 |         out: Vec<AppEvent>,
+     |         ^^^
+
+warning: `scode-app` (lib test) generated 4 warnings (1 duplicate) (run `cargo fix --lib -p scode-app --tests` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.07s
+[16:44:21] exit 0

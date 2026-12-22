@@ -1,0 +1,221 @@
+[16:26:30] start: cargo test --workspace --no-fail-fast --offline
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode/crates/scode-app)
+   Compiling globwalk v0.9.1
+   Compiling scode-bench v0.1.0 (/home/thragg/nsh/scode/crates/scode-bench)
+   Compiling assert_fs v1.1.4
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode/crates/scode-workspace)
+error[E0432]: unresolved import `scode_workspace::edge_hashes`
+  --> crates/scode-app/src/poll.rs:14:84
+   |
+14 |     ConflictView, FileSystem, FsEvent, FsEventKind, IgnoreSet, WatchEvent, decode, edge_hashes,
+   |                                                                                    ^^^^^^^^^^^ no `edge_hashes` in the root
+
+error[E0433]: cannot find `Fnv1a64` in `scode_workspace`
+   --> crates/scode-app/src/poll.rs:315:39
+    |
+315 |     let mut hasher = scode_workspace::Fnv1a64::new();
+    |                                       ^^^^^^^ could not find `Fnv1a64` in `scode_workspace`
+
+error[E0425]: cannot find function `edge_hashes` in crate `scode_workspace`
+   --> crates/scode-app/src/gaps.rs:454:34
+    |
+454 |                 scode_workspace::edge_hashes(&bytes),
+    |                                  ^^^^^^^^^^^ not found in `scode_workspace`
+
+error[E0425]: cannot find function `edge_hashes` in crate `scode_workspace`
+   --> crates/scode-app/src/gaps.rs:593:34
+    |
+593 |                 scode_workspace::edge_hashes(&bytes),
+    |                                  ^^^^^^^^^^^ not found in `scode_workspace`
+
+error[E0425]: cannot find function `edge_hashes` in crate `scode_workspace`
+   --> crates/scode-app/src/gaps.rs:785:34
+    |
+785 |                 scode_workspace::edge_hashes(&backup_bytes),
+    |                                  ^^^^^^^^^^^ not found in `scode_workspace`
+
+error[E0425]: cannot find value `IDENTITY_EDGE_BYTES` in crate `scode_workspace`
+   --> crates/scode-app/src/poll.rs:279:41
+    |
+279 |     let edge = len.min(scode_workspace::IDENTITY_EDGE_BYTES as u64);
+    |                                         ^^^^^^^^^^^^^^^^^^^ not found in `scode_workspace`
+
+error[E0425]: cannot find value `READ_CHUNK_BYTES` in crate `scode_workspace`
+   --> crates/scode-app/src/poll.rs:321:72
+    |
+321 |         let want = usize::try_from((len - offset).min(scode_workspace::READ_CHUNK_BYTES as u64))
+    |                                                                        ^^^^^^^^^^^^^^^^ not found in `scode_workspace`
+
+error[E0425]: cannot find value `READ_CHUNK_BYTES` in crate `scode_workspace`
+   --> crates/scode-app/src/poll.rs:322:41
+    |
+322 |             .unwrap_or(scode_workspace::READ_CHUNK_BYTES);
+    |                                         ^^^^^^^^^^^^^^^^ not found in `scode_workspace`
+
+error[E0425]: cannot find function `edge_hashes` in crate `scode_workspace`
+   --> crates/scode-app/src/project.rs:183:26
+    |
+183 |         scode_workspace::edge_hashes(&raw),
+    |                          ^^^^^^^^^^^ not found in `scode_workspace`
+
+error[E0425]: cannot find function `edge_hashes` in crate `scode_workspace`
+   --> crates/scode-app/src/project.rs:384:26
+    |
+384 |         scode_workspace::edge_hashes(&raw),
+    |                          ^^^^^^^^^^^ not found in `scode_workspace`
+
+error[E0425]: cannot find function `edge_hashes` in crate `scode_workspace`
+   --> crates/scode-app/src/project.rs:432:30
+    |
+432 |             scode_workspace::edge_hashes(&raw),
+    |                              ^^^^^^^^^^^ not found in `scode_workspace`
+
+error[E0599]: no associated function or constant named `from_disk_with_edges` found for struct `DocFileState` in the current scope
+   --> crates/scode-app/src/gaps.rs:451:48
+    |
+451 |             let mut file_state = DocFileState::from_disk_with_edges(
+    |                                                ^^^^^^^^^^^^^^^^^^^^ associated function or constant not found in `DocFileState`
+    |
+note: if you're trying to build a new `DocFileState` consider using one of the following associated functions:
+      DocFileState::new
+      DocFileState::from_disk
+   --> crates/scode-workspace/src/save.rs:81:4
+
+error[E0599]: no method named `external_write_observed_with_identity` found for struct `DocFileState` in the current scope
+   --> crates/scode-app/src/gaps.rs:590:30
+    |
+590 |             entry.file_state.external_write_observed_with_identity(
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `external_write_observed` with a similar name, but with different arguments
+   --> crates/scode-workspace/src/save.rs:202:4
+
+error[E0599]: no method named `external_write_observed_with_identity` found for struct `DocFileState` in the current scope
+   --> crates/scode-app/src/gaps.rs:782:30
+    |
+782 |             entry.file_state.external_write_observed_with_identity(
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `external_write_observed` with a similar name, but with different arguments
+   --> crates/scode-workspace/src/save.rs:202:4
+
+error[E0560]: struct `FsEvent` has no field named `cookie`
+    --> crates/scode-app/src/intel.rs:1747:37
+     |
+1747 | ...                   cookie: None,
+     |                       ^^^^^^ `FsEvent` does not have this field
+     |
+     = note: all struct fields are already assigned
+
+error[E0609]: no field `disk_edges` on type `DocFileState`
+   --> crates/scode-app/src/poll.rs:237:36
+    |
+237 |             head: entry.file_state.disk_edges.0,
+    |                                    ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `path`, `mirror_rev`, `saved_rev`, `disk_rev`, `base_rev` ... and 9 others
+
+error[E0609]: no field `disk_edges` on type `DocFileState`
+   --> crates/scode-app/src/poll.rs:238:36
+    |
+238 |             tail: entry.file_state.disk_edges.1,
+    |                                    ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `path`, `mirror_rev`, `saved_rev`, `disk_rev`, `base_rev` ... and 9 others
+
+error[E0599]: no method named `read_range` found for reference `&dyn FileSystem` in the current scope
+   --> crates/scode-app/src/poll.rs:283:23
+    |
+283 |     let Ok(head) = fs.read_range(path, 0, edge_len) else {
+    |                       ^^^^^^^^^^ method not found in `&dyn FileSystem`
+
+error[E0599]: no method named `read_range` found for reference `&dyn FileSystem` in the current scope
+   --> crates/scode-app/src/poll.rs:298:23
+    |
+298 |     let Ok(tail) = fs.read_range(path, tail_start, edge_len) else {
+    |                       ^^^^^^^^^^ method not found in `&dyn FileSystem`
+
+error[E0599]: no method named `read_range` found for reference `&dyn FileSystem` in the current scope
+   --> crates/scode-app/src/poll.rs:323:28
+    |
+323 |         let Ok(chunk) = fs.read_range(path, offset, want) else {
+    |                            ^^^^^^^^^^ method not found in `&dyn FileSystem`
+
+error[E0599]: no method named `revision` found for reference `&Watcher` in the current scope
+   --> crates/scode-app/src/poll.rs:494:40
+    |
+494 |                 .map(|watcher| watcher.revision()),
+    |                                        ^^^^^^^^ method not found in `&Watcher`
+
+error[E0599]: no method named `external_write_observed_with_identity` found for struct `DocFileState` in the current scope
+   --> crates/scode-app/src/poll.rs:901:14
+    |
+899 |         entry
+900 |             .file_state
+901 |             .external_write_observed_with_identity(hash, Some(len), edges, mtime);
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `external_write_observed` with a similar name, but with different arguments
+   --> crates/scode-workspace/src/save.rs:202:4
+
+error[E0599]: no method named `external_write_observed_with_identity` found for struct `DocFileState` in the current scope
+   --> crates/scode-app/src/poll.rs:933:18
+    |
+931 |             entry
+932 |                 .file_state
+933 |                 .external_write_observed_with_identity(hash, Some(len), edges, mtime);
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: there is a method `external_write_observed` with a similar name, but with different arguments
+   --> crates/scode-workspace/src/save.rs:202:4
+
+error[E0599]: no method named `revision` found for reference `&Watcher` in the current scope
+    --> crates/scode-app/src/poll.rs:2085:48
+     |
+2085 |                         .map(|watcher| watcher.revision());
+     |                                                ^^^^^^^^ method not found in `&Watcher`
+
+error[E0599]: no associated function or constant named `from_disk_with_edges` found for struct `DocFileState` in the current scope
+   --> crates/scode-app/src/project.rs:180:40
+    |
+180 |     let mut file_state = DocFileState::from_disk_with_edges(
+    |                                        ^^^^^^^^^^^^^^^^^^^^ associated function or constant not found in `DocFileState`
+    |
+note: if you're trying to build a new `DocFileState` consider using one of the following associated functions:
+      DocFileState::new
+      DocFileState::from_disk
+   --> crates/scode-workspace/src/save.rs:81:4
+
+error[E0599]: no associated function or constant named `from_disk_with_edges` found for struct `DocFileState` in the current scope
+   --> crates/scode-app/src/project.rs:381:40
+    |
+381 |     let mut file_state = DocFileState::from_disk_with_edges(
+    |                                        ^^^^^^^^^^^^^^^^^^^^ associated function or constant not found in `DocFileState`
+    |
+note: if you're trying to build a new `DocFileState` consider using one of the following associated functions:
+      DocFileState::new
+      DocFileState::from_disk
+   --> crates/scode-workspace/src/save.rs:81:4
+
+error[E0560]: struct `FsEvent` has no field named `cookie`
+   --> crates/scode-app/src/project.rs:982:33
+    |
+982 | ...                   cookie: None,
+    |                       ^^^^^^ `FsEvent` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0609]: no field `disk_edges` on type `DocFileState`
+   --> crates/scode-app/src/state.rs:108:22
+    |
+108 |     entry.file_state.disk_edges = disk_edges;
+    |                      ^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `path`, `mirror_rev`, `saved_rev`, `disk_rev`, `base_rev` ... and 9 others
+
+Some errors have detailed explanations: E0425, E0432, E0433, E0560, E0599, E0609.
+For more information about an error, try `rustc --explain E0425`.
+error: could not compile `scode-app` (lib) due to 28 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `scode-app` (lib test) due to 28 previous errors
+[16:26:34] exit 101

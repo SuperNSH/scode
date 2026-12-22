@@ -1,0 +1,5 @@
+nsh-test.log: error: could not compile `fff-search` (lib)
+nsh-test2.log: error: could not compile `nsh-core` (lib); 1 warning emitted
+nsh-test3.log: error building the headless runner of scode-native failed
+nsh-test4.log: error building the headless runner of scode-native failed
+nsh-test5.log: error: could not compile `nsh-base` (lib)

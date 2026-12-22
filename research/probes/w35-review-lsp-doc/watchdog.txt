@@ -1,0 +1,7 @@
+watchdog t=3.856µs [(Stopped, 0)]
+watchdog t=100.107637ms [(Degraded, 3)]
+watchdog t=200.22668ms [(Degraded, 4)]
+watchdog t=400.479949ms [(Failed, 5)]
+watchdog after lazy start: [(Failed, 5)]
+watchdog manual restart_server -> Err(ScodeError { code: Io, message: "Exec format error (os error 8)", detail: None, retryable: false, source_id: None }) state=[(Degraded, 5)]
+watchdog after manual restart +2s: [(Failed, 5)]

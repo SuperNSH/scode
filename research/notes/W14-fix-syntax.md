@@ -1,0 +1,55 @@
+# W14-fix-syntax — close the W13 review findings for scode-syntax + scode-languages
+
+| | |
+|---|---|
+| Status | Done — 3 closed / 0 partial / 0 deferred (2 MEDIUM, 1 LOW; plus the W13 doc-wording residual) |
+| Owner | W14-fix-syntax agent |
+| Last updated | 2026-12-15 |
+| Depends on | research/notes/W13-review-syntax.md, research/briefs/W14-fix-syntax.md, docs/prd/050-syntax-intel.md |
+
+Scope honoured: only crates/scode-syntax/**, crates/scode-languages/** and this note edited; no docs/, specs/, root Cargo.toml or other crates touched; #![forbid(unsafe_code)] + #![deny(missing_docs)] kept; no public signature or diagnostic-counter semantics changes.
+
+## Findings
+
+| # | severity | status | fix (file:line) | regression test (name + failing assertion on pre-fix code) |
+|---|---|---|---|---|
+| F1 | MEDIUM | CLOSED | inside_string_or_comment now descends root-to-offset with a TreeCursor (goto_first_child_for_byte), O(depth), instead of named_descendant + parent() walk; ts_node_parent re-descends from root per call, hence O(depth^2) (crates/scode-syntax/src/document.rs:408-440). Equivalence vs the old walk pinned by inside_string_or_comment_matches_parent_walk (document.rs tests) at every byte of string/comment/error fixtures | w13_medium1_brackets_at_deep_json_caret_bounded — pre-fix (release): "brackets_at took 31.702424ms on deep JSON caret 875 (depth 875); ancestry must be depth-linear, not a quadratic parent walk (W13 F1)". w13_medium1_brackets_at_deep_rust_caret_bounded — pre-fix: "brackets_at took 262.44724ms on deep Rust caret 12008 (depth ~1500); ..." Both assert the exact expected pair as well as <=25 ms release / <=500 ms debug |
+| F2 | MEDIUM | CLOSED | reparse: a seeded parse landing on an error root is redone as a fresh parse (kept seeded tree if the redo fails); parse_count semantics unchanged (+1 per successful reparse; the redo is internal to that reparse) (crates/scode-syntax/src/document.rs:937-947 doc, 962-987 impl (redo at 981-987)). Clean seeded results keep the single incremental parse; the lib.rs/PRD incremental-equals-fresh invariant now holds for error-introducing edits | w13_medium2_incremental_sexp_matches_fresh_when_edit_introduces_error — pre-fix: sexp mismatch, left groups stray identifier+string under a second let_declaration, right (fresh) leaves them bare, inside the fixture ERROR tree (assert_matches_fresh oracle). Fixture asserts the fresh sexp contains ERROR so the seeded-error path is exercised |
+| F3 | LOW | CLOSED | folds_in returns empty vec and brackets_at returns None while edits are pending (bounds check still first for brackets_at), mirroring highlight; documented reparse-first on both (crates/scode-syntax/src/document.rs:1303-1311 folds guard, 1381-1408 brackets guard). App callers already reparse via ensure_syntax before querying, so no caller behaviour changes | w13_low1_pending_folds_return_empty_until_reparse — pre-fix: "folds() while edits are pending must return empty (reparse first), got [ByteRange { start: 0, end: 71 }, ByteRange { start: 13, end: 54 }]". w13_low1_pending_brackets_at_returns_none_until_reparse — pre-fix: "left: Some((ByteRange { start: 6, end: 7 }, ByteRange { start: 11, end: 12 })) right: None". Both also assert the guard lifts after reparse |
+| doc residual | LOW (wording) | CLOSED | highlight budget doc now states the per-token deadline check describes the collect phase and first-touch compute_block_tokens runs to block completion before it (crates/scode-syntax/src/document.rs:1084-1090, 1112-1116) | n/a (doc-only; behaviour unchanged) |
+
+## Optimizations (before -> after, release)
+
+Deep-caret brackets_at (scratch probe, release; cold = fresh document, avg = 5 repeats after warm-up): JSON depth 875 caret 875: 31.514 ms cold / 30.989 ms avg -> 0.089 ms / 0.083 ms. JSON depth 2000 caret 2000: 176.823 ms -> 0.200 ms cold. Rust 2,000 nested fn caret after level-1500 '{': 332.262 ms cold / 252.788 ms avg -> 3.887 ms cold (includes expanding-window collection) / 0.194 ms avg. Pairs identical before/after in every case.
+
+Divan medians (cargo bench -p scode-syntax, fastest in brackets). Before: brackets_at_1k 470.7 ns (450.7), edited_record_only_100 110.1 us (103.6), fold_query_1k 645.4 us (607.7), fold_query_1k_viewport 171.2 us (115), highlight_slice_budget_respected 439.4 us (416.5), incremental_reparse_1char_1k 401.3 us (191.2), initial_highlight_1k_lines 4.059 ms (2.639), input_edit_at_end_1k 23.34 us (23.32), register_pack 25.05 ms (21.4; still over the <=5 ms owner budget, unchanged).
+After run1/run2 medians: brackets_at_1k 480.7/380.7 ns (339.7), edited 111.6/112.9 us (107.9), fold_query_1k 773.3/768.5 us (707.7), viewport 174.4/131.1 us (122.5), highlight_slice 530.3/456.3 us (426.7), incremental_reparse 400.8/301.2 us (212.1), initial_highlight 6.383/3.702 ms (2.586), input_edit_at_end 30.36/37.58 us (29.51), register_pack 29.22/28.45 ms (22.49).
+Load caveat: after-runs ran at load average ~10-12 (before-run load lower); the untouched input_edit_at_end_1k median itself moved +61% between runs, calibrating the noise floor above the fold_query delta (+19%, pending-branch only). No sustained regression is attributable to W14; the F1 win is on deep carets (above), which brackets_at_1k (shallow, cache-hit) does not exercise.
+
+F2 cost: the fresh redo is paid only when a seeded parse lands on an error root; in the edited fuzz, error-state final reparses on <=5 KB docs measured median 0.247 ms / p95 1.443 ms (67,561 samples), versus the <=8 ms p95 incremental budget for 1k-line docs (see Divan table above).
+
+## Fuzz re-run (scratch crate, release, seed 0x9E3779B97F4A7C15 family; deleted after)
+
+Brackets (180 s): 1,443 cases / 187,395 brackets_at calls (deep JSON/Rust, seam families, random bracket soup, unclosed shapes, string/comment fixtures; fresh vs cache-warmed repeat vs forward/reverse consistency plus exact constructed pairs): 0 correctness fails, 0 calls >25 ms (33 >10 ms, median 0.001 ms, p95 0.139 ms, max 20.265 ms). Pre-fix this category had 80 timing failures (W13).
+Edited/reparse (180 s): 79,957 random multi-edit trials (80% Rust bench-template docs of 3/5/10/40 functions, 20% JSON; 1-5 edits per trial from an alphabet including '/*', '*/', quotes and brackets; per-edit and revision-gap reparse; desync probe on ~10% of gap trials): 0 sexp diffs, 0 token diffs, 0 folds diffs, 0 pending-guard fails, 0 desync fails. Pre-fix this category had 2 sexp fails in 2,381 cases plus 214/20,000 in the reviewer's targeted Rust search. Error-state final reparses (67,561): median 0.247 ms, p95 1.443 ms, max 27.243 ms (the fresh redo is paid only on error results; docs here are <=5 KB)
+Slice/folds/budget (120 s, plus a 30 s rerun): 7,515 cases (deep-closed Rust/JSON, 100 KB first line, 1k-line Rust; tiny-budget slicing concatenation == full tokens, folds sorted/well-formed): 0 correctness fails, 0 folds() calls >25 ms. Highlight calls >25 ms: 17 in the 120 s run (max 65.860 ms, all clustered in the elapsed 30-60 s window, none in the remaining 60 s / ~4,300 cases) and 1 in the 30 s rerun (27.791 ms) at load average ~10 — classified as load spikes on the pre-existing first-touch block-compute path (untouched by W14; the per-token deadline is checked in the collect phase, now documented as the wording residual), the same classification the W13 reviewer applied to h2_budget raw crossings. Median highlight call 0.905 ms (1 ms slices consume their budget by design), p95 5.001 ms.
+
+## Verify
+
+cargo fmt -p scode-syntax -p scode-languages + --check: clean. cargo test -p scode-syntax -p scode-languages: 58 passed / 0 failed / 1 ignored (3 languages unit + 37 acceptance incl. 5 new W13 tests + 18 syntax unit incl. ancestry-equivalence test). Release --ignored incremental_p95_probe: PASS (500 samples, median 240.5 us, p95 7.330 ms vs <=8 ms budget, max 36.7 ms at load average ~10; W13 low-load p95 was 1.221 ms). cargo clippy -p scode-syntax -p scode-languages --all-targets -- -D warnings: clean. RUSTDOCFLAGS=-D warnings cargo doc -p scode-syntax -p scode-languages --no-deps: clean. cargo test --workspace --no-fail-fast: 561 passed / 0 failed / 4 ignored. Pre-fix proof: all 5 new regression tests run --release against pre-fix source failed with the assertions quoted in the table (exit 101 each), then pass post-fix.
+
+Dependency direction unchanged (cargo tree -e normal): scode-syntax -> scode-proto + tree-sitter*; scode-languages -> scode-syntax, scode-proto, tree-sitter* (grep output in verify log).
+
+## For the owner
+
+- PRD 050 incremental-equals-fresh invariant (lib.rs:26-31): NO amendment needed — F2 makes the Rust match the spec as written.
+- register_pack budget (PRD 050 section 8, <=5 ms vs measured ~23-26 ms): unchanged by W14 (not a W13 finding to fix in code). Proposed amendment text if the owner prefers budget relief over lazy registration: "register_pack <=30 ms on the reference machine until lazy/aspect registration lands; the 5 ms budget is retained as the target for that work." Alternatively schedule lazy/aspect registration; no code change either way in this wave.
+- Same-length reparse desync contract (W11 LOW-2, deferred, reason holds): InputEdit carries no text/hash, so the precondition cannot be checked in-core; proposed PRD text: "reparse text must be exactly the text the recorded edits describe, including length-preserving replacements; a same-length unrelated text is a caller-contract violation, not a detectable desync."
+- The W12-proposed PRD 050 amendments (budget/empty-batch wording, block-drop determinism, folds_in partiality) remain unapplied per W13; folds_in partiality wording should now also state the W13 F3 pending guard (empty while edits are pending, reparse first).
+
+## Disagreements / adaptations
+
+- F1 test fixtures: the JSON caret is the reviewer's 875; the Rust fixture uses caret 12008 (just after the '{' at nesting level 1500 of 2,000), a deeper instance of the reviewer's mid-caret Rust shape, so the pre-fix failure (262 ms vs 25 ms) is not load-sensitive. Fix method follows the reviewer's primary sketch (descend-from-root), not the brief's cache-before-ancestry alternative, because the latter leaves cold calls quadratic.
+- F2 fixture: the reviewer's 321-byte/byte-93 reproducer used an older bench template; on this base the current bench template is 123 bytes/function (369 total) and the equivalent discriminating insert is at byte 109 (verified by a position sweep: 15 sexp diffs pre-fix over all insert positions on the 3-function text, 0 post-fix).
+- F3 brackets test uses JSON (scanner path): on the Rust query path a pending insert shifts capture ranges so the stale-source byte check drops the shifted token and returns None coincidentally pre-fix (verified empirically), which would not discriminate. The guard itself is shared Document-level code; the edited fuzz checks the pending guard on both languages every trial.
+- The brief's generic examples for other crates (lsp/search/ws-index findings) do not apply to this review; W13-syntax contains only F1/F2/F3 above.

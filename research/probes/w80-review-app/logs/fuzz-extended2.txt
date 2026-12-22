@@ -1,0 +1,35 @@
+[03:50:26] waiting: sibling_cargo=1 rustc=0 avail_gib=6
+[03:51:27] waiting: sibling_cargo=1 rustc=0 avail_gib=6
+[03:52:28] waiting: sibling_cargo=1 rustc=0 avail_gib=6
+[03:53:28] waiting: sibling_cargo=1 rustc=1 avail_gib=6
+[03:54:29] waiting: sibling_cargo=1 rustc=1 avail_gib=5
+[03:55:05] start: /home/thragg/cache/w80-review-target/release/w55-fuzz 20261215 14 34 30
+trial 30 violations=0 follows=0
+trial 31 violations=0 follows=0
+trial 32 violations=0 follows=0
+trial 33 violations=0 follows=0
+trial 34 violations=0 follows=0
+trial 35 violations=0 follows=0
+trial 36 violations=0 follows=0
+trial 37 violations=0 follows=0
+trial 38 violations=0 follows=0
+trial 39 violations=0 follows=0
+trial 40 violations=0 follows=0
+trial 41 violations=0 follows=0
+trial 42 violations=0 follows=0
+trial 43 violations=0 follows=0
+FUZZDONE seed=20261215 trials=14 ops=476 violations=0 elapsed_s=139.1
+COUNT edit=39
+COUNT save=36
+COUNT ext_write_same=42
+COUNT ext_write_changed=44
+COUNT ext_delete=33
+COUNT ext_recreate=48
+COUNT ext_rename_file=26
+COUNT api_rename_file=33
+COUNT folder_rename=54
+COUNT keep_mine=46
+COUNT reload=37
+COUNT edit2=38
+COUNT follow_move=0
+[03:57:25] exit 0

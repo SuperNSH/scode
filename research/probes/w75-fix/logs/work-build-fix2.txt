@@ -1,0 +1,28 @@
+[17:27:23] start: cargo test --offline -p scode-app -p scode-workspace --lib w75_ --manifest-path /home/thragg/nsh/scode-wt-w75-fix/Cargo.toml
+   Compiling scode-workspace v0.1.0 (/home/thragg/nsh/scode-wt-w75-fix/crates/scode-workspace)
+   Compiling scode-app v0.1.0 (/home/thragg/nsh/scode-wt-w75-fix/crates/scode-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.59s
+     Running unittests src/lib.rs (/home/thragg/cache/w75-fix-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 11 tests
+test poll::w75_tests::w75_backup_predicate_holds_jetbrains_safe_write_names ... ok
+test poll::w75_tests::w75_jetbrains_safe_write_keeps_the_document_on_the_real_file ... ok
+test poll::w75_tests::w75_folder_then_subfolder_rename_chain_in_one_batch_lands_the_document_on_its_final_file ... ok
+test poll::w75_tests::w75_out_of_order_folder_then_file_renames_are_settled_at_batch_end ... ok
+test poll::w75_tests::w75_folder_then_file_rename_in_one_batch_lands_the_document_on_its_final_file ... ok
+test poll::w75_tests::w75_removal_observed_before_a_consented_save_does_not_re_delete_the_document ... ok
+test poll::w75_tests::w75_swap_straddling_the_poll_chunk_boundary_keeps_each_document_on_its_file ... ok
+test poll::w75_tests::w75_swap_with_one_document_open_keeps_it_on_its_own_file ... ok
+test poll::w75_tests::w75_reconcile_heal_read_before_a_save_never_shows_the_stale_bytes ... ok
+test poll::w75_tests::w75_batch_read_before_a_save_never_reverts_the_saved_text ... ok
+test poll::w75_tests::w75_same_bytes_save_inside_the_batch_window_is_not_reverted ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 71 filtered out; finished in 1.09s
+
+     Running unittests src/lib.rs (/home/thragg/cache/w75-fix-target/debug/build/scode-workspace/b810e0d354a39daf/out/scode_workspace-b810e0d354a39daf)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 140 filtered out; finished in 0.00s
+
+[17:27:32] exit 0

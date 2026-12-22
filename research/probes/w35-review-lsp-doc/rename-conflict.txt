@@ -1,0 +1,8 @@
+renameconflict control A flush=Ok(1)
+renameconflict did_rename_files A->B-held-uri -> Ok(true)
+renameconflict B edit flush=Ok(1) (expect wire didChange cb v2 if healthy)
+renameconflict A edit2 flush=Ok(0) (expect wire didChange ca v3 if healthy)
+record: frame method=didOpen version=1 textlen=13 uri=file:///ca.rs
+record: frame method=didOpen version=1 textlen=13 uri=file:///cb.rs
+record: frame method=didChange version=2 changes=1 full=0 range=1 uri=file:///ca.rs
+record: frame method=didRenameFiles

@@ -1,0 +1,44 @@
+PASS w64-outer-inner-outer-first-same-dirs dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-outer-inner-outer-first-same-perfile dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-outer-inner-outer-first-cross-dirs dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-outer-inner-outer-first-cross-perfile dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-outer-inner-inner-first-same-dirs dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-outer-inner-inner-first-same-perfile dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-outer-inner-inner-first-cross-dirs dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-outer-inner-inner-first-cross-perfile dirty=false path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-outer-inner-outer-first-same-dirs dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-outer-inner-outer-first-same-perfile dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-outer-inner-outer-first-cross-dirs dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-outer-inner-outer-first-cross-perfile dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-outer-inner-inner-first-same-dirs dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-outer-inner-inner-first-same-perfile dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-outer-inner-inner-first-cross-dirs dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-outer-inner-inner-first-cross-perfile dirty=true path=e/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-attack-multi-component-inserted-parent-backup-dir-dirtyfalse path=d/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-attack-multi-component-inserted-parent-backup-dir-dirtytrue path=d/sub/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-attack-backup-held-dir-then-unpaired-backup-dir-renamed-away-dirtyfalse path=d/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-attack-backup-held-dir-then-unpaired-backup-dir-renamed-away-dirtytrue path=d/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-attack-backup-held-file-then-unpaired-backup-file-renamed-away-dirtyfalse path=d/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n" backup="v1\n"
+PASS w64-attack-backup-held-file-then-unpaired-backup-file-renamed-away-dirtytrue path=d/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n" backup="v1\n"
+PASS w64-attack-backup-held-dir-then-late-pair-scans-backup-dirtyfalse path=d/f.txt followed_backup=false view=DeletedOnDisk dirty_out=false text="v1\n"
+PASS w64-attack-backup-held-dir-then-late-pair-scans-backup-dirtytrue path=d/f.txt followed_backup=false view=DeletedOnDisk dirty_out=true text="USER EDITS\n"
+PASS w71-after-backup-rename-a-later-rename-of-the-backup-never-moves-the-doc path=d/f.txt view=DeletedOnDisk
+PASS w64-control-refused-save-keeps-the-doc-deleted-at-source save=Err(Conflict) path=d/f.txt
+PASS w64-hold-clears-on-source-reappearance-created path=d/f.txt view=Clean text="v2\n"
+PASS w64-hold-clears-on-source-reappearance-modified path=d/f.txt view=Clean text="v3\n"
+PASS w64-hold-reload-failure-keeps-success-reloads failed=Err(NotFound) old_present=false
+PASS w64-hold-reopen-loads-a-clean-fresh-entry closed=Ok(()) reopened=Ok(DocHandle(2))
+PASS w64-hold-clears-on-keepmine-and-save-succeeds-at-source resolved=Ok(DocHandle(1)) saved=Ok("/home/thragg/cache/tmp/w55-w64-hold-keepmine-3573741-1797667278672800345/proj/d/f.txt") path=d/f.txt disk="USER EDITS\n" backup="v1\n"
+PASS w64-hold-clears-on-resolve-reload resolved=Ok(DocHandle(2))
+PASS w64-held-doc-later-genuine-rename-exact-follows path=g/f.txt view=Clean text="v2\n"
+PASS w71-held-doc-later-genuine-rename-unpaired-is-not-followed path=d/f.txt followed_unpaired=false view=DeletedOnDisk text="v1\n"
+PASS w64-held-doc-later-genuine-dir-rename-follows path=e/f.txt view=Clean text="v1\n" backup="v1\n"
+PASS w71-watch-old-name-recreate-with-atomic-replace-dot-follows-only-an-explicit-rename only=Some("a.txt") events=[Batch([FsEvent { kind: Created, path: "/home/thragg/cache/tmp/w55-w64-watch-old-recreate-atomic-.b.tmp-3573741-1797667279057249157/w/a.txt", old_path: None }])]
+PASS w71-watch-old-name-recreate-with-atomic-replace-plain-follows-only-an-explicit-rename only=Some("a.txt") events=[Batch([FsEvent { kind: Created, path: "/home/thragg/cache/tmp/w55-w64-watch-old-recreate-atomic-tmp.txt-3573741-1797667280735029718/w/a.txt", old_path: None }])]
+PASS w64-watch-created-only-sibling-no-guess only=Some("a.txt") events=[RescanNeeded]
+PASS w64-watch-ambiguous-two-overwrite-candidates-no-guess only=Some("a.txt") events=[Batch([FsEvent { kind: Removed, path: "/home/thragg/cache/tmp/w55-w64-watch-delete-two-overwrites-3573741-1797667284091092658/w/a.txt", old_path: None }])]
+PASS w64-watch-rename-delete-then-unrelated-sibling-overwrite-no-guess only=Some("a.txt") events=[RescanNeeded]
+PASS w71-detached-ro-old-name-recreate-with-atomic-replace-is-never-stale-clean path="watched.txt" view=Clean text="old-recreated\n" disk="old-recreated\n" events=[Reloaded(rev=Revision(1))]
+PASS w64-detached-ro-rename-delete-unrelated-sibling-overwrite-no-repath path="watched.txt" view=DeletedOnDisk text="v1\n" sibling="sib2\n" events=[RescanNeeded, Conflict(DeletedOnDisk), MoveCandidates(), RescanNeeded, RescanNeeded, Conflict(DeletedOnDisk)]
+FAILURES 0 [] (16 s)
+exit 0

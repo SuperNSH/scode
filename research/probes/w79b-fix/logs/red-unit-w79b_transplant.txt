@@ -1,0 +1,55 @@
+[03:24:14] start: cargo test --offline -p scode-app --lib w79b_transplant --manifest-path /home/thragg/cache/w79b-fix-base/Cargo.toml
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+     Running unittests src/lib.rs (/home/thragg/cache/w79b-fix-red-target/debug/build/scode-app/32460ab39c3f5353/out/scode_app-32460ab39c3f5353)
+
+running 7 tests
+test poll::w79b_transplant::w79b_a_chain_that_ends_free_flows_pass_by_pass ... ok
+test poll::w79b_transplant::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_marks_the_other_deleted_in_place ... FAILED
+test poll::w79b_transplant::w79b_a_swap_is_admitted_as_a_cycle_and_a_rename_depending_on_it_stays_blocked ... ok
+test poll::w79b_transplant::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head ... FAILED
+test poll::w79b_transplant::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_stays_deleted_in_place ... FAILED
+test poll::w79b_transplant::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_marked_deleted_in_place ... FAILED
+test poll::w79b_transplant::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing ... FAILED
+
+failures:
+
+---- poll::w79b_transplant::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_marks_the_other_deleted_in_place stdout ----
+
+thread 'poll::w79b_transplant::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_marks_the_other_deleted_in_place' (700611) panicked at crates/scode-app/src/poll.rs:9015:9:
+assertion `left == right` failed: [FileChanged { project: ProjectHandle(1), path: "/home/thragg/cache/tmp/w26-poll-700608-1797733455033976266/proj/a.txt" }, Conflict { doc: DocHandle(2), view: DeletedOnDisk }, MoveCandidates { doc: DocHandle(2), candidates: [MoveCandidate { path: "/home/thragg/cache/tmp/w26-poll-700608-1797733455033976266/proj/a.txt", is_dir_parent_same: true }] }, RescanNeeded { project: ProjectHandle(1), root: "/home/thragg/cache/tmp/w26-poll-700608-1797733455033976266/proj" }]
+  left: [DocHandle(1)]
+ right: [DocHandle(1), DocHandle(2)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- poll::w79b_transplant::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head stdout ----
+
+thread 'poll::w79b_transplant::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head' (700609) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+---- poll::w79b_transplant::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_stays_deleted_in_place stdout ----
+
+thread 'poll::w79b_transplant::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_stays_deleted_in_place' (700613) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+---- poll::w79b_transplant::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_marked_deleted_in_place stdout ----
+
+thread 'poll::w79b_transplant::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_marked_deleted_in_place' (700612) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+---- poll::w79b_transplant::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing stdout ----
+
+thread 'poll::w79b_transplant::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing' (700827) panicked at crates/scode-app/src/poll.rs:1464:9:
+two documents of one project share a path after the batch
+
+
+failures:
+    poll::w79b_transplant::w79b_a_chain_of_blocked_carries_propagates_the_block_to_its_head
+    poll::w79b_transplant::w79b_a_collision_at_the_batch_end_keeps_the_document_whose_file_is_there_and_marks_the_other_deleted_in_place
+    poll::w79b_transplant::w79b_a_loser_whose_origin_a_document_opened_later_holds_is_marked_deleted_in_place
+    poll::w79b_transplant::w79b_a_loser_whose_origin_is_free_returns_and_one_whose_origin_is_held_stays_deleted_in_place
+    poll::w79b_transplant::w79b_the_pinned_case_a_promise_a_blocked_rename_cannot_keep_carries_nothing
+
+test result: FAILED. 2 passed; 5 failed; 0 ignored; 0 measured; 120 filtered out; finished in 0.16s
+
+error: test failed, to rerun pass `-p scode-app --lib`
+[03:24:15] exit 101

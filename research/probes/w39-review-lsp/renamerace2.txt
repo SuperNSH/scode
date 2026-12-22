@@ -1,0 +1,2 @@
+renamerace2 edits=33104 flush_errs=0 renames_ok=17279 rename_errs=0
+renamerace2 didChange=33104 didRenameFiles=17279 violations=0 final-current=file:///race2.rs

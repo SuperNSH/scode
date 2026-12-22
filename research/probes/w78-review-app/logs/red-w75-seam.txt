@@ -1,0 +1,23 @@
+seam rebuilt from /home/thragg/cache/w78-review-app-base/crates/scode-app/src at 301fd58
+Files /home/thragg/cache/w78-review-app-base/crates/scode-app/src/lib.rs and /home/thragg/cache/w78-review-app-base/research/probes/w78-review-app/seam/src/lib.rs differ
+Only in /home/thragg/cache/w78-review-app-base/research/probes/w78-review-app/seam/src: w55_seam.rs
+Only in /home/thragg/cache/w78-review-app-base/research/probes/w78-review-app/seam/src: w74_seam.rs
+Only in /home/thragg/cache/w78-review-app-base/research/probes/w78-review-app/seam/src: w75_seam.rs
+Only in /home/thragg/cache/w78-review-app-base/research/probes/w78-review-app/seam/src: w76_seam.rs
+Only in /home/thragg/cache/w78-review-app-base/research/probes/w78-review-app/seam/src: w77_seam.rs
+Only in /home/thragg/cache/w78-review-app-base/research/probes/w78-review-app/seam/src: w78_seam.rs
+660a661,673
+> 
+> #[doc(hidden)]
+> pub mod w55_seam;
+> #[doc(hidden)]
+> pub mod w74_seam;
+> #[doc(hidden)]
+> pub mod w75_seam;
+> #[doc(hidden)]
+> pub mod w76_seam;
+> #[doc(hidden)]
+> pub mod w77_seam;
+> #[doc(hidden)]
+> pub mod w78_seam;
+watch seam rebuilt from /home/thragg/cache/w78-review-app-base/crates/scode-workspace/src/watch.rs

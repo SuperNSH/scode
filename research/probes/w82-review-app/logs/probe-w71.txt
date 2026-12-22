@@ -1,0 +1,28 @@
+PASS w71-follow-after-decoy-with-real-move-recovers-the-real-destination listed=["/home/thragg/cache/tmp/w55-w71-follow-decoy-move-2518884-1797753341950076213/proj/b.txt", "/home/thragg/cache/tmp/w55-w71-follow-decoy-move-2518884-1797753341950076213/proj/decoy/identical.txt"] flags=[true, false] path=b.txt view=Clean
+PASS w71-follow-after-observed-encoding-change-keeps-the-observed-encoding enc=Some(Utf16Le) path=b.txt view=Clean
+PASS w71-follow-after-edit-save-recovers-the-saved-file-not-the-old-decoy listed=["/home/thragg/cache/tmp/w55-w71-follow-save-move-2518884-1797753341989689850/proj/other/b.txt"] path=other/b.txt view=Clean
+PASS w71-follow-genuine-unpaired-rename-after-backup-rename listed=["/home/thragg/cache/tmp/w55-w71-follow-after-backup-2518884-1797753342022541249/proj/g/f.txt"] refused=Err(Parse) path=g/f.txt view=Clean
+PASS w71-follow-unpaired-non-backup-cross-batch-rename listed=["/home/thragg/cache/tmp/w55-w71-follow-unpaired-cross-2518884-1797753342053937380/proj/q.txt"] path=q.txt view=Clean saved=Ok("/home/thragg/cache/tmp/w55-w71-follow-unpaired-cross-2518884-1797753342053937380/proj/q.txt")
+PASS w71-follow-folder-rename-found-at-replay listed=["/home/thragg/cache/tmp/w55-w71-follow-folder-replay-2518884-1797753342085695897/proj/sub_r/x.rs"] path=/home/thragg/cache/tmp/w55-w71-follow-folder-replay-2518884-1797753342085695897/proj/sub_r/x.rs view=Clean
+PASS w71-follow-nested-projects-sharing-one-file-each-within-their-own-project outer=/home/thragg/cache/tmp/w55-w71-follow-nested-2518884-1797753343139095467/proj/sub/y.rs inner="/home/thragg/cache/tmp/w55-w71-follow-nested-2518884-1797753343139095467/proj/sub/y.rs"
+PASS w71-follow-after-split-emission-dirtyfalse listed=["/home/thragg/cache/tmp/w55-w71-follow-split-false-2518884-1797753345257247662/proj/b.rs"] path=b.rs view=Clean dirty=false text="v1\n"
+PASS w71-follow-after-split-emission-dirtytrue listed=["/home/thragg/cache/tmp/w55-w71-follow-split-true-2518884-1797753345554726459/proj/b.rs"] path=b.rs view=Clean dirty=true text="USER EDITS\n"
+PASS w71-follow-read-only-doc-retargets-the-single-file-watch-across-directories listed=["/home/thragg/cache/tmp/w55-w71-follow-ro-retarget-2518884-1797753345865757136/docs/sub/moved.txt"] follow=Ok(()) path="moved.txt" view=Clean only_before=Some(Some("/home/thragg/cache/tmp/w55-w71-follow-ro-retarget-2518884-1797753345865757136/docs/watched.txt")) only_after=Some(Some("/home/thragg/cache/tmp/w55-w71-follow-ro-retarget-2518884-1797753345865757136/docs/sub/moved.txt")) detached=Some(Some("/home/thragg/cache/tmp/w55-w71-follow-ro-retarget-2518884-1797753345865757136/docs/sub/moved.txt")) text="v3\n" events=[Reloaded(rev=Revision(1))]
+PASS w71-follow-chain-collapsed-api-plus-external-rename followed=true saw_deleted=true path=/home/thragg/cache/tmp/w55-w71-follow-chain-collapsed-2518884-1797753350183857613/proj/fin.rs view=Clean
+PASS w71-reconcile-finds-a-file-appearing-after-deletion-exactly-once unchanged=0 first=1 second=0 listed=["/home/thragg/cache/tmp/w55-w71-reconcile-appears-2518884-1797753351334575841/proj/b.txt"] path=a.txt view=DeletedOnDisk
+PASS w71-reconcile-duplicate-removal-offers-move-candidates-once offers=1 second_rescan=false
+PASS w71-reconcile-dismissed-prompt-stays-dismissed-until-the-file-reappears count=0 relisted=["/home/thragg/cache/tmp/w55-w71-reconcile-dismiss-2518884-1797753352270201608/proj/b.txt"]
+PASS w71-reconcile-surfaces-a-vanished-file-without-a-watcher-event count=1 again=0 view=DeletedOnDisk events=[Conflict(DeletedOnDisk), MoveCandidates(), RescanNeeded, IndexReady(complete=true)]
+PASS w71-reconcile-keep-mine-withdraws-the-prompt count=0
+PASS w71-follow-refuses-a-non-candidate-outside-the-root refused=Err(Permission) path=a.txt view=DeletedOnDisk
+PASS w71-follow-refuses-every-backup-shaped-destination bad=[] path=a.txt
+PASS w71-follow-refuses-not-deleted-and-missing-destinations-and-closes-a-clean-open-one not_deleted=Err(Conflict) missing=Err(NotFound) open=Ok(()) unknown=Err(NotFound) other_gone=true closed=1
+PASS w71-follow-accepts-a-non-candidate-inside-the-root-and-observes-its-bytes followed=Ok(()) path=sub/other.txt view=Clean events=[Reloaded(rev=Revision(1)), FileChanged(other.txt)]
+PASS w71-scan-candidate-list-is-exact-on-the-three-candidate-fixture path=src/a.txt listed=["/home/thragg/cache/tmp/w55-w71-scan-three-2518884-1797753353925423024/proj/src/b.txt", "/home/thragg/cache/tmp/w55-w71-scan-three-2518884-1797753353925423024/proj/src/open.txt", "/home/thragg/cache/tmp/w55-w71-scan-three-2518884-1797753353925423024/proj/sub/c.txt", "/home/thragg/cache/tmp/w55-w71-scan-three-2518884-1797753353925423024/proj/sub/deep/deeper/d.txt"] flags=[true, true, false, false] took=424.911µs
+PASS w71-scan-entry-budget-stops-at-2000-entries metas=4004 reads=1101 (two scans, 2000 entries each, plus the open path stats)
+PASS w71-scan-time-budget-stops-near-50-ms took=51.278169ms (200 files at 2 ms per stat = 400 ms unbounded)
+PASS w71-scan-depth-bound-is-four-levels-and-default-ignored-names-are-skipped listed=["/home/thragg/cache/tmp/w55-w71-scan-depth-2518884-1797753354206991990/proj/a/b/c/d4.txt"]
+PASS w71-explicit-rename-with-changed-content-is-never-stale-clean-dirtyfalse path=b.txt view=Clean dirty=false text="v2\n" disk="v2\n"
+PASS w71-explicit-rename-with-changed-content-is-never-stale-clean-dirtytrue path=b.txt view=ChangedOnDisk dirty=true text="USER EDITS\n" disk="v2\n"
+FAILURES 0 [] (12 s)
+exit 0
