@@ -464,3 +464,46 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
   BINARY_SNIFF_BYTES`), because `tests/w32_gaps.rs` g4/g8 pin Latin-1 and NUL-at-8 192 opens; a 64 KiB NUL-free +
   UTF-8 rule flips them. (b) `OversizeReason` lacks a "dimensions beyond the head" variant (reported as `Bytes`/`Exotic`).
   (c) ASCII PNM/HDR headers classify as text. (d) `imagesize` is pulled with all format features.
+
+### 14.2 WS2 — `crates/scode-service` (merged `5c87f20`, verified)
+- Worker note: `research/notes/core-service.md` (branch `core/service`, 9 commits). 5 056 lines: `ipc.rs`/`frame.rs`/
+  `wire.rs`/`channel.rs` (scode-ipc/v1), `child.rs` (service-side loop, sealed-memfd + `SCM_RIGHTS` fd passing through
+  safe `rustix::net::{sendmsg, recvmsg}` — **no blocker, `forbid(unsafe_code)` intact**), `supervisor.rs`, `locator.rs`,
+  `sandbox.rs` + `sandbox/linux.rs`, `cgroup.rs`, `bin/mock.rs` (`scode-mock-service`, 12 fault modes), tests
+  (`fault_suite` 14, `child_loop` 3, `ipc_props` 8, `sandbox_linux` 1, lib 12), `benches/ipc_bench.rs`,
+  `specs/tla/ServiceLifecycle.{tla,cfg}` + `nightly/` config, README row. Deps (licenses read in the registry): `rustix
+  =1.1.6`, `memfd =0.6.6`, `landlock =0.4.8`, `seccompiler =0.4.0`, `caps =0.5.6` — all MIT/Apache-2.0(/BSD for
+  seccompiler, Apache-2.0 chosen). No tokio (std threads + parking_lot). Features: `host`, `sandbox`, `mock` (default all);
+  services depend on it with `default-features = false, features = ["sandbox"]`.
+- Verified in the main tree (`~/cache/scode-verify-service.log`): `cargo test --workspace --no-fail-fast` → **1 153 passed /
+  0 failed / 11 ignored** (+38 / +1 ignored); clippy `-D warnings` → 0; fmt → clean; `specs/tla/run.sh` → **6/6 green**
+  (DocSync 363/114, ExtRpc 848/227, LspSync 13 701/2 461, SaveWatch 6 564/1 202, SearchCancel 126/28,
+  **ServiceLifecycle 11 912/2 337**, depth 16, 5.8 s total).
+- Design facts (worker note, verified by its tests): both frame lengths validated before any body byte is read or
+  allocated (byte-counting reader proof); pixel contract `w>0 && h>0 && w*h*4 == payload_len` enforced on write and read;
+  EOF at a frame boundary is a typed `Eof`; `spawn` = fd 0 document + fd 1 socket, `env_clear`, `process_group(0)`, the
+  child never receives a path; `reply.gen < gen` dropped on the reader thread (`stale_dropped`); deadline → `killpg
+  (SIGKILL)` → one `E_CANCELLED "deadline:<ms>"` per waiter; first fault wins, every waiter settled exactly once, quarantine
+  sticky until `release_quarantine`; `hide()` arms the single-shot 30 s timer on the only timer thread, which exits when
+  the last service is reaped; `Drop for Supervisor` kills every live group.
+- Sandbox on this box (measured, `scode-mock-service sandbox-selftest --sandbox`): Landlock **ABI 6** fully enforced, 2
+  font rules, seccomp denies `socket/connect/bind/accept/execve/fork/vfork`, `clone3` → ENOSYS, `clone` without
+  `CLONE_THREAD` → EPERM; `read("/etc/hostname")` EPERM, `UdpSocket::bind`/`TcpStream::connect` EPERM,
+  `/bin/true` spawn EPERM; threads, inherited fd 0 and `memfd_create` still work; `had_capabilities: false` (caps step a
+  verified no-op). **cgroup v2 `memory.max` is `E_UNSUPPORTED` on usr1**: from a spawned child `+memory` →
+  `cgroup.subtree_control` fails **EBUSY** ("no internal process" constraint of the systemd `hc-hold-*.service` scope);
+  the supervisor records `MemoryLimitStatus::MemtagOnly(..)` — a systemd `Delegate=`/`Slice=` for the app would enable it.
+- Fault suite (2.05 s): hang/deadline (typed error in 300–550 ms, process gone), pixel-length lie → `E_PARSE`, header flood
+  → rejected before body read, crash (2 waiters → one error each, request log shows no replay, key refused until release),
+  ignore-eof (reaped after the 250 ms grace, no zombie), orphan (`sleep 60` in the pgid killed), gen bump (stale dropped
+  = 1), zero idle (`threads_alive == 0`, `reaper_alive == false`, no `pgrep` hit), 60 s ignored run: **0 supervisor
+  threads, 0 voluntary context switches**, panic-on-op → `E_INTERNAL` same id, service stays Active.
+- Bench (divan, 100 samples): `frame_roundtrip_4k_json` 1.221 µs (3 192 MiB/s); `frame_roundtrip_1224x1584_rgba`
+  (7.39 MiB) 10.23 ms (723 MiB/s; the read side's `vec![0; len]` zero-fill dominates — residual).
+- TLA+ mutation check: 9/9 mutations killed (`NoReplayWithoutRelease`, `StaleNeverDelivered` — needed a two-part mutation
+  because `BumpGen` also releases old waiters — `QuarantineIsSticky`, `SettledOnce`, `OneProcessPerDocument`,
+  `ReaperOnlyWhenActive`, `HiddenTimerBounded`, `HiddenEventuallyStopped`, `ReaperEventuallyExits`). Nightly two-document
+  model: green, 42 509 125 generated / 4 421 745 distinct, 30 min 52 s.
+- Residuals: `Ed25519Verifier` is a stub (`E_UNSUPPORTED`, no key on this box); the `child` loop is synchronous (one
+  reply per request, the next request is read only after the reply) — WS3 adds `child::run_concurrent` so a queued
+  `cancel` can interrupt a long render; `Channel::send` with fds on a non-blocking socket untested.
