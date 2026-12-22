@@ -39,7 +39,7 @@ pub(crate) fn doc_locked(state: &mut AppState, doc: DocHandle) -> ScodeResult<&m
         .ok_or_else(|| not_found("document"))
 }
 
-fn project_root(state: &AppState, p: ProjectHandle) -> ScodeResult<PathBuf> {
+pub(crate) fn project_root(state: &AppState, p: ProjectHandle) -> ScodeResult<PathBuf> {
     state
         .projects
         .get(&p)
@@ -122,6 +122,16 @@ fn open_document_locked_inner(
     let resolved = resolve_inside(&root, path)?;
     if let Some(existing) = crate::poll::document_at(state, project, &resolved, None) {
         return Ok(existing);
+    }
+    let classified = crate::classify::classify_path(&resolved).ok();
+    if let Some(resource) = &classified
+        && !matches!(
+            resource.kind,
+            crate::classify::ResourceKind::TextSource { .. }
+        )
+        && !opts.allow_binary
+    {
+        return Err(crate::classify::refusal(&resolved, &resource.kind));
     }
     let raw = match prefetched {
         Some(bytes) => bytes,
