@@ -1,0 +1,995 @@
+//! `ProcessSupervisor`: spawns C3 services, matches replies to waiters, cancels by generation,
+//! quarantines on fault and keeps zero threads while idle.
+//!
+//! Rules adapted from the reference repos (`THIRD_PARTY_NOTICES.md`):
+//! * **Never replay** a request (VeloFiles `ext/plugin-process/src/pool.rs:216`): a timed-out or
+//!   crashed request is answered with exactly one structured error per waiter.
+//! * **Sticky quarantine** (darkline `crates/plugins/src/instance.rs:51-57`): a faulted service
+//!   key stays quarantined until [`Supervisor::release_quarantine`].
+//! * **Stale replies never reach a waiter** (§5.2): `reply.generation < generation` is dropped on the reader
+//!   thread before delivery.
+//!
+//! Threads: one blocked reader per active service and one timer thread while anything is active
+//! or a timer is pending; both exit when the last service is reaped. Orphan prevention is
+//! socket EOF + own process group + `killpg`; `PR_SET_PDEATHSIG` is deliberately not used
+//! (`why:` it fires when the creating thread exits, not the process).
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex, MutexGuard};
+use rustix::process::{Pid, Signal, kill_process_group};
+use scode_proto::{ErrorCode, ScodeError, ScodeResult};
+use serde_json::Value;
+
+use crate::cgroup::CgroupV2;
+use crate::ipc::{Channel, Delivered, Frame, Limits, Op, PixelSource, Reply, Request};
+use crate::locator::{BundledRoot, DataDir, ServiceId, ServiceLocator};
+use crate::sandbox::SandboxPolicy;
+
+/// Default grace between close and `killpg`.
+pub const DEFAULT_KILL_GRACE: Duration = Duration::from_millis(250);
+/// Default hidden-tab shutdown delay.
+pub const DEFAULT_HIDDEN_SHUTDOWN: Duration = Duration::from_secs(30);
+/// Default per-request wall deadline.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Supervisor configuration.
+#[derive(Clone, Debug)]
+pub struct SupervisorConfig {
+    /// Directory of bundled `<id>` executables.
+    pub services_dir: PathBuf,
+    /// User data dir for downloaded `<id>/<ver>/` bundles.
+    pub data_dir: PathBuf,
+    /// Sandbox policy handed to services that apply one.
+    pub sandbox: SandboxPolicy,
+    /// Default per-request wall deadline; expiry kills the process group.
+    pub request_timeout: Duration,
+    /// Grace between close and `killpg`.
+    pub kill_grace: Duration,
+    /// Hidden → stopped delay.
+    pub hidden_shutdown: Duration,
+    /// cgroup v2 `memory.max` per service in bytes (`None`: `memtag`-only).
+    pub memory_limit: Option<u64>,
+}
+
+impl Default for SupervisorConfig {
+    fn default() -> Self {
+        Self {
+            services_dir: PathBuf::from("services"),
+            data_dir: PathBuf::from("data"),
+            sandbox: SandboxPolicy::default(),
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            kill_grace: DEFAULT_KILL_GRACE,
+            hidden_shutdown: DEFAULT_HIDDEN_SHUTDOWN,
+            memory_limit: None,
+        }
+    }
+}
+
+/// Identity of the document fd a service was spawned with (`st_dev`, `st_ino`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DocIdentity {
+    /// Device of the fd.
+    pub dev: u64,
+    /// Inode of the fd.
+    pub ino: u64,
+}
+
+/// Quarantine key: one service type per document.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ServiceKey {
+    /// Service type.
+    pub id: ServiceId,
+    /// Document identity.
+    pub doc: DocIdentity,
+}
+
+impl std::fmt::Display for ServiceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}:{}", self.id, self.doc.dev, self.doc.ino)
+    }
+}
+
+/// Everything `spawn` needs. The child never receives a path: only the fd and argv.
+#[derive(Debug)]
+pub struct Launch {
+    /// Document fd, opened `O_RDONLY | O_NOFOLLOW` by the caller.
+    pub doc: OwnedFd,
+    /// Service argv.
+    pub args: Vec<OsString>,
+    /// Extra environment (the environment is cleared first).
+    pub env: Vec<(OsString, OsString)>,
+    /// Prepend `--sandbox <policy json>` so the service self-sandboxes before byte 0.
+    pub sandbox: bool,
+}
+
+impl Launch {
+    /// Launch with a document fd and argv; no environment, no sandbox flag.
+    pub fn new(doc: OwnedFd, args: Vec<OsString>) -> Self {
+        Self {
+            doc,
+            args,
+            env: Vec::new(),
+            sandbox: false,
+        }
+    }
+}
+
+/// Lifecycle state of one service process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceState {
+    /// Running and visible.
+    Active,
+    /// Hidden; the shutdown timer is armed.
+    Hidden,
+    /// Faulted; the key is quarantined until explicit release.
+    Quarantined {
+        /// Why.
+        reason: String,
+    },
+    /// Closed (closing or reaped).
+    Closed,
+}
+
+/// Outcome of the cgroup memory limit setup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemoryLimitStatus {
+    /// `memory.max` is applied to every spawned service.
+    Applied(String),
+    /// No cgroup on this box; services rely on `memtag` only.
+    MemtagOnly(String),
+    /// Not configured.
+    Disabled,
+}
+
+/// Snapshot of supervisor counters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupervisorStats {
+    /// Active (not yet reaped) services.
+    pub active: usize,
+    /// Whether the timer thread exists.
+    pub reaper_alive: bool,
+    /// Reader + timer threads alive.
+    pub threads_alive: usize,
+    /// Replies dropped because `reply.generation < generation`.
+    pub stale_dropped: u64,
+    /// Keys currently quarantined.
+    pub quarantined: Vec<String>,
+    /// Total services spawned.
+    pub spawned_total: u64,
+    /// cgroup outcome.
+    pub memory_limit: MemoryLimitStatus,
+}
+
+/// Handle to one spawned service.
+#[derive(Clone)]
+pub struct ServiceHandle {
+    service: Arc<Service>,
+}
+
+impl std::fmt::Debug for ServiceHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceHandle")
+            .field("key", &self.service.key)
+            .field("pid", &self.service.pid)
+            .field("generation", &self.generation())
+            .field("state", &self.state())
+            .finish()
+    }
+}
+
+impl ServiceHandle {
+    /// Quarantine key.
+    #[must_use]
+    pub fn key(&self) -> &ServiceKey {
+        &self.service.key
+    }
+
+    /// Pid of the service process (kept after close).
+    #[must_use]
+    pub fn pid(&self) -> i32 {
+        self.service.pid
+    }
+
+    /// Current generation.
+    #[must_use]
+    pub fn generation(&self) -> u32 {
+        self.service.generation.load(Ordering::Acquire)
+    }
+
+    /// Advances the generation: waiters of older generations are released with `E_CANCELLED`
+    /// and their replies are dropped as stale by the reader thread.
+    pub fn bump_gen(&self) -> u32 {
+        self.service.bump_gen()
+    }
+
+    /// Current lifecycle state.
+    #[must_use]
+    pub fn state(&self) -> ServiceState {
+        self.service.state.lock().clone()
+    }
+
+    /// Whether the process has been reaped.
+    #[must_use]
+    pub fn reaped(&self) -> bool {
+        *self.service.reaped.lock()
+    }
+}
+
+struct Waiter {
+    id: u64,
+    generation: u32,
+    done: Mutex<Option<ScodeResult<Delivered>>>,
+    cv: Condvar,
+}
+
+impl Waiter {
+    fn settle(&self, result: ScodeResult<Delivered>) {
+        let mut done = self.done.lock();
+        if done.is_none() {
+            *done = Some(result);
+            self.cv.notify_all();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Timers {
+    hidden: Option<Instant>,
+    kill_at: Option<Instant>,
+}
+
+struct Service {
+    seq: u64,
+    key: ServiceKey,
+    pid: i32,
+    writer: Channel,
+    generation: AtomicU32,
+    waiters: Mutex<HashMap<u64, Arc<Waiter>>>,
+    state: Mutex<ServiceState>,
+    timers: Mutex<Timers>,
+    child: Mutex<Option<Child>>,
+    reaped: Mutex<bool>,
+    reaped_cv: Condvar,
+    closing: AtomicBool,
+}
+
+impl Service {
+    fn bump_gen(&self) -> u32 {
+        let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let released: Vec<Arc<Waiter>> = {
+            let mut waiters = self.waiters.lock();
+            let released = waiters
+                .iter()
+                .filter(|(_, waiter)| waiter.generation < next)
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>();
+            released
+                .iter()
+                .filter_map(|id| waiters.remove(id))
+                .collect()
+        };
+        for waiter in released {
+            waiter.settle(Err(ScodeError::new(
+                ErrorCode::Cancelled,
+                "superseded by generation bump",
+            )
+            .with_detail(format!("generation:{next}"))));
+        }
+        next
+    }
+
+    fn kill_group(&self) {
+        kill_group(self.pid);
+    }
+
+    fn drain_waiters(&self) -> Vec<Arc<Waiter>> {
+        self.waiters
+            .lock()
+            .drain()
+            .map(|(_, waiter)| waiter)
+            .collect()
+    }
+}
+
+fn is_disconnect(error: &ScodeError) -> bool {
+    error.message.contains("Connection reset by peer") || error.message.contains("Broken pipe")
+}
+
+#[derive(Clone, Debug)]
+enum Fault {
+    Deadline { ms: u128 },
+    Protocol(String),
+    Reader(String),
+    Exit(ExitStatus),
+    EofWithWaiters(usize),
+    Write(String),
+}
+
+impl Fault {
+    fn reason(&self) -> String {
+        match self {
+            Fault::Deadline { ms, .. } => format!("deadline {ms} ms"),
+            Fault::Protocol(message) => format!("protocol violation: {message}"),
+            Fault::Reader(message) => format!("reader panicked: {message}"),
+            Fault::Exit(status) => match status.signal() {
+                Some(signal) => format!("killed by signal {signal}"),
+                None => format!("exit code {}", status.code().unwrap_or(-1)),
+            },
+            Fault::EofWithWaiters(count) => format!("eof with {count} pending"),
+            Fault::Write(message) => format!("write failed: {message}"),
+        }
+    }
+
+    fn generic_error(&self) -> ScodeError {
+        match self {
+            Fault::Protocol(message) => ScodeError::new(ErrorCode::Parse, message.clone()),
+            other => {
+                ScodeError::new(ErrorCode::Cancelled, "service faulted").with_detail(other.reason())
+            }
+        }
+    }
+}
+
+struct State {
+    services: HashMap<u64, Arc<Service>>,
+    quarantined: HashMap<ServiceKey, String>,
+    seq: u64,
+    reaper_alive: bool,
+    threads_alive: usize,
+}
+
+struct Inner {
+    config: SupervisorConfig,
+    locator: ServiceLocator,
+    limits: Limits,
+    state: Mutex<State>,
+    timer_cv: Condvar,
+    next_id: AtomicU64,
+    stale_dropped: AtomicU64,
+    spawned_total: AtomicU64,
+    cgroup: Mutex<Option<CgroupV2>>,
+    memory_limit: Mutex<MemoryLimitStatus>,
+}
+
+struct ThreadGuard(Arc<Inner>);
+
+impl Drop for ThreadGuard {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock();
+        state.threads_alive -= 1;
+        self.0.timer_cv.notify_all();
+    }
+}
+
+/// Supervisor of C3 service processes. Create one per host.
+pub struct Supervisor {
+    inner: Arc<Inner>,
+}
+
+impl Supervisor {
+    /// Creates a supervisor. No threads and no processes until the first [`Self::spawn`].
+    pub fn new(config: SupervisorConfig) -> Self {
+        let locator = ServiceLocator::new(
+            BundledRoot(config.services_dir.clone()),
+            DataDir(config.data_dir.clone()),
+        );
+        let (cgroup, memory_limit) = match config.memory_limit {
+            Some(limit) => match CgroupV2::try_new("scode", limit) {
+                Ok(cgroup) => (
+                    Some(cgroup),
+                    MemoryLimitStatus::Applied(format!("memory.max={limit}")),
+                ),
+                Err(error) => (
+                    None,
+                    MemoryLimitStatus::MemtagOnly(format!(
+                        "{} | {}",
+                        error.message,
+                        error.detail.unwrap_or_default()
+                    )),
+                ),
+            },
+            None => (None, MemoryLimitStatus::Disabled),
+        };
+        Self {
+            inner: Arc::new(Inner {
+                locator,
+                limits: Limits::default(),
+                state: Mutex::new(State {
+                    services: HashMap::new(),
+                    quarantined: HashMap::new(),
+                    seq: 0,
+                    reaper_alive: false,
+                    threads_alive: 0,
+                }),
+                timer_cv: Condvar::new(),
+                next_id: AtomicU64::new(1),
+                stale_dropped: AtomicU64::new(0),
+                spawned_total: AtomicU64::new(0),
+                cgroup: Mutex::new(cgroup),
+                memory_limit: Mutex::new(memory_limit),
+                config,
+            }),
+        }
+    }
+
+    /// Configuration.
+    #[must_use]
+    pub fn config(&self) -> &SupervisorConfig {
+        &self.inner.config
+    }
+
+    /// Current counters.
+    #[must_use]
+    pub fn stats(&self) -> SupervisorStats {
+        let state = self.inner.state.lock();
+        SupervisorStats {
+            active: state.services.len(),
+            reaper_alive: state.reaper_alive,
+            threads_alive: state.threads_alive,
+            stale_dropped: self.inner.stale_dropped.load(Ordering::Relaxed),
+            quarantined: state.quarantined.keys().map(ToString::to_string).collect(),
+            spawned_total: self.inner.spawned_total.load(Ordering::Relaxed),
+            memory_limit: self.inner.memory_limit.lock().clone(),
+        }
+    }
+
+    /// Quarantined keys with reasons.
+    #[must_use]
+    pub fn quarantined(&self) -> Vec<(ServiceKey, String)> {
+        self.inner
+            .state
+            .lock()
+            .quarantined
+            .iter()
+            .map(|(key, reason)| (key.clone(), reason.clone()))
+            .collect()
+    }
+
+    /// Lifts the quarantine of `key`. Returns whether the key was quarantined.
+    pub fn release_quarantine(&self, key: &ServiceKey) -> bool {
+        self.inner.state.lock().quarantined.remove(key).is_some()
+    }
+
+    /// Spawns `id` with `launch`. Refuses a quarantined key and a second live process for
+    /// the same key.
+    pub fn spawn(&self, id: &ServiceId, launch: Launch) -> ScodeResult<ServiceHandle> {
+        let stat = rustix::fs::fstat(launch.doc.as_fd()).map_err(io_error)?;
+        let key = ServiceKey {
+            id: id.clone(),
+            doc: DocIdentity {
+                dev: stat.st_dev,
+                ino: stat.st_ino,
+            },
+        };
+        {
+            let state = self.inner.state.lock();
+            if let Some(reason) = state.quarantined.get(&key) {
+                return Err(quarantined_error(&key, reason));
+            }
+            if state.services.values().any(|service| service.key == key) {
+                return Err(ScodeError::conflict(format!(
+                    "a process for {key} is already running"
+                )));
+            }
+        }
+        let resolved = self.inner.locator.resolve(id, None)?;
+        let mut command = Command::new(&resolved.path);
+        if launch.sandbox {
+            let json = serde_json::to_string(&self.inner.config.sandbox)
+                .map_err(|error| ScodeError::internal(format!("sandbox policy: {error}")))?;
+            command.arg("--sandbox").arg(json);
+        }
+        command
+            .args(&launch.args)
+            .env_clear()
+            .envs(launch.env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::from(launch.doc))
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let (parent, child_end) =
+            std::os::unix::net::UnixStream::pair().map_err(ScodeError::from)?;
+        let child_end: OwnedFd = child_end.into();
+        command.stdout(Stdio::from(child_end));
+        let child = command.spawn().map_err(|error| {
+            ScodeError::new(
+                ErrorCode::Io,
+                format!("spawn {}: {error}", resolved.path.display()),
+            )
+        })?;
+        let reader = parent.try_clone().map_err(ScodeError::from)?;
+        self.register(key, child, parent, reader)
+    }
+
+    fn register(
+        &self,
+        key: ServiceKey,
+        mut child: Child,
+        parent: std::os::unix::net::UnixStream,
+        reader: std::os::unix::net::UnixStream,
+    ) -> ScodeResult<ServiceHandle> {
+        let mut state = self.inner.state.lock();
+        let refused = state
+            .quarantined
+            .get(&key)
+            .cloned()
+            .map(|reason| quarantined_error(&key, &reason))
+            .or_else(|| {
+                state
+                    .services
+                    .values()
+                    .any(|service| service.key == key)
+                    .then(|| {
+                        ScodeError::conflict(format!("a process for {key} is already running"))
+                    })
+            });
+        if let Some(error) = refused {
+            drop(state);
+            kill_group(child.id() as i32);
+            let _ = child.wait();
+            return Err(error);
+        }
+        state.seq += 1;
+        let seq = state.seq;
+        let pid = child.id() as i32;
+        let service = Arc::new(Service {
+            seq,
+            key,
+            pid,
+            writer: Channel::new(parent, self.inner.limits),
+            generation: AtomicU32::new(0),
+            waiters: Mutex::new(HashMap::new()),
+            state: Mutex::new(ServiceState::Active),
+            timers: Mutex::new(Timers::default()),
+            child: Mutex::new(Some(child)),
+            reaped: Mutex::new(false),
+            reaped_cv: Condvar::new(),
+            closing: AtomicBool::new(false),
+        });
+        state.services.insert(seq, service.clone());
+        if let Some(cgroup) = self.inner.cgroup.lock().as_ref()
+            && let Err(error) = cgroup.apply(pid as u32)
+        {
+            *self.inner.memory_limit.lock() = MemoryLimitStatus::MemtagOnly(error.to_string());
+        }
+        self.inner.spawned_total.fetch_add(1, Ordering::Relaxed);
+        spawn_thread(&self.inner, &mut state, {
+            let inner = self.inner.clone();
+            let service = service.clone();
+            move || reader_main(&inner, service, reader)
+        });
+        ensure_timer(&self.inner, &mut state);
+        self.inner.timer_cv.notify_all();
+        Ok(ServiceHandle { service })
+    }
+
+    /// Sends one request and waits for its reply or `timeout`. Never replays.
+    pub fn request(
+        &self,
+        handle: &ServiceHandle,
+        op: Op,
+        params: Value,
+        timeout: Duration,
+    ) -> ScodeResult<Delivered> {
+        let service = &handle.service;
+        match &*service.state.lock() {
+            ServiceState::Active | ServiceState::Hidden => {}
+            ServiceState::Quarantined { reason } => {
+                return Err(quarantined_error(&service.key, reason));
+            }
+            ServiceState::Closed => {
+                return Err(ScodeError::new(ErrorCode::Cancelled, "service closed"));
+            }
+        }
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let generation = service.generation.load(Ordering::Acquire);
+        let started = Instant::now();
+        let deadline = started + timeout;
+        let request = Request::new(id, generation, op, params);
+        let header = serde_json::to_value(&request)
+            .map_err(|error| ScodeError::internal(format!("request: {error}")))?;
+        let waiter = Arc::new(Waiter {
+            id,
+            generation,
+            done: Mutex::new(None),
+            cv: Condvar::new(),
+        });
+        service.waiters.lock().insert(id, waiter.clone());
+        if let Err(error) = service.writer.send_frame(&Frame::json(header)) {
+            service.waiters.lock().remove(&id);
+            fault(&self.inner, service, Fault::Write(error.to_string()), None);
+            return Err(ScodeError::new(
+                ErrorCode::Io,
+                format!("request write: {error}"),
+            ));
+        }
+        let mut done = waiter.done.lock();
+        while done.is_none() {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            waiter.cv.wait_for(&mut done, deadline - now);
+        }
+        if let Some(result) = done.take() {
+            return result.map(|mut delivered| {
+                delivered.elapsed = started.elapsed();
+                delivered
+            });
+        }
+        drop(done);
+        let ms = timeout.as_millis();
+        let specific =
+            ScodeError::new(ErrorCode::Cancelled, "deadline").with_detail(format!("deadline:{ms}"));
+        fault(
+            &self.inner,
+            service,
+            Fault::Deadline { ms },
+            Some((id, specific.clone())),
+        );
+        match waiter.done.lock().take() {
+            Some(result) => result,
+            None => Err(specific),
+        }
+    }
+
+    /// [`Self::request`] with the configured default timeout.
+    pub fn request_default(
+        &self,
+        handle: &ServiceHandle,
+        op: Op,
+        params: Value,
+    ) -> ScodeResult<Delivered> {
+        let timeout = self.inner.config.request_timeout;
+        self.request(handle, op, params, timeout)
+    }
+
+    /// Arms the hidden shutdown timer (single shot).
+    pub fn hide(&self, handle: &ServiceHandle) {
+        let service = &handle.service;
+        {
+            let mut state = service.state.lock();
+            if *state == ServiceState::Active {
+                *state = ServiceState::Hidden;
+            }
+            service.timers.lock().hidden = Some(Instant::now() + self.inner.config.hidden_shutdown);
+        }
+        self.inner.timer_cv.notify_all();
+    }
+
+    /// Cancels the hidden shutdown timer.
+    pub fn show(&self, handle: &ServiceHandle) {
+        let service = &handle.service;
+        {
+            let mut state = service.state.lock();
+            if *state == ServiceState::Hidden {
+                *state = ServiceState::Active;
+            }
+            service.timers.lock().hidden = None;
+        }
+        self.inner.timer_cv.notify_all();
+    }
+
+    /// Closes: socket write side down → EOF exit → after `kill_grace` `killpg` → reaped.
+    /// Blocks until the process is reaped. Idempotent.
+    pub fn close(&self, handle: &ServiceHandle) -> ScodeResult<()> {
+        close(&self.inner, &handle.service)
+    }
+
+    /// Whether the timer thread exists.
+    #[must_use]
+    pub fn reaper_alive(&self) -> bool {
+        self.inner.state.lock().reaper_alive
+    }
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        let services: Vec<Arc<Service>> =
+            self.inner.state.lock().services.values().cloned().collect();
+        for service in services {
+            service.kill_group();
+            for waiter in service.drain_waiters() {
+                waiter.settle(Err(ScodeError::new(
+                    ErrorCode::Cancelled,
+                    "supervisor dropped",
+                )));
+            }
+            let _ = service.writer.shutdown_write();
+        }
+        self.inner.timer_cv.notify_all();
+    }
+}
+
+fn kill_group(pid: i32) {
+    if let Some(pid) = Pid::from_raw(pid) {
+        let _ = kill_process_group(pid, Signal::KILL);
+    }
+}
+
+fn io_error(error: rustix::io::Errno) -> ScodeError {
+    ScodeError::from(std::io::Error::from(error))
+}
+
+fn quarantined_error(key: &ServiceKey, reason: &str) -> ScodeError {
+    ScodeError::new(ErrorCode::Permission, format!("{key} is quarantined"))
+        .with_detail(reason.to_owned())
+}
+
+fn spawn_thread(
+    inner: &Arc<Inner>,
+    state: &mut MutexGuard<'_, State>,
+    body: impl FnOnce() + Send + 'static,
+) {
+    state.threads_alive += 1;
+    let guard = ThreadGuard(inner.clone());
+    let _ = std::thread::Builder::new()
+        .name("scode-service-reader".into())
+        .spawn(move || {
+            let _guard = guard;
+            body();
+        });
+}
+
+fn ensure_timer(inner: &Arc<Inner>, state: &mut MutexGuard<'_, State>) {
+    if state.reaper_alive {
+        return;
+    }
+    state.reaper_alive = true;
+    state.threads_alive += 1;
+    let guard = ThreadGuard(inner.clone());
+    let weak = Arc::downgrade(inner);
+    let _ = std::thread::Builder::new()
+        .name("scode-service-timer".into())
+        .spawn(move || {
+            let _guard = guard;
+            timer_main(weak);
+        });
+}
+
+/// Quarantines the service key (first reason wins) and answers every waiter exactly once.
+fn fault(
+    inner: &Arc<Inner>,
+    service: &Arc<Service>,
+    fault: Fault,
+    specific: Option<(u64, ScodeError)>,
+) {
+    let reason = {
+        let mut state = service.state.lock();
+        if matches!(&*state, ServiceState::Quarantined { .. }) {
+            None
+        } else {
+            let reason = fault.reason();
+            *state = ServiceState::Quarantined {
+                reason: reason.clone(),
+            };
+            Some(reason)
+        }
+    };
+    service.kill_group();
+    if let Some(reason) = reason {
+        inner
+            .state
+            .lock()
+            .quarantined
+            .insert(service.key.clone(), reason);
+    }
+    let generic = fault.generic_error();
+    for waiter in service.drain_waiters() {
+        let error = match &specific {
+            Some((id, error)) if *id == waiter.id => error.clone(),
+            _ => generic.clone(),
+        };
+        waiter.settle(Err(error));
+    }
+    inner.timer_cv.notify_all();
+}
+
+fn close(inner: &Arc<Inner>, service: &Arc<Service>) -> ScodeResult<()> {
+    if service.closing.swap(true, Ordering::AcqRel) {
+        return wait_reaped(service);
+    }
+    {
+        let mut state = service.state.lock();
+        if !matches!(&*state, ServiceState::Quarantined { .. }) {
+            *state = ServiceState::Closed;
+        }
+        let mut timers = service.timers.lock();
+        timers.hidden = None;
+        timers.kill_at = Some(Instant::now() + inner.config.kill_grace);
+    }
+    let shutdown = service.writer.shutdown_write();
+    for waiter in service.drain_waiters() {
+        waiter.settle(Err(ScodeError::new(ErrorCode::Cancelled, "service closed")));
+    }
+    inner.timer_cv.notify_all();
+    shutdown?;
+    wait_reaped(service)?;
+    service.kill_group();
+    Ok(())
+}
+
+fn wait_reaped(service: &Arc<Service>) -> ScodeResult<()> {
+    let mut reaped = service.reaped.lock();
+    while !*reaped {
+        service
+            .reaped_cv
+            .wait_for(&mut reaped, Duration::from_secs(5));
+        if !*reaped {
+            service.kill_group();
+        }
+    }
+    Ok(())
+}
+
+fn reader_main(inner: &Arc<Inner>, service: Arc<Service>, reader: std::os::unix::net::UnixStream) {
+    let mut channel = Channel::new(reader, inner.limits);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        read_loop(inner, &service, &mut channel)
+    }));
+    let outcome_fault = match outcome {
+        Ok(fault) => fault,
+        Err(payload) => Fault::Reader(
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".to_owned()),
+        ),
+    };
+    if let Some(protocol) = stream_fault(&outcome_fault) {
+        fault(inner, &service, protocol, None);
+    }
+    let status = service
+        .child
+        .lock()
+        .as_mut()
+        .and_then(|child| child.wait().ok());
+    let pending = service.waiters.lock().len();
+    let decided = match (outcome_fault, status.as_ref().map(ExitStatus::success)) {
+        (Fault::Protocol(_) | Fault::Reader(_), _) => None,
+        (_, Some(false)) => status.map(Fault::Exit),
+        (_, Some(true)) if pending > 0 => Some(Fault::EofWithWaiters(pending)),
+        _ => None,
+    };
+    if let Some(decided) = decided {
+        fault(inner, &service, decided, None);
+    }
+    finish(inner, &service);
+}
+
+fn stream_fault(fault: &Fault) -> Option<Fault> {
+    match fault {
+        Fault::Protocol(_) | Fault::Reader(_) => Some(fault.clone()),
+        _ => None,
+    }
+}
+
+fn read_loop(inner: &Arc<Inner>, service: &Arc<Service>, channel: &mut Channel) -> Fault {
+    loop {
+        let received = match channel.recv() {
+            Ok(Some(received)) => received,
+            Ok(None) => return Fault::Exit(ExitStatus::from_raw(0)),
+            Err(error) if is_disconnect(&error) => return Fault::Exit(ExitStatus::from_raw(0)),
+            Err(error) => return Fault::Protocol(error.to_string()),
+        };
+        let Ok(reply) = Reply::from_header(&received.frame.header) else {
+            return Fault::Protocol(format!(
+                "unparseable reply header: {}",
+                received.frame.header
+            ));
+        };
+        if reply.generation() < service.generation.load(Ordering::Acquire) {
+            inner.stale_dropped.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        if let Reply::Ok(frame) = &reply
+            && matches!(frame.pixels, Some(PixelSource::Shm(_)))
+            && received.fds.is_empty()
+        {
+            return Fault::Protocol("shm reply without an fd".into());
+        }
+        if let Some(waiter) = service.waiters.lock().remove(&reply.id()) {
+            waiter.settle(Ok(Delivered {
+                reply,
+                pixels: received.frame.payload,
+                fds: received.fds,
+                elapsed: Duration::ZERO,
+            }));
+        }
+    }
+}
+
+fn finish(inner: &Arc<Inner>, service: &Arc<Service>) {
+    {
+        let mut state = service.state.lock();
+        if !matches!(&*state, ServiceState::Quarantined { .. }) {
+            *state = ServiceState::Closed;
+        }
+        let mut timers = service.timers.lock();
+        timers.hidden = None;
+        timers.kill_at = None;
+    }
+    for waiter in service.drain_waiters() {
+        waiter.settle(Err(ScodeError::new(ErrorCode::Cancelled, "service exited")));
+    }
+    let mut global = inner.state.lock();
+    global.services.remove(&service.seq);
+    *service.reaped.lock() = true;
+    service.reaped_cv.notify_all();
+    inner.timer_cv.notify_all();
+}
+
+fn timer_main(weak: std::sync::Weak<Inner>) {
+    loop {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let mut state = inner.state.lock();
+        let now = Instant::now();
+        let due: Vec<(Arc<Service>, bool)> = state
+            .services
+            .values()
+            .filter_map(|service| {
+                let mut timers = service.timers.lock();
+                if timers.kill_at.is_some_and(|at| at <= now) {
+                    timers.kill_at = None;
+                    Some((service.clone(), true))
+                } else if timers.hidden.is_some_and(|at| at <= now) {
+                    timers.hidden = None;
+                    Some((service.clone(), false))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !due.is_empty() {
+            drop(state);
+            for (service, kill) in due {
+                if kill {
+                    service.kill_group();
+                } else {
+                    let _ = close(&inner, &service);
+                }
+            }
+            continue;
+        }
+        let earliest = state
+            .services
+            .values()
+            .flat_map(|service| {
+                let timers = service.timers.lock();
+                [timers.hidden, timers.kill_at].into_iter().flatten()
+            })
+            .min();
+        match earliest {
+            Some(at) if at <= now => {}
+            Some(at) => {
+                inner.timer_cv.wait_for(&mut state, at - now);
+            }
+            None if state.services.is_empty() => {
+                state.reaper_alive = false;
+                inner.timer_cv.notify_all();
+                return;
+            }
+            None => {
+                inner.timer_cv.wait(&mut state);
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_send_sync(supervisor: &Supervisor) -> impl Send + Sync + '_ {
+    supervisor
+}
