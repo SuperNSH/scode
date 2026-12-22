@@ -1,0 +1,406 @@
+//! `scode-ipc/v1` wire types carried in the frame header.
+//!
+//! Every header is one JSON object. Requests are [`Request`]; replies are [`Reply`]
+//! (`{"ok":true,"result":…,"pixels":…}` or `{"error":{…}}`), both tagged with the
+//! request `id` and the service generation `generation` they were issued under.
+
+use scode_proto::ErrorCode;
+use serde::{Deserialize, Serialize};
+
+/// Operation names of `scode-ipc/v1`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Op {
+    /// Open the document handed over as fd 0.
+    Open,
+    /// Close the current document (service may keep running).
+    Close,
+    /// Render a page/tile into straight RGBA8.
+    Render,
+    /// Cancel in-flight work of the current generation.
+    Cancel,
+    /// Search.
+    Find,
+    /// Extract text geometry.
+    Text,
+    /// Document outline / table of contents.
+    Outline,
+    /// Export (e.g. PDF → Markdown).
+    Export,
+    /// List entries (archives, tree, …).
+    List,
+    /// Extract an entry.
+    Extract,
+    /// Status / progress probe.
+    Status,
+    /// Service-specific operation name.
+    Custom(String),
+}
+
+/// A request from the host to a service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    /// Request id, unique per service instance; replies echo it.
+    pub id: u64,
+    /// Service generation the request was issued under (wire key `generation`; `generation` is a Rust keyword).
+    #[serde(rename = "gen")]
+    pub generation: u32,
+    /// Operation.
+    pub op: Op,
+    /// Operation parameters.
+    pub params: serde_json::Value,
+}
+
+impl Request {
+    /// Builds a request.
+    pub fn new(id: u64, generation: u32, op: Op, params: serde_json::Value) -> Self {
+        Self {
+            id,
+            generation,
+            op,
+            params,
+        }
+    }
+}
+
+/// Wire error: the stable `E_*` code plus message and optional detail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireError {
+    /// Stable error code (`E_IO`, `E_PARSE`, …).
+    pub code: ErrorCode,
+    /// Human-readable summary.
+    pub message: String,
+    /// Optional longer detail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl WireError {
+    /// Builds a wire error from a [`scode_proto::ScodeError`].
+    #[must_use]
+    pub fn from_scode(error: &scode_proto::ScodeError) -> Self {
+        Self {
+            code: error.code,
+            message: error.message.clone(),
+            detail: error.detail.clone(),
+        }
+    }
+
+    /// Builds a wire error from parts.
+    pub fn new(code: ErrorCode, message: impl Into<String>, detail: Option<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            detail,
+        }
+    }
+
+    /// Converts back to a [`scode_proto::ScodeError`].
+    #[must_use]
+    pub fn to_scode(&self) -> scode_proto::ScodeError {
+        let mut error = scode_proto::ScodeError::new(self.code, self.message.clone());
+        error.detail = self.detail.clone();
+        error
+    }
+}
+
+impl From<scode_proto::ScodeError> for WireError {
+    fn from(error: scode_proto::ScodeError) -> Self {
+        Self::from_scode(&error)
+    }
+}
+
+/// Dimensions of an inline pixel payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PixelHeader {
+    /// Width in pixels (`> 0`).
+    pub w: u32,
+    /// Height in pixels (`> 0`).
+    pub h: u32,
+}
+
+/// Reference to a sealed shared-memory slot passed as an fd over the same socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShmSlot {
+    /// Slot number (service-defined, monotonic per service).
+    pub slot: u64,
+    /// Byte length of the slot (`w * h * 4`).
+    pub len: u64,
+}
+
+/// Where the pixels of an `ok` reply live.
+///
+/// Alpha contract for both variants: **straight (non-premultiplied) RGBA8** rendered onto an
+/// opaque page background, 4 bytes per pixel, row-major, top-down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PixelSource {
+    /// Raw straight-RGBA8 bytes are the frame payload; the codec enforces
+    /// `w > 0 && h > 0 && w * h * 4 == payload_len` on write and read.
+    Inline(PixelHeader),
+    /// Payload is empty; the pixels are in a sealed memfd whose fd arrives with this frame
+    /// via `SCM_RIGHTS`.
+    Shm(ShmSlot),
+}
+
+/// Successful reply body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyOk {
+    /// Operation result as JSON.
+    pub result: serde_json::Value,
+    /// Pixel source, if the operation produced pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<PixelSource>,
+}
+
+/// Successful reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyOkFrame {
+    /// Echoed request id.
+    pub id: u64,
+    /// Generation the service answered under (wire key `generation`).
+    #[serde(rename = "gen")]
+    pub generation: u32,
+    /// Always `true`.
+    pub ok: bool,
+    /// Result JSON.
+    pub result: serde_json::Value,
+    /// Pixel source, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<PixelSource>,
+}
+
+/// Error reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyErrFrame {
+    /// Echoed request id.
+    pub id: u64,
+    /// Generation the service answered under (wire key `generation`).
+    #[serde(rename = "gen")]
+    pub generation: u32,
+    /// Always `false`.
+    pub ok: bool,
+    /// Structured error.
+    pub error: WireError,
+}
+
+/// A reply from a service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Reply {
+    /// Success.
+    Ok(ReplyOkFrame),
+    /// Failure.
+    Err(ReplyErrFrame),
+}
+
+/// Reply plus the raw pixel bytes and any fds that arrived with the frame.
+#[derive(Debug)]
+pub struct Delivered {
+    /// Decoded reply header.
+    pub reply: Reply,
+    /// Inline RGBA8 payload (empty for non-pixel and `shm` replies).
+    pub pixels: Vec<u8>,
+    /// fds passed with the frame (the sealed memfd for `shm` replies).
+    pub fds: Vec<std::os::fd::OwnedFd>,
+    /// Wall time the service took for this reply.
+    pub elapsed: std::time::Duration,
+}
+
+impl Delivered {
+    /// Inline pixel header, if this is an inline pixel reply.
+    #[must_use]
+    pub fn pixel_header(&self) -> Option<PixelHeader> {
+        match &self.reply {
+            Reply::Ok(ReplyOkFrame {
+                pixels: Some(PixelSource::Inline(header)),
+                ..
+            }) => Some(*header),
+            _ => None,
+        }
+    }
+}
+
+impl Reply {
+    /// Request id the reply answers.
+    #[must_use]
+    pub const fn id(&self) -> u64 {
+        match self {
+            Reply::Ok(frame) => frame.id,
+            Reply::Err(frame) => frame.id,
+        }
+    }
+
+    /// Generation the reply was produced under.
+    #[must_use]
+    pub const fn generation(&self) -> u32 {
+        match self {
+            Reply::Ok(frame) => frame.generation,
+            Reply::Err(frame) => frame.generation,
+        }
+    }
+
+    /// Builds a success reply.
+    pub fn ok(
+        id: u64,
+        generation: u32,
+        result: serde_json::Value,
+        pixels: Option<PixelSource>,
+    ) -> Self {
+        Self::Ok(ReplyOkFrame {
+            id,
+            generation,
+            ok: true,
+            result,
+            pixels,
+        })
+    }
+
+    /// Builds an error reply.
+    pub fn error(id: u64, generation: u32, error: impl Into<WireError>) -> Self {
+        Self::Err(ReplyErrFrame {
+            id,
+            generation,
+            ok: false,
+            error: error.into(),
+        })
+    }
+
+    /// Serializes the reply into a header value.
+    #[must_use]
+    pub fn to_header(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_else(|error| {
+            serde_json::json!({
+                "id": self.id(),
+                "gen": self.generation(),
+                "ok": false,
+                "error": WireError::new(ErrorCode::Internal, format!("reply not serializable: {error}"), None),
+            })
+        })
+    }
+
+    /// Parses a header value as a reply.
+    pub fn from_header(header: &serde_json::Value) -> Result<Self, String> {
+        serde_json::from_value(header.clone()).map_err(|error| format!("reply header: {error}"))
+    }
+}
+
+/// Checks the pixel contract of a header against the payload length.
+///
+/// For any header whose `pixels` is `inline`: `w > 0 && h > 0 && (w as u64) * (h as u64) * 4 ==
+/// payload_len as u64` (checked u64 math). For `shm`: `payload_len == 0`. The message on
+/// mismatch is exactly `pixel length mismatch`.
+pub fn check_pixel_contract(header: &serde_json::Value, payload_len: u32) -> Result<(), String> {
+    let Some(pixels) = header.get("pixels") else {
+        return Ok(());
+    };
+    if pixels.is_null() {
+        return Ok(());
+    }
+    let Some(pixels) = pixels.as_object() else {
+        return Err("pixel length mismatch".into());
+    };
+    if let Some(shm) = pixels.get("shm") {
+        let len = shm.get("len").and_then(serde_json::Value::as_u64);
+        if payload_len != 0 || len == Some(0) {
+            return Err("pixel length mismatch".into());
+        }
+        return Ok(());
+    }
+    let Some(inline) = pixels.get("inline").and_then(serde_json::Value::as_object) else {
+        return Err("pixel length mismatch".into());
+    };
+    let w = inline.get("w").and_then(serde_json::Value::as_u64);
+    let h = inline.get("h").and_then(serde_json::Value::as_u64);
+    let (Some(w), Some(h)) = (w, h) else {
+        return Err("pixel length mismatch".into());
+    };
+    if w == 0
+        || h == 0
+        || w.checked_mul(h).and_then(|px| px.checked_mul(4)) != Some(u64::from(payload_len))
+    {
+        return Err("pixel length mismatch".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn op_serializes_to_lower_case_names() {
+        assert_eq!(serde_json::to_value(Op::Open).unwrap(), "open");
+        assert_eq!(
+            serde_json::to_value(Op::Custom("pdf.exportMarkdown".into())).unwrap(),
+            serde_json::json!({"custom": "pdf.exportMarkdown"})
+        );
+        assert_eq!(
+            serde_json::from_value::<Op>(serde_json::json!({"custom": "x"})).unwrap(),
+            Op::Custom("x".into())
+        );
+    }
+
+    #[test]
+    fn request_round_trip() {
+        let request = Request::new(3, 1, Op::Render, serde_json::json!({"page": 2}));
+        let text = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            text,
+            r#"{"id":3,"gen":1,"op":"render","params":{"page":2}}"#
+        );
+        assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+    }
+
+    #[test]
+    fn reply_shapes() {
+        let ok = Reply::ok(1, 0, serde_json::json!({"pageCount": 3}), None);
+        assert_eq!(
+            serde_json::to_value(&ok).unwrap(),
+            serde_json::json!({"id":1,"gen":0,"ok":true,"result":{"pageCount":3}})
+        );
+        let err = Reply::error(
+            2,
+            0,
+            WireError::new(
+                ErrorCode::Cancelled,
+                "deadline",
+                Some("deadline:300".into()),
+            ),
+        );
+        assert_eq!(
+            serde_json::to_value(&err).unwrap(),
+            serde_json::json!({"id":2,"gen":0,"ok":false,"error":{"code":"E_CANCELLED","message":"deadline","detail":"deadline:300"}})
+        );
+        assert_eq!(Reply::from_header(&ok.to_header()).unwrap(), ok);
+        assert_eq!(Reply::from_header(&err.to_header()).unwrap(), err);
+    }
+
+    #[test]
+    fn pixel_contract_enforced_both_directions() {
+        let inline =
+            |w, h| serde_json::json!({"id": 1, "ok": true, "pixels": {"inline": {"w": w, "h": h}}});
+        assert_eq!(check_pixel_contract(&inline(2, 2), 16), Ok(()));
+        assert_eq!(
+            check_pixel_contract(&inline(2, 2), 15),
+            Err("pixel length mismatch".into())
+        );
+        assert_eq!(
+            check_pixel_contract(&inline(0, 2), 0),
+            Err("pixel length mismatch".into())
+        );
+        assert_eq!(
+            check_pixel_contract(&inline(u32::MAX as u64, u32::MAX as u64), u32::MAX),
+            Err("pixel length mismatch".into())
+        );
+        let shm =
+            serde_json::json!({"id": 1, "ok": true, "pixels": {"shm": {"slot": 1, "len": 16}}});
+        assert_eq!(check_pixel_contract(&shm, 0), Ok(()));
+        assert_eq!(
+            check_pixel_contract(&shm, 16),
+            Err("pixel length mismatch".into())
+        );
+        let plain = serde_json::json!({"id": 1, "ok": true, "pixels": null});
+        assert_eq!(check_pixel_contract(&plain, 0), Ok(()));
+    }
+}
