@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | complete (pages read 2026-12-21; quotes verified by URL + section) |
+| Status | historical research note — **architectural conclusions superseded by `docs/ARCHITECTURE-EXTENSIONS.md`** (verified NSH docs quotes remain valid) |
 | Owner | orchestrator |
 | Last updated | 2026-12-21 |
 | Depends on | `research/notes/ext-survey/SUMMARY.md` §2 (scode-ext), `research/probes/w29-uiready/contract/` (UI-facing API) |

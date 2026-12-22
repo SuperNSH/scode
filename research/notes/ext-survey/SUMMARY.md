@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Status | complete (static survey; every memory/CPU figure is **assumed** unless quoted) |
+| Status | historical survey archive — **architectural recommendations superseded by `docs/ARCHITECTURE-EXTENSIONS.md`** (raw repo survey findings remain valid) |
 | Owner | orchestrator (W88, one agent per repo) |
 | Last updated | 2026-12-21 |
-| Depends on | `research/notes/ext-survey/{VeloFiles,gitublo,comonad,lane,nsvim,OwlCommander,datum,darkline,darkline-plugins,nshpkg}.md`; decisions in `research/notes/ext-survey/DECISIONS.md` |
+| Depends on | `research/notes/ext-survey/{VeloFiles,gitublo,comonad,lane,nsvim,OwlCommander,datum,darkline,darkline-plugins,nshpkg}.md`; canonical architecture & decisions in `docs/ARCHITECTURE-EXTENSIONS.md` |
 
 ## 1. What the seven are
 Seven are **NSH apps on scode's exact stack** (TSX on NSH, Rust core behind an `ext/` bridge); darkline is a Rune app whose cores are UI-free. All cores are adoptable with low friction. 232 candidate rows were graded.

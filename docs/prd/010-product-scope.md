@@ -111,7 +111,9 @@ Priorities: **P0** MVP, **P1** next, **P2** later/never. Each row is testable.
 | F-31 | Vim mode | P2 | — |
 | F-32 | Snippets | P0 (LSP) / P1 (local files) | LSP snippets via the Editor: placeholders expand, Tab/Shift+Tab walk, one undo step; local snippet files P1 |
 | F-33 | Large file mode | P0 | > 20 MB: disable tree-sitter/LSP by default, warn once, all editing still works; > 100 MB read-only unless forced |
-| F-34 | Binary file guard | P0 | Detect NUL bytes in first 8 KB; show hex preview or refuse, never corrupt on save |
+| F-34 | Binary file guard & resource router | P0 | `scode-app::classify()` reads ≤ 64 KiB before `open_document`; routes images/PDF/archives to registered viewers, unknown binaries to Info Card, never corrupts on save ([ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) §4) |
+| F-34a | On-demand Image Viewer | P1 | 64 KiB header guard + NSH `<Image>` (≤ 24 MP / ≤ 64 MiB), `.svg` Editor + Preview toggle, explicit cache release on close ([ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) §7.1) |
+| F-34b | On-demand PDF Viewer | P1 | Disposable FD-only sandboxed `scode-pdf` (`reader-core`) + `<RasterView>` (`ImageSrc::rgba`), zoom/search/select/copy/outline/Markdown export, 0 idle & ≤ 250 ms teardown ([ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) §7.2) |
 | F-35 | Accessibility | P1 | Screen reader reads line/column/selection; high-contrast theme; keyboard-only complete (contract in 020 §16) |
 
 ### 5.3 Language intelligence
@@ -156,7 +158,7 @@ Priorities: **P0** MVP, **P1** next, **P2** later/never. Each row is testable.
 | F-75 | Settings | P0 | JSONC + schema; UI for common; precedence: default < user < `.vscode` compat (read-only) < `.scode` workspace; live apply ≤ 100 ms; (test: unit precedence + headless apply) |
 | F-76 | Keybindings | P0 | Defaults + user JSON; chords; conflict detection; command palette shows effective binding — conflict detection ≤10 ms; no dropped shortcuts |
 | F-77 | Session restore | P0 | Tabs, cursors, scroll, panel state; restore ≤ 100 ms after window ready; corrupt state ignored gracefully |
-| F-78 | Workspace trust | P0 | Untrusted folder: no extension activation, no LSP spawn, no task execution until trusted; remembered per path — untrusted: zero LSP/extension spawns (test) |
+| F-78 | Workspace trust | P0 | Untrusted folder: no third-party extension activation, no LSP spawn, no task execution until trusted; remembered per path. First-party FD-only read-only sandboxed C3 viewers are permitted ([ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) §6.3) |
 | F-79 | Recent workspaces | P0 | Last 20, missing paths greyed, clearable |
 | F-80 | Git status | P2 | — |
 | F-81 | Terminal | P2 | — |
@@ -170,8 +172,8 @@ Priorities: **P0** MVP, **P1** next, **P2** later/never. Each row is testable.
 | F-91 | WASM host | P1 (M4) | wasmtime, WASI p2, fuel + epoch limits, memory cap, 50 ms cold-start target (proposed; S8), crash isolated (M4 process) |
 | F-92 | Host API v1 | P1 (M4) | commands, status bar items, decorations, config read, document read, workspace read, diagnostics publish; all async, revision-checked |
 | F-93 | Permissions | P1 (M4) | Manifest capabilities; user consent screen; per-workspace grant; revoke; no ambient fs/net |
-| F-94 | Install/enable/disable | P1 | From file/Git; no restart for disable; uninstall removes state; signature check for registry packages |
-| F-95 | UI panels (nshpkg TSX) | P2 | Sandboxed, cannot block editor thread; explicit capability for editor access |
+| F-94 | Install/enable/disable | P1 | From file/Git; no restart for disable on C0/C3/C4 (first-party `.nshpkg` disable applies on restart); uninstall removes state; signature check for registry packages |
+| F-95 | Optional first-party UI panels (`.nshpkg` C2-OTA) | P2 | First-party signed only (shares host VM; see [ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) §2); built-in viewers ship as C2 behind `ViewerRegistry` |
 | F-96 | VS Code API compat | P2 (spike) | Report only; no commitment |
 
 ## 6. Acceptance criteria for the MVP as a whole
