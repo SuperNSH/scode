@@ -85,6 +85,12 @@ lsp-types = "=0.95.1"
 tokio = { version = "1.54", features = ["rt-multi-thread", "io-util", "process", "sync", "time", "macros"] }
 tracing = { version = "0.1", default-features = false }
 
+# --- universal resource router (scode-app::classify, W89 WS1) ---
+# why: O_NOFOLLOW / fstat / read on a raw fd without unsafe; already transitive in Cargo.lock.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+# why: header-only image type + dimensions (no decode); pinned so the format table cannot drift.
+imagesize = "=0.15.0"
+
 # --- shared ---
 serde = { version = "1.0", features = ["derive", "rc"] }
 # float_roundtrip: serde_json's default float parser is not correctly rounded (off by
