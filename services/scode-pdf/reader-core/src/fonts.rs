@@ -1,0 +1,29 @@
+//! The system's fonts, for text a document's own can't set (the editor's form values, text boxes
+//! and typed signatures in Japanese, Greek, Arabic and the rest).
+
+use std::sync::Arc;
+
+/// A font file's bytes and the index of a face in it (a collection's, `.ttc`).
+pub type Face = (Arc<dyn AsRef<[u8]> + Send + Sync>, u32);
+
+/// A regular face of the system's fonts that has `c`, looked for among the fallback fonts of its
+/// script (`script`, an ISO 15924 tag: `Arab`, `Grek`, `Hani`), `lang` (BCP 47: `ja`) choosing
+/// among a script's; always `None` here (no system fonts are consulted).
+pub fn covering(c: char, script: [u8; 4], lang: Option<&str>) -> Option<Face> {
+    let _ = (c, script, lang);
+    None
+}
+
+/// The face of the system's family `family` (its letters and digits compared, case aside: a
+/// PDF's "TimesNewRoman" finds Times New Roman) nearest that weight and slant; always `None` here.
+pub fn family(family: &str, bold: bool, italic: bool) -> Option<Face> {
+    let _ = (family, bold, italic);
+    None
+}
+
+/// The installed family's display name, matching ASCII letters and digits case-insensitively.
+/// For example, "TimesNewRoman" finds "Times New Roman".
+pub fn canonical_family(family: &str) -> Option<String> {
+    let _ = family;
+    None
+}

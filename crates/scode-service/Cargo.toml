@@ -19,7 +19,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 parking_lot = { workspace = true, optional = true }
 memfd = { version = "=0.6.6", optional = true }
-rustix = { version = "=1.1.6", features = ["net", "process", "fs", "std"], optional = true }
+rustix = { version = "=1.1.6", features = ["net", "process", "fs", "std", "event", "pipe"], optional = true }
 landlock = { version = "=0.4.8", optional = true }
 seccompiler = { version = "=0.4.0", optional = true }
 caps = { version = "=0.5.6", optional = true }
