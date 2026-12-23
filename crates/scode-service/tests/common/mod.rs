@@ -94,6 +94,20 @@ pub fn pgrep(pattern: &str) -> Vec<String> {
         .collect()
 }
 
+/// `pgrep` restricted to one process group: a service and the children it
+/// spawned share the pgid the supervisor gave them (`process_group(0)` makes
+/// pgid == the service's pid), so a match can only be theirs.
+pub fn pgrep_in_group(pgid: i32, pattern: &str) -> Vec<String> {
+    let output = std::process::Command::new("pgrep")
+        .args(["-g", &pgid.to_string(), "-f", pattern])
+        .output()
+        .expect("pgrep");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 pub fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {

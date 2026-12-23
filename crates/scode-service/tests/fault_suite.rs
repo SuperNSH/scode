@@ -119,7 +119,11 @@ fn f4_crash_answers_each_waiter_once_never_replays_and_stays_quarantined() {
         .collect();
     for result in &results {
         let error = result.as_ref().unwrap_err();
-        assert_eq!(error.code, ErrorCode::Cancelled, "{error:?}");
+        // why: a waiter that arrives after the crash is refused by the sticky quarantine
+        // (E_PERMISSION "is quarantined", same exit detail) instead of being settled.
+        let settled = error.code == ErrorCode::Cancelled;
+        let late = error.code == ErrorCode::Permission && error.message.contains("quarantined");
+        assert!(settled || late, "{error:?}");
         assert!(
             error
                 .detail
@@ -197,11 +201,15 @@ fn f6_spawn_child_group_is_killed_on_close() {
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
     let handle = spawn(&supervisor, doc, args("spawn-child")).unwrap();
     request(&supervisor, &handle, Op::Status, Duration::from_secs(2)).unwrap();
-    let sleepers = pgrep("sleep 60");
+    let sleepers = pgrep_in_group(handle.pid(), "sleep 60");
     assert_eq!(sleepers.len(), 1, "expected the mock's /bin/sleep 60");
     supervisor.close(&handle).unwrap();
     assert!(
-        wait_until(Duration::from_secs(2), || pgrep("sleep 60").is_empty()),
+        wait_until(Duration::from_secs(2), || pgrep_in_group(
+            handle.pid(),
+            "sleep 60"
+        )
+        .is_empty()),
         "sleep 60 survived killpg"
     );
     assert!(wait_zero_threads(&supervisor));
