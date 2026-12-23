@@ -890,7 +890,7 @@ spec was created or modified (the only `specs/` edits are the three new specs + 
 has 24 rows, every adapted component MIT/Apache-2.0 (notify CC0, see D9). Per-agent target dirs and all worktrees removed;
 disk 57 % used (219 G free), `~/cache/verify-target` 27 G kept.
 
-### 15.2 Decisions for the owner (decisions only; nothing below blocks the UI/bridge wave)
+### 15.2 Decisions for the owner (decided 2026-12-23 — see `research/notes/CORE-DECISIONS-APPLIED.md` for the applied form and the follow-up list; nothing below blocks the UI/bridge wave)
 | # | Decision | Options (recommended first) | Evidence |
 |---|---|---|---|
 | D1 | Text/binary boundary for `classify`/`open_document` | (a) keep the editor's 8 192-byte NUL sniff (current; pinned by `w32_gaps` g4/g8) · (b) 64 KiB NUL-free + UTF-8 rule per the brief (flips those tests) · (c) both: 64 KiB NUL sniff, legacy encodings via chardetng | `research/notes/core-classify.md` D1/D2 |
