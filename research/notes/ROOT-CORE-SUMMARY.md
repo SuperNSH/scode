@@ -685,3 +685,39 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
   is on `master` now and the next wave should switch); symlinks inside the root are not resolved by the screen (the agent
   CLI has the user's rights anyway — a consent question, not confinement); steering protocols and `session/cancel` not
   ported.
+
+### 14.7 WS4b — `services/scode-img` (merged `96e241b`, verified)
+- Worker note: `research/notes/core-img.md` (branch `core/img`, 5 commits). Separate workspace (`members = [".",
+  "vendor/memtag"]`): `src/{lib,main,header,decode,tiles,memory}.rs`, `vendor/memtag.rs` (darkline, **verbatim**, sha256
+  `8f952f05…`) as its own crate so `src/` keeps `#![forbid(unsafe_code)]` (the `unsafe impl GlobalAlloc` lives in the
+  vendored crate), tests (`img_service` 12 through the real `Supervisor` with the sandbox on, `lifecycle` 5 + 60 s
+  variant, 14 unit), `benches/img_bench.rs`. Deps: `image =0.25.10` (`default-features = false`: png/jpeg/webp/gif/
+  bmp/ico/tiff; no rayon → 1 thread), `png =0.18.1` (row-streaming reduction), `imagesize =0.15.0`, `scode-service`
+  (`sandbox`), `scode-proto`. **Crate evaluation (licenses read):** `psd` 0.3.5 refused (eager decode + 6 panic sites →
+  PSD header-only: `supported: false`), `rawler` 0.8.0 refused without building (RAW is never produced by classify),
+  HEIC/AVIF refused (no MIT/Apache-2.0 decoder exists; dimensions still reported). Full linked set: 71 crates, all
+  MIT and/or Apache-2.0.
+- Behaviour: `--sandbox` → `LinuxSandbox` (empty Landlock) **before reading byte 0** → `memtag::Counting` allocator →
+  `child::run(ImgService)`; fd 0 only. `open` = header only (≤ 64 KiB, EXIF orientation from JPEG/PNG/WebP/TIFF),
+  replies in classify's `ImageFormat` vocabulary; `decode {maxEdge ≤ 4096, shm?}` (full decode iff `w*h*4 ≤ 512 MiB`,
+  else a row-streaming PNG reduction that never holds full-resolution pixels; straight RGBA8, alpha untouched, first
+  frame); `tile {x,y,w ≤ 512,h ≤ 512, scale 1|0.5|0.25, shm?}`; `tiles` (pure plan, 0 % overscan, edge-clipped);
+  `status`, `close`. Ops travel as `Op::Custom` (WS2 owns the `Op` enum).
+- Verified in the main tree, kache-free (`~/cache/scode-verify-img.log`, `MALLOC_ARENA_MAX=1`): `cargo test --workspace`
+  → **31 passed / 0 failed / 1 ignored**; clippy 0; `cargo fmt -p scode-img` clean (`cargo fmt --all` differs only in the
+  verbatim `vendor/memtag.rs`). Root `Cargo.lock` untouched.
+- Measured (worker, release bench + 30-sample p95 pass): `open_header_100mp` **p50 49.5 ns**, p95 5.6 µs; `decode_fit_2048_24mp_jpeg`
+  **p50 407 ms / p95 434 ms**; `tile_512_24mp_scale1` **p50 0.30 ms / p95 0.50 ms**; `decode_fit_2048_tiff_tiled` 348 / 377 ms.
+  Service PSS with a 24 MP image open and a scale-1 tile decoded: **96.3–96.5 MiB** (budget 100 MiB; 91.6 MiB is the
+  decoded RGBA8). 20 × (open → decode → tile → close): service PSS slope −0.7 … +22.8 KiB/cycle (3 runs, ≤ 64). Idle-open
+  5 s / 60 s: **0 CPU ticks, 0 voluntary context switches, 1 thread**. EOF → exit 0 in 1.1–1.5 ms.
+- Deviations (recorded): a 100 MP PNG bomb is 400 MB < 512 MiB so it is *under* the cap — the cap is proven with a
+  136.5 MP bomb (`tile` scale 1 → `E_UNSUPPORTED`, streaming `decode` → `E_PARSE` on the truncated data); `tiff` 0.11 has
+  no per-tile read API (whole decode); `zune-jpeg` 0.5.17 has no DCT scaling (crop + Triangle resample from the full
+  decode); watchdog only between streaming row blocks (`image` decoders are single-call).
+- Residuals: **R1 (host side)**: the *test process* grows ≈ 109 KiB/cycle after each reap with default glibc malloc —
+  each `ProcessSupervisor` reader thread receives 1 MiB payloads in its own arena and glibc keeps the arena after the
+  thread exits (resident, not live); `MALLOC_ARENA_MAX=1` → 5.4 KiB/cycle. Worth a line in the bridge plan (a reader
+  thread pool or `mallopt(M_ARENA_MAX, 1)` in the host). R2: a TIFF whose IFD sits past 64 KiB reports `width/height: null`
+  (same 64 KiB rule as classify; a seekable `imagesize::reader_size` would lift it — owner decision). R4: 16-bit / palette
+  inputs are reduced to RGBA8.
