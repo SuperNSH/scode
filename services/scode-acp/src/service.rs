@@ -3,7 +3,7 @@
 //! | op | params | result |
 //! |---|---|---|
 //! | `open` | `{ root, agent: { command, args, env? }, trusted, autoApprove? }` | `{ receipt }` |
-//! | `catalog` | `{ agent: { command, args, env? }, root? }` (`{"custom":"catalog"}`) | `{ name?, protocolVersion, agentCapabilities, configOptions, models, agents?, commands?, ms }` |
+//! | `catalog` | `{ agent: { command, args, env? }, trusted, root? }` (`{"custom":"catalog"}`; `trusted` must be `true`, else `E_PERMISSION` before any spawn) | `{ name?, protocolVersion, agentCapabilities, configOptions, models, agents?, commands?, ms }` |
 //! | `prompt` | `{ text }` (`{"custom":"prompt"}`) | `{ status, turn, events, next?, request?, stopReason?, usage? }` |
 //! | `permission` | `{ turn, requestId, optionId }` (`{"custom":"permission"}`) | same shape as `prompt` |
 //! | `answer` | `{ turn, requestId, value }` (`{"custom":"answer"}`) | same shape as `prompt` |
@@ -502,6 +502,13 @@ impl AcpService {
 
     fn catalog(&self, params: &Value) -> ScodeResult<Value> {
         let spec = agent_spec(params.get("agent"), "agent")?;
+        let trusted = params
+            .get("trusted")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| permission_error("workspace not trusted"))?;
+        if !trusted {
+            return Err(permission_error("workspace not trusted"));
+        }
         let (root, base_env) = {
             let shared = self.lock();
             match &shared.session {

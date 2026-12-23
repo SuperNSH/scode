@@ -4,7 +4,7 @@
 //!
 //! | op | params | result |
 //! |---|---|---|
-//! | `install` | `{ id?, grants?, scope?, source? }` — reads the next `.scx` on fd 0 | `{ id, name, version, grants, receipt, installed }` |
+//! | `install` | `{ id?, grants?, scope, source }` — reads the next `.scx` on fd 0; omitted `grants` is `[]` (a package that requests anything is then `E_PERMISSION`), `scope` and `source` are required (`E_PARSE`) | `{ id, name, version, grants, receipt, installed }` |
 //! | `activate` | `{ id }` | `{ id, active }` |
 //! | `call` | `{ id, op, params }` | `{ id, result }` (the guest's JSON text) |
 //! | `event` | `{ id: "x" \| "*", event: { kind, fields } }` | `{ delivered, skipped, failed }` |
@@ -431,15 +431,15 @@ impl HostService {
         validate_id(&id)?;
         let manifest = package.manifest()?;
         let requested = manifest.capabilities.clone();
-        let grants = params.grants.unwrap_or_else(|| {
-            requested
-                .iter()
-                .map(|capability| capability.canonical())
-                .collect()
-        });
+        let grants = params.grants.unwrap_or_default();
         authorize(&requested, &grants)?;
-        let scope = params.scope.clone().unwrap_or_else(|| "global".to_owned());
-        let source = params.source.unwrap_or(Source::User);
+        let scope = params
+            .scope
+            .clone()
+            .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "install needs a scope"))?;
+        let source = params
+            .source
+            .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "install needs a source"))?;
         let component = self.host.compile_bytes(&package.component_bytes)?;
         self.host.check_imports(&component)?;
         let trial = InstanceBackend::new(
@@ -526,6 +526,10 @@ impl HostService {
             generation,
         );
         self.installed[at].runner = Some(runner);
+        if self.cancelled(generation) {
+            self.cancelled_at(at);
+            return Err(cancelled_while_in_flight());
+        }
         match outcome {
             Ok(Envelope::Ok { .. }) => {
                 let active = self.active();
@@ -885,8 +889,9 @@ impl HostService {
     }
 }
 
-/// why: the interrupt that stops a cancelled call arrives as an epoch trap, which the instance
-/// records as an `epoch` fault (`E_TIMEOUT`); the caller cancelled, so the answer is `E_CANCELLED`.
+/// why: the interrupt that stops a cancelled call or activation arrives as an epoch trap, which
+/// the instance records as an `epoch` fault (`E_TIMEOUT`); the caller cancelled, so the answer is
+/// `E_CANCELLED`.
 fn cancelled_while_in_flight() -> ScodeError {
     ScodeError::new(ErrorCode::Cancelled, "cancelled")
         .with_detail("cancelled while in flight".to_owned())

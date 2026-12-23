@@ -164,10 +164,50 @@ fn catalog_probes_the_agent_in_under_a_second_and_leaves_nothing_behind() {
         &supervisor,
         &handle,
         custom("catalog"),
-        json!({ "agent": { "command": "/nonexistent/agent" } }),
+        json!({ "agent": { "command": "/nonexistent/agent" }, "trusted": true, "root": root(&dir) }),
     )
     .unwrap());
     assert_eq!(missing.code, ErrorCode::Io);
+}
+
+#[test]
+fn catalog_refuses_an_untrusted_workspace_before_spawning() {
+    let dir = scratch("catalog-trust");
+    let _guard = agents(&dir, "catalog-trust");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    let agent = json!({ "command": mock_exe(&dir), "env": { "ACP_MOCK_PIDFILE": pidfile(&dir), "ACP_MOCK_LOG": dir.path().join("mock.log") } });
+    for (params, what) in [
+        (
+            json!({ "agent": agent, "root": root(&dir) }),
+            "omitted trusted",
+        ),
+        (
+            json!({ "agent": agent, "root": root(&dir), "trusted": false }),
+            "trusted false",
+        ),
+        (
+            json!({ "agent": agent, "root": root(&dir), "trusted": "true" }),
+            "trusted not a bool",
+        ),
+    ] {
+        let error = err(&req(&supervisor, &handle, custom("catalog"), params.clone()).unwrap());
+        assert_eq!(error.code, ErrorCode::Permission, "{what}: {params}");
+        assert_eq!(error.message, "workspace not trusted", "{what}");
+    }
+    assert!(mock_pid(&dir).is_none(), "catalog never spawned the agent");
+    assert!(!dir.path().join("mock.log").exists());
+    let st = status(&supervisor, &handle);
+    assert_eq!(st["agentsAlive"], 0);
+    let trusted = ok(&req(
+        &supervisor,
+        &handle,
+        custom("catalog"),
+        json!({ "agent": agent, "root": root(&dir), "trusted": true }),
+    )
+    .unwrap());
+    assert_eq!(trusted["name"], "acp-mock-agent");
+    assert_no_agents(&dir, "catalog-trust");
 }
 
 #[test]

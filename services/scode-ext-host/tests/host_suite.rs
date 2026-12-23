@@ -333,7 +333,7 @@ fn epoch_fault_for_a_guest_looping_on_host_calls() {
     let supervisor = Supervisor::new(config(&dir));
     let packages = vec![scx(EPOCH_BLOCKED, &["editor.read"])];
     let handle = spawn(&supervisor, packages_fd(&packages), true).unwrap();
-    ok(&install(&supervisor, &handle, "b").unwrap());
+    ok(&install_with(&supervisor, &handle, "b", &["editor.read"], "policy").unwrap());
     ok(&activate(&supervisor, &handle, "b").unwrap());
     let started = Instant::now();
     let error = expect_err(
@@ -403,7 +403,7 @@ fn editor_read_is_gated_by_the_grant_and_serves_the_pushed_document() {
         "backend never called"
     );
 
-    ok(&install(&supervisor, &handle, "r").unwrap());
+    ok(&install_with(&supervisor, &handle, "r", &["editor.read"], "policy").unwrap());
     ok(&activate(&supervisor, &handle, "r").unwrap());
     let pushed = ok(&req(&supervisor, &handle, custom("document"), serde_json::json!({
         "doc": {"uri": "file:///a.rs", "language-id": "rust", "revision": 7}, "text": "line one\nline two\nline three\n"
@@ -456,7 +456,14 @@ fn event_fields_are_redacted_by_grants() {
     let handle = spawn(&supervisor, packages_fd(&packages), true).unwrap();
     ok(&install(&supervisor, &handle, "plain").unwrap());
     ok(&activate(&supervisor, &handle, "plain").unwrap());
-    let installed = ok(&install(&supervisor, &handle, "diag").unwrap());
+    let installed = ok(&install_with(
+        &supervisor,
+        &handle,
+        "diag",
+        &["editor.read", "editor.diagnostics"],
+        "policy",
+    )
+    .unwrap());
     assert_eq!(
         installed["grants"],
         serde_json::json!(["editor.read", "editor.diagnostics"])
@@ -592,7 +599,12 @@ fn cancel_mid_call_answers_e_cancelled() {
     let mut raw = spawn_raw(&["--allow-unsigned", "--sandbox"], packages_fd(&packages));
     send(
         &raw.channel,
-        &Request::new(1, 0, custom("install"), serde_json::json!({"id": "f"})),
+        &Request::new(
+            1,
+            0,
+            custom("install"),
+            serde_json::json!({"id": "f", "grants": [], "scope": "global", "source": "policy"}),
+        ),
     );
     assert!(matches!(recv(&mut raw.channel), Reply::Ok(_)));
     send(
@@ -664,6 +676,145 @@ fn cancel_mid_call_answers_e_cancelled() {
 }
 
 #[test]
+fn install_omissions_fail_closed() {
+    let dir = scratch("consent");
+    let supervisor = Supervisor::new(config(&dir));
+    let packages = vec![
+        scx(WELL_BEHAVED, &["editor.read"]),
+        scx(WELL_BEHAVED, &[]),
+        scx(WELL_BEHAVED, &[]),
+        scx(WELL_BEHAVED, &[]),
+        scx(WELL_BEHAVED, &[]),
+        scx(WELL_BEHAVED, &[]),
+    ];
+    let handle = spawn(&supervisor, packages_fd(&packages), true).unwrap();
+    let omitted = expect_err(
+        &req(
+            &supervisor,
+            &handle,
+            custom("install"),
+            serde_json::json!({"id": "a"}),
+        )
+        .unwrap(),
+        ErrorCode::Permission,
+    );
+    assert!(omitted.message.contains("not granted"), "{omitted:?}");
+    for (params, what) in [
+        (serde_json::json!({"id": "b"}), "scope"),
+        (serde_json::json!({"id": "b", "scope": "global"}), "source"),
+        (
+            serde_json::json!({"id": "b", "scope": "global", "grants": []}),
+            "source",
+        ),
+    ] {
+        let error = expect_err(
+            &req(&supervisor, &handle, custom("install"), params.clone()).unwrap(),
+            ErrorCode::Parse,
+        );
+        assert!(error.message.contains(what), "{what}: {error:?}");
+    }
+    let nothing = ok(&req(
+        &supervisor,
+        &handle,
+        custom("install"),
+        serde_json::json!({"id": "c", "scope": "global", "source": "policy"}),
+    )
+    .unwrap());
+    assert_eq!(nothing["grants"], serde_json::json!([]));
+    assert_eq!(nothing["receipt"], "");
+    let policy = ok(&req(
+        &supervisor,
+        &handle,
+        custom("install"),
+        serde_json::json!({"id": "d", "scope": "workspace:w1", "source": "policy"}),
+    )
+    .unwrap());
+    assert_eq!(policy["grants"], serde_json::json!([]));
+    let receipts = ok(&req(
+        &supervisor,
+        &handle,
+        custom("receipts"),
+        serde_json::json!({}),
+    )
+    .unwrap());
+    assert_eq!(receipts["receipts"], serde_json::json!([]));
+    let status = ok(&req(&supervisor, &handle, Op::Status, serde_json::json!({})).unwrap());
+    assert_eq!(status["installed"], 2, "{status}");
+    supervisor.close(&handle).unwrap();
+}
+
+#[test]
+fn cancel_mid_activate_answers_e_cancelled_and_is_not_sticky() {
+    let packages = vec![scx(ACTIVATE_LOOP, &[])];
+    let mut raw = spawn_raw(&["--allow-unsigned", "--sandbox"], packages_fd(&packages));
+    send(
+        &raw.channel,
+        &Request::new(
+            1,
+            0,
+            custom("install"),
+            serde_json::json!({"id": "a", "grants": [], "scope": "global", "source": "policy"}),
+        ),
+    );
+    assert!(matches!(recv(&mut raw.channel), Reply::Ok(_)));
+    let writer = UnixStream::try_clone(raw.channel.stream()).unwrap();
+    let reader = UnixStream::try_clone(raw.channel.stream()).unwrap();
+    let cancel_channel = Channel::new(writer, Limits::default());
+    let reader = std::thread::spawn(move || {
+        let mut channel = Channel::new(reader, Limits::default());
+        let first = recv(&mut channel);
+        let second = recv(&mut channel);
+        (first, second)
+    });
+    send(
+        &raw.channel,
+        &Request::new(2, 0, custom("activate"), serde_json::json!({"id": "a"})),
+    );
+    std::thread::sleep(Duration::from_millis(30));
+    let started = Instant::now();
+    send(
+        &cancel_channel,
+        &Request::new(3, 0, Op::Cancel, serde_json::json!({"gen": 0})),
+    );
+    let (first, second) = reader.join().unwrap();
+    let elapsed = started.elapsed();
+    eprintln!("measured: cancel → activate reply in {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+    let (cancel_reply, activate_reply) = match &first {
+        Reply::Ok(frame) if frame.id == 3 => (first, second),
+        other => (second, other.clone()),
+    };
+    assert!(
+        matches!(cancel_reply, Reply::Ok(ref frame) if frame.id == 3 && frame.result["cancelled"] == 1),
+        "{cancel_reply:?}"
+    );
+    match activate_reply {
+        Reply::Err(frame) => {
+            assert_eq!(frame.id, 2);
+            assert_eq!(frame.error.code, ErrorCode::Cancelled, "{:?}", frame.error);
+        }
+        other => panic!("{other:?}"),
+    }
+    send(
+        &raw.channel,
+        &Request::new(4, 1, Op::Status, serde_json::json!({})),
+    );
+    let status = match recv(&mut raw.channel) {
+        Reply::Ok(frame) => frame.result,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(status["extensions"][0]["active"], false, "{status}");
+    assert_eq!(
+        status["extensions"][0]["fault"],
+        serde_json::Value::Null,
+        "{status}"
+    );
+    assert_eq!(status["active"], 0);
+    let _ = raw.channel.shutdown_write();
+    let _ = raw.child.wait();
+}
+
+#[test]
 fn status_shape() {
     let dir = scratch("status");
     let supervisor = Supervisor::new(config(&dir));
@@ -690,7 +841,14 @@ fn status_shape() {
     assert_eq!(empty["epochTicks"], 0);
     assert_eq!(empty["idleExitArmed"], false);
     assert_eq!(empty["extensions"], serde_json::json!([]));
-    let installed = ok(&install(&supervisor, &handle, "s").unwrap());
+    let installed = ok(&install_with(
+        &supervisor,
+        &handle,
+        "s",
+        &["editor.read", "ui.status"],
+        "user",
+    )
+    .unwrap());
     assert_eq!(
         installed["grants"],
         serde_json::json!(["editor.read", "ui.status"])
@@ -721,7 +879,7 @@ fn status_shape() {
             &supervisor,
             &handle,
             custom("install"),
-            serde_json::json!({"id": "t", "grants": ["fs.read"]}),
+            serde_json::json!({"id": "t", "grants": ["fs.read"], "scope": "global", "source": "policy"}),
         )
         .unwrap(),
         ErrorCode::Permission,
@@ -772,7 +930,7 @@ fn document_over_one_mib_is_e_parse_and_chunking_works() {
     let supervisor = Supervisor::new(config(&dir));
     let packages = vec![scx(EDITOR_READ, &["editor.read"])];
     let handle = spawn(&supervisor, packages_fd(&packages), true).unwrap();
-    ok(&install(&supervisor, &handle, "r").unwrap());
+    ok(&install_with(&supervisor, &handle, "r", &["editor.read"], "policy").unwrap());
     let chunk = "x".repeat(32 * 1024);
     let doc = serde_json::json!({"uri": "file:///big.rs", "language-id": "rust", "revision": 1});
     let mut params = serde_json::json!({"doc": doc, "text": chunk, "more": true});

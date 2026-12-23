@@ -123,7 +123,11 @@ fn open_document_locked_inner(
     if let Some(existing) = crate::poll::document_at(state, project, &resolved, None) {
         return Ok(existing);
     }
-    let classified = crate::classify::classify_path(&resolved).ok();
+    let classified = match crate::classify::classify_path(&resolved) {
+        Ok(resource) => Some(resource),
+        Err(e) if e.code == ErrorCode::NotFound => None,
+        Err(e) => return Err(e),
+    };
     if let Some(resource) = &classified
         && !matches!(
             resource.kind,
@@ -1098,7 +1102,8 @@ impl App {
                 self.shutdown_client_blocking(client);
             }
         }
-        // Session restore: load, reopen tabs that still exist.
+        // Session restore: load, reopen the tabs that still exist and still classify as text
+        // (the router refuses a tab that became a binary, image, PDF or archive since).
         let recovered: bool;
         let mut tabs: Vec<PathBuf> = Vec::new();
         let mut tab_states: Vec<TabState> = Vec::new();
@@ -1119,10 +1124,7 @@ impl App {
                             handle,
                             &tab.path,
                             false,
-                            &OpenOpts {
-                                allow_binary: true,
-                                ..OpenOpts::default()
-                            },
+                            &OpenOpts::default(),
                         ) {
                             let mut restored = state
                                 .ext_projects
