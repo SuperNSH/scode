@@ -119,8 +119,15 @@ impl<'a> Buf<'a> {
         }
         let line = self.byte_to_line(byte);
         let start = self.line_start(line);
-        let col = self.line(line)[..byte - start].chars().count();
-        Pos::new(line, col)
+        let text = self.line(line);
+        // why: a raw offset shifted by an edit may sit inside a multi-byte char; the
+        // position is the start of that char.
+        let rel = (byte - start).min(text.len());
+        let rel = (0..=rel)
+            .rev()
+            .find(|&b| text.is_char_boundary(b))
+            .unwrap_or(0);
+        Pos::new(line, text[..rel].chars().count())
     }
 
     pub fn byte_to_line(&self, byte: usize) -> usize {

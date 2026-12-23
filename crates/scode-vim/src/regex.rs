@@ -492,6 +492,10 @@ impl Regex {
                 return line.contains(lit.as_str());
             }
             let needle = lit.as_bytes();
+            // why: an empty literal (e.g. `/` + Enter) matches at every position.
+            if needle.is_empty() {
+                return true;
+            }
             let first = needle[0].to_ascii_lowercase();
             let bytes = line.as_bytes();
             let mut at = 0;
