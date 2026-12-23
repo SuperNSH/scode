@@ -1,0 +1,21 @@
+//! `scode-acp`: the C3 agents panel service binary.
+//!
+//! Contract (`docs/ARCHITECTURE-EXTENSIONS.md` §6.3): fd 1 is the `scode-ipc/v1` socket.
+//! Unlike the viewer services this one is **not self-sandboxed** (recorded decision): it
+//! execs a user-chosen agent CLI that needs the network, the home dir and the workspace, and
+//! seccomp/Landlock filters survive `exec`. It exits 0 on socket EOF after killing the
+//! agent's process group (`SIGKILL`, no grace, so the exit stays under 250 ms).
+
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+
+use scode_acp::service::AcpService;
+use scode_service::child;
+
+fn main() -> ExitCode {
+    let service = AcpService::new();
+    let code = child::run(service.clone());
+    service.shutdown();
+    code
+}

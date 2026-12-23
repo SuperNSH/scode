@@ -11,6 +11,8 @@ Specs for concurrency/persistence boundaries, written before the code. See the w
 | `ExtRpc.tla` | host/extension calls, timeouts, restart | TLC green (MaxId=3) — 848 generated / 227 distinct |
 | `SearchCancel.tla` | search workers, cancellation, stale results | TLC green (MaxQueue=2, Workers=2, MaxGen=2) — 126 generated / 28 distinct |
 | `ServiceLifecycle.tla` | C3 service spawn/request/reply, gen cancel, hide timer, close, crash/deadline quarantine, explicit release, self-exiting reaper | TLC green (Docs={0}, MaxGen=2, MaxReq=2, HiddenLimit=3) — 11,912 generated / 2,337 distinct; two-document nightly config in `nightly/` |
+| `AcpApproval.tla` | C3 ACP turn: permission request → auto-allow / deny / ask → one answer → resume; elicitation; cancel; finish (`services/scode-acp`) | TLC green (no constants) — 66 generated / 40 distinct |
+| `AcpCatalog.tla` | ACP catalog probe: spawn → running → success | crash | deadline kill; no cache, no prewarm | TLC green (Timeout=3, MaxClock=5) — 40 generated / 24 distinct |
 
 ## Run
 
@@ -19,7 +21,7 @@ Specs for concurrency/persistence boundaries, written before the code. See the w
 cd specs/tla && ./run.sh          # or tools/tla/run.sh from the repo root
 ```
 
-Last run: 2026-12-14, tla2tools 2.19, Java 21, all four configs green. The 2026-12-14 pass replaced
+Last run: 2026-12-14, tla2tools 2.19, Java 21, all four configs green. 2026-12-23: `./run.sh` with the two ACP specs added, 8/8 configs green (tla2tools 2.19, Java 21). The 2026-12-14 pass replaced
 vacuous invariants in all four specs (`SendWasSynced`, `NoUnconsentedOverwrite`,
 `AppliedWasAnswered`, `AppliedNotTimedOut`); mutation-check them before trusting a green run.
 
@@ -53,3 +55,4 @@ CI: `tools/tla/run.sh` runs every `*.cfg` and fails on violations. Nightly uses 
 | `Crash`/`Timeout` | `fault(.., Fault::Exit | Fault::Deadline, ..)` | `fault_suite::f4_crash_answers_each_waiter_once_never_replays_and_stays_quarantined`, `f1_hang_deadline_kills_group_and_quarantines` |
 | `ReleaseQuarantine` | `Supervisor::release_quarantine` | `fault_suite::f4_crash_answers_each_waiter_once_never_replays_and_stays_quarantined` |
 | `ReaperStart`/`ReaperExit` | `register`/`ensure_timer` / `timer_main` exit | `fault_suite::f8_zero_idle_processes_threads_and_reaper`, `f8b_idle_supervisor_has_zero_voluntary_context_switches` (`-- --ignored`) |
+| `RequestPermission`/`Deny`/`AutoAllow`/`Ask` | `scode_acp::turn::TurnDriver::on_permission` → `scode_acp::permission::evaluate` | `permission::tests`, `service_suite::outside_root_targets_are_denied_without_asking`, `service_suite::auto_approve_only_short_circuits_the_ask` |
