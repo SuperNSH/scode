@@ -48,7 +48,13 @@ impl Tool {
     /// A tool that `writes` can change something and is not idempotent; one that reaches past
     /// this machine's files is `open_world`.
     #[must_use]
-    pub fn new(name: impl Into<String>, description: impl Into<String>, input_schema: Value, writes: bool, open_world: bool) -> Tool {
+    pub fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        input_schema: Value,
+        writes: bool,
+        open_world: bool,
+    ) -> Tool {
         Tool {
             name: name.into(),
             description: description.into(),
@@ -93,13 +99,19 @@ impl Reply {
     /// A text reply.
     #[must_use]
     pub fn text(text: impl Into<String>) -> Reply {
-        Reply::Content { blocks: vec![json!({"type": "text", "text": text.into()})], structured: None }
+        Reply::Content {
+            blocks: vec![json!({"type": "text", "text": text.into()})],
+            structured: None,
+        }
     }
 
     /// A JSON result: as text and as the structured result.
     #[must_use]
     pub fn json(value: Value) -> Reply {
-        Reply::Content { blocks: vec![json!({"type": "text", "text": value.to_string()})], structured: Some(value) }
+        Reply::Content {
+            blocks: vec![json!({"type": "text", "text": value.to_string()})],
+            structured: Some(value),
+        }
     }
 
     /// The reply as `tools/call` returns it; a document-derived result is framed with [`UNTRUSTED`].
@@ -120,7 +132,11 @@ impl Reply {
             blocks.push(json!({"type": "text", "text": ""}));
         }
         let mut result = json!({"content": blocks, "isError": error});
-        if let Reply::Content { structured: Some(structured), .. } = &self {
+        if let Reply::Content {
+            structured: Some(structured),
+            ..
+        } = &self
+        {
             result["structuredContent"] = structured.clone();
         }
         if untrusted {
@@ -168,7 +184,12 @@ pub fn typed(schema: &Value, args: &mut Map<String, Value>) -> Result<(), String
                     _ => None,
                 },
                 ("integer", Value::String(s)) => s.trim().parse::<i64>().ok().map(Value::from),
-                ("number", Value::String(s)) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()).map(Value::from),
+                ("number", Value::String(s)) => s
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite())
+                    .map(Value::from),
                 _ => None,
             }
         };
@@ -182,7 +203,11 @@ pub fn typed(schema: &Value, args: &mut Map<String, Value>) -> Result<(), String
                 "number" => "a number".to_owned(),
                 other => format!("a {other}"),
             };
-            let about = prop.get("description").and_then(Value::as_str).map(|d| format!(" ({d})")).unwrap_or_default();
+            let about = prop
+                .get("description")
+                .and_then(Value::as_str)
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
             return Err(format!("`{key}` takes {expected}{about}, not {value}"));
         };
         *value = coerced;
@@ -224,8 +249,12 @@ pub trait Backend {
     /// The reply for a server-side failure.
     fn failure(&self, failure: &Failure) -> Reply {
         Reply::Error(match failure {
-            Failure::Busy { limit } => format!("{limit} replies are already waiting; drain some, then call again"),
-            Failure::Panicked(why) => format!("the call failed unexpectedly ({why}); the server goes on"),
+            Failure::Busy { limit } => {
+                format!("{limit} replies are already waiting; drain some, then call again")
+            }
+            Failure::Panicked(why) => {
+                format!("the call failed unexpectedly ({why}); the server goes on")
+            }
             Failure::TooLarge { limit } => format!("the result was over {limit} bytes"),
         })
     }
@@ -277,7 +306,11 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { max_request_bytes: 16 << 20, max_replies_in_flight: 64, max_result_bytes: 16 << 20 }
+        Limits {
+            max_request_bytes: 16 << 20,
+            max_replies_in_flight: 64,
+            max_result_bytes: 16 << 20,
+        }
     }
 }
 
@@ -293,8 +326,19 @@ pub struct Server<'a, B: Backend + ?Sized> {
 
 impl<'a, B: Backend + ?Sized> Server<'a, B> {
     /// Builds a server over a split transport.
-    pub fn new(backend: &'a B, rx: impl Incoming + 'a, tx: impl Outgoing + 'a, limits: Limits) -> Server<'a, B> {
-        Server { backend, rx: Box::new(rx), tx: Box::new(tx), limits, schemas: None }
+    pub fn new(
+        backend: &'a B,
+        rx: impl Incoming + 'a,
+        tx: impl Outgoing + 'a,
+        limits: Limits,
+    ) -> Server<'a, B> {
+        Server {
+            backend,
+            rx: Box::new(rx),
+            tx: Box::new(tx),
+            limits,
+            schemas: None,
+        }
     }
 
     /// Replies waiting for the client.
@@ -332,25 +376,38 @@ impl<'a, B: Backend + ?Sized> Server<'a, B> {
         let Some(id) = message.get("id").cloned() else {
             return true;
         };
-        let method = message.get("method").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
         let reply = |server: &mut Server<'a, B>, result: Result<Value, (i64, String)>| {
             let value = match result {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                Err((code, message)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
+                Err((code, message)) => {
+                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+                }
             };
             server.send(&value)
         };
         match method.as_str() {
             "initialize" => {
                 let info = self.backend.info();
-                let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL).to_owned();
-                reply(self, Ok(json!({
-                    "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": false}},
-                    "serverInfo": {"name": info.name, "version": info.version},
-                    "instructions": info.instructions,
-                })))
+                let version = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or(PROTOCOL)
+                    .to_owned();
+                reply(
+                    self,
+                    Ok(json!({
+                        "protocolVersion": version,
+                        "capabilities": {"tools": {"listChanged": false}},
+                        "serverInfo": {"name": info.name, "version": info.version},
+                        "instructions": info.instructions,
+                    })),
+                )
             }
             "ping" => reply(self, Ok(json!({}))),
             "tools/list" => {
@@ -370,30 +427,61 @@ impl<'a, B: Backend + ?Sized> Server<'a, B> {
             result["result"] = reply.into_value(false);
             server.send(result)
         };
-        let meta = params.get("_meta").and_then(Value::as_object).cloned().unwrap_or_default();
-        let name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let mut arguments = params.get("arguments").and_then(Value::as_object).cloned().unwrap_or_default();
+        let meta = params
+            .get("_meta")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let mut arguments = params
+            .get("arguments")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         let schema = self.schemas.get_or_insert_with(|| {
-            self.backend.tools().into_iter().map(|tool| (tool.name, tool.input_schema)).collect()
+            self.backend
+                .tools()
+                .into_iter()
+                .map(|tool| (tool.name, tool.input_schema))
+                .collect()
         });
         let Some(schema) = schema.get(&name) else {
-            return finish(self, &mut result, Reply::Error(format!("unknown tool: {name}")));
+            return finish(
+                self,
+                &mut result,
+                Reply::Error(format!("unknown tool: {name}")),
+            );
         };
         if let Err(message) = typed(schema, &mut arguments) {
             return finish(self, &mut result, Reply::Error(message));
         }
         if self.tx.in_flight() >= self.limits.max_replies_in_flight {
-            let failure = Failure::Busy { limit: self.limits.max_replies_in_flight };
+            let failure = Failure::Busy {
+                limit: self.limits.max_replies_in_flight,
+            };
             return finish(self, &mut result, self.backend.failure(&failure));
         }
-        let call = Call { name, arguments, meta };
+        let call = Call {
+            name,
+            arguments,
+            meta,
+        };
         let reply = self.run(&call);
-        let encoded = reply.clone().into_value(self.backend.untrusted(&call)).to_string();
+        let encoded = reply
+            .clone()
+            .into_value(self.backend.untrusted(&call))
+            .to_string();
         if encoded.len() > self.limits.max_result_bytes {
-            let failure = Failure::TooLarge { limit: self.limits.max_result_bytes };
+            let failure = Failure::TooLarge {
+                limit: self.limits.max_result_bytes,
+            };
             return finish(self, &mut result, self.backend.failure(&failure));
         }
-        result["result"] = serde_json::from_str(&encoded).unwrap_or_else(|_| Value::Null);
+        result["result"] = serde_json::from_str(&encoded).unwrap_or(Value::Null);
         self.send(&result)
     }
 
@@ -525,7 +613,11 @@ mod tests {
 
     impl Backend for Echo {
         fn info(&self) -> Info {
-            Info { name: "echo".into(), version: "0.1".into(), instructions: "echoes".into() }
+            Info {
+                name: "echo".into(),
+                version: "0.1".into(),
+                instructions: "echoes".into(),
+            }
         }
         fn tools(&self) -> Vec<Tool> {
             vec![Tool::new(
@@ -552,7 +644,10 @@ mod tests {
     }
 
     fn parse(replies: &[String]) -> Vec<Value> {
-        replies.iter().map(|reply| serde_json::from_str(reply).unwrap()).collect()
+        replies
+            .iter()
+            .map(|reply| serde_json::from_str(reply).unwrap())
+            .collect()
     }
 
     #[test]
@@ -561,15 +656,33 @@ mod tests {
         std::panic::set_hook(Box::new(|_| {}));
         let transport = Capped::new(MemoryTransport::new(), 1024);
         transport.inner.client_sends(request(1, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "c"}})));
-        transport.inner.client_sends(request(2, "tools/list", json!({})));
+        transport
+            .inner
+            .client_sends(request(2, "tools/list", json!({})));
         transport.inner.client_sends(request(3, "tools/call", json!({"name": "echo", "arguments": {"count": "3", "flag": "yes"}, "_meta": {"session": "s"}})));
-        transport.inner.client_sends(request(4, "tools/call", json!({"name": "echo", "arguments": {"count": "x"}})));
-        transport.inner.client_sends(request(5, "tools/call", json!({"name": "nope", "arguments": {}})));
-        transport.inner.client_sends(request(6, "no/such", json!({})));
-        transport.inner.client_sends(request(7, "tools/call", json!({"name": "echo", "_meta": {"panic": true}})));
+        transport.inner.client_sends(request(
+            4,
+            "tools/call",
+            json!({"name": "echo", "arguments": {"count": "x"}}),
+        ));
+        transport.inner.client_sends(request(
+            5,
+            "tools/call",
+            json!({"name": "nope", "arguments": {}}),
+        ));
+        transport
+            .inner
+            .client_sends(request(6, "no/such", json!({})));
+        transport.inner.client_sends(request(
+            7,
+            "tools/call",
+            json!({"name": "echo", "_meta": {"panic": true}}),
+        ));
         transport.inner.client_sends("not json".to_owned());
         transport.inner.client_sends("   ".to_owned());
-        transport.inner.client_sends(json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string());
+        transport.inner.client_sends(
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
+        );
         transport.inner.client_sends("x".repeat(1025));
         let inner = transport.inner.clone();
         serve(&Echo, transport, Limits::default());
@@ -578,8 +691,14 @@ mod tests {
         assert_eq!(replies.len(), 9);
         assert_eq!(replies[0]["result"]["serverInfo"]["name"], "echo");
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(replies[1]["result"]["tools"][0]["inputSchema"]["properties"]["flag"]["type"], "boolean");
-        assert_eq!(replies[1]["result"]["tools"][0]["annotations"]["readOnlyHint"], json!(true));
+        assert_eq!(
+            replies[1]["result"]["tools"][0]["inputSchema"]["properties"]["flag"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            replies[1]["result"]["tools"][0]["annotations"]["readOnlyHint"],
+            json!(true)
+        );
         let call = &replies[2]["result"];
         assert_eq!(call["content"][0]["text"], UNTRUSTED);
         assert_eq!(call["structuredContent"]["args"]["count"], json!(3));
@@ -587,10 +706,23 @@ mod tests {
         assert_eq!(call["structuredContent"]["meta"]["session"], "s");
         assert_eq!(call["_meta"]["untrustedContent"], json!(true));
         assert_eq!(replies[3]["result"]["isError"], json!(true));
-        assert!(replies[3]["result"]["content"][0]["text"].as_str().unwrap().starts_with("`count` takes a whole number (how many)"));
-        assert_eq!(replies[4]["result"]["content"][0]["text"], "unknown tool: nope");
+        assert!(
+            replies[3]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("`count` takes a whole number (how many)")
+        );
+        assert_eq!(
+            replies[4]["result"]["content"][0]["text"],
+            "unknown tool: nope"
+        );
         assert_eq!(replies[5]["error"]["code"], json!(-32601));
-        assert!(replies[6]["result"]["content"][1]["text"].as_str().unwrap().contains("boom"));
+        assert!(
+            replies[6]["result"]["content"][1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("boom")
+        );
         assert_eq!(replies[6]["result"]["isError"], json!(true));
         assert_eq!(replies[7]["error"]["code"], json!(-32700));
         assert_eq!(replies[8]["error"]["code"], json!(-32600));
@@ -600,10 +732,22 @@ mod tests {
     fn stepwise_and_over_cap_gets_busy() {
         let transport = MemoryTransport::new();
         for id in 1..=3 {
-            transport.client_sends(request(id, "tools/call", json!({"name": "echo", "arguments": {}})));
+            transport.client_sends(request(
+                id,
+                "tools/call",
+                json!({"name": "echo", "arguments": {}}),
+            ));
         }
         let (rx, tx) = Transport::split(transport.clone(), 1024);
-        let mut server = Server::new(&Echo, rx, tx, Limits { max_replies_in_flight: 1, ..Limits::default() });
+        let mut server = Server::new(
+            &Echo,
+            rx,
+            tx,
+            Limits {
+                max_replies_in_flight: 1,
+                ..Limits::default()
+            },
+        );
         assert!(server.step());
         assert_eq!(server.in_flight(), 1);
         assert!(server.step());
@@ -611,7 +755,12 @@ mod tests {
         let replies = parse(&transport.take_replies());
         assert_eq!(replies[0]["result"]["isError"], json!(false));
         assert_eq!(replies[1]["result"]["isError"], json!(true));
-        assert!(replies[1]["result"]["content"][0]["text"].as_str().unwrap().contains("1 replies are already waiting"));
+        assert!(
+            replies[1]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("1 replies are already waiting")
+        );
         assert!(server.step());
         let replies = parse(&transport.take_replies());
         assert_eq!(replies[0]["result"]["isError"], json!(false));
@@ -621,12 +770,27 @@ mod tests {
     #[test]
     fn too_large_is_refused() {
         let transport = MemoryTransport::new();
-        transport.client_sends(request(1, "tools/call", json!({"name": "echo", "arguments": {"big": "x".repeat(64)}})));
+        transport.client_sends(request(
+            1,
+            "tools/call",
+            json!({"name": "echo", "arguments": {"big": "x".repeat(64)}}),
+        ));
         let (rx, tx) = Transport::split(transport.clone(), 4096);
-        let mut server = Server::new(&Echo, rx, tx, Limits { max_result_bytes: 128, ..Limits::default() });
+        let mut server = Server::new(
+            &Echo,
+            rx,
+            tx,
+            Limits {
+                max_result_bytes: 128,
+                ..Limits::default()
+            },
+        );
         while server.step() {}
         let replies = parse(&transport.take_replies());
-        assert_eq!(replies[0]["result"]["content"][0]["text"], "the result was over 128 bytes");
+        assert_eq!(
+            replies[0]["result"]["content"][0]["text"],
+            "the result was over 128 bytes"
+        );
         assert_eq!(replies[0]["result"]["isError"], json!(true));
     }
 
@@ -644,7 +808,14 @@ mod tests {
         assert_eq!(args["flag"], json!(true));
         assert_eq!(args["n"], json!(110));
         assert_eq!(args["f"], json!(1.5));
-        for (key, bad) in [("flag", json!("maybe")), ("n", json!("1.5")), ("f", json!("inf")), ("s", json!(5)), ("a", json!("x")), ("o", json!(1))] {
+        for (key, bad) in [
+            ("flag", json!("maybe")),
+            ("n", json!("1.5")),
+            ("f", json!("inf")),
+            ("s", json!(5)),
+            ("a", json!("x")),
+            ("o", json!(1)),
+        ] {
             let mut args = Map::new();
             args.insert(key.into(), bad.clone());
             let error = typed(&schema, &mut args).unwrap_err();
@@ -658,7 +829,10 @@ mod tests {
         assert_eq!(typed(&schema, &mut args), Ok(()));
         assert_eq!(args["flag"], json!(true));
         assert_eq!(typed(&json!({}), &mut args), Ok(()));
-        assert_eq!(typed(&json!({"properties": {"x": {}}}), &mut Map::new()), Ok(()));
+        assert_eq!(
+            typed(&json!({"properties": {"x": {}}}), &mut Map::new()),
+            Ok(())
+        );
         let mut args = Map::new();
         args.insert("flag".into(), json!(0));
         assert_eq!(typed(&schema, &mut args), Ok(()));
@@ -670,8 +844,15 @@ mod tests {
         let value = Reply::text("hi").into_value(false);
         assert_eq!(value["content"][0]["text"], "hi");
         assert_eq!(value["isError"], json!(false));
-        let value = Reply::Content { blocks: vec![], structured: None }.into_value(false);
+        let value = Reply::Content {
+            blocks: vec![],
+            structured: None,
+        }
+        .into_value(false);
         assert_eq!(value["content"][0]["text"], "");
-        assert_eq!(Echo.failure(&Failure::Busy { limit: 4 }), Reply::Error("4 replies are already waiting; drain some, then call again".into()));
+        assert_eq!(
+            Echo.failure(&Failure::Busy { limit: 4 }),
+            Reply::Error("4 replies are already waiting; drain some, then call again".into())
+        );
     }
 }

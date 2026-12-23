@@ -23,8 +23,10 @@ fn authorize_1_grant(bencher: Bencher) {
 
 fn manifest_8k() -> Vec<u8> {
     let mut commands = String::new();
-    for index in 0..100 {
-        commands.push_str(&format!(r#"{{"id":"cmd.{index}","title":"Command number {index} with a longer title"}},"#));
+    for index in 0..130 {
+        commands.push_str(&format!(
+            r#"{{"id":"cmd.{index}","title":"Command number {index} with a longer title"}},"#
+        ));
     }
     commands.pop();
     format!(
@@ -47,7 +49,7 @@ fn manifest_parse_8k(bencher: Bencher) {
 fn receipt_log_append(bencher: Bencher) {
     let mut log = ReceiptLog::new();
     let mut index = 0u64;
-    bencher.bench(|| {
+    bencher.bench_local(|| {
         index += 1;
         let receipt = ConsentReceipt {
             extension: format!("ext.acme.e{index}"),
@@ -64,7 +66,7 @@ fn receipt_log_append(bencher: Bencher) {
 
 #[divan::bench]
 fn redact_event_document(bencher: Bencher) {
-    let mut event = Event::new(EventKind::DocumentChange)
+    let event = Event::new(EventKind::DocumentChange)
         .with_field("uri", serde_json::json!("file:///home/me/proj/src/main.rs"))
         .with_field("language-id", serde_json::json!("rust"))
         .with_field("revision", serde_json::json!(42))
@@ -86,14 +88,20 @@ mod wasm_bench {
     pub struct NoEditor;
 
     impl HostBackend for NoEditor {
-        fn editor_read(&mut self, _range: scode_ext::wasm::EditorRange) -> scode_ext::wasm::ScodeHostResult<String> {
+        fn editor_read(
+            &mut self,
+            _start_line: u32,
+            _start_col: u32,
+            _end_line: u32,
+            _end_col: u32,
+        ) -> Result<String, String> {
             Ok(String::new())
         }
     }
 
     #[divan::bench]
     fn wasm_cold_instantiate(bencher: Bencher) {
-        bencher.bench(|| {
+        bencher.bench_local(|| {
             let host = Host::new(Limits::default()).unwrap();
             let component = host.compile(WELL_BEHAVED).unwrap();
             let instance = Instance::new(&host, &component, Box::new(NoEditor), &GRANTS).unwrap();
@@ -106,9 +114,12 @@ mod wasm_bench {
         let host = Host::new(Limits::default()).unwrap();
         let component = host.compile(WELL_BEHAVED).unwrap();
         let mut instance = Instance::new(&host, &component, Box::new(NoEditor), &GRANTS).unwrap();
+        instance.activate().unwrap();
         instance.call("echo", r#"{"n":1}"#).unwrap();
-        bencher.bench(|| {
-            instance.call(black_box("echo"), black_box(r#"{"n":42,"s":"hello"}"#)).unwrap()
+        bencher.bench_local(|| {
+            instance
+                .call(black_box("echo"), black_box(r#"{"n":42,"s":"hello"}"#))
+                .unwrap()
         });
     }
 
@@ -116,8 +127,9 @@ mod wasm_bench {
     fn wasm_activate(bencher: Bencher) {
         let host = Host::new(Limits::default()).unwrap();
         let component = host.compile(WELL_BEHAVED).unwrap();
-        bencher.bench(|| {
-            let mut instance = Instance::new(&host, &component, Box::new(NoEditor), &GRANTS).unwrap();
+        bencher.bench_local(|| {
+            let mut instance =
+                Instance::new(&host, &component, Box::new(NoEditor), &GRANTS).unwrap();
             instance.activate().unwrap();
         });
     }

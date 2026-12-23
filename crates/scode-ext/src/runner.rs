@@ -33,7 +33,10 @@ impl Fault {
     /// A fault with no detail.
     #[must_use]
     pub fn new(reason: impl Into<String>) -> Fault {
-        Fault { reason: reason.into(), detail: None }
+        Fault {
+            reason: reason.into(),
+            detail: None,
+        }
     }
 
     /// Attaches a detail.
@@ -110,7 +113,9 @@ pub struct Cap {
 
 impl Default for Cap {
     fn default() -> Cap {
-        Cap { live: Arc::new(AtomicUsize::new(0)) }
+        Cap {
+            live: Arc::new(AtomicUsize::new(0)),
+        }
     }
 }
 
@@ -132,10 +137,22 @@ impl Cap {
         let mut live = self.live.load(Ordering::Acquire);
         loop {
             if live >= MAX_LIVE {
-                return Err(ScodeError::new(ErrorCode::Cancelled, "too many live extensions"));
+                return Err(ScodeError::new(
+                    ErrorCode::Cancelled,
+                    "too many live extensions",
+                ));
             }
-            match self.live.compare_exchange_weak(live, live + 1, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return Ok(Slot { live: Arc::clone(&self.live) }),
+            match self.live.compare_exchange_weak(
+                live,
+                live + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Ok(Slot {
+                        live: Arc::clone(&self.live),
+                    });
+                }
                 Err(actual) => live = actual,
             }
         }
@@ -258,7 +275,8 @@ impl<B: Backend> Runner<B> {
         match self.backend.poll() {
             Poll::Pending => {
                 if now_ms.saturating_sub(started) > self.deadline_ms {
-                    let fault = Fault::new("limit").with_detail(format!("call exceeded {} ms", self.deadline_ms));
+                    let fault = Fault::new("limit")
+                        .with_detail(format!("call exceeded {} ms", self.deadline_ms));
                     Some(Err(self.stop(fault)))
                 } else {
                     None
@@ -271,7 +289,9 @@ impl<B: Backend> Runner<B> {
                 if let Some(next) = self.pending.take()
                     && let Err(error) = self.dispatch(next, now_ms)
                 {
-                    return self.fault.clone().map(Err).or(Some(Err(Fault::new("protocol").with_detail(error.to_string()))));
+                    return self.fault.clone().map(Err).or(Some(Err(
+                        Fault::new("protocol").with_detail(error.to_string())
+                    )));
                 }
                 Some(Ok(reply))
             }
@@ -330,7 +350,9 @@ mod tests {
     #[test]
     fn cap_is_enforced_and_slots_release_on_drop() {
         let cap = Cap::new();
-        let runners: Vec<_> = (0..MAX_LIVE).map(|_| Runner::new(&cap, Fake::default(), 50).unwrap()).collect();
+        let runners: Vec<_> = (0..MAX_LIVE)
+            .map(|_| Runner::new(&cap, Fake::default(), 50).unwrap())
+            .collect();
         assert_eq!(cap.live(), MAX_LIVE);
         let error = Runner::new(&cap, Fake::default(), 50).unwrap_err();
         assert_eq!(error.code, ErrorCode::Cancelled);
@@ -346,12 +368,18 @@ mod tests {
         runner.submit("c".into(), 2).unwrap();
         assert_eq!(runner.counters().replaced, 1);
         assert_eq!(runner.counters().calls, 1);
-        runner.backend_mut_for_test().queued.push_back(Ok("ra".into()));
+        runner
+            .backend_mut_for_test()
+            .queued
+            .push_back(Ok("ra".into()));
         assert_eq!(runner.poll(3), Some(Ok("ra".into())));
-        assert_eq!(runner.busy(), true);
+        assert!(runner.busy());
         assert_eq!(runner.counters().calls, 2);
         assert_eq!(runner.counters().last_ms, 3);
-        runner.backend_mut_for_test().queued.push_back(Ok("rc".into()));
+        runner
+            .backend_mut_for_test()
+            .queued
+            .push_back(Ok("rc".into()));
         assert_eq!(runner.poll(10), Some(Ok("rc".into())));
         assert!(!runner.busy());
         assert_eq!(runner.poll(11), None);
@@ -362,7 +390,10 @@ mod tests {
         let mut runner = Runner::new(&Cap::new(), Fake::default(), 50).unwrap();
         runner.submit("a".into(), 0).unwrap();
         runner.submit("b".into(), 1).unwrap();
-        runner.backend_mut_for_test().queued.push_back(Err(Fault::new("fuel")));
+        runner
+            .backend_mut_for_test()
+            .queued
+            .push_back(Err(Fault::new("fuel")));
         let error = runner.poll(2).unwrap().unwrap_err();
         assert_eq!(error, Fault::new("fuel"));
         assert_eq!(runner.state(), State::Quarantined);
@@ -383,7 +414,10 @@ mod tests {
         let mut runner = Runner::new(&Cap::new(), Fake::default(), 50).unwrap();
         runner.submit("a".into(), 100).unwrap();
         assert_eq!(runner.poll(150), None);
-        assert_eq!(runner.poll(151), Some(Err(Fault::new("limit").with_detail("call exceeded 50 ms"))));
+        assert_eq!(
+            runner.poll(151),
+            Some(Err(Fault::new("limit").with_detail("call exceeded 50 ms")))
+        );
         assert_eq!(runner.state(), State::Quarantined);
         let error = runner.fault().unwrap().to_error();
         assert_eq!(error.code, ErrorCode::Cancelled);
@@ -403,7 +437,10 @@ mod tests {
             fn cancel(&mut self) {}
         }
         let mut runner = Runner::new(&Cap::new(), Refuse, 50).unwrap();
-        assert_eq!(runner.submit("a".into(), 0).unwrap_err().code, ErrorCode::Permission);
+        assert_eq!(
+            runner.submit("a".into(), 0).unwrap_err().code,
+            ErrorCode::Permission
+        );
         assert_eq!(runner.state(), State::Quarantined);
 
         struct OneThenRefuse {
@@ -412,7 +449,11 @@ mod tests {
         impl Backend for OneThenRefuse {
             fn start(&mut self, _request: &str) -> Result<(), Fault> {
                 self.started += 1;
-                if self.started == 1 { Ok(()) } else { Err(Fault::new("protocol")) }
+                if self.started == 1 {
+                    Ok(())
+                } else {
+                    Err(Fault::new("protocol"))
+                }
             }
             fn poll(&mut self) -> Poll {
                 Poll::Done(Ok("x".into()))

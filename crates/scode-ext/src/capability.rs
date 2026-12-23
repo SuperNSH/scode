@@ -86,7 +86,9 @@ impl Capability {
     #[must_use]
     pub const fn implies(self) -> Option<Capability> {
         match self {
-            Capability::EditorDecorations | Capability::EditorDiagnostics => Some(Capability::EditorRead),
+            Capability::EditorDecorations | Capability::EditorDiagnostics => {
+                Some(Capability::EditorRead)
+            }
             _ => None,
         }
     }
@@ -255,7 +257,10 @@ impl Event {
     /// A new event of `kind` with no fields.
     #[must_use]
     pub fn new(kind: EventKind) -> Event {
-        Event { kind, fields: BTreeMap::new() }
+        Event {
+            kind,
+            fields: BTreeMap::new(),
+        }
     }
 
     /// Adds a field.
@@ -297,50 +302,109 @@ mod tests {
     fn codes_round_trip() {
         for capability in Capability::ALL {
             assert_eq!(Capability::parse(capability.code()), Ok(capability));
-            assert_eq!(serde_json::to_string(&capability).unwrap(), format!("\"{}\"", capability.code()));
+            assert_eq!(
+                serde_json::to_string(&capability).unwrap(),
+                format!("\"{}\"", capability.code())
+            );
         }
-        assert_eq!(Capability::parse("network"), Err(ScodeError::new(ErrorCode::Parse, "unknown capability: network")));
+        assert_eq!(
+            Capability::parse("network"),
+            Err(ScodeError::new(
+                ErrorCode::Parse,
+                "unknown capability: network"
+            ))
+        );
     }
 
     #[test]
     fn exact_match_authorizes() {
-        assert_eq!(authorize(&[Capability::EditorRead, Capability::UiStatus], &[Capability::UiStatus, Capability::EditorRead]), Ok(()));
+        assert_eq!(
+            authorize(
+                &[Capability::EditorRead, Capability::UiStatus],
+                &[Capability::UiStatus, Capability::EditorRead]
+            ),
+            Ok(())
+        );
         assert_eq!(authorize(&[], &[]), Ok(()));
     }
 
     #[test]
     fn over_grant_is_an_error() {
-        let error = authorize(&[Capability::EditorRead], &[Capability::EditorRead, Capability::UiOutput]).unwrap_err();
+        let error = authorize(
+            &[Capability::EditorRead],
+            &[Capability::EditorRead, Capability::UiOutput],
+        )
+        .unwrap_err();
         assert_eq!(error.code, ErrorCode::Permission);
         assert!(error.message.contains("over-grant"));
     }
 
     #[test]
     fn under_grant_is_an_error() {
-        let error = authorize(&[Capability::EditorRead, Capability::FsRead], &[Capability::EditorRead]).unwrap_err();
+        let error = authorize(
+            &[Capability::EditorRead, Capability::FsRead],
+            &[Capability::EditorRead],
+        )
+        .unwrap_err();
         assert_eq!(error.code, ErrorCode::Permission);
         assert!(!error.message.contains("over-grant"));
     }
 
     #[test]
     fn duplicates_on_either_side_are_an_error() {
-        assert_eq!(authorize(&[Capability::EditorRead, Capability::EditorRead], &[Capability::EditorRead]).unwrap_err().code, ErrorCode::Parse);
-        assert_eq!(authorize(&[Capability::EditorRead], &[Capability::EditorRead, Capability::EditorRead]).unwrap_err().code, ErrorCode::Parse);
+        assert_eq!(
+            authorize(
+                &[Capability::EditorRead, Capability::EditorRead],
+                &[Capability::EditorRead]
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Parse
+        );
+        assert_eq!(
+            authorize(
+                &[Capability::EditorRead],
+                &[Capability::EditorRead, Capability::EditorRead]
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Parse
+        );
     }
 
     #[test]
     fn legacy_spelling_folds() {
         assert!(has(&[Capability::LegacyEditorRead], Capability::EditorRead));
         assert!(has(&[Capability::EditorRead], Capability::LegacyEditorRead));
-        assert_eq!(authorize(&[Capability::LegacyEditorRead], &[Capability::EditorRead]), Ok(()));
-        assert_eq!(authorize(&[Capability::LegacyEditorRead], &[Capability::EditorRead, Capability::LegacyEditorRead]).unwrap_err().code, ErrorCode::Parse);
-        assert_eq!(Capability::LegacyEditorRead.canonical(), Capability::EditorRead);
+        assert_eq!(
+            authorize(&[Capability::LegacyEditorRead], &[Capability::EditorRead]),
+            Ok(())
+        );
+        assert_eq!(
+            authorize(
+                &[Capability::LegacyEditorRead],
+                &[Capability::EditorRead, Capability::LegacyEditorRead]
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Parse
+        );
+        assert_eq!(
+            Capability::LegacyEditorRead.canonical(),
+            Capability::EditorRead
+        );
     }
 
     #[test]
     fn implications_table() {
-        assert_eq!(Capability::EditorDecorations.implies(), Some(Capability::EditorRead));
-        assert_eq!(Capability::EditorDiagnostics.implies(), Some(Capability::EditorRead));
+        assert_eq!(
+            Capability::EditorDecorations.implies(),
+            Some(Capability::EditorRead)
+        );
+        assert_eq!(
+            Capability::EditorDiagnostics.implies(),
+            Some(Capability::EditorRead)
+        );
         assert_eq!(Capability::EditorRead.implies(), None);
         assert_eq!(Capability::FsRead.implies(), None);
     }
@@ -371,16 +435,51 @@ mod tests {
 
     #[test]
     fn redaction_one_case_per_event_kind() {
-        let all = grants(&[Capability::EditorRead, Capability::FsRead, Capability::ConfigRead]);
-        let cases: Vec<(EventKind, Vec<&str>, Vec<&str>, Vec<Capability>)> = vec![
+        let all = grants(&[
+            Capability::EditorRead,
+            Capability::FsRead,
+            Capability::ConfigRead,
+        ]);
+        type Case<'a> = (EventKind, Vec<&'a str>, Vec<&'a str>, Vec<Capability>);
+        let cases: Vec<Case<'_>> = vec![
             (EventKind::Activate, vec![], vec![], vec![]),
-            (EventKind::DocumentOpen, vec!["uri", "text"], vec!["text", "uri"], vec![]),
-            (EventKind::DocumentChange, vec!["uri", "text"], vec![], vec![Capability::EditorRead]),
-            (EventKind::DocumentSave, vec!["uri"], vec![], vec![Capability::EditorRead]),
+            (
+                EventKind::DocumentOpen,
+                vec!["uri", "text"],
+                vec!["text", "uri"],
+                vec![],
+            ),
+            (
+                EventKind::DocumentChange,
+                vec!["uri", "text"],
+                vec![],
+                vec![Capability::EditorRead],
+            ),
+            (
+                EventKind::DocumentSave,
+                vec!["uri"],
+                vec![],
+                vec![Capability::EditorRead],
+            ),
             (EventKind::DocumentClose, vec!["uri"], vec!["uri"], vec![]),
-            (EventKind::Command, vec!["command-id", "args"], vec![], vec![]),
-            (EventKind::ConfigChange, vec!["config"], vec![], vec![Capability::ConfigRead]),
-            (EventKind::FileChange, vec!["files"], vec!["files"], vec![Capability::EditorRead]),
+            (
+                EventKind::Command,
+                vec!["command-id", "args"],
+                vec![],
+                vec![],
+            ),
+            (
+                EventKind::ConfigChange,
+                vec!["config"],
+                vec![],
+                vec![Capability::ConfigRead],
+            ),
+            (
+                EventKind::FileChange,
+                vec!["files"],
+                vec!["files"],
+                vec![Capability::EditorRead],
+            ),
         ];
         for (kind, keys, expect_removed, grant_set) in cases {
             let mut event = Event::new(kind);

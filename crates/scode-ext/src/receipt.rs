@@ -67,7 +67,10 @@ impl ConsentReceipt {
     /// Validates a receipt's shape.
     pub fn validate(&self) -> ScodeResult<()> {
         if self.extension.is_empty() || self.extension.len() > MAX_NAME_BYTES {
-            return Err(ScodeError::new(ErrorCode::Parse, "receipt extension name invalid"));
+            return Err(ScodeError::new(
+                ErrorCode::Parse,
+                "receipt extension name invalid",
+            ));
         }
         if self.version.is_empty() || self.version.len() > 64 {
             return Err(ScodeError::new(ErrorCode::Parse, "receipt version invalid"));
@@ -76,7 +79,10 @@ impl ConsentReceipt {
             return Err(ScodeError::new(ErrorCode::Parse, "receipt scope invalid"));
         }
         if self.scope.chars().any(|c| c.is_control()) {
-            return Err(ScodeError::new(ErrorCode::Parse, "receipt scope has control characters"));
+            return Err(ScodeError::new(
+                ErrorCode::Parse,
+                "receipt scope has control characters",
+            ));
         }
         Ok(())
     }
@@ -114,7 +120,9 @@ impl ReceiptLog {
     /// An empty log.
     #[must_use]
     pub const fn new() -> ReceiptLog {
-        ReceiptLog { receipts: Vec::new() }
+        ReceiptLog {
+            receipts: Vec::new(),
+        }
     }
 
     /// Number of receipts held.
@@ -165,7 +173,8 @@ impl ReceiptLog {
     /// for the same extension disagree (which never authorizes anything).
     pub fn capabilities_for(&self, extension: &str, version: &str) -> ScodeResult<Vec<Capability>> {
         let receipts = self.grants_for(extension, version);
-        let capabilities: Vec<Capability> = receipts.iter().map(|receipt| receipt.capability).collect();
+        let capabilities: Vec<Capability> =
+            receipts.iter().map(|receipt| receipt.capability).collect();
         check_distinct(&capabilities, "receipts")?;
         Ok(capabilities)
     }
@@ -173,7 +182,8 @@ impl ReceiptLog {
     /// Revokes every receipt of `extension` (all versions). Returns how many were removed.
     pub fn revoke(&mut self, extension: &str) -> usize {
         let before = self.receipts.len();
-        self.receipts.retain(|receipt| receipt.extension != extension);
+        self.receipts
+            .retain(|receipt| receipt.extension != extension);
         before - self.receipts.len()
     }
 
@@ -203,7 +213,9 @@ impl ReceiptLog {
         let reader = BufReader::new(r.take(MAX_LOG_BYTES as u64 + 1));
         let mut total = 0usize;
         for line in reader.split(b'\n') {
-            let line = line.map_err(|e| ScodeError::new(ErrorCode::Io, format!("receipt log read failed: {e}")))?;
+            let line = line.map_err(|e| {
+                ScodeError::new(ErrorCode::Io, format!("receipt log read failed: {e}"))
+            })?;
             total = total.saturating_add(line.len() + 1);
             if total > MAX_LOG_BYTES {
                 return Err(ScodeError::new(ErrorCode::Parse, "receipt log over 1 MiB"));
@@ -232,7 +244,8 @@ impl ReceiptLog {
 
     /// Loads NDJSON from a file.
     pub fn load_path(&mut self, path: &Path) -> ScodeResult<LoadStats> {
-        let file = std::fs::File::open(path).map_err(|e| ScodeError::new(ErrorCode::Io, format!("receipt log open failed: {e}")))?;
+        let file = std::fs::File::open(path)
+            .map_err(|e| ScodeError::new(ErrorCode::Io, format!("receipt log open failed: {e}")))?;
         self.load_ndjson(file)
     }
 }
@@ -250,17 +263,34 @@ pub struct Package {
 
 impl Package {
     /// Builds and bounds a package; the manifest must validate.
-    pub fn new(manifest_bytes: Vec<u8>, component_bytes: Vec<u8>, signature: Option<Vec<u8>>) -> ScodeResult<Package> {
+    pub fn new(
+        manifest_bytes: Vec<u8>,
+        component_bytes: Vec<u8>,
+        signature: Option<Vec<u8>>,
+    ) -> ScodeResult<Package> {
         if manifest_bytes.len() > manifest::MAX_MANIFEST_BYTES {
             return Err(ScodeError::new(ErrorCode::Parse, "manifest over 256 KiB"));
         }
         if component_bytes.is_empty() || component_bytes.len() > MAX_COMPONENT_BYTES {
-            return Err(ScodeError::new(ErrorCode::Parse, "component empty or over 20 MiB"));
+            return Err(ScodeError::new(
+                ErrorCode::Parse,
+                "component empty or over 20 MiB",
+            ));
         }
-        if signature.as_ref().is_some_and(|s| s.len() > MAX_SIGNATURE_BYTES) {
-            return Err(ScodeError::new(ErrorCode::Parse, "signature envelope over 4 KiB"));
+        if signature
+            .as_ref()
+            .is_some_and(|s| s.len() > MAX_SIGNATURE_BYTES)
+        {
+            return Err(ScodeError::new(
+                ErrorCode::Parse,
+                "signature envelope over 4 KiB",
+            ));
         }
-        let package = Package { manifest_bytes, component_bytes, signature };
+        let package = Package {
+            manifest_bytes,
+            component_bytes,
+            signature,
+        };
         package.manifest()?;
         Ok(package)
     }
@@ -283,10 +313,20 @@ impl Package {
     /// `magic "SCX1" | u32le manifest_len | u32le component_len | u32le signature_len |
     /// manifest | component | signature`.
     pub fn to_scx(&self) -> ScodeResult<Vec<u8>> {
-        let mut out = Vec::with_capacity(SCX_HEADER_BYTES + self.manifest_bytes.len() + self.component_bytes.len() + self.signature.as_ref().map_or(0, Vec::len));
+        let mut out = Vec::with_capacity(
+            SCX_HEADER_BYTES
+                + self.manifest_bytes.len()
+                + self.component_bytes.len()
+                + self.signature.as_ref().map_or(0, Vec::len),
+        );
         out.extend_from_slice(&SCX_MAGIC);
-        for len in [self.manifest_bytes.len(), self.component_bytes.len(), self.signature.as_ref().map_or(0, Vec::len)] {
-            let len = u32::try_from(len).map_err(|_| ScodeError::new(ErrorCode::Parse, "scx part over 4 GiB"))?;
+        for len in [
+            self.manifest_bytes.len(),
+            self.component_bytes.len(),
+            self.signature.as_ref().map_or(0, Vec::len),
+        ] {
+            let len = u32::try_from(len)
+                .map_err(|_| ScodeError::new(ErrorCode::Parse, "scx part over 4 GiB"))?;
             out.extend_from_slice(&len.to_le_bytes());
         }
         out.extend_from_slice(&self.manifest_bytes);
@@ -300,24 +340,36 @@ impl Package {
     /// Parses a `.scx` v1 container; wrong magic, short input or length lies are `E_PARSE`.
     pub fn from_scx(bytes: &[u8]) -> ScodeResult<Package> {
         if bytes.len() < SCX_HEADER_BYTES {
-            return Err(ScodeError::new(ErrorCode::Parse, "scx shorter than its header"));
+            return Err(ScodeError::new(
+                ErrorCode::Parse,
+                "scx shorter than its header",
+            ));
         }
         if bytes[..4] != SCX_MAGIC {
             return Err(ScodeError::new(ErrorCode::Parse, "scx magic mismatch"));
         }
-        let lengths = [4usize, 8, 12].map(|at| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize);
+        let lengths = [4usize, 8, 12].map(|at| {
+            u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
+        });
         let total = SCX_HEADER_BYTES
             .checked_add(lengths[0])
             .and_then(|sum| sum.checked_add(lengths[1]))
             .and_then(|sum| sum.checked_add(lengths[2]))
             .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "scx lengths overflow"))?;
         if total != bytes.len() {
-            return Err(ScodeError::new(ErrorCode::Parse, "scx lengths do not add up to the file"));
+            return Err(ScodeError::new(
+                ErrorCode::Parse,
+                "scx lengths do not add up to the file",
+            ));
         }
         let manifest_end = SCX_HEADER_BYTES + lengths[0];
         let component_end = manifest_end + lengths[1];
         let signature = (lengths[2] > 0).then(|| bytes[component_end..].to_vec());
-        Package::new(bytes[SCX_HEADER_BYTES..manifest_end].to_vec(), bytes[manifest_end..component_end].to_vec(), signature)
+        Package::new(
+            bytes[SCX_HEADER_BYTES..manifest_end].to_vec(),
+            bytes[manifest_end..component_end].to_vec(),
+            signature,
+        )
     }
 }
 
@@ -346,7 +398,10 @@ pub struct Ed25519Verifier;
 impl Verifier for Ed25519Verifier {
     fn verify(&self, package: &Package) -> ScodeResult<()> {
         if package.signature.is_none() {
-            return Err(ScodeError::new(ErrorCode::Permission, "package is unsigned"));
+            return Err(ScodeError::new(
+                ErrorCode::Permission,
+                "package is unsigned",
+            ));
         }
         Err(ScodeError::new(ErrorCode::Unsupported, "no signing key"))
     }
@@ -373,7 +428,12 @@ mod tests {
 
     fn package() -> Package {
         let manifest = serde_json::json!({"name":"ext.acme.todo","version":"1.2.0","api":"^1","capabilities":["editor.read"],"permissions":"none"});
-        Package::new(serde_json::to_vec(&manifest).unwrap(), component(), Some(vec![1, 2, 3])).unwrap()
+        Package::new(
+            serde_json::to_vec(&manifest).unwrap(),
+            component(),
+            Some(vec![1, 2, 3]),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -383,8 +443,22 @@ mod tests {
             line,
             r#"{"extension":"ext.acme.todo","version":"1.2.0","capability":"editor.read","scope":"workspace:/home/me/proj","granted_at_ms":1700000000000,"source":"user"}"#
         );
-        assert!(ConsentReceipt { scope: String::new(), ..receipt(Capability::EditorRead) }.validate().is_err());
-        assert!(ConsentReceipt { scope: "a\nb".into(), ..receipt(Capability::EditorRead) }.validate().is_err());
+        assert!(
+            ConsentReceipt {
+                scope: String::new(),
+                ..receipt(Capability::EditorRead)
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            ConsentReceipt {
+                scope: "a\nb".into(),
+                ..receipt(Capability::EditorRead)
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
@@ -405,14 +479,29 @@ mod tests {
         again.source = Source::Policy;
         log.append(again).unwrap();
         assert_eq!(log.len(), 2);
-        let policy = log.grants_for("ext.acme.todo", "1.2.0").into_iter().find(|r| r.capability == Capability::EditorRead).unwrap();
+        let policy = log
+            .grants_for("ext.acme.todo", "1.2.0")
+            .into_iter()
+            .find(|r| r.capability == Capability::EditorRead)
+            .unwrap();
         assert_eq!(policy.source, Source::Policy);
         assert_eq!(log.receipts()[0].capability, Capability::UiStatus);
         assert!(log.grants_for("ext.acme.todo", "1.3.0").is_empty());
-        assert_eq!(log.capabilities_for("ext.acme.todo", "1.2.0").unwrap().len(), 2);
+        assert_eq!(
+            log.capabilities_for("ext.acme.todo", "1.2.0")
+                .unwrap()
+                .len(),
+            2
+        );
         assert_eq!(log.revoke("ext.acme.todo"), 2);
         assert!(log.is_empty());
-        assert!(log.append(ConsentReceipt { extension: String::new(), ..receipt(Capability::EditorRead) }).is_err());
+        assert!(
+            log.append(ConsentReceipt {
+                extension: String::new(),
+                ..receipt(Capability::EditorRead)
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -428,7 +517,14 @@ mod tests {
         text.push('\n');
         let mut loaded = ReceiptLog::new();
         let stats = loaded.load_ndjson(text.as_bytes()).unwrap();
-        assert_eq!(stats, LoadStats { loaded: 2, skipped: 3, overflowed: 0 });
+        assert_eq!(
+            stats,
+            LoadStats {
+                loaded: 2,
+                skipped: 3,
+                overflowed: 0
+            }
+        );
         assert_eq!(loaded, log);
 
         let mut loaded = ReceiptLog::new();
@@ -438,15 +534,29 @@ mod tests {
             overflow.push_str(&format!("{{\"extension\":\"ext.o{index}\",\"version\":\"1\",\"capability\":\"ui.output\",\"scope\":\"global\",\"granted_at_ms\":1,\"source\":\"user\"}}\n"));
         }
         let stats = loaded.load_ndjson(overflow.as_bytes()).unwrap();
-        assert_eq!(stats, LoadStats { loaded: MAX_RECEIPTS - 1, skipped: 0, overflowed: 1 });
+        assert_eq!(
+            stats,
+            LoadStats {
+                loaded: MAX_RECEIPTS - 1,
+                skipped: 0,
+                overflowed: 1
+            }
+        );
         assert_eq!(loaded.len(), MAX_RECEIPTS);
 
         let big = vec![b'\n'; MAX_LOG_BYTES + 2];
-        assert_eq!(ReceiptLog::new().load_ndjson(big.as_slice()).unwrap_err().code, ErrorCode::Parse);
+        assert_eq!(
+            ReceiptLog::new()
+                .load_ndjson(big.as_slice())
+                .unwrap_err()
+                .code,
+            ErrorCode::Parse
+        );
         let mut sink = Vec::new();
         log.append_ndjson(&mut sink).unwrap();
         assert_eq!(sink, bytes);
-        let path = std::env::temp_dir().join(format!("scode-ext-receipt-{}.ndjson", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("scode-ext-receipt-{}.ndjson", std::process::id()));
         std::fs::write(&path, &sink).unwrap();
         assert_eq!(ReceiptLog::new().load_path(&path).unwrap().loaded, 2);
         std::fs::remove_file(&path).unwrap();
@@ -460,7 +570,12 @@ mod tests {
         assert_eq!(Package::from_scx(&bytes).unwrap(), package);
         assert_eq!(&bytes[..4], b"SCX1");
         let unsigned = Package::new(package.manifest_bytes.clone(), component(), None).unwrap();
-        assert_eq!(Package::from_scx(&unsigned.to_scx().unwrap()).unwrap().signature, None);
+        assert_eq!(
+            Package::from_scx(&unsigned.to_scx().unwrap())
+                .unwrap()
+                .signature,
+            None
+        );
 
         let mut bad_magic = bytes.clone();
         bad_magic[0] = b'X';
@@ -475,8 +590,22 @@ mod tests {
         assert!(Package::from_scx(b"").is_err());
         assert!(Package::new(b"{}".to_vec(), component(), None).is_err());
         assert!(Package::new(package.manifest_bytes.clone(), Vec::new(), None).is_err());
-        assert!(Package::new(package.manifest_bytes.clone(), vec![0; MAX_COMPONENT_BYTES + 1], None).is_err());
-        assert!(Package::new(package.manifest_bytes.clone(), component(), Some(vec![0; MAX_SIGNATURE_BYTES + 1])).is_err());
+        assert!(
+            Package::new(
+                package.manifest_bytes.clone(),
+                vec![0; MAX_COMPONENT_BYTES + 1],
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            Package::new(
+                package.manifest_bytes.clone(),
+                component(),
+                Some(vec![0; MAX_SIGNATURE_BYTES + 1])
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -487,7 +616,13 @@ mod tests {
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert_eq!(error.message, "no signing key");
         let unsigned = Package::new(package.manifest_bytes.clone(), component(), None).unwrap();
-        assert_eq!(Ed25519Verifier.verify(&unsigned).unwrap_err().code, ErrorCode::Permission);
-        assert_eq!(package.signed_bytes()[package.manifest_bytes.len()..], component()[..]);
+        assert_eq!(
+            Ed25519Verifier.verify(&unsigned).unwrap_err().code,
+            ErrorCode::Permission
+        );
+        assert_eq!(
+            package.signed_bytes()[package.manifest_bytes.len()..],
+            component()[..]
+        );
     }
 }

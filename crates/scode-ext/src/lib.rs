@@ -25,5 +25,7 @@ pub mod wasm;
 
 pub use capability::{Capability, Event, EventKind, authorize, has, redact_event};
 pub use manifest::{Contribution, Manifest, parse_manifest, serialize_manifest};
-pub use receipt::{ConsentReceipt, Ed25519Verifier, NoVerifier, Package, ReceiptLog, Source, Verifier};
+pub use receipt::{
+    ConsentReceipt, Ed25519Verifier, NoVerifier, Package, ReceiptLog, Source, Verifier,
+};
 pub use runner::{Backend, Cap, Counters, Fault, Poll, Runner, State};

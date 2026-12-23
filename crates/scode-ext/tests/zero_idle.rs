@@ -42,15 +42,26 @@ fn sources() -> Vec<PathBuf> {
             }
         }
     }
-    assert!(files.len() >= 6, "expected the core modules, found {files:?}");
+    assert!(
+        files.len() >= 6,
+        "expected the core modules, found {files:?}"
+    );
     files
 }
 
 fn scan_sources() {
     for path in sources() {
-        let text: String = std::fs::read_to_string(&path).unwrap().replace("#![forbid(unsafe_code)]", "");
-        let text: Vec<&str> = text.lines().map(|line| line.split("//").next().unwrap_or("")).collect();
-        let text = text.join("\n").replace("&'static", "").replace("\"static\"", "");
+        let text: String = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("#![forbid(unsafe_code)]", "");
+        let text: Vec<&str> = text
+            .lines()
+            .map(|line| line.split("//").next().unwrap_or(""))
+            .collect();
+        let text = text
+            .join("\n")
+            .replace("&'static", "")
+            .replace("\"static\"", "");
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         assert!(!text.contains("thread::spawn"), "{name}: thread::spawn");
         assert!(!text.contains("std::thread"), "{name}: std::thread");
@@ -61,7 +72,12 @@ fn scan_sources() {
             let code = line.split("//").next().unwrap_or("").trim();
             if code.contains("static") {
                 let rest = code.split("static").nth(1).unwrap_or("").trim_start();
-                assert!(rest.starts_with(':'), "{}:{}: non-reference static: {code}", name, index + 1);
+                assert!(
+                    rest.starts_with(':'),
+                    "{}:{}: non-reference static: {code}",
+                    name,
+                    index + 1
+                );
             }
         }
     }

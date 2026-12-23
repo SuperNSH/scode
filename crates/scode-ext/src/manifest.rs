@@ -58,7 +58,7 @@ pub struct DiagnosticContribution {
 }
 
 /// A contributed status-bar item.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize,Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusContribution {
     /// Item id.
@@ -157,8 +157,13 @@ impl Manifest {
         if labels.len() < 2
             || labels.iter().any(|label| {
                 label.is_empty()
-                    || !label.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-                    || !label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                    || !label
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                    || !label
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
             })
         {
             return Err(package("name must be ext.<reverse-domain>"));
@@ -191,10 +196,42 @@ impl Manifest {
     /// Every contribution must be well-formed, unique, inside the caps, and covered.
     fn validate_contributions(&self) -> ScodeResult<()> {
         let groups: [(&str, Vec<&str>, Option<Capability>); 4] = [
-            ("commands", self.contributions.commands.iter().map(|c| c.id.as_str()).collect(), Contribution::Command.requires()),
-            ("decorations", self.contributions.decorations.iter().map(|c| c.token.as_str()).collect(), Contribution::Decoration.requires()),
-            ("diagnostics", self.contributions.diagnostics.iter().map(|c| c.owner.as_str()).collect(), Contribution::Diagnostic.requires()),
-            ("status", self.contributions.status.iter().map(|c| c.id.as_str()).collect(), Contribution::Status.requires()),
+            (
+                "commands",
+                self.contributions
+                    .commands
+                    .iter()
+                    .map(|c| c.id.as_str())
+                    .collect(),
+                Contribution::Command.requires(),
+            ),
+            (
+                "decorations",
+                self.contributions
+                    .decorations
+                    .iter()
+                    .map(|c| c.token.as_str())
+                    .collect(),
+                Contribution::Decoration.requires(),
+            ),
+            (
+                "diagnostics",
+                self.contributions
+                    .diagnostics
+                    .iter()
+                    .map(|c| c.owner.as_str())
+                    .collect(),
+                Contribution::Diagnostic.requires(),
+            ),
+            (
+                "status",
+                self.contributions
+                    .status
+                    .iter()
+                    .map(|c| c.id.as_str())
+                    .collect(),
+                Contribution::Status.requires(),
+            ),
         ];
         let total: usize = groups.iter().map(|(_, ids, _)| ids.len()).sum();
         if total > MAX_CONTRIBUTIONS {
@@ -213,7 +250,9 @@ impl Manifest {
             }
             for id in ids {
                 if !valid_id(id) || !seen.insert(id) {
-                    return Err(package(format!("invalid or duplicate contribution id in {what}")));
+                    return Err(package(format!(
+                        "invalid or duplicate contribution id in {what}"
+                    )));
                 }
             }
         }
@@ -269,7 +308,9 @@ fn valid_version(value: &str) -> bool {
                 && (*part == "0" || !part.starts_with('0'))
                 && part.chars().all(|c| c.is_ascii_digit())
         })
-        && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
 }
 
 fn forbidden_char(c: char) -> bool {
@@ -325,7 +366,8 @@ pub fn parse_manifest(bytes: &[u8]) -> ScodeResult<Manifest> {
     let text = std::str::from_utf8(bytes).map_err(|_| package("manifest is not UTF-8"))?;
     let value: Value = serde_json::from_str(text).map_err(|_| package("manifest is not JSON"))?;
     check_json(&value)?;
-    let manifest: Manifest = serde_json::from_str(text).map_err(|e| package(format!("invalid manifest: {e}")))?;
+    let manifest: Manifest =
+        serde_json::from_str(text).map_err(|e| package(format!("invalid manifest: {e}")))?;
     manifest.validate()?;
     Ok(manifest)
 }
@@ -376,15 +418,23 @@ mod tests {
     #[test]
     fn over_grant_of_contributions_is_refused() {
         let mut m = manifest(&[Capability::EditorRead]);
-        m.contributions.decorations.push(DecorationContribution { token: "t".into() });
+        m.contributions
+            .decorations
+            .push(DecorationContribution { token: "t".into() });
         let error = parse_manifest(json_for(&m).as_bytes()).unwrap_err();
         assert_eq!(error.code, ErrorCode::Permission);
-        assert!(error.message.contains("decorations contributions require editor.decorations"));
+        assert!(
+            error
+                .message
+                .contains("decorations contributions require editor.decorations")
+        );
     }
 
     #[test]
     fn implied_capability_missing_is_refused() {
-        let error = manifest(&[Capability::EditorDiagnostics]).validate().unwrap_err();
+        let error = manifest(&[Capability::EditorDiagnostics])
+            .validate()
+            .unwrap_err();
         assert_eq!(error.code, ErrorCode::Permission);
         assert!(error.message.contains("requires editor.read"));
     }
@@ -392,13 +442,19 @@ mod tests {
     #[test]
     fn unknown_keys_are_refused() {
         let text = r#"{"name":"ext.acme.todo","version":"1.2.0","api":"^1","capabilities":[],"permissions":"none","network":true}"#;
-        assert_eq!(parse_manifest(text.as_bytes()).unwrap_err().code, ErrorCode::Parse);
+        assert_eq!(
+            parse_manifest(text.as_bytes()).unwrap_err().code,
+            ErrorCode::Parse
+        );
     }
 
     #[test]
     fn duplicate_capabilities_are_refused() {
         let text = r#"{"name":"ext.acme.todo","version":"1.2.0","api":"^1","capabilities":["ui.status","ui.status"],"permissions":"none"}"#;
-        assert_eq!(parse_manifest(text.as_bytes()).unwrap_err().code, ErrorCode::Parse);
+        assert_eq!(
+            parse_manifest(text.as_bytes()).unwrap_err().code,
+            ErrorCode::Parse
+        );
         let text = r#"{"name":"ext.acme.todo","version":"1.2.0","api":"^1","capabilities":["editor.read","documents.read"],"permissions":"none"}"#;
         assert!(parse_manifest(text.as_bytes()).is_err());
     }
@@ -420,7 +476,11 @@ mod tests {
             r#"{"name":"ext.acme.todo","version":"1.2","api":"^1","capabilities":[],"permissions":"none"}"#,
             r#"{"name":"ext.acme.todo","version":"01.2.0","api":"^1","capabilities":[],"permissions":"none"}"#,
         ] {
-            assert_eq!(parse_manifest(text.as_bytes()).unwrap_err().code, ErrorCode::Parse, "{text}");
+            assert_eq!(
+                parse_manifest(text.as_bytes()).unwrap_err().code,
+                ErrorCode::Parse,
+                "{text}"
+            );
         }
     }
 
@@ -429,19 +489,30 @@ mod tests {
         let deep = "{\"name\":\"ext.acme.todo\",\"version\":\"1.2.0\",\"api\":\"^1\",\"capabilities\":[],\"permissions\":\"none\",\"contributions\":{\"commands\":[{\"id\":\"a\",\"title\":\"x";
         assert!(parse_manifest(deep.as_bytes()).is_err());
         let nested = format!("{}{}", "[".repeat(20), "]".repeat(20));
-        assert_eq!(check_json(&serde_json::from_str(&nested).unwrap()).unwrap_err().code, ErrorCode::Parse);
+        assert_eq!(
+            check_json(&serde_json::from_str(&nested).unwrap())
+                .unwrap_err()
+                .code,
+            ErrorCode::Parse
+        );
         assert_eq!(check_json(&serde_json::json!({"a": {"b": {"c": {"d": {"e": {"f": {"g": {"h": {"i": {"j": {"k": {"l": {"m": {"n": {"o": {"p": {"q": 1}}}}}}}}}}}}}}}}})).unwrap_err().code, ErrorCode::Parse);
         assert_eq!(check_json(&serde_json::json!(1)).unwrap(), ());
         let long = "x".repeat(MAX_STRING_BYTES + 1);
         assert!(check_json(&Value::String(long)).is_err());
-        let big = format!("{{\"name\":\"ext.acme.todo\",\"version\":\"1.2.0\",\"api\":\"^1\",\"capabilities\":[],\"permissions\":\"none\",\"contributions\":{{\"status\":[{{\"id\":\"a\",\"text\":\"{}\"}}]}}}}", "y".repeat(MAX_STRING_BYTES + 1));
+        let big = format!(
+            "{{\"name\":\"ext.acme.todo\",\"version\":\"1.2.0\",\"api\":\"^1\",\"capabilities\":[],\"permissions\":\"none\",\"contributions\":{{\"status\":[{{\"id\":\"a\",\"text\":\"{}\"}}]}}}}",
+            "y".repeat(MAX_STRING_BYTES + 1)
+        );
         assert!(parse_manifest(big.as_bytes()).is_err());
         let mut oversized = "{\"name\":\"ext.acme.todo\",\"version\":\"1.2.0\",\"api\":\"^1\",\"capabilities\":[],\"permissions\":\"none\"}".to_owned();
         while oversized.len() <= MAX_MANIFEST_BYTES {
             oversized.push(' ');
         }
         assert!(oversized.len() > MAX_MANIFEST_BYTES);
-        assert_eq!(parse_manifest(oversized.as_bytes()).unwrap_err().code, ErrorCode::Parse);
+        assert_eq!(
+            parse_manifest(oversized.as_bytes()).unwrap_err().code,
+            ErrorCode::Parse
+        );
         assert!(parse_manifest(b"\xff\xfe").is_err());
         assert!(parse_manifest(b"").is_err());
         assert!(parse_manifest(b"null").is_err());
@@ -449,7 +520,18 @@ mod tests {
 
     #[test]
     fn never_panics_on_noise() {
-        let noise: &[&str] = &["[", "{", "\"", "1e999", "-0", "tru", "[]", "{}", "{\"capabilities\":null}", "{\"contributions\":null}"];
+        let noise: &[&str] = &[
+            "[",
+            "{",
+            "\"",
+            "1e999",
+            "-0",
+            "tru",
+            "[]",
+            "{}",
+            "{\"capabilities\":null}",
+            "{\"contributions\":null}",
+        ];
         for text in noise {
             let _ = parse_manifest(text.as_bytes());
         }

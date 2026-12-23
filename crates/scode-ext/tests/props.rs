@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
-use scode_ext::capability::{Capability, Event, EventKind, authorize, field_capability, has, is_public_field, redact_event};
+use scode_ext::capability::{
+    Capability, Event, EventKind, authorize, field_capability, has, is_public_field, redact_event,
+};
 use scode_ext::manifest::{MAX_MANIFEST_BYTES, parse_manifest};
 
 fn capability() -> impl Strategy<Value = Capability> {
@@ -25,15 +27,20 @@ fn json_value() -> impl Strategy<Value = serde_json::Value> {
     let leaf = prop_oneof![
         any::<bool>().prop_map(serde_json::Value::Bool),
         any::<i64>().prop_map(serde_json::Value::from),
-        any::<f64>().prop_map(|f| serde_json::Number::from_f64(f).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)),
+        any::<f64>().prop_map(|f| serde_json::Number::from_f64(f)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null)),
         "[a-z]{0,16}".prop_map(serde_json::Value::String),
         Just(serde_json::Value::Null),
     ];
     leaf.prop_recursive(6, 8, 12, |inner: BoxedStrategy<serde_json::Value>| {
         prop_oneof![
             prop::collection::vec(inner.clone(), 0..4).prop_map(serde_json::Value::Array),
-            prop::collection::btree_map("[a-z-]{0,8}", inner, 0..4)
-                .prop_map(|map: BTreeMap<String, serde_json::Value>| serde_json::Value::Object(map.into_iter().collect())),
+            prop::collection::btree_map("[a-z-]{0,8}", inner, 0..4).prop_map(
+                |map: BTreeMap<String, serde_json::Value>| serde_json::Value::Object(
+                    map.into_iter().collect()
+                )
+            ),
         ]
     })
 }
