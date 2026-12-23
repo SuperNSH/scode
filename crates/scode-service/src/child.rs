@@ -538,11 +538,20 @@ fn send_reply(
 }
 
 /// Dups fd 1 into a [`Channel`] (safe: via [`std::io::stdout`]).
+/// The service side of the `scode-ipc/v1` socket: fd 1, duplicated. Fails when fd 1 is not a
+/// socket (a pipe or a file would otherwise block `run_concurrent` in `poll` forever).
 pub fn stdout_channel(limits: Limits) -> ScodeResult<Channel> {
     let fd = std::io::stdout()
         .as_fd()
         .try_clone_to_owned()
         .map_err(ScodeError::from)?;
+    if rustix::fs::fstat(fd.as_fd()).is_ok_and(|stat| {
+        rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Socket
+    }) {
+        return Err(ScodeError::from(std::io::Error::from(
+            rustix::io::Errno::NOTSOCK,
+        )));
+    }
     Ok(Channel::new(UnixStream::from(fd), limits))
 }
 
@@ -599,6 +608,28 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     } else {
         "non-string panic payload".to_owned()
     }
+}
+
+/// Explicit opt-out of the sandbox, for tests and diagnostics only; never passed by the
+/// supervisor. A service that honours it must say so in its usage line.
+pub const NO_SANDBOX_FLAG: &str = "--no-sandbox";
+
+/// Fail-closed sandbox decision of a service argv. `Err` when neither `--sandbox` nor
+/// [`NO_SANDBOX_FLAG`] is present (the service must exit non-zero); `Ok(None)` is the explicit
+/// opt-out; otherwise the result of [`sandbox_arg`]. A malformed policy JSON is the caller's
+/// to reject (never a default).
+pub fn sandbox_choice(args: &[std::ffi::OsString]) -> ScodeResult<Option<Option<String>>> {
+    if args.iter().any(|arg| arg == NO_SANDBOX_FLAG) {
+        return Ok(None);
+    }
+    let choice = sandbox_arg(args).ok_or_else(|| {
+        ScodeError::new(
+            ErrorCode::Permission,
+            "refusing to run unsandboxed: pass --sandbox [policy.json]",
+        )
+        .with_detail("fail closed: no --sandbox flag on the command line")
+    })?;
+    Ok(Some(choice))
 }
 
 /// Parses `--sandbox [policy.json]` out of the service argv. `None` when absent; `Some(None)`

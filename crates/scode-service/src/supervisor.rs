@@ -34,9 +34,9 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::pipe::{PipeFlags, pipe_with};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cgroup::CgroupV2;
 use crate::ipc::{
@@ -125,17 +125,29 @@ pub struct Launch {
     /// Extra environment (the environment is cleared first).
     pub env: Vec<(OsString, OsString)>,
     /// Prepend `--sandbox <policy json>` so the service self-sandboxes before byte 0.
+    /// Fail closed: on by default; only [`Launch::new_unsandboxed`] or an explicit
+    /// `launch.sandbox = false` opts out (services whose own contract is to run unsandboxed,
+    /// e.g. process-driving panel services, and tests of unsandboxed behaviour).
     pub sandbox: bool,
 }
 
 impl Launch {
-    /// Launch with a document fd and argv; no environment, no sandbox flag.
+    /// Launch with a document fd and argv; no environment, **sandboxed**.
     pub fn new(doc: OwnedFd, args: Vec<OsString>) -> Self {
         Self {
             doc,
             args,
             env: Vec::new(),
+            sandbox: true,
+        }
+    }
+
+    /// [`Self::new`] for a service that must run without the sandbox flag (explicit opt-out;
+    /// never the default).
+    pub fn new_unsandboxed(doc: OwnedFd, args: Vec<OsString>) -> Self {
+        Self {
             sandbox: false,
+            ..Self::new(doc, args)
         }
     }
 }
@@ -189,6 +201,7 @@ pub struct SupervisorStats {
 /// Handle to one spawned service.
 #[derive(Clone)]
 pub struct ServiceHandle {
+    inner: Arc<Inner>,
     service: Arc<Service>,
 }
 
@@ -222,10 +235,21 @@ impl ServiceHandle {
         self.service.generation.load(Ordering::Acquire)
     }
 
-    /// Advances the generation: waiters of older generations are released with `E_CANCELLED`
-    /// and their replies are dropped as stale by the reader thread.
+    /// Advances the generation: waiters of older generations are released with `E_CANCELLED`,
+    /// their replies are dropped as stale by the reader thread, and a best-effort
+    /// `cancel { gen }` request for the superseded generation is written to the service
+    /// (ARCHITECTURE §5.2 invariant 3). The write never waits for the service and a failed or
+    /// late write is dropped: a synchronous service answers it after its current request with
+    /// a reply nobody waits for; a concurrent service unwinds the stale work.
     pub fn bump_gen(&self) -> u32 {
-        self.service.bump_gen()
+        let next = self.service.bump_gen();
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let request = Request::new(id, next, Op::Cancel, json!({ "gen": next - 1 }));
+        let Ok(header) = serde_json::to_value(&request) else {
+            return next;
+        };
+        let _ = self.service.writer.send_frame(&Frame::json(header));
+        next
     }
 
     /// Current lifecycle state.
@@ -278,6 +302,7 @@ struct Service {
     reaped: Mutex<bool>,
     reaped_cv: Condvar,
     closing: AtomicBool,
+    exited: AtomicBool,
 }
 
 impl Service {
@@ -305,16 +330,45 @@ impl Service {
         next
     }
 
+    /// Signals the process group unless the child was already reaped: a reaped pid may have
+    /// been recycled, and `killpg` would then hit an unrelated group. While the child is alive
+    /// or a zombie its pid is pinned, so the group id is still ours.
     fn kill_group(&self) {
-        kill_group(self.pid);
+        if !self.exited.load(Ordering::Acquire) && !*self.reaped.lock() {
+            kill_group(self.pid);
+        }
     }
 
     fn wake_reader(&self) {
         let _ = rustix::io::write(&self.wake, &[1]);
     }
 
+    /// Reaps the child if it has exited. The group is signalled first, while the zombie still
+    /// pins the pid: a leftover member of the group (a non-`setsid` grandchild) never outlives
+    /// the reap, and no `killpg` ever follows a reap.
     fn try_wait(&self) -> Option<ExitStatus> {
-        self.child.lock().as_mut()?.try_wait().ok().flatten()
+        let mut guard = self.child.lock();
+        let child = guard.as_mut()?;
+        if Self::exited_unreaped(self.pid) {
+            self.kill_group();
+        }
+        let status = child.try_wait().ok().flatten();
+        if status.is_some() {
+            self.exited.store(true, Ordering::Release);
+        }
+        status
+    }
+
+    /// `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)`: exited but not yet reaped.
+    fn exited_unreaped(pid: i32) -> bool {
+        Pid::from_raw(pid).is_some_and(|pid| {
+            waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )
+            .map(|status| status.is_some())
+            .unwrap_or(false)
+        })
     }
 
     fn drain_waiters(&self) -> Vec<Arc<Waiter>> {
@@ -358,6 +412,9 @@ impl Fault {
     fn generic_error(&self) -> ScodeError {
         match self {
             Fault::Protocol(message) => ScodeError::new(ErrorCode::Parse, message.clone()),
+            Fault::Deadline { .. } => {
+                ScodeError::new(ErrorCode::Timeout, "service faulted").with_detail(self.reason())
+            }
             other => {
                 ScodeError::new(ErrorCode::Cancelled, "service faulted").with_detail(other.reason())
             }
@@ -584,6 +641,7 @@ impl Supervisor {
             reaped: Mutex::new(false),
             reaped_cv: Condvar::new(),
             closing: AtomicBool::new(false),
+            exited: AtomicBool::new(false),
         });
         state.services.insert(seq, service.clone());
         if let Some(cgroup) = self.inner.cgroup.lock().as_ref()
@@ -599,7 +657,10 @@ impl Supervisor {
         });
         ensure_timer(&self.inner, &mut state);
         self.inner.timer_cv.notify_all();
-        Ok(ServiceHandle { service })
+        Ok(ServiceHandle {
+            inner: self.inner.clone(),
+            service,
+        })
     }
 
     /// Sends one request and waits for its reply or `timeout`. Never replays.
@@ -634,6 +695,14 @@ impl Supervisor {
             cv: Condvar::new(),
         });
         service.waiters.lock().insert(id, waiter.clone());
+        if service.generation.load(Ordering::Acquire) != generation {
+            service.waiters.lock().remove(&id);
+            return Err(
+                ScodeError::new(ErrorCode::Cancelled, "superseded by generation bump").with_detail(
+                    format!("generation:{}", service.generation.load(Ordering::Acquire)),
+                ),
+            );
+        }
         if let Err(error) = service.writer.send_frame(&Frame::json(header)) {
             service.waiters.lock().remove(&id);
             fault(&self.inner, service, Fault::Write(error.to_string()), None);
@@ -735,6 +804,7 @@ impl Drop for Supervisor {
                 )));
             }
             let _ = service.writer.shutdown_write();
+            let _ = service.writer.shutdown_read();
             service.wake_reader();
         }
         self.inner.timer_cv.notify_all();
@@ -807,6 +877,7 @@ fn fault(
         }
     };
     service.kill_group();
+    let _ = service.writer.shutdown_read();
     if let Some(reason) = reason {
         inner
             .state
@@ -847,9 +918,11 @@ fn close(inner: &Arc<Inner>, service: &Arc<Service>) -> ScodeResult<()> {
     service.wake_reader();
     inner.timer_cv.notify_all();
     shutdown?;
+    let _ = service.writer.shutdown_read();
     let bound = inner.config.kill_grace + REAP_GRACE;
     let limit = Instant::now() + bound;
     reap(inner, service, limit);
+    let _ = service.writer.shutdown_read();
     wait_reaped(service, limit, bound)?;
     service.kill_group();
     Ok(())
@@ -872,8 +945,9 @@ fn wait_reaped(service: &Arc<Service>, limit: Instant, bound: Duration) -> Scode
 }
 
 /// Reaps with `try_wait` until `limit`: `killpg` once `kill_grace` has elapsed and once more
-/// at `limit`. `None` when the process outlived the bound (uninterruptible); the child is then
-/// released without a `wait` and stays a zombie of the host until it exits.
+/// at `limit` (never after a reap). `None` when the process outlived the bound
+/// (uninterruptible); the child is then released without a `wait` and stays a zombie of the
+/// host until it exits.
 fn reap(inner: &Arc<Inner>, service: &Arc<Service>, limit: Instant) -> Option<ExitStatus> {
     let started = Instant::now();
     let kill_at = started + inner.config.kill_grace;
@@ -990,6 +1064,11 @@ fn read_loop(
             Ok(Some(received)) => received,
             Ok(None) => return Fault::Exit(ExitStatus::from_raw(0)),
             Err(error) if is_disconnect(&error) => return Fault::Exit(ExitStatus::from_raw(0)),
+            // why: close() shut the read side down to unblock this thread; the cut frame is
+            // ours, not a protocol violation by the service.
+            Err(_) if service.closing.load(Ordering::Acquire) => {
+                return Fault::Exit(ExitStatus::from_raw(0));
+            }
             Err(error) => return Fault::Protocol(error.to_string()),
         };
         let Ok(reply) = Reply::from_header(&received.frame.header) else {

@@ -8,10 +8,15 @@
 //!    `CLONE_THREAD` is not set** (process creation), so threads keep working. `setsid` is denied
 //!    with `deny_fork` so a service never leaves the process group the host kills. `io_uring_*`
 //!    is denied with `deny_network`: io_uring operations do not pass the syscall gate, so an
-//!    open ring would bypass every deny below.
-//! 2. **Landlock**: probe ABI 6 → 1 (hard requirement, no silent downgrade), read-only rules for
-//!    `font_dirs` only, `restrict_self()`. Inherited fd 0 stays readable (Landlock does not
-//!    restrict already-open fds).
+//!    open ring would bypass every deny below. Process introspection and namespace/mount
+//!    changes (`ptrace`, `process_vm_*`, `pidfd_getfd`, `kcmp`, `unshare`, `setns`, `mount`,
+//!    `fsopen`, `open_tree`, `userfaultfd`, `bpf`) are denied with `deny_fork`. Every denied
+//!    syscall is also denied under its x32 number (`nr | 0x4000_0000`): x32 shares
+//!    `AUDIT_ARCH_X86_64`, so without the twin entries the x32 ABI would bypass the whole list.
+//! 2. **Landlock**: probe ABI 6 → 1 (hard requirement, no silent downgrade), every access
+//!    right of that ABI is handled (read **and** write family), read-only rules for `font_dirs`
+//!    only, `restrict_self()`. Inherited fd 0 stays readable (Landlock does not restrict
+//!    already-open fds).
 //! 3. **Capabilities**: effective/permitted/inheritable sets are read; they are cleared only if
 //!    non-empty. Under `NO_NEW_PRIVS` an unprivileged service (the only kind scode spawns) holds
 //!    nothing to drop and cannot regain any, and `execve` is denied anyway, so on this box the
@@ -23,7 +28,7 @@
 use std::collections::BTreeMap;
 
 use landlock::{
-    ABI, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
+    ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
     RulesetStatus, path_beneath_rules,
 };
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
@@ -37,6 +42,13 @@ const CLONE_THREAD: u64 = 0x0001_0000;
 const EPERM: u32 = 1;
 const ENOSYS: u32 = 38;
 
+/// Syscall numbers per architecture. Negative: the syscall does not exist there.
+///
+/// aarch64 is the generic table: `__NR_socket 198`, `__NR_accept 202`, `__NR_accept4 242`,
+/// `__NR_ptrace 117`, `__NR_unshare 97`, `__NR_setns 268`, `__NR_process_vm_readv 270`,
+/// `__NR_process_vm_writev 271`, `__NR_kcmp 272`, `__NR_bpf 280`, `__NR_userfaultfd 282`,
+/// `__NR_open_tree 428`, `__NR_fsopen 430`, `__NR_pidfd_open 434`, `__NR_pidfd_getfd 438`
+/// (`asm-generic/unistd.h`, linux-libc-dev 6.12.94-1, read on the host).
 #[cfg(target_arch = "x86_64")]
 mod sysno {
     pub const SOCKET: i64 = 41;
@@ -56,14 +68,27 @@ mod sysno {
     pub const IO_URING_SETUP: i64 = 425;
     pub const IO_URING_ENTER: i64 = 426;
     pub const IO_URING_REGISTER: i64 = 427;
+    pub const PTRACE: i64 = 101;
+    pub const PROCESS_VM_READV: i64 = 310;
+    pub const PROCESS_VM_WRITEV: i64 = 311;
+    pub const KCMP: i64 = 312;
+    pub const PIDFD_OPEN: i64 = 434;
+    pub const PIDFD_GETFD: i64 = 438;
+    pub const UNSHARE: i64 = 272;
+    pub const SETNS: i64 = 308;
+    pub const MOUNT: i64 = 165;
+    pub const FSOPEN: i64 = 430;
+    pub const OPEN_TREE: i64 = 428;
+    pub const USERFAULTFD: i64 = 323;
+    pub const BPF: i64 = 321;
 }
 
 #[cfg(target_arch = "aarch64")]
 mod sysno {
-    pub const SOCKET: i64 = -1;
+    pub const SOCKET: i64 = 198;
     pub const SOCKETPAIR: i64 = 199;
     pub const CONNECT: i64 = 203;
-    pub const ACCEPT: i64 = -1;
+    pub const ACCEPT: i64 = 202;
     pub const ACCEPT4: i64 = 242;
     pub const BIND: i64 = 200;
     pub const LISTEN: i64 = 201;
@@ -77,7 +102,23 @@ mod sysno {
     pub const IO_URING_SETUP: i64 = 425;
     pub const IO_URING_ENTER: i64 = 426;
     pub const IO_URING_REGISTER: i64 = 427;
+    pub const PTRACE: i64 = 117;
+    pub const PROCESS_VM_READV: i64 = 270;
+    pub const PROCESS_VM_WRITEV: i64 = 271;
+    pub const KCMP: i64 = 272;
+    pub const PIDFD_OPEN: i64 = 434;
+    pub const PIDFD_GETFD: i64 = 438;
+    pub const UNSHARE: i64 = 97;
+    pub const SETNS: i64 = 268;
+    pub const MOUNT: i64 = 40;
+    pub const FSOPEN: i64 = 430;
+    pub const OPEN_TREE: i64 = 428;
+    pub const USERFAULTFD: i64 = 282;
+    pub const BPF: i64 = 280;
 }
+
+/// `__X32_SYSCALL_BIT`: x86_64 x32 syscall numbers are the native number with bit 30 set.
+const X32_BIT: i64 = 0x4000_0000;
 
 /// Outcome of a successful [`LinuxSandbox::apply`], for logs and self-tests.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -86,6 +127,8 @@ pub struct SandboxReport {
     pub landlock_abi: u32,
     /// Font directories that existed and got a read rule.
     pub font_rules: usize,
+    /// Landlock access rights handled by the ruleset (read and write family).
+    pub handled_access: u64,
     /// Whether the process held any capability before the drop.
     pub had_capabilities: bool,
 }
@@ -113,11 +156,13 @@ impl LinuxSandbox {
             }
         };
         apply_seccomp(policy, arch)?;
-        let (landlock_abi, font_rules) = apply_landlock(&policy.expanded_font_dirs())?;
+        let (landlock_abi, font_rules, handled_access) =
+            apply_landlock(&policy.expanded_font_dirs())?;
         let had_capabilities = drop_capabilities()?;
         Ok(SandboxReport {
             landlock_abi,
             font_rules,
+            handled_access,
             had_capabilities,
         })
     }
@@ -168,9 +213,26 @@ fn apply_seccomp(policy: &SandboxPolicy, arch: &str) -> ScodeResult<()> {
         deny(&mut denied, sysno::EXECVEAT);
     }
     if policy.deny_fork {
-        deny(&mut denied, sysno::FORK);
-        deny(&mut denied, sysno::VFORK);
-        deny(&mut denied, sysno::SETSID);
+        for syscall in [
+            sysno::FORK,
+            sysno::VFORK,
+            sysno::SETSID,
+            sysno::PTRACE,
+            sysno::PROCESS_VM_READV,
+            sysno::PROCESS_VM_WRITEV,
+            sysno::KCMP,
+            sysno::PIDFD_OPEN,
+            sysno::PIDFD_GETFD,
+            sysno::UNSHARE,
+            sysno::SETNS,
+            sysno::MOUNT,
+            sysno::FSOPEN,
+            sysno::OPEN_TREE,
+            sysno::USERFAULTFD,
+            sysno::BPF,
+        ] {
+            deny(&mut denied, syscall);
+        }
         let no_thread = SeccompCondition::new(
             0,
             SeccompCmpArgLen::Qword,
@@ -185,6 +247,7 @@ fn apply_seccomp(policy: &SandboxPolicy, arch: &str) -> ScodeResult<()> {
                 .push(rule(vec![no_thread])?);
         }
     }
+    denied = with_x32_twins(denied);
     if !denied.is_empty() {
         let filter = SeccompFilter::new(
             denied,
@@ -199,6 +262,7 @@ fn apply_seccomp(policy: &SandboxPolicy, arch: &str) -> ScodeResult<()> {
     if policy.deny_fork {
         let mut clone3: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
         deny(&mut clone3, sysno::CLONE3);
+        clone3 = with_x32_twins(clone3);
         let filter = SeccompFilter::new(
             clone3,
             SeccompAction::Allow,
@@ -212,15 +276,26 @@ fn apply_seccomp(policy: &SandboxPolicy, arch: &str) -> ScodeResult<()> {
     Ok(())
 }
 
-fn apply_landlock(font_dirs: &[std::path::PathBuf]) -> ScodeResult<(u32, usize)> {
+/// Adds every x32 twin (`nr | X32_BIT`) of the denied syscalls with the same rule chain. A
+/// no-op on architectures without x32 (the twin numbers simply never occur).
+fn with_x32_twins(denied: BTreeMap<i64, Vec<SeccompRule>>) -> BTreeMap<i64, Vec<SeccompRule>> {
+    let twins: Vec<(i64, Vec<SeccompRule>)> = denied
+        .iter()
+        .map(|(nr, chain)| (nr | X32_BIT, chain.clone()))
+        .collect();
+    denied.into_iter().chain(twins).collect()
+}
+
+fn apply_landlock(font_dirs: &[std::path::PathBuf]) -> ScodeResult<(u32, usize, u64)> {
     let mut last_error = None;
     for abi in [ABI::V6, ABI::V5, ABI::V4, ABI::V3, ABI::V2, ABI::V1] {
-        let access = AccessFs::from_read(abi);
-        let rules: Vec<_> = path_beneath_rules(font_dirs.iter(), access).collect();
+        let handled = AccessFs::from_all(abi);
+        let granted = AccessFs::from_read(abi);
+        let rules: Vec<_> = path_beneath_rules(font_dirs.iter(), granted).collect();
         let font_rules = rules.iter().filter(|rule| rule.is_ok()).count();
         let built = Ruleset::default()
             .set_compatibility(CompatLevel::HardRequirement)
-            .handle_access(access)
+            .handle_access(handled)
             .and_then(|ruleset| ruleset.create())
             .and_then(|created| created.add_rules(rules))
             .and_then(|created| created.restrict_self());
@@ -230,7 +305,7 @@ fn apply_landlock(font_dirs: &[std::path::PathBuf]) -> ScodeResult<(u32, usize)>
                     && status.no_new_privs
                     && matches!(status.landlock, landlock::LandlockStatus::Available { .. }) =>
             {
-                return Ok((abi as u32, font_rules));
+                return Ok((abi as u32, font_rules, handled.bits()));
             }
             Ok(status) => {
                 last_error = Some(format!(

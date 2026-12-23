@@ -109,6 +109,10 @@ fn idle_window(window: Duration) {
     supervisor.close(&handle).unwrap();
 }
 
+/// A complete policy: an empty JSON object is malformed (every field is required) and exits 2.
+const EMPTY_POLICY: &str =
+    r#"{"font_dirs":[],"allow_memfd":true,"deny_network":true,"deny_exec":true,"deny_fork":true}"#;
+
 #[test]
 fn idle_open_burns_no_cpu_and_makes_no_voluntary_switches() {
     idle_window(Duration::from_secs(5));
@@ -126,7 +130,9 @@ fn eof_exit(sandboxed: bool) -> Duration {
     let (parent, child_end) = UnixStream::pair().unwrap();
     let mut command = Command::new(exe());
     if sandboxed {
-        command.arg("--sandbox").arg("{}");
+        command.arg("--sandbox").arg(EMPTY_POLICY);
+    } else {
+        command.arg("--no-sandbox");
     }
     let mut child = command
         .stdin(Stdio::from(doc))
@@ -173,11 +179,34 @@ fn sandbox_flag_applies_the_default_policy_and_a_non_socket_stdout_exits_before_
 }
 
 #[test]
+fn without_a_sandbox_flag_or_with_a_malformed_policy_the_binary_exits_2() {
+    let _dir = scratch("closed-gate");
+    for argv in [vec![], vec!["--sandbox".to_owned(), "{not json".to_owned()]] {
+        let mut child = Command::new(exe())
+            .args(&argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let status = child.wait().unwrap();
+        let mut stderr = String::new();
+        child.stderr.unwrap().read_to_string(&mut stderr).unwrap();
+        assert_eq!(status.code(), Some(2), "{argv:?} {status:?} {stderr}");
+        assert!(
+            stderr.contains("refusing to run unsandboxed") || stderr.contains("policy json"),
+            "{argv:?} {stderr}"
+        );
+    }
+}
+
+#[test]
 fn unsandboxed_status_reports_a_measured_thread_count() {
     let dir = scratch("threads");
     let (_path, doc) = fixture(&dir, "small.png", &png_rgba(8, 8, [1, 2, 3, 255]));
     let (mut parent, child_end) = UnixStream::pair().unwrap();
     let mut child = Command::new(exe())
+        .arg("--no-sandbox")
         .stdin(Stdio::from(doc))
         .stdout(Stdio::from(std::os::fd::OwnedFd::from(child_end)))
         .stderr(Stdio::null())

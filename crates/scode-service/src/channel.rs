@@ -131,6 +131,14 @@ impl Channel {
         Ok(())
     }
 
+    /// Shuts the read side down: a reader blocked in [`Self::recv`] on another thread wakes at
+    /// once (a frame boundary reads as EOF, a partial frame as `eof inside frame`) even when a
+    /// grandchild still holds the peer's end of the socket open.
+    pub fn shutdown_read(&self) -> ScodeResult<()> {
+        self.stream.shutdown(std::net::Shutdown::Read)?;
+        Ok(())
+    }
+
     /// Blocks until the next frame arrives. `Ok(None)` is a clean end of stream at a frame
     /// boundary; anything else is a typed error.
     pub fn recv(&mut self) -> ScodeResult<Option<Received>> {

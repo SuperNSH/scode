@@ -248,6 +248,22 @@ fn run_probes() -> serde_json::Value {
             serde_json::json!(errno(call3(0x4000_0000 + 41, 2, 1, 0))),
         );
         report.insert(
+            "raw_x32_execve".into(),
+            serde_json::json!(errno(call(0x4000_0000 + 59))),
+        );
+        report.insert(
+            "raw_x32_ptrace".into(),
+            serde_json::json!(errno(call(0x4000_0000 + 101))),
+        );
+        report.insert(
+            "raw_kcmp".into(),
+            serde_json::json!(errno(call3(312, -1, -1, 0))),
+        );
+        report.insert(
+            "raw_process_vm_readv".into(),
+            serde_json::json!(errno(call(310))),
+        );
+        report.insert(
             "raw_socket".into(),
             serde_json::json!(errno(call3(41, 2, 1, 0))),
         );
@@ -374,6 +390,11 @@ fn d1_sandbox_probes_in_a_child_process() {
         err("exec_true")
     );
     assert!(
+        err("pidfd_open_self").contains("permitted"),
+        "pidfd_open must be denied: {}",
+        report["pidfd_open_self"]
+    );
+    assert!(
         err("proc_self_status").contains("denied"),
         "{}",
         err("proc_self_status")
@@ -396,6 +417,12 @@ fn d1_sandbox_probes_in_a_child_process() {
         "raw_socket",
         "raw_socketpair",
         "raw_setsid",
+        "raw_x32_socket",
+        "raw_x32_execve",
+        "raw_x32_ptrace",
+        "raw_kcmp",
+        "raw_process_vm_readv",
+        "raw_unshare_userns",
     ] {
         assert_eq!(report[key], "errno 1", "{key}: {}", report[key]);
     }

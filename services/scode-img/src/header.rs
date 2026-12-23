@@ -309,7 +309,7 @@ fn png_chunk<'a>(head: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
         if &rest[4..8] == kind {
             return Some(body);
         }
-        rest = &rest[8 + len + 4..];
+        rest = rest.get(8 + len + 4..)?;
     }
     None
 }
@@ -331,7 +331,7 @@ fn webp_exif_chunk(head: &[u8]) -> Option<&[u8]> {
         if kind == b"EXIF" {
             return Some(body);
         }
-        rest = &rest[8 + len + (len & 1)..];
+        rest = rest.get(8 + len + (len & 1)..)?;
     }
     None
 }
@@ -507,6 +507,27 @@ mod tests {
         assert_eq!(orientation_of(&tiff_with(None), Format::Tiff), None);
         assert_eq!(inspect(&tiff_with(None), 143).unwrap().orientation, 1);
         assert_eq!(orientation_of(&jpeg, Format::Png), None);
+    }
+
+    #[test]
+    fn chunk_ending_at_the_head_edge_is_not_an_orientation() {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&png_chunk_bytes(b"IHDR", &[0; 13]));
+        png.extend_from_slice(&5u32.to_be_bytes());
+        png.extend_from_slice(b"zzZz");
+        png.extend_from_slice(&[0; 5]);
+        assert_eq!(orientation_of(&png, Format::Png), None);
+
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0, 0, 0, 0]);
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(b"VP8X");
+        webp.extend_from_slice(&10u32.to_le_bytes());
+        webp.extend_from_slice(&[0; 10]);
+        webp.extend_from_slice(b"zzzz");
+        webp.extend_from_slice(&3u32.to_le_bytes());
+        webp.extend_from_slice(&[0; 3]);
+        assert_eq!(orientation_of(&webp, Format::WebP), None);
     }
 
     #[test]

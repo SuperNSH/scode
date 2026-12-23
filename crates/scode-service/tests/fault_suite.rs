@@ -80,7 +80,7 @@ fn f3_flood_header_rejected_and_quarantines() {
         let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
         let argv = args("flood-header");
         let launch = with_env(
-            Launch::new(doc, argv),
+            Launch::new_unsandboxed(doc, argv),
             "SCODE_MOCK_FLOOD",
             &value.to_string(),
         );
@@ -101,7 +101,7 @@ fn f4_crash_answers_each_waiter_once_never_replays_and_stays_quarantined() {
     let supervisor = std::sync::Arc::new(Supervisor::new(config(&dir)));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
     let launch = with_env(
-        Launch::new(doc, args("crash")),
+        Launch::new_unsandboxed(doc, args("crash")),
         "SCODE_MOCK_LOG",
         log.to_str().unwrap(),
     );
@@ -383,7 +383,7 @@ fn f9_dispatch_panic_becomes_internal_reply_with_same_id() {
     argv.push(OsString::from("--panic-op"));
     argv.push(OsString::from("status"));
     let launch = with_env(
-        Launch::new(doc, argv),
+        Launch::new_unsandboxed(doc, argv),
         "SCODE_MOCK_LOG",
         log.to_str().unwrap(),
     );
@@ -577,6 +577,199 @@ fn f10_cgroup_memory_max_outcome_on_this_box() {
         "{:?}",
         stats.memory_limit
     );
+    supervisor.close(&handle).unwrap();
+    assert!(wait_zero_threads(&supervisor));
+}
+
+fn logged_grandchild(log: &std::path::Path) -> Option<i32> {
+    std::fs::read_to_string(log)
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("grandchild ")?.parse::<i32>().ok())
+}
+
+#[test]
+fn f11_close_unblocks_a_reader_stuck_mid_frame_behind_a_detached_grandchild() {
+    let _serial = serial_lock();
+    let dir = scratch("wedge");
+    let log = dir.path().join("requests.log");
+    let supervisor = Supervisor::new(config(&dir));
+    let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
+    let launch = with_env(
+        Launch::new_unsandboxed(doc, args("wedge")),
+        "SCODE_MOCK_LOG",
+        log.to_str().unwrap(),
+    );
+    let handle = supervisor.spawn(&service_id(), launch).unwrap();
+    let grandchild = wait_until(Duration::from_secs(3), || logged_grandchild(&log).is_some());
+    assert!(
+        grandchild,
+        "the wedge grandchild never started: {:?}",
+        std::fs::read_to_string(&log)
+    );
+    let pid = logged_grandchild(&log).unwrap();
+    let started = Instant::now();
+    let closed = supervisor.close(&handle);
+    let elapsed = started.elapsed();
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    closed.expect("close must not depend on the grandchild releasing fd 1");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "close took {elapsed:?} while the grandchild held fd 1"
+    );
+    assert!(wait_zero_threads(&supervisor), "{:?}", supervisor.stats());
+    assert_eq!(handle.state(), ServiceState::Closed);
+    assert!(
+        supervisor.quarantined().is_empty(),
+        "{:?}",
+        supervisor.quarantined()
+    );
+    let again = spawn(
+        &supervisor,
+        open_doc(&dir.path().join("a.pdf")),
+        args("echo"),
+    )
+    .unwrap();
+    supervisor.close(&again).unwrap();
+    assert!(wait_zero_threads(&supervisor));
+}
+
+#[test]
+fn f12_bystander_waiters_of_a_deadline_fault_answer_timeout() {
+    let _serial = serial_lock();
+    let dir = scratch("bystander");
+    let supervisor = std::sync::Arc::new(Supervisor::new(config(&dir)));
+    let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
+    let mut argv = args("slow");
+    argv.push(OsString::from("--slow-ms"));
+    argv.push(OsString::from("2000"));
+    let handle = spawn(&supervisor, doc, argv).unwrap();
+    let first = {
+        let supervisor = supervisor.clone();
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            request(&supervisor, &handle, Op::Render, Duration::from_millis(300))
+        })
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    let bystander = request(&supervisor, &handle, Op::Status, Duration::from_secs(5)).unwrap_err();
+    let waited = started.elapsed();
+    let first = first.join().unwrap().unwrap_err();
+    assert_eq!(first.code, ErrorCode::Timeout, "{first:?}");
+    assert_eq!(first.detail.as_deref(), Some("deadline:300"), "{first:?}");
+    assert_eq!(bystander.code, ErrorCode::Timeout, "{bystander:?}");
+    assert_eq!(bystander.message, "service faulted");
+    assert!(
+        waited < Duration::from_secs(1),
+        "the bystander waited {waited:?} for a fault raised at 300 ms"
+    );
+    assert!(wait_until(Duration::from_secs(2), || handle.reaped()));
+    assert!(wait_zero_threads(&supervisor));
+}
+
+#[test]
+fn f13_bump_gen_sends_cancel_to_the_service_and_keeps_it_healthy() {
+    let _serial = serial_lock();
+    let dir = scratch("cancel");
+    let log = dir.path().join("requests.log");
+    let supervisor = std::sync::Arc::new(Supervisor::new(config(&dir)));
+    let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
+    let mut argv = args("slow");
+    argv.push(OsString::from("--slow-ms"));
+    argv.push(OsString::from("300"));
+    let launch = with_env(
+        Launch::new_unsandboxed(doc, argv),
+        "SCODE_MOCK_LOG",
+        log.to_str().unwrap(),
+    );
+    let handle = supervisor.spawn(&service_id(), launch).unwrap();
+    let stale = {
+        let supervisor = supervisor.clone();
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            request(&supervisor, &handle, Op::Render, Duration::from_secs(5))
+        })
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(handle.bump_gen(), 1);
+    assert_eq!(
+        stale.join().unwrap().unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            std::fs::read_to_string(&log)
+                .map(|text| text.contains("cancel 0"))
+                .unwrap_or(false)
+        }),
+        "the service never received a cancel for generation 0: {:?}",
+        std::fs::read_to_string(&log)
+    );
+    let fresh = request(&supervisor, &handle, Op::Status, Duration::from_secs(5)).unwrap();
+    assert!(matches!(fresh.reply, Reply::Ok(_)), "{:?}", fresh.reply);
+    assert_eq!(fresh.reply.generation(), 1);
+    assert_eq!(handle.state(), ServiceState::Active);
+    assert!(supervisor.quarantined().is_empty());
+    supervisor.close(&handle).unwrap();
+    assert!(wait_zero_threads(&supervisor));
+}
+
+#[test]
+fn f14_requests_racing_bump_gen_are_never_stranded() {
+    let _serial = serial_lock();
+    let dir = scratch("race");
+    let supervisor = std::sync::Arc::new(Supervisor::new(config(&dir)));
+    let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
+    let handle = spawn(&supervisor, doc, args("echo")).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let bumper = scope.spawn(|| {
+            let mut bumps = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                handle.bump_gen();
+                bumps += 1;
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            bumps
+        });
+        let requesters: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        let result = supervisor.request(
+                            &handle,
+                            Op::Status,
+                            serde_json::json!({}),
+                            Duration::from_millis(500),
+                        );
+                        assert!(
+                            result.is_ok()
+                                || matches!(
+                                    result.as_ref().unwrap_err().code,
+                                    ErrorCode::Cancelled
+                                ),
+                            "{result:?}"
+                        );
+                    }
+                })
+            })
+            .collect();
+        for requester in requesters {
+            requester.join().unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let _ = bumper.join().unwrap();
+    });
+    assert_eq!(
+        handle.state(),
+        ServiceState::Active,
+        "{:?}",
+        supervisor.stats()
+    );
+    assert!(supervisor.quarantined().is_empty());
     supervisor.close(&handle).unwrap();
     assert!(wait_zero_threads(&supervisor));
 }

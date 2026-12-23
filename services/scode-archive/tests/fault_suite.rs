@@ -7,6 +7,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
+use scode_archive::caps;
 use scode_proto::ErrorCode;
 use scode_service::ipc::Op;
 use scode_service::ipc::Reply;
@@ -381,4 +382,26 @@ fn assert_gone(
             == 0));
         assert_eq!(supervisor.stats().active, 0);
     }
+}
+
+#[test]
+fn f_multibyte_comment_cut_on_a_char_boundary_opens() {
+    let dir = scratch("comment");
+    let supervisor = Supervisor::new(config(&dir));
+    let mut comment = vec![b'a'; caps::HEADER_BUDGET / 2 - 1];
+    comment.extend_from_slice("é".as_bytes());
+    comment.extend_from_slice(&vec![b'b'; 1024]);
+    let bytes = zip_bytes(&[("a.txt", false, b"content")], &comment);
+    let handle = spawn(&supervisor, doc(&dir, "comment.zip", &bytes)).unwrap();
+    let opened = open(&supervisor, &handle);
+    let Reply::Ok(frame) = &opened.reply else {
+        panic!("comment cut inside a multi-byte char: {:?}", opened.reply);
+    };
+    assert_eq!(frame.result["commentTruncated"], true, "{}", frame.result);
+    let text = frame.result["comment"].as_str().unwrap();
+    assert_eq!(text.len(), caps::HEADER_BUDGET / 2 - 1);
+    assert!(text.ends_with('a'));
+    assert_eq!(handle.state(), ServiceState::Active);
+    assert!(supervisor.quarantined().is_empty());
+    supervisor.close(&handle).unwrap();
 }

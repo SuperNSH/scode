@@ -42,7 +42,7 @@ fn spawn_py(
     doc: OwnedFd,
     mode: &str,
 ) -> scode_proto::ScodeResult<scode_service::supervisor::ServiceHandle> {
-    let mut launch = Launch::new(doc, vec![OsString::from(mode)]);
+    let mut launch = Launch::new_unsandboxed(doc, vec![OsString::from(mode)]);
     launch.env.push((
         OsString::from("REVIEW_TMP"),
         dir.path().as_os_str().to_os_string(),
@@ -348,7 +348,8 @@ fn c10_release_quarantine_racing_spawn_keeps_one_process_per_key() {
         let tmp = dir.path().as_os_str().to_os_string();
         racers.push(std::thread::spawn(move || {
             supervisor.release_quarantine(&key);
-            let mut launch = Launch::new(dir_doc, vec![OsString::from("exit-on-request")]);
+            let mut launch =
+                Launch::new_unsandboxed(dir_doc, vec![OsString::from("exit-on-request")]);
             launch.env.push((OsString::from("REVIEW_TMP"), tmp));
             let spawned = supervisor.spawn(&service_id(), launch);
             if let Ok(handle) = &spawned {
