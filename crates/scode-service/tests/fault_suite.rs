@@ -135,10 +135,10 @@ fn f4_crash_answers_each_waiter_once_never_replays_and_stays_quarantined() {
     assert!(wait_until(Duration::from_secs(2), || handle.reaped()));
     let logged = std::fs::read_to_string(&log).unwrap();
     let ids: Vec<&str> = logged.lines().collect();
-    assert_eq!(
-        ids,
-        vec!["1"],
-        "every waiter's request logged once, nothing replayed: {logged:?}"
+    // why: two waiters race to send and the mock crashes on whichever frame lands first.
+    assert!(
+        ids.len() == 1 && (ids[0] == "1" || ids[0] == "2"),
+        "exactly one of the two requests logged, nothing replayed: {logged:?}"
     );
 
     let doc_again = open_doc(&dir.path().join("a.pdf"));
