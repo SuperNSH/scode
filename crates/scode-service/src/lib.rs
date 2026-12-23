@@ -1,7 +1,8 @@
 //! `scode-service`: host side of scode's Class C3 sidecar services.
 //!
 //! * [`ipc`] — the `scode-ipc/v1` frame codec, wire types and the fd-passing [`ipc::Channel`].
-//! * [`child`] — the service-side loop every service binary runs (`child::run`).
+//! * [`child`] — the service-side loop every service binary runs (`child::run`, or
+//!   `child::run_concurrent` when `cancel` must be answered while a request is still running).
 //! * [`supervisor`] — `ProcessSupervisor`: spawn, request/reply matching, generation cancel,
 //!   sticky quarantine, hide/show timer, zero idle threads.
 //! * [`locator`] — `ServiceLocator` for bundled and data-dir service bundles.
