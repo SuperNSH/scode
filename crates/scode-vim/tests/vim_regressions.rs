@@ -35,3 +35,12 @@ fn an_empty_literal_pattern_matches_everywhere() {
     feed(&mut h, ":/<cr>");
     assert_eq!(mode(&h), VimMode::Normal);
 }
+
+#[test]
+fn dot_repeat_after_a_deleted_char_on_an_emptied_line_emits_no_invalid_change() {
+    let mut h = ed(" ");
+    for k in ["s", "<del>", "h", "<esc>", "d", "z."] {
+        feed(&mut h, k);
+    }
+    assert_eq!(text(&h), "h");
+}

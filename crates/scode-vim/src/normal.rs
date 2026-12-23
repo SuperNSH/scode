@@ -776,6 +776,7 @@ fn repeat_dot(vm: &mut VimKeymap, ctx: &mut Ctx, count: Option<usize>) {
     vm.eng.replaying += 1;
     exec(vm, ctx, cmd);
     if vm.eng.mode == Mode::Insert && vm.eng.insert.is_some() {
+        ctx.flush(vm);
         let keys = dot.keys.clone();
         for k in &keys {
             let (mut buf, edits, out, _) = ctx.parts();
