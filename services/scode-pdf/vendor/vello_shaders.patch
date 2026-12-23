@@ -1,0 +1,501 @@
+diff -ruN a/build.rs b/build.rs
+--- a/build.rs
++++ b/build.rs
+@@ -13,7 +13,7 @@
+ 
+ use std::env;
+ use std::fmt::{self, Write as _};
+-use std::path::Path;
++use std::path::{Path, PathBuf};
+ 
+ use compile::ShaderInfo;
+ 
+@@ -23,9 +23,19 @@
+     let out_dir = env::var_os("OUT_DIR").unwrap();
+     let dest_path = Path::new(&out_dir).join("shaders.rs");
+ 
+-    println!("cargo:rerun-if-changed={}", compile::shader_dir().display());
++    // The shaders of the crate being built, found from the environment this script runs in.
++    // `compile::shader_dir` fixes CARGO_MANIFEST_DIR when the script is compiled, and cargo reuses
++    // a compiled script across checkouts of the same workspace sharing a target directory: it
++    // would read the first checkout's shaders, and fail once that checkout is gone. Bazel names
++    // the crate's directory itself (see `compile::manifest_dir`).
++    let manifest_dir = env::var_os("UNSTABLE_BAZEL_VELLO_SHADERS_CRATE_MANIFEST_PATH")
++        .or_else(|| env::var_os("CARGO_MANIFEST_DIR"))
++        .map(PathBuf::from)
++        .expect("CARGO_MANIFEST_DIR is set for build scripts");
++    // Relative to the package root: no checkout's absolute path in the build output.
++    println!("cargo:rerun-if-changed=shader");
+ 
+-    let mut shaders = match ShaderInfo::from_default() {
++    let mut shaders = match ShaderInfo::from_dir(manifest_dir.join("shader")) {
+         Ok(s) => s,
+         Err(err) => {
+             let mut target = String::new();
+@@ -37,6 +47,22 @@
+         }
+     };
+
++    if env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
++        for shader in shaders.values_mut() {
++            let source = shader.source
++                .replace("countOneBits(", "bit_count(")
++                .replace("countTrailingZeros(", "trailing_zeros(")
++                .replace("firstTrailingBit(", "lowest_bit(")
++                .replace("firstLeadingBit(", "highest_bit(")
++                .replace("unpack4x8unorm(", "decode_rgba(")
++                .replace("pack4x8unorm(", "encode_rgba(")
++                .replace("unpack2x16float(style_flags & STYLE_MITER_LIMIT_MASK)[0]", "decode_half(style_flags)");
++            if source != shader.source {
++                shader.source = format!("{}\n{source}", include_str!("shader/shared/metal.wgsl"));
++            }
++        }
++    }
++
+     // Drop the HashMap and sort by name so that we get deterministic order.
+     let mut shaders = shaders.drain().collect::<Vec<_>>();
+     shaders.sort_by(|x, y| x.0.cmp(&y.0));
+diff -ruN a/Cargo.toml.orig b/Cargo.toml.orig
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -1,42 +0,0 @@
+-[package]
+-name = "vello_shaders"
+-version.workspace = true # We mimic Vello's version
+-description = "Vello infrastructure to preprocess and cross-compile shaders at compile time."
+-categories = ["rendering", "graphics"]
+-keywords = ["2d", "vector-graphics"]
+-edition.workspace = true
+-rust-version.workspace = true
+-license.workspace = true
+-repository.workspace = true
+-
+-[package.metadata.docs.rs]
+-all-features = true
+-# There are no platform specific docs.
+-default-target = "x86_64-unknown-linux-gnu"
+-targets = []
+-
+-[features]
+-default = ["wgsl", "cpu"]
+-compile = ["dep:naga", "dep:thiserror", "dep:log"]
+-
+-# Target shading language variants of the vello shaders to link into the library.
+-wgsl = []
+-msl = ["naga?/msl-out"]
+-
+-# Enable the CPU versions of the shaders
+-cpu = ["dep:bytemuck", "dep:vello_encoding"]
+-
+-[lints]
+-workspace = true
+-
+-[dependencies]
+-bytemuck = { workspace = true, optional = true }
+-naga = { workspace = true, features = ["wgsl-in"], optional = true }
+-thiserror = { workspace = true, optional = true }
+-vello_encoding = { workspace = true, optional = true }
+-log = { workspace = true, optional = true }
+-
+-[build-dependencies]
+-naga = { workspace = true, features = ["wgsl-in"] }
+-thiserror = { workspace = true }
+-log = { workspace = true }
+diff -ruN a/shader/backdrop_dyn.wgsl b/shader/backdrop_dyn.wgsl
+--- a/shader/backdrop_dyn.wgsl
++++ b/shader/backdrop_dyn.wgsl
+@@ -34,7 +34,9 @@
+     if local_id.x == 0u {
+         sh_row_count[0] = atomicLoad(&bump.failed);
+     }
+-    let failed = workgroupUniformLoad(&sh_row_count[0]);
++    workgroupBarrier();
++    let failed = sh_row_count[0];
++    workgroupBarrier();
+     if failed != 0u {
+         return;
+     }
+diff -ruN a/shader/binning.wgsl b/shader/binning.wgsl
+--- a/shader/binning.wgsl
++++ b/shader/binning.wgsl
+@@ -66,7 +66,9 @@
+         sh_previous_failed = u32(failed);
+     }
+     // also functions as barrier to protect zeroing of bitmaps
+-    let failed = workgroupUniformLoad(&sh_previous_failed);
++    workgroupBarrier();
++    let failed = sh_previous_failed;
++    workgroupBarrier();
+     if failed != 0u {
+         if global_id.x == 0u {
+             atomicOr(&bump.failed, STAGE_FLATTEN);
+@@ -181,7 +183,7 @@
+                     var idx = countOneBits(out_mask & (my_mask - 1u));
+                     if my_slice > 0u {
+                         let count_ix = my_slice - 1u;
+-                        let count_packed = sh_count[count_ix / 2u][sh_bin_ix];
++                        let count_packed: u32 = sh_count[count_ix / 2u][sh_bin_ix];
+                         idx += (count_packed >> (16u * (count_ix & 1u))) & 0xffffu;
+                     }
+                     let offset = config.bin_data_start + sh_chunk_offset[sh_bin_ix];
+diff -ruN a/shader/clip_reduce.wgsl b/shader/clip_reduce.wgsl
+--- a/shader/clip_reduce.wgsl
++++ b/shader/clip_reduce.wgsl
+@@ -62,6 +62,8 @@
+         let path_bbox = path_bboxes[path_ix];
+         let parent_ix = sh_parent[local_id.x] + wg_id.x * WG_SIZE;
+         let bbox = vec4(f32(path_bbox.x0), f32(path_bbox.y0), f32(path_bbox.x1), f32(path_bbox.y1));
+-        clip_out[global_id.x] = ClipEl(parent_ix, bbox);
++        // A positional initializer would also initialize Metal's padding.
++        clip_out[global_id.x].parent_ix = parent_ix;
++        clip_out[global_id.x].bbox = bbox;
+     }
+ }
+diff -ruN a/shader/coarse.wgsl b/shader/coarse.wgsl
+--- a/shader/coarse.wgsl
++++ b/shader/coarse.wgsl
+@@ -169,7 +169,9 @@
+         // Reuse sh_part_count to hold failed flag, shmem is tight
+         sh_part_count[0] = u32(failed);
+     }
+-    let failed = workgroupUniformLoad(&sh_part_count[0]);
++    workgroupBarrier();
++    let failed = sh_part_count[0];
++    workgroupBarrier();
+     if failed != 0u {
+         if wg_id.x == 0u && local_id.x == 0u {
+             // propagate PATH_COUNT failure to path_tiling_setup so it doesn't need to bind config
+@@ -235,7 +237,9 @@
+                     workgroupBarrier();
+                 }
+                 sh_part_count[local_id.x] = part_start_ix + count;
+-                ready_ix = workgroupUniformLoad(&sh_part_count[WG_SIZE - 1u]);
++                workgroupBarrier();
++                ready_ix = sh_part_count[WG_SIZE - 1u];
++                workgroupBarrier();
+                 partition_ix += WG_SIZE;
+             }
+             // use binary search to find draw object to read
+diff -ruN a/shader/fine.wgsl b/shader/fine.wgsl
+--- a/shader/fine.wgsl
++++ b/shader/fine.wgsl
+@@ -151,7 +151,9 @@
+         fill_path_ms_evenodd(fill, local_id, result);
+         return;
+     }
+-    let n_segs = fill.size_and_rule >> 1u;
++    // Our patch: never read past the segments buffer, whatever the count says.
++    let seg_room = arrayLength(&segments) - min(fill.seg_data, arrayLength(&segments));
++    let n_segs = min(fill.size_and_rule >> 1u, seg_room);
+     let th_ix = local_id.y * (TILE_WIDTH / PIXELS_PER_THREAD) + local_id.x;
+     // Initialize winding number arrays to a winding number of 0, which is 0x80 in an
+     // 8 bit biased signed integer encoding.
+@@ -204,7 +206,9 @@
+             workgroupBarrier();
+             sh_count[th_ix] = count;
+         }
+-        let total = workgroupUniformLoad(&sh_count[slice_size - 1u]);
++        workgroupBarrier();
++        let total = sh_count[slice_size - 1u];
++        workgroupBarrier();
+         for (var i = th_ix; i < total; i += WG_SIZE) {
+             // binary search to find pixel
+             var lo = 0u;
+@@ -560,7 +564,9 @@
+             workgroupBarrier();
+             sh_count[th_ix] = count;
+         }
+-        let total = workgroupUniformLoad(&sh_count[slice_size - 1u]);
++        workgroupBarrier();
++        let total = sh_count[slice_size - 1u];
++        workgroupBarrier();
+         for (var i = th_ix; i < total; i += WG_SIZE) {
+             // binary search to find pixel
+             var lo = 0u;
+@@ -1060,6 +1066,9 @@
+ 
+ #endif
+ 
++// Most commands one tile's list may run (our patch).
++const MAX_FINE_STEPS = 65536u;
++
+ // The X size should be 16 / PIXELS_PER_THREAD
+ @compute @workgroup_size(4, 16)
+ fn main(
+@@ -1080,14 +1089,20 @@
+     for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+         rgba[i] = base_color;
+     }
+-    var blend_stack: array<array<u32, PIXELS_PER_THREAD>, BLEND_STACK_SPLIT>;
++    // One lane per pixel: Rune emits an invalid HLSL type for nested local arrays.
++    var blend_stack: array<vec4<u32>, BLEND_STACK_SPLIT>;
+     var clip_depth = 0u;
+     var area: array<f32, PIXELS_PER_THREAD>;
+     var cmd_ix = tile_ix * PTCL_INITIAL_ALLOC;
+     let blend_offset = ptcl[cmd_ix];
+     cmd_ix += 1u;
+     // main interpretation loop
+-    while true {
++    // Our patch: bounded, and only within the command list, so a list left
++    // inconsistent by a stage that ran out of room can't keep the GPU busy.
++    var steps = 0u;
++    let ptcl_len = arrayLength(&ptcl);
++    while steps < MAX_FINE_STEPS && cmd_ix < ptcl_len {
++        steps += 1u;
+         let tag = ptcl[cmd_ix];
+         if tag == CMD_END {
+             break;
+@@ -1168,7 +1183,10 @@
+                 cmd_ix += 3u;
+             }
+             case CMD_JUMP: {
+-                cmd_ix = ptcl[cmd_ix + 1u];
++                let next = ptcl[cmd_ix + 1u];
++                // A real jump goes forward into the dynamic part; coarse writes 0 when it ran out.
++                // (`break` here would only leave the switch: end the loop through its condition.)
++                cmd_ix = select(ptcl_len, next, next > cmd_ix);
+             }
+             case CMD_BLUR_RECT: {
+                 /// Approximation for the convolution of a gaussian filter with a rounded rectangle.
+@@ -1312,75 +1330,76 @@
+                 }
+                 cmd_ix += 3u;
+             }
+-            case CMD_IMAGE: {
+-                let image = read_image(cmd_ix);
+-                let atlas_max = image.atlas_offset + image.extents - vec2(1.0);
+-                switch image.quality {
+-                    case IMAGE_QUALITY_LOW: {
+-                        for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+-                            // We only need to load from the textures if the value will be used.
+-                            if area[i] != 0.0 {
+-                                // Use pixel centers (+0.5) rather than pixel corners for correct sampling
+-                                let my_xy = vec2(xy.x + f32(i) + 0.5, xy.y + 0.5);
+-                                var atlas_uv = image.matrx.xy * my_xy.x + image.matrx.zw * my_xy.y + image.xlat;
+-                                atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
+-                                atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
+-                                atlas_uv = atlas_uv + image.atlas_offset;
+-                                // TODO: If the image couldn't be added to the atlas (i.e. was too big), this isn't robust
+-                                let atlas_uv_clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
+-                                // Nearest neighbor sampling
+-                                let fg_rgba = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(atlas_uv_clamped), 0), image.alpha_type);
+-                                let fg_i = pixel_format(fg_rgba * area[i] * image.alpha, image.format);
+-                                rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
+-                            }
++            default: {}
++        }
++        // FXC fails to compile the image-quality switch inside the command switch.
++        if tag == CMD_IMAGE {
++            let image = read_image(cmd_ix);
++            let atlas_max = image.atlas_offset + image.extents - vec2(1.0);
++            switch image.quality {
++                case IMAGE_QUALITY_LOW: {
++                    for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
++                        // We only need to load from the textures if the value will be used.
++                        if area[i] != 0.0 {
++                            // Use pixel centers (+0.5) rather than pixel corners for correct sampling
++                            let my_xy = vec2(xy.x + f32(i) + 0.5, xy.y + 0.5);
++                            var atlas_uv = image.matrx.xy * my_xy.x + image.matrx.zw * my_xy.y + image.xlat;
++                            atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
++                            atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
++                            atlas_uv = atlas_uv + image.atlas_offset;
++                            // TODO: If the image couldn't be added to the atlas (i.e. was too big), this isn't robust
++                            let atlas_uv_clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
++                            // Nearest neighbor sampling
++                            let fg_rgba = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(atlas_uv_clamped), 0), image.alpha_type);
++                            let fg_i = pixel_format(fg_rgba * area[i] * image.alpha, image.format);
++                            rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
+                         }
+                     }
+-                    case IMAGE_QUALITY_MEDIUM, default: {
+-                        for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+-                            // We only need to load from the textures if the value will be used.
+-                            if area[i] != 0.0 {
+-                                // Use pixel centers (+0.5) rather than pixel corners for correct sampling
+-                                let my_xy = vec2(xy.x + f32(i) + 0.5, xy.y + 0.5);
+-                                var atlas_uv = image.matrx.xy * my_xy.x + image.matrx.zw * my_xy.y + image.xlat;
+-                                atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
+-                                atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
+-                                atlas_uv = atlas_uv + image.atlas_offset - vec2(0.5);
+-                                // TODO: If the image couldn't be added to the atlas (i.e. was too big), this isn't robust
+-                                let atlas_uv_clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
+-                                // We know that the floor and ceil are within the atlas area because atlas_max and
+-                                // atlas_offset are integers
+-                                let uv_quad = vec4(floor(atlas_uv_clamped), ceil(atlas_uv_clamped));
+-                                let uv_frac = fract(atlas_uv);
+-                                let a = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(uv_quad.xy), 0), image.alpha_type);
+-                                let b = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(uv_quad.xw), 0), image.alpha_type);
+-                                let c = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(uv_quad.zy), 0), image.alpha_type);
+-                                let d = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(uv_quad.zw), 0), image.alpha_type);
+-                                // Bilinear sampling
+-                                let fg_rgba = mix(mix(a, b, uv_frac.y), mix(c, d, uv_frac.y), uv_frac.x);
+-                                let fg_i = pixel_format(fg_rgba * area[i] * image.alpha, image.format);
+-                                rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
+-                            }
++                }
++                case IMAGE_QUALITY_MEDIUM, default: {
++                    for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
++                        // We only need to load from the textures if the value will be used.
++                        if area[i] != 0.0 {
++                            // Use pixel centers (+0.5) rather than pixel corners for correct sampling
++                            let my_xy = vec2(xy.x + f32(i) + 0.5, xy.y + 0.5);
++                            var atlas_uv = image.matrx.xy * my_xy.x + image.matrx.zw * my_xy.y + image.xlat;
++                            atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
++                            atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
++                            atlas_uv = atlas_uv + image.atlas_offset - vec2(0.5);
++                            // TODO: If the image couldn't be added to the atlas (i.e. was too big), this isn't robust
++                            let atlas_uv_clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
++                            // We know that the floor and ceil are within the atlas area because atlas_max and
++                            // atlas_offset are integers
++                            let uv_quad = vec4(floor(atlas_uv_clamped), ceil(atlas_uv_clamped));
++                            let uv_frac = fract(atlas_uv);
++                            let a = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(uv_quad.xy), 0), image.alpha_type);
++                            let b = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(uv_quad.xw), 0), image.alpha_type);
++                            let c = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(uv_quad.zy), 0), image.alpha_type);
++                            let d = maybe_premul_alpha(textureLoad(image_atlas, vec2<i32>(uv_quad.zw), 0), image.alpha_type);
++                            // Bilinear sampling
++                            let fg_rgba = mix(mix(a, b, uv_frac.y), mix(c, d, uv_frac.y), uv_frac.x);
++                            let fg_i = pixel_format(fg_rgba * area[i] * image.alpha, image.format);
++                            rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
+                         }
+                     }
+-                    case IMAGE_QUALITY_HIGH: {
+-                        for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
+-                            if area[i] != 0.0 {
+-                                // Use pixel centers (+0.5) rather than pixel corners for correct sampling
+-                                let my_xy = vec2(xy.x + f32(i) + 0.5, xy.y + 0.5);
+-                                var atlas_uv = image.matrx.xy * my_xy.x + image.matrx.zw * my_xy.y + image.xlat;
+-                                atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
+-                                atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
+-                                atlas_uv = atlas_uv + image.atlas_offset;
+-                                let fg_rgba = bicubic_sample(atlas_uv, image.atlas_offset, atlas_max, image.alpha_type);
+-                                let fg_i = pixel_format(fg_rgba * area[i] * image.alpha, image.format);
+-                                rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
+-                            }
++                }
++                case IMAGE_QUALITY_HIGH: {
++                    for (var i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
++                        if area[i] != 0.0 {
++                            // Use pixel centers (+0.5) rather than pixel corners for correct sampling
++                            let my_xy = vec2(xy.x + f32(i) + 0.5, xy.y + 0.5);
++                            var atlas_uv = image.matrx.xy * my_xy.x + image.matrx.zw * my_xy.y + image.xlat;
++                            atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
++                            atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
++                            atlas_uv = atlas_uv + image.atlas_offset;
++                            let fg_rgba = bicubic_sample(atlas_uv, image.atlas_offset, atlas_max, image.alpha_type);
++                            let fg_i = pixel_format(fg_rgba * area[i] * image.alpha, image.format);
++                            rgba[i] = rgba[i] * (1.0 - fg_i.a) + fg_i;
+                         }
+                     }
+                 }
+-                cmd_ix += 2u;
+             }
+-            default: {}
++            cmd_ix += 2u;
+         }
+     }
+     let xy_uint = vec2<u32>(xy);
+@@ -1394,3 +1413,5 @@
+             let rgba_sep = vec4(fg.rgb * a_inv, fg.a);
+-            textureStore(output, vec2<i32>(coords), rgba_sep);
++            // A neighbouring split may save this pixel to the packed clip stack even
++            // at zero coverage. Use the same UNORM rounding on the direct store.
++            textureStore(output, vec2<i32>(coords), unpack4x8unorm(pack4x8unorm(rgba_sep)));
+         }
+diff -ruN a/shader/flatten.wgsl b/shader/flatten.wgsl
+--- a/shader/flatten.wgsl
++++ b/shader/flatten.wgsl
+@@ -769,7 +769,10 @@
+ fn write_line(line_ix: u32, path_ix: u32, p0: vec2f, p1: vec2f) {
+     bbox = vec4(min(bbox.xy, min(p0, p1)), max(bbox.zw, max(p0, p1)));
+     if line_ix < config.lines_size {
+-        lines[line_ix] = LineSoup(path_ix, p0, p1);
++        // Metal inserts explicit padding between the index and vectors.
++        lines[line_ix].path_ix = path_ix;
++        lines[line_ix].p0 = p0;
++        lines[line_ix].p1 = p1;
+     }
+ }
+
+diff -ruN a/shader/shared/metal.wgsl b/shader/shared/metal.wgsl
+--- a/shader/shared/metal.wgsl
++++ b/shader/shared/metal.wgsl
+@@ -0,0 +1,44 @@
++// Rune's Metal translator passes these WGSL builtins through as undefined MSL calls.
++// Keep the other backends on their native intrinsics.
++fn bit_count(x: u32) -> u32 {
++    let a = x - ((x >> 1u) & 0x55555555u);
++    let b = (a & 0x33333333u) + ((a >> 2u) & 0x33333333u);
++    return (((b + (b >> 4u)) & 0x0f0f0f0fu) * 0x01010101u) >> 24u;
++}
++
++fn trailing_zeros(x: u32) -> u32 {
++    return bit_count((~x) & (x - 1u));
++}
++
++fn lowest_bit(x: u32) -> u32 {
++    return select(trailing_zeros(x), 0xffffffffu, x == 0u);
++}
++
++fn highest_bit(x: u32) -> u32 {
++    var v = x | (x >> 1u);
++    v |= v >> 2u;
++    v |= v >> 4u;
++    v |= v >> 8u;
++    return bit_count(v | (v >> 16u)) - 1u;
++}
++
++fn decode_rgba(v: u32) -> vec4f {
++    return vec4f(vec4u(v, v >> 8u, v >> 16u, v >> 24u) & vec4u(255u)) / 255.0;
++}
++
++fn encode_rgba(v: vec4f) -> u32 {
++    let p = vec4u(round(clamp(v, vec4f(0.0), vec4f(1.0)) * 255.0));
++    return p.x | (p.y << 8u) | (p.z << 16u) | (p.w << 24u);
++}
++
++// The stroke miter limit is a half in the low 16 bits of the style word.
++fn decode_half(v: u32) -> f32 {
++    let sign = (v & 0x8000u) << 16u;
++    let exponent = (v >> 10u) & 31u;
++    let mantissa = v & 1023u;
++    if exponent == 0u {
++        return bitcast<f32>(sign | bitcast<u32>(f32(mantissa) * 0.000000059604644775390625));
++    }
++    let biased = select(exponent + 112u, 255u, exponent == 31u);
++    return bitcast<f32>(sign | (biased << 23u) | (mantissa << 13u));
++}
+diff -ruN a/shader/tile_alloc.wgsl b/shader/tile_alloc.wgsl
+--- a/shader/tile_alloc.wgsl
++++ b/shader/tile_alloc.wgsl
+@@ -44,6 +44,8 @@
+         let failed = (atomicLoad(&bump.failed) & (STAGE_BINNING | STAGE_FLATTEN)) != 0u;
+         sh_previous_failed = u32(failed);
+     }
+-    let failed = workgroupUniformLoad(&sh_previous_failed);
++    workgroupBarrier();
++    let failed = sh_previous_failed;
++    workgroupBarrier();
+     if failed != 0u {
+         return;
+@@ -96,13 +98,13 @@
+             offset = 0u;
+             atomicOr(&bump.failed, STAGE_TILE_ALLOC);
+         }
+-        paths[drawobj_ix].tiles = offset;
+-    }    
+-    // Using storage barriers is a workaround for what appears to be a miscompilation
+-    // when a normal workgroup-shared variable is used to broadcast the value.
+-    storageBarrier();
+-    let tile_offset = paths[drawobj_ix | (WG_SIZE - 1u)].tiles;
+-    storageBarrier();
++        sh_tile_offset = offset;
++    }
++    // Broadcast the workgroup's tile offset through workgroup memory. Broadcasting it through
++    // `paths` with storage barriers hung the GPU under DX12 with FXC (linebender/vello#1991).
++    workgroupBarrier();
++    let tile_offset = sh_tile_offset;
++    workgroupBarrier();
+     if drawobj_ix < config.n_drawobj {
+         let tile_subix = select(0u, sh_tile_count[local_id.x - 1u], local_id.x > 0u);
+         let bbox = vec4(ux0, uy0, ux1, uy1);
