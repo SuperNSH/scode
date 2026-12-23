@@ -721,3 +721,44 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
   thread pool or `mallopt(M_ARENA_MAX, 1)` in the host). R2: a TIFF whose IFD sits past 64 KiB reports `width/height: null`
   (same 64 KiB rule as classify; a seekable `imagesize::reader_size` would lift it — owner decision). R4: 16-bit / palette
   inputs are reduced to RGBA8.
+
+### 14.8 WS4c — `services/scode-git` (merged `cf96729`, verified)
+- Worker note: `research/notes/core-git.md` (branch `core/git`, 3 commits). Separate workspace: `src/{lib,parse,model,git,
+  repo,status,log,diff,watch,service,main}.rs`, tests (`parse` 21, `service_suite` 13 through the real `Supervisor`,
+  `watch` 6, `lifecycle` 4 + 60 s variant, lib 12), `benches/git_bench.rs`. Deps: `scode-service` (`host`, **no
+  sandbox** — recorded decision: it must `exec` `git` on a repository path), `gix =0.91.0` (`default-features = false`,
+  `revision`, `sha1`, `parallel` — only switches gix's `Rc`s to `Arc`s so one repository lives on the worker thread),
+  `notify =9.0.0`, `rustix =1.1.6` (`event`), `parking_lot`. No `ureq`/`keyring`/`image`/tokio. Root `Cargo.lock` untouched.
+- Design: document = the repository root path (the root **directory fd** rides on fd 0 as the quarantine key); gix
+  `open`/`discover` (sub-directory, bare, detached, upstream); the bounded read-only `git` runner (`env_clear` + `PATH`,
+  `HOME`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `-c core.fsmonitor=false`,
+  `gc.auto=0`, `maintenance.auto=false`; 10 s wall deadline and 64 MiB output cap enforced with `poll(2)` over both
+  pipes, kill + wait on a breach). Ops: `open`, `status` (porcelain v2 `-z --branch`, paged at 60 KiB of JSON),
+  `log` (7 NUL fields/commit, cursors, subjects cut at 1 024 B), `diff` (`-M` name-status joined with numstat),
+  `diff_text` (`BigFile`: > 16 MiB → `binary: true`, no `git` run, no read; patch in the frame payload), `branches`,
+  `remotes`, **`watch`** (long-poll: one `notify` watcher on `.git` + one-level work tree, **300 ms debounce settled by
+  the `watch` request itself** — no debounce thread, no timer while idle; events ≤ 256 with `truncated`; `cancel` →
+  `E_CANCELLED`), `status` (probe), `close`. `child::run_concurrent`.
+- **0 polling loops** (measured: 5 s and 60 s idle windows, 3 threads, 0 CPU ticks, 0 voluntary context switches) and
+  **0 unbounded caches** (`grep -rnE "static .*Mutex|OnceLock|LazyLock|lazy_static" src/` empty; unit test
+  `no_process_wide_caches_in_src`; gitublo's two `static OnceLock<Mutex<HashMap>>` caches **refused**, replaced by a
+  `BoundedMemo` of 64 entries that is a struct field dropped on `close`).
+- Verified in the main tree, kache-free (`~/cache/scode-verify-git.log`): `cargo test --workspace` → **56 passed / 0
+  failed / 1 ignored**; clippy 0; fmt clean.
+- Measured (worker): 20 × (open → status → log → diff → close): service PSS 6.7 MiB flat, slope **−0.3 KiB/cycle**,
+  host 2.7 KiB/cycle; EOF → exit 0 in **14.0 ms**; `.git/HEAD` touched → one `head` event after **300.7 ms**; 50 writes
+  in 124 ms → **one** event 423 ms after the first; `cancel` of a 25 s `watch` → `E_CANCELLED` ≈ 0 ms after the cancel;
+  `git` output > 64 MiB (70.1 MB log) → `E_UNSUPPORTED` in **335 ms**, child reaped, service keeps serving; 20 MiB staged
+  file → `binary: true`, no read; 3 000 untracked files → paged replies < 64 KiB. Bench (divan median, release):
+  `parse_status_2k_changes_100k_paths` **4.66 ms** (comonad's reference workload), `parse_log_1k` **498 µs`,
+  `status_end_to_end_10k_files` **99.6 ms** (one `git status` spawn + parse).
+- Deviations (recorded): gix `parallel` feature (above); no `notify-debouncer-full` (request-settled debounce); oversized
+  `git` output does **not** quarantine the service (the host crate can fault on deadline / protocol violation / exit, not
+  "after this reply"; the cap bounds memory per request); `trusted` is echoed, not enforced (read-only ops only).
+- Residuals: **one worker, so a pending `watch` blocks other ops** until it returns or is cancelled (host-crate follow-up:
+  answer `watch` on a second worker or on the main thread); the work tree is watched one level deep (nested-folder
+  changes surface on the next event or request — a recursive watch through scode-index's ignore index is the follow-up);
+  p95 not measured (divan default table). **Licence item for the owner**: `notify 9.0.0` is **CC0-1.0** (public-domain
+  dedication; permissive, but not literally MIT/Apache-2.0 — it has been in the root graph since W5 via
+  `fff-search`/`notify-debouncer-full` at `9.0.0-rc.8`); the allowlist in Decision 71 / the future `cargo-deny` config
+  should name it explicitly.

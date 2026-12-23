@@ -13,13 +13,14 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 
 | ID | Workstream | Branch / worktree | Status | Tests (passed/failed/ignored) | Note |
 |---|---|---|---|---|---|
+| R | Review pass: `scode-service` + `scode-acp` trust boundary | `core/review` / `../scode-wt-review` (from `d778be7`) | agent `review` (t1f2) running | — | `research/notes/core-review-services.md` |
 | 0 | Baseline audit | `master` | **done** | 1105/0/10; clippy 0; fmt clean | `~/cache/scode-baseline.log`; Landlock ABI 6, seccomp, memfd OK; cgroup memory.max EPERM from shell |
 | 1 | `scode-app::classify()` universal resource router | merged `2ee27a1` (verified `1d85b2f`) | **merged** | 1115/0/10 workspace; clippy 0; fmt clean; p95 0.0091 ms | `research/notes/core-classify.md` |
 | 2 | `crates/scode-service` (`scode-ipc/v1`, supervisor, locator, sandbox) + `ServiceLifecycle.tla` | merged `5c87f20` | **merged** | 1153/0/11 workspace; clippy 0; fmt clean; TLC 6/6; Landlock ABI 6 enforced; cgroup EBUSY (memtag-only) | `research/notes/core-service.md` |
 | 3 | `services/scode-pdf` (darkline reader-core + export + memtag, 14 fuzz seeds) | merged `37af0ef` (verified `b1c7322`) | **merged** | root 1158/0/11; service 121/0/1; 14/14 seeds; PSS slope −10.8 KiB/cycle; idle 0 ticks; cancel 1 ms | `research/notes/core-pdf.md` |
 | 4a | `services/scode-archive` (ZIP) | merged `98b3ead` | **merged** | 31/0/1 (service ws, kache-free); clippy 0; fmt clean; bomb refused 228 µs; PSS slope 0.0 KiB/cycle | `research/notes/core-archive.md` |
 | 4b | `services/scode-img` (> 24 MP / exotic tiled renderer) | merged `96e241b` | **merged** | 31/0/1 (service ws, kache-free); clippy 0; fmt -p clean; 24 MP open = 96.4 MiB PSS; idle 0 ticks | `research/notes/core-img.md` |
-| 4c | `services/scode-git` (gitublo + comonad parsers, notify, 0 polling) | `core/git` / `../scode-wt-git` (from `7535083`) | agent `git` (t1ds) running | — | `research/notes/core-git.md` |
+| 4c | `services/scode-git` (gitublo + comonad parsers, notify, 0 polling) | merged `cf96729` | **merged** | 56/0/1 (service ws, kache-free); clippy 0; fmt clean; idle 0 ticks/3 threads; PSS slope −0.3 KiB/cycle | `research/notes/core-git.md` |
 | 5a | `crates/scode-vim` (C1, opt-in, default off) | merged `4410ba8` + `550d3d3` + `5bde475` | **merged** | 1322/0/12 workspace; clippy 0; fmt clean; 163 tests; 6.9 µs/key p50; proptests 25/25 fresh seeds | `research/notes/core-vim.md` |
 | 5b | `services/scode-acp` (lane wire, 0 warm agents, trust gate) | merged `856c48e` | **merged** | 55/0/1 (service ws, kache-free); clippy 0; fmt clean; TLC 8/8; idle 0 ticks/0 agents | `research/notes/core-acp.md` |
 | 6 | `crates/scode-ext` (+ `scode-ext-host`) C4 WASM foundation | `core/ext` / `../scode-wt-ext` (from `1e0d187`) | agent `ext` (t1dw) running (6a crate; 6b host service after) | — | `research/notes/core-ext.md` |
