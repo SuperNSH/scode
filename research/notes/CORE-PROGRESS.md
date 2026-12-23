@@ -23,6 +23,7 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 | 4c | `services/scode-git` (gitublo + comonad parsers, notify, 0 polling) | merged `cf96729` | **merged** | 56/0/1 (service ws, kache-free); clippy 0; fmt clean; idle 0 ticks/3 threads; PSS slope −0.3 KiB/cycle | `research/notes/core-git.md` |
 | 5a | `crates/scode-vim` (C1, opt-in, default off) | merged `4410ba8` + `550d3d3` + `5bde475` | **merged** | 1322/0/12 workspace; clippy 0; fmt clean; 163 tests; 6.9 µs/key p50; proptests 25/25 fresh seeds | `research/notes/core-vim.md` |
 | 5b | `services/scode-acp` (lane wire, 0 warm agents, trust gate) | merged `856c48e` | **merged** | 55/0/1 (service ws, kache-free); clippy 0; fmt clean; TLC 8/8; idle 0 ticks/0 agents | `research/notes/core-acp.md` |
-| 6 | `crates/scode-ext` (+ `scode-ext-host`) C4 WASM foundation | `core/ext` / `../scode-wt-ext` (from `1e0d187`) | agent `ext` (t1dw) running (6a crate; 6b host service after) | — | `research/notes/core-ext.md` |
+| 6a | `crates/scode-ext` C4 core (capability algebra, manifest, receipts, runner, MCP, wasmtime behind `wasm`) | merged `95fe16c` | **merged** | root 1363/0/12 (no wasmtime); `--features wasm` 50/0; clippy 0; fmt clean; RPC p95 15 µs | `research/notes/core-ext.md` |
+| 6b | `services/scode-ext-host` lazy C4 host process (FD-only `.scx`, epoch ticker, exits when 0 active) | `core/ext-host` / `../scode-wt-exthost` | pending launch | — | `research/notes/core-ext-host.md` |
 
 Merged results and measured numbers: `research/notes/ROOT-CORE-SUMMARY.md` §14 onward.

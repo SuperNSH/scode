@@ -762,3 +762,44 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
   dedication; permissive, but not literally MIT/Apache-2.0 — it has been in the root graph since W5 via
   `fff-search`/`notify-debouncer-full` at `9.0.0-rc.8`); the allowlist in Decision 71 / the future `cargo-deny` config
   should name it explicitly.
+
+### 14.9 WS6a — `crates/scode-ext` (merged `95fe16c`, verified)
+- Worker note: `research/notes/core-ext.md` (branch `core/ext`, 7 commits; 4 578 LOC). Root-workspace crate, nothing
+  depends on it (M4); `[features] default = []`, `wasm = [wasmtime =50.0.4 (runtime, std, cranelift, component-model,
+  async), wasmtime-wasi =50.0.4 (p2), wat =1.261.0]` — **the root build and `cargo test --workspace` never compile
+  wasmtime** (76 lockfile packages only under the feature; `wasmtime-wasi`'s transitive `tokio` is never named).
+  Modules: `capability` (7 PRD 070 §4 codes + legacy `documents.read` folding; `authorize` = set equality — over-grant and
+  under-grant are `E_PERMISSION`; `editor.decorations`/`editor.diagnostics` ⇒ `editor.read`; `redact_event` with
+  **unknown keys always redacted**), `manifest` (≤ 256 KiB, depth ≤ 16, strings ≤ 4 KiB, unknown/duplicate keys refused,
+  contributions require capabilities), `receipt` (`ConsentReceipt`, `ReceiptLog` ≤ 1 024 + NDJSON ≤ 1 MiB with caps,
+  `Package` + flat `.scx` v1 container, `Verifier`/`NoVerifier`/`Ed25519Verifier` stub), `runner` (poll-driven: one in
+  flight + latest-wins, owned `Cap` `MAX_LIVE = 8` with RAII `Slot`, sticky `Fault`, time injected as `now_ms`),
+  `mcp` (thread-free port of darkline's core: `Server::step`, `Failure::{Busy, Panicked, TooLarge}`, `MemoryTransport`;
+  no HTTP/WS/stdio), `wasm/` + `wit/scode-host.wit` (component host: fuel 50 M, call 50 ms / `editor.read` 200 ms,
+  1 024 pages default / 4 096 max, activation 500 ms / kill 2 s, empty `WasiCtx`, `scode:*`-only imports, `MemoryLimiter`
+  in bytes); 6 WAT component fixtures (`well_behaved`, `fuel_loop`, `epoch_blocked`, `memory_hog`, `foreign_import`,
+  `wasi_import`). `#![forbid(unsafe_code)]` + `#![deny(missing_docs)]` hold crate-wide.
+- Verified in the main tree, kache-free: `cargo test --workspace` (default) → **1 363 passed / 0 failed / 12 ignored** (+41),
+  clippy 0, fmt clean; `cargo test -p scode-ext --features wasm` → **50 passed / 0 failed** (+9 wasm), clippy 0, fmt clean
+  (`~/cache/scode-verify-ext.log`, `~/cache/scode-verify-ext-wasm.log`).
+- Non-wasm invariants (worker, `tests/zero_idle.rs`): `/proc/self/task` unchanged over 10 000 `authorize` calls; source
+  scan of `src/` minus `src/wasm/` for `thread::spawn`, non-`&'static` `static`, `Instant::now`, `SystemTime::now`,
+  `unsafe` → 0 hits.
+- Measured vs S8 (worker): fuel stops an infinite loop (< 2 s, fault `fuel`); epoch stops a guest blocked on a host call;
+  memory cap traps (`memory`); `editor-read` without the grant never reaches the backend; **10 instances + 5 activations
+  2.2 ms, VmRSS +0.02 MiB** (budget ≤ 100 ms / ≤ 64 MB); **RPC round-trip p50 6.6 µs / p95 15.0 µs** (200 calls, debug
+  profile; budget ≤ 2 ms p95); cold host 38 ms debug / **2.2 ms release** (engine + WASI linker + WAT compile +
+  instantiate + activate; budget ≤ 150 ms). Bench medians (divan, release): `authorize_1_grant` 39.7 ns,
+  `manifest_parse_8k` 88.0 µs, `receipt_log_append` 9.5 µs, `redact_event_document` 195 ns, `wasm_activate` 33.4 µs,
+  `wasm_rpc_roundtrip` 173 ns.
+- wasmtime 50.0.4 facts the code relies on (all cited by file:line in the note): `bindgen!` world `extension` →
+  `scode::host::host::Host`, `add_to_linker::<StoreData, HasSelf<StoreData>>`; `ResourceLimiter::memory_growing` takes
+  **bytes**; no epoch ticker exists in wasmtime (the embedder bumps the epoch); `Component::deserialize` is **`unsafe fn`**
+  in 50.0.4 → no precompiled artifacts (compile at install, ≈ 2 ms); `WasiCtxBuilder::new().build()` = empty context.
+- Owner decisions (recorded, non-blocking): (1) **capability codes**: the 7 PRD 070 §4 codes, not darkline's 21 PDF
+  plug-in codes (the algebra is the port); (2) **manifest keys**: the brief's `name`/`contributions` vs PRD 070 §5's
+  `id`/`contributes`/`activation`/`entry` — the validator rejects the PRD spellings until reconciled (R1); manifest cap
+  256 KiB (brief) vs 64 KB (PRD §5) (R2); (3) `.scx` is a flat v1 container, not PRD §7's zstd tar (R5); (4) receipts
+  carry no cryptographic fingerprint (no hash crate) (R4); (5) `editor.decorations`/`editor.diagnostics` ⇒ `editor.read`
+  implication is a proposal (R8); (6) `E_TIMEOUT` does not exist in `scode-proto` — timeouts are `E_CANCELLED` (R6);
+  (7) a real `wasm32-wasip2` guest test needs the rustup target on `usr1` (R9).
