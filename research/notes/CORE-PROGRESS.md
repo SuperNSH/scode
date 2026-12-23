@@ -14,7 +14,7 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 | ID | Workstream | Branch / worktree | Status | Tests (passed/failed/ignored) | Note |
 |---|---|---|---|---|---|
 | R | Review pass: `scode-service` + `scode-acp` trust boundary | merged `aa14200` | **done**: 0/2/5/10; 13 reproducers (ignored) | — | `research/notes/core-review-services.md` |
-| F | Fix wave for the review findings (F01, F09 high; F02, F04, F10, F13, F15 medium; F11, F12, F14 low) | `core/fix` / `../scode-wt-fix` (from `aa14200`) | agent `fix` (t1f6) running | — | `research/notes/core-review-services.md` §Fix wave |
+| F | Fix wave for the review findings (F01, F09 high; F02, F04, F10, F13, F15 medium; F11, F12, F14 low) | merged `7052a3d` | **merged** 10/10 | root 1389/0/13; acp 71/0/1; clippy 0; fmt clean | `research/notes/core-review-services.md` §Fix wave |
 | 0 | Baseline audit | `master` | **done** | 1105/0/10; clippy 0; fmt clean | `~/cache/scode-baseline.log`; Landlock ABI 6, seccomp, memfd OK; cgroup memory.max EPERM from shell |
 | 1 | `scode-app::classify()` universal resource router | merged `2ee27a1` (verified `1d85b2f`) | **merged** | 1115/0/10 workspace; clippy 0; fmt clean; p95 0.0091 ms | `research/notes/core-classify.md` |
 | 2 | `crates/scode-service` (`scode-ipc/v1`, supervisor, locator, sandbox) + `ServiceLifecycle.tla` | merged `5c87f20` | **merged** | 1153/0/11 workspace; clippy 0; fmt clean; TLC 6/6; Landlock ABI 6 enforced; cgroup EBUSY (memtag-only) | `research/notes/core-service.md` |

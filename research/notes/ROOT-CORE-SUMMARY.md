@@ -803,3 +803,28 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
   carry no cryptographic fingerprint (no hash crate) (R4); (5) `editor.decorations`/`editor.diagnostics` ⇒ `editor.read`
   implication is a proposal (R8); (6) `E_TIMEOUT` does not exist in `scode-proto` — timeouts are `E_CANCELLED` (R6);
   (7) a real `wasm32-wasip2` guest test needs the rustup target on `usr1` (R9).
+
+### 14.10 Review pass + single fix wave — `scode-service` + `scode-acp` trust boundary (merged `aa14200`, `7052a3d`, verified)
+- Review (`research/notes/core-review-services.md`, read-only reviewer, 13 `#[ignore]`d reproducer tests): **0 critical /
+  2 high / 5 medium / 10 low**. Held under 250 k-frame fuzz + raw syscall probes: header/payload lengths validated before
+  allocation, `FrameError::Eof` only at a frame boundary, pixel contract on both sides, `SCM_RIGHTS` receive, Linux sandbox
+  order and denies (threads still work), cgroup helper fail-closed, ACP strict envelope, licences all MIT/Apache-2.0
+  (notify CC0 as recorded), lints.
+- Fixed in one wave (worker `fix`, 3 commits, +528/−111, no new deps, `forbid(unsafe_code)` intact):
+  - **F01 (high)** a `setsid()` grandchild inheriting fd 1 kept the socket open → `close()` never returned and `Drop`
+    leaked the reader + timer threads. Now: the reader polls `{socket, wake pipe}` (never EOF alone); the supervisor reaps
+    the child itself with `try_wait` in a bounded loop; `close()`/`Drop` write the wake pipe; `setsid` is denied (EPERM) in
+    the sandbox so a sandboxed service cannot leave its process group.
+  - **F09 (high)** `io_uring_setup/enter/register` were not denied → io_uring ops bypass the syscall gate (`socket`/
+    `connect` deny). Now denied with `deny_network` (425/426/427).
+  - **F02** replies with `generation != current` are dropped (was `<` only). **F04** exact 8-fd receive cap (a 9th fd in
+    one frame → `E_PARSE`, fds closed). **F10** `file://<host>/…` denied as unresolvable (was treated as relative and
+    auto-allowed for read-only tools). **F12** percent-encoded dot/slash segments unresolvable → deny. **F11** a
+    `toolCall.kind` of edit/delete/execute wins over a read-only tool name. **F13** `redact_secrets` walks every string in
+    `Event.data`. **F14** redaction before truncation. **F15** an over-budget event is delivered truncated so paging
+    advances.
+- Verified in the main tree, kache-free: root `cargo test --workspace` → **1 389 passed / 0 failed / 13 ignored** (+26
+  reproducer tests now live; the remaining ignored one is the low **F06** — "any received fd is handed over as the shm
+  slot without checking it is a memfd", logged for the bridge wave), clippy 0, fmt clean; `services/scode-acp`
+  `cargo test --workspace` → **71 passed / 0 failed / 1 ignored**, clippy 0, fmt clean. Fault suite 5× stable (worker).
+- The 10 lows stay logged in the note (test-seam-only or owner-policy items); no further audit loop per the rules.
