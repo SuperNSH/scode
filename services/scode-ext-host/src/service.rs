@@ -575,6 +575,9 @@ impl HostService {
         }
         let active = self.active();
         self.ticker.set_active(active);
+        if cancelled {
+            return Err(cancelled_while_in_flight());
+        }
 
         let reply = match outcome? {
             Envelope::Ok { ok } => ok,
@@ -880,6 +883,13 @@ impl HostService {
     fn dev_panic(&mut self) -> ScodeResult<Value> {
         Err(ScodeError::new(ErrorCode::NotFound, "unknown op"))
     }
+}
+
+/// why: the interrupt that stops a cancelled call arrives as an epoch trap, which the instance
+/// records as an `epoch` fault (`E_TIMEOUT`); the caller cancelled, so the answer is `E_CANCELLED`.
+fn cancelled_while_in_flight() -> ScodeError {
+    ScodeError::new(ErrorCode::Cancelled, "cancelled")
+        .with_detail("cancelled while in flight".to_owned())
 }
 
 fn drive(

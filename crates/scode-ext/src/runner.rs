@@ -51,7 +51,8 @@ impl Fault {
     pub fn to_error(&self) -> ScodeError {
         let code = match self.reason.as_str() {
             "denied" | "memory" => ErrorCode::Permission,
-            "fuel" | "epoch" | "limit" => ErrorCode::Cancelled,
+            "epoch" => ErrorCode::Timeout,
+            "fuel" | "limit" => ErrorCode::Cancelled,
             "protocol" => ErrorCode::Parse,
             "unavailable" => ErrorCode::Unsupported,
             _ => ErrorCode::Internal,

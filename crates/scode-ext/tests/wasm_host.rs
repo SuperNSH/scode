@@ -107,7 +107,8 @@ fn epoch_stops_a_guest_blocked_on_a_host_call() {
     let error = instance.call("block", "{}").unwrap_err();
     let wall = started.elapsed();
     assert!(wall < Duration::from_secs(2), "{wall:?}");
-    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(error.message, "extension fault: epoch");
     assert_eq!(instance.fault().map(|f| f.reason.as_str()), Some("epoch"));
     assert!(reads.load(std::sync::atomic::Ordering::Relaxed) >= 1);
     assert!(instance.editor_reads() >= 1);
@@ -225,6 +226,17 @@ fn well_behaved_round_trip_and_refusals() {
         .unwrap_err()
         .code,
         ErrorCode::Parse
+    );
+    let defaults = Limits::default();
+    assert_eq!(defaults.epoch_deadline_ms, 120);
+    assert_eq!(defaults.editor_read_deadline_ms, 200);
+    let short_read = Limits {
+        editor_read_deadline_ms: 100,
+        ..Limits::default()
+    };
+    assert_eq!(
+        Host::new(short_read).unwrap_err().message,
+        "editor_read_deadline_ms must be >= epoch_deadline_ms"
     );
     assert!(host.compile("(component (core module)) garbage").is_err());
     assert!(host.compile_bytes(b"\0asm").is_err() || host.compile_bytes(b"\0asm").is_ok());

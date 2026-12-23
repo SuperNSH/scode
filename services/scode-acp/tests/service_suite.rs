@@ -540,8 +540,9 @@ fn hang_past_the_host_deadline_is_cancelled_agent_killed_and_service_quarantined
         elapsed >= Duration::from_millis(450) && elapsed < Duration::from_secs(3),
         "{elapsed:?}"
     );
-    assert_eq!(error.code, ErrorCode::Cancelled);
-    assert!(error.message.contains("deadline"), "{error}");
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(error.message, "deadline");
+    assert_eq!(error.detail.as_deref(), Some("deadline:500"), "{error}");
     assert!(
         wait_until(Duration::from_secs(3), || handle.reaped()),
         "the service was killed"

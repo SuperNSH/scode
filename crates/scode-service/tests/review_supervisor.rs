@@ -4,7 +4,7 @@
 mod common;
 
 use std::ffi::OsString;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -155,7 +155,8 @@ fn c3_f02_reply_with_gen_ahead_of_current_is_dropped() {
         started.elapsed(),
         supervisor.stats().stale_dropped
     );
-    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(error.detail.as_deref(), Some("deadline:500"), "{error:?}");
     assert!(started.elapsed() < Duration::from_secs(2));
     assert!(
         wait_until(Duration::from_secs(2), || supervisor.stats().stale_dropped
@@ -195,29 +196,30 @@ fn c4_zero_length_fd_message_does_not_disturb_the_reader() {
 }
 
 #[test]
-#[ignore = "F06: the supervisor hands over any received fd as the shm slot without checking it is a memfd"]
-fn c5_f06_non_memfd_fd_is_delivered_as_the_shm_slot() {
+fn c5_f06_non_memfd_fd_is_a_protocol_violation_not_the_shm_slot() {
     let dir = scratch_py("nonmemfd");
     let supervisor = Supervisor::new(config(&dir));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
     let handle = spawn_py(&supervisor, &dir, doc, "non-memfd-fd").unwrap();
-    let delivered = supervisor
+    let error = supervisor
         .request(
             &handle,
             Op::Status,
             serde_json::json!({}),
             Duration::from_secs(2),
         )
-        .unwrap();
-    assert_eq!(delivered.fds.len(), 1);
-    let target =
-        std::fs::read_link(format!("/proc/self/fd/{}", delivered.fds[0].as_raw_fd())).unwrap();
-    let _ = supervisor.close(&handle);
-    eprintln!("c5: shm slot fd resolves to {target:?}");
+        .expect_err("a linked regular file was handed over as the shm slot");
+    assert_eq!(error.code, ErrorCode::Parse, "{error:?}");
     assert!(
-        target.to_string_lossy().contains("memfd:"),
-        "shm slot fd is not a memfd: {target:?}"
+        error
+            .message
+            .starts_with("shm slot is not a sealed memfd: shm slot is a linked file"),
+        "{error:?}"
     );
+    assert!(matches!(handle.state(), ServiceState::Quarantined { .. }));
+    assert!(wait_until(Duration::from_secs(2), || handle.reaped()));
+    assert!(!proc_exists(handle.pid()), "the faulting service survived");
+    assert!(wait_zero_threads(&supervisor));
 }
 
 #[test]
@@ -257,7 +259,9 @@ fn c8_late_reply_after_the_deadline_is_dropped_and_service_quarantined() {
             Duration::from_millis(200),
         )
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(error.message, "deadline");
+    assert_eq!(error.detail.as_deref(), Some("deadline:200"), "{error:?}");
     assert!(
         started.elapsed() < Duration::from_millis(600),
         "{:?}",
@@ -302,7 +306,10 @@ fn c9_many_waiters_mixed_deadlines_are_each_settled_exactly_once() {
             panic!("waiter {index} unexpectedly succeeded");
         };
         assert!(
-            matches!(code, ErrorCode::Cancelled | ErrorCode::Permission),
+            matches!(
+                code,
+                ErrorCode::Timeout | ErrorCode::Cancelled | ErrorCode::Permission
+            ),
             "{result:?}"
         );
         let _ = detail;

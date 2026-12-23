@@ -678,6 +678,12 @@ fn f13_turn_driver_rejects_out_of_order_and_double_interrupts() {
     ));
     let error: scode_proto::ScodeError = scode_acp::turn::TurnError::Parse("x".into()).into();
     assert_eq!(error.code, ErrorCode::Parse);
+    let error: scode_proto::ScodeError =
+        scode_acp::turn::TurnError::Timeout("agent handshake deadline".into()).into();
+    assert_eq!(
+        (error.code, error.message.as_str()),
+        (ErrorCode::Timeout, "agent handshake deadline")
+    );
 }
 
 #[test]

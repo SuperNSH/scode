@@ -914,3 +914,21 @@ Vim regex/`:%s` budgets miss on `scode-doc` floors (D8); PDF search is paged (D4
 under the 512 MiB cap (136.5 MP used for the cap proof); `scode-git` oversized `git` output does not quarantine (the
 host crate cannot fault "after a reply"); ACP steering protocols and `session/cancel` not ported; `cargo fuzz` is not
 installed (pdf seeds regression is the gate); `wasm32-wasip2` target not installed (WAT components are the wasm tests).
+
+### Follow-up pass — owner decisions applied (2026-12-23, branch `core/followup`, worker `scode-wt-followup`)
+`E_TIMEOUT` in `scode-proto` and at the wall-clock deadline sites, F06, D11, D2 — one commit each (`c9f7327`,
+`18a795c`, `a9f76c9`, `f4cb7ac`, `764213f`); details and measured numbers in
+`research/notes/CORE-DECISIONS-APPLIED.md` ("Follow-up pass"). Kache-free (`RUSTC_WRAPPER=/usr/bin/env`), each workspace
+built once (`~/cache/followup-verify.log`, full logs `~/cache/followup-*.log`); target dirs `~/cache/followup-target` and
+`~/cache/followup-<svc>-target`.
+
+| Workspace | `cargo test` (passed / failed / ignored) | clippy `-D warnings` | fmt | Note |
+|---|---|---|---|---|
+| root (`--workspace --no-fail-fast`) | **1393 / 0 / 12** | 0 | 0 | +4 vs §15.1 (3 `verify_shm_fd` unit tests, `c5` un-ignored); one `scode-search cancel_props` run was red once under full build load and green in isolation and in the complete run |
+| root `-p scode-ext --features wasm` | **50 / 0 / 0** | (root clippy) | 0 | `epoch_stops_a_guest_blocked_on_a_host_call` → `E_TIMEOUT` |
+| `scode-vim` `vim_properties` 25× fresh seeds | **9 / 16** | — | — | **pre-existing**: same seed every time, reproduced on unmodified master; see "Found outside the list" in the decisions note (→ F-4) |
+| `services/scode-ext-host` | **26 / 0 / 1** | 0 | 0 | default budgets → deterministic `fuel` at 49.3 ms; `epoch` at 132.8 ms; `cancel_mid_call_answers_e_cancelled` green after the cancel fix |
+| `services/scode-acp` | **71 / 0 / 1** | 0 | 0 | host-deadline test (`--hang` + 500 ms) sees `E_TIMEOUT deadline:500` |
+| `services/scode-git` | **56 / 0 / 1** | 0 | 0 | runner deadline → `E_TIMEOUT` (no test asserts the 10 s path) |
+| `services/scode-img` | **31 / 0 / 1** | 0 | 0 (`-p scode-img`) | compiles with the trimmed `imagesize` feature set |
+| `services/scode-pdf`, `services/scode-archive` | not rebuilt | — | — | no code or test change; their deadline-free `E_CANCELLED` assertions (user cancel, memory cap) verified by reading |

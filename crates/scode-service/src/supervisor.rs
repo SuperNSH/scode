@@ -39,7 +39,9 @@ use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use serde_json::Value;
 
 use crate::cgroup::CgroupV2;
-use crate::ipc::{Channel, Delivered, Frame, Limits, Op, PixelSource, Reply, Request};
+use crate::ipc::{
+    Channel, Delivered, Frame, Limits, Op, PixelSource, Reply, Request, verify_shm_fd,
+};
 use crate::locator::{BundledRoot, DataDir, ServiceId, ServiceLocator};
 use crate::sandbox::SandboxPolicy;
 
@@ -657,7 +659,7 @@ impl Supervisor {
         drop(done);
         let ms = timeout.as_millis();
         let specific =
-            ScodeError::new(ErrorCode::Cancelled, "deadline").with_detail(format!("deadline:{ms}"));
+            ScodeError::new(ErrorCode::Timeout, "deadline").with_detail(format!("deadline:{ms}"));
         fault(
             &self.inner,
             service,
@@ -1005,6 +1007,18 @@ fn read_loop(
             && received.fds.is_empty()
         {
             return Fault::Protocol("shm reply without an fd".into());
+        }
+        if let Reply::Ok(frame) = &reply
+            && let Some(PixelSource::Shm(shm)) = frame.pixels
+            && let Some(reason) = received
+                .fds
+                .iter()
+                .find_map(|fd| verify_shm_fd(fd.as_fd(), shm.len).err())
+        {
+            return Fault::Protocol(format!(
+                "shm slot is not a sealed memfd: {}",
+                reason.message
+            ));
         }
         if let Some(waiter) = service.waiters.lock().remove(&reply.id()) {
             waiter.settle(Ok(Delivered {

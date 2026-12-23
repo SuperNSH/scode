@@ -32,7 +32,8 @@ fn f1_hang_deadline_kills_group_and_quarantines() {
     let handle = spawn(&supervisor, doc, args("hang")).unwrap();
     let error = request(&supervisor, &handle, Op::Status, Duration::from_millis(300)).unwrap_err();
     let elapsed = started.elapsed();
-    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(error.message, "deadline");
     assert_eq!(error.detail.as_deref(), Some("deadline:300"), "{error:?}");
     assert!(
         elapsed >= Duration::from_millis(300) && elapsed <= Duration::from_millis(300 + 250),

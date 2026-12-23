@@ -51,7 +51,7 @@ pub const OP_EDITOR_READ: &str = "editor.read";
 pub struct Limits {
     /// Fuel per call and per activation.
     pub fuel_per_call: u64,
-    /// Wall budget of one call, in milliseconds.
+    /// Wall budget of one call, in milliseconds (default [`Limits::CALL_DEADLINE_MS`]).
     pub epoch_deadline_ms: u64,
     /// Wall budget of `editor.read`.
     pub editor_read_deadline_ms: u64,
@@ -69,7 +69,7 @@ impl Default for Limits {
     fn default() -> Limits {
         Limits {
             fuel_per_call: 50_000_000,
-            epoch_deadline_ms: 50,
+            epoch_deadline_ms: Limits::CALL_DEADLINE_MS,
             editor_read_deadline_ms: 200,
             memory_pages: DEFAULT_MEMORY_PAGES,
             activation_budget_ms: 500,
@@ -80,7 +80,14 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// Refuses a memory cap over [`MAX_MEMORY_PAGES`] or a zero budget.
+    /// Default wall budget of one call: about 2× the time 50 M fuel takes on a tight loop
+    /// (46–58 ms measured, `research/notes/core-ext-host.md`), so a runaway loop faults
+    /// `fuel` deterministically and `epoch` stays the guest-blocked-on-a-host-call fault
+    /// (owner decision D11).
+    pub const CALL_DEADLINE_MS: u64 = 120;
+
+    /// Refuses a memory cap over [`MAX_MEMORY_PAGES`], a zero budget, or an `editor.read`
+    /// budget shorter than the call deadline.
     pub fn validate(&self) -> ScodeResult<()> {
         if self.memory_pages == 0 || self.memory_pages > MAX_MEMORY_PAGES {
             return Err(ScodeError::new(
@@ -97,6 +104,12 @@ impl Limits {
             return Err(ScodeError::new(
                 ErrorCode::Parse,
                 "budgets must be non-zero",
+            ));
+        }
+        if self.editor_read_deadline_ms < self.epoch_deadline_ms {
+            return Err(ScodeError::new(
+                ErrorCode::Parse,
+                "editor_read_deadline_ms must be >= epoch_deadline_ms",
             ));
         }
         Ok(())

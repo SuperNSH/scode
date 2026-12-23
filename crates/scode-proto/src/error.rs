@@ -1,8 +1,9 @@
 //! Stable error codes and the `ScodeError` type returned by core APIs.
 //!
-//! Codes are the 11 stable codes of `docs/prd/030-architecture.md` §7.
-//! They serialize to exactly those strings (`E_IO`, `E_PARSE`, …) so
-//! the wire/JSON form matches the PRD table verbatim.
+//! Codes are the 11 stable codes of `docs/prd/030-architecture.md` §7
+//! **plus `E_TIMEOUT`**, owner decision D10e 2026-12-23; PRD amendment
+//! pending. They serialize to exactly those strings (`E_IO`, `E_PARSE`, …)
+//! so the wire/JSON form matches the PRD table verbatim.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -47,11 +48,16 @@ pub enum ErrorCode {
     #[default]
     #[serde(rename = "E_INTERNAL")]
     Internal,
+    /// `E_TIMEOUT` — a wall-clock deadline elapsed (service request, agent
+    /// handshake, extension epoch); distinct from `E_CANCELLED` (caller
+    /// cancelled) and `E_LSP_TIMEOUT`.
+    #[serde(rename = "E_TIMEOUT")]
+    Timeout,
 }
 
 impl ErrorCode {
-    /// All 11 stable error codes, in PRD order.
-    pub const ALL: [Self; 11] = [
+    /// All 12 stable error codes: the 11 of PRD 030 §7 in order, then `E_TIMEOUT`.
+    pub const ALL: [Self; 12] = [
         Self::Io,
         Self::NotFound,
         Self::Conflict,
@@ -63,6 +69,7 @@ impl ErrorCode {
         Self::Permission,
         Self::Unsupported,
         Self::Internal,
+        Self::Timeout,
     ];
 
     /// Returns the stable wire string, e.g. `E_PARSE`.
@@ -81,6 +88,7 @@ impl ErrorCode {
             Self::Permission => "E_PERMISSION",
             Self::Unsupported => "E_UNSUPPORTED",
             Self::Internal => "E_INTERNAL",
+            Self::Timeout => "E_TIMEOUT",
         }
     }
 
@@ -127,6 +135,8 @@ impl ErrorCode {
             Some(Self::Unsupported)
         } else if normalized.eq_ignore_ascii_case("internal") {
             Some(Self::Internal)
+        } else if normalized.eq_ignore_ascii_case("timeout") {
+            Some(Self::Timeout)
         } else {
             None
         }
@@ -224,8 +234,8 @@ impl ScodeError {
 
     /// Builds an `E_PARSE` error for a range outside its document.
     ///
-    /// There is no dedicated out-of-bounds code among the 11 stable
-    /// codes in 030 §7; range validation failures are `E_PARSE`.
+    /// There is no dedicated out-of-bounds code among the stable
+    /// codes; range validation failures are `E_PARSE`.
     #[cold]
     pub fn out_of_bounds(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::Parse, message)
@@ -272,7 +282,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_code_as_str_matches_all_11_stable_codes() {
+    fn error_code_as_str_matches_all_12_stable_codes() {
         let expected = [
             (ErrorCode::Io, "E_IO"),
             (ErrorCode::NotFound, "E_NOT_FOUND"),
@@ -285,8 +295,9 @@ mod tests {
             (ErrorCode::Permission, "E_PERMISSION"),
             (ErrorCode::Unsupported, "E_UNSUPPORTED"),
             (ErrorCode::Internal, "E_INTERNAL"),
+            (ErrorCode::Timeout, "E_TIMEOUT"),
         ];
-        assert_eq!(ErrorCode::ALL.len(), 11);
+        assert_eq!(ErrorCode::ALL.len(), 12);
         for (code, text) in expected {
             assert_eq!(code.as_str(), text);
             assert_eq!(code.to_string(), text);
@@ -301,6 +312,15 @@ mod tests {
             ErrorCode::LspTimeout
         );
         assert_eq!("Io".parse::<ErrorCode>().unwrap(), ErrorCode::Io);
+        assert_eq!("timeout".parse::<ErrorCode>().unwrap(), ErrorCode::Timeout);
+        assert_eq!(
+            "E_TIMEOUT".parse::<ErrorCode>().unwrap(),
+            ErrorCode::Timeout
+        );
+        assert_eq!(
+            ErrorCode::from_code_str("Timeout"),
+            Some(ErrorCode::Timeout)
+        );
         assert_eq!(
             "not_found".parse::<ErrorCode>().unwrap(),
             ErrorCode::NotFound
@@ -319,6 +339,14 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<ErrorCode>("\"E_NOT_FOUND\"").unwrap(),
             ErrorCode::NotFound
+        );
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::Timeout).unwrap(),
+            "\"E_TIMEOUT\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ErrorCode>("\"E_TIMEOUT\"").unwrap(),
+            ErrorCode::Timeout
         );
     }
 
