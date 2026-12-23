@@ -539,3 +539,53 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
 - Residuals: deflate's ceiling (~1 032:1) means the 1 000:1 cap only catches near-zero-entropy streams — the 256 MiB /
   1 GiB caps bound real bombs (cgroup still `E_UNSUPPORTED` on this box); partial reads of deflated entries are not
   checksummed; divan 0.1.21 prints no p95.
+
+### 14.4 WS3 — `services/scode-pdf` (merged `37af0ef`, verified `b1c7322`)
+- Worker note: `research/notes/core-pdf.md` (branch `core/pdf`, 6 commits). Separate workspace
+  `services/scode-pdf/` (`members = ["reader-core", "reader-export", "."]`, own `Cargo.lock`, `[patch.crates-io]` for
+  9 vendored crates, `[profile.dev.package."*"] opt-level = 1` for the ≈130 k LOC of vendored decoders): `vendor/`
+  (hayro ×6, zune-jpeg, vello_cpu, vello_common, vello_shaders — patched sources + the original `.patch` files +
+  licence files), `reader-core/` and `reader-export/` adapted (`VENDOR.md` lists every removal/change: `reader-3d`,
+  OCR engine + cache + `store`, `system-fonts` (fontique), `reader-ops`, docx/xlsx/images gone; `hash_file_in_background`
+  gone so **open spawns 0 threads**; `ocr.rs` keeps only the `Recognizer` hook + plain merge types `document.rs` uses),
+  `src/{main,service,open,render,tiles,text,search,export,memory,pdfgen}.rs`, tests (`seeds`, `fault`, `render`,
+  `text_search_export`, `lifecycle`), `benches/pdf_bench.rs`, `fuzz/` target. Root tree gained only
+  `crates/scode-service/src/child.rs` (`run_concurrent`, `CancelHook`), its new `tests/child_concurrent.rs`, two rustix
+  features (`event`, `pipe`) and the notice rows; root `Cargo.lock` untouched.
+- Host-crate addition (`child::run_concurrent`): main thread `poll()`s the socket and a wake pipe (safe `rustix::event`
+  + `rustix::pipe`); `Op::Cancel` is answered at once (`{ cancelled: n }`) and never reaches the worker; one lazily
+  spawned worker thread runs `Dispatch::call` under `catch_unwind` (blocked in `recv` while idle → 0 wakeups); the main
+  thread alone writes frames. `cancel { gen }` marks every generation ≤ gen cancelled; the host must `bump_gen()`
+  before its next request (§5.2's sequence).
+- Verified in the main tree, kache-free: root `cargo test --workspace --no-fail-fast` → **1 158 passed / 0 failed /
+  11 ignored** (+5), clippy 0, fmt clean (`~/cache/scode-verify-pdf-root.log`); `services/scode-pdf`
+  `cargo test --workspace` → **121 passed / 0 failed / 1 ignored** (reader-core `tests/it` 99, scode-pdf lib 5, fault 5,
+  lifecycle 5 + 60 s variant green, render 3, seeds 1, text_search_export 3) (`~/cache/scode-verify-pdf-service.log`).
+  Clippy/fmt on the vendored crates are red by design (one upstream `needless_range_loop` in `hayro/raster.rs:1479`;
+  1 977 lines `cargo fmt` would rewrite): the gate is `cargo clippy --workspace --no-deps --exclude reader-core
+  --exclude reader-export --all-targets -- -D warnings` (0) + `rustfmt --check` on our files (clean).
+- Orchestrator fix `b1c7322`: `fault_suite::f4` (WS2) asserted the mock's request log was exactly `["1"]`, but two
+  waiters race to send and the mock crashes on the first frame — id `1` or `2` is legitimate. Now "exactly one of the
+  two ids" (15/15 stable).
+- Measured (worker; real binary through `Supervisor`, sandbox on, debug build): **14/14 darkline seeds** answered
+  (8 PDFs opened + rendered page 1 in 2–20 ms; 6 bare-stream `.bin` seeds refused `E_PARSE` in ≤ 3 ms), 0 timeouts,
+  0 crashes, 0 quarantines; 1 000 003-object page-tree bomb (100 MiB) → open + render in 2 515 ms, peak 221 MB under
+  the 512 MiB cap. Render contract: Letter @1.0 = 612×792, 1 938 816 B, every alpha byte 255; `plan_tiles(Letter, 3.0,
+  1024×768)` = exactly 4 tiles, tile bytes == whole-page bytes at the same device pixels (> 99.5 %); `shm` slot bytes ==
+  inline bytes. Search: `find "paragraph 3"` over 300 pages → 300 matches in 3 paged replies, index 4 MB (32 MiB
+  budget). Export: 300 pages → 241 KB Markdown in 5 chunks. **Lifecycle**: 20 × (open → render 1.0 + tile 3.0 → text →
+  close) service-PSS slope **−10.8 KiB/cycle**, host **+5.6 KiB/cycle** (≤ 64); idle-open 5 s / 60 s: **0 CPU ticks,
+  0 voluntary context switches, 2 threads** (main + worker); EOF exit < 250 ms (typically 1 ms); cancel of a dense
+  page at scale 5 → `E_CANCELLED` **1 ms** after the cancel. **PSS in use** (300-page text PDF): 12 058 KiB after open,
+  17 070 KiB after three renders — against the survey's 70–120 MiB estimate (which assumed filled caches). Bench
+  (release, 40-run survey): `open_300_pages` p50 **3 541 µs** / p95 5 217; `render_letter_1x` **1 588 µs** / 3 413;
+  `render_tile_512_3x` **673 µs** / 764; `text_page` 853 / 1 041; `find_300_pages` 72.7 ms warm index, 305.7 ms cold.
+- Deviations (recorded in the note): search is **paged** (100 matches/reply, `next` cursor) because the wire is
+  one-reply-per-request and headers cap at 64 KiB (§7.2 says "streaming"); memory cap = memtag live bytes polled by a
+  per-op watchdog thread (25 ms) that sets reader-core's `CancelToken` (private field; no in-loop hook); `status.threads`
+  is `null` under Landlock (`/proc` unreadable) — measured host-side; `vello_shaders` vendored for provenance without a
+  patch entry; `cargo fuzz` is not installed (the target compiles only under `cargo +nightly fuzz`; `tests/seeds.rs`
+  is the gate).
+- Residuals: text `quad` is the glyph's font box, not the ink box; `find`/`export` keep a session until the next
+  search or `close` (≤ 10 000 offsets / the whole Markdown); a 512 MiB-cap hit is unit-exercised only (the bomb peaked
+  at 221 MB); Windows/macOS assumed.
