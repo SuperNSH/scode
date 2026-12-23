@@ -271,12 +271,18 @@ impl<'a> Ctx<'a> {
         let mut edits = std::mem::take(&mut self.edits);
         edits.sort_by_key(|e| e.start);
         let len = self.doc.len_bytes();
+        let mut cur_len = len;
         let mut changes = Vec::with_capacity(edits.len());
         let mut delta: isize = 0;
         let mut same_start_delta: isize = 0;
         let mut same_start = 0usize;
         for e in &edits {
-            if e.start > e.end || e.end > len || (e.start == e.end && e.text.is_empty()) {
+            if e.start > e.end
+                || e.end > len
+                || (e.start == e.end && e.text.is_empty())
+                || !self.doc.is_char_boundary(e.start)
+                || !self.doc.is_char_boundary(e.end)
+            {
                 continue;
             }
             if e.start != same_start {
@@ -286,11 +292,17 @@ impl<'a> Ctx<'a> {
             let at = |v: isize| u32::try_from(v.max(0) as usize).unwrap_or(u32::MAX);
             let d = e.text.len() as isize - (e.end - e.start) as isize;
             let shift = delta - same_start_delta;
+            let start = e.start as isize + shift;
+            let end = e.end as isize + shift;
+            if start < 0 || end < start || end > cur_len as isize {
+                continue;
+            }
             changes.push(ByteChange {
-                start_byte: at(e.start as isize + shift),
-                end_byte_exclusive: at(e.end as isize + shift),
+                start_byte: at(start),
+                end_byte_exclusive: at(end),
                 inserted: e.text.clone().into(),
             });
+            cur_len = (cur_len as isize + d) as usize;
             delta += d;
             if e.start != e.end {
                 same_start_delta += d;

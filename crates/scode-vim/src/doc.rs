@@ -27,6 +27,27 @@ pub trait VimDoc {
     fn char_at(&self, byte: usize) -> Option<char>;
     /// The char ending at `byte`, or `None` at the start.
     fn char_before(&self, byte: usize) -> Option<char>;
+    /// Whether `byte` starts a char (or is the end of the text). The default walks the
+    /// lines; a document with a byte index overrides it.
+    fn is_char_boundary(&self, byte: usize) -> bool {
+        let len = self.len_bytes();
+        if byte >= len {
+            return byte == len;
+        }
+        let mut lo = 0;
+        let mut hi = self.line_count().saturating_sub(1);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if self.line_start(mid) <= byte {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let text = self.line_slice(lo);
+        let rel = byte - self.line_start(lo).min(byte);
+        rel == text.len() || text.is_char_boundary(rel)
+    }
     /// The char column of the first non-blank of `line`.
     fn first_non_blank(&self, line: usize) -> usize;
     /// The line ending the text uses.
@@ -128,6 +149,10 @@ mod shadow {
             }
             let b = floor(&self.rope, byte - 1);
             self.rope.char(self.rope.byte_to_char(b)).into()
+        }
+
+        fn is_char_boundary(&self, byte: usize) -> bool {
+            scode_doc::is_byte_char_boundary(&self.rope, byte)
         }
 
         fn first_non_blank(&self, line: usize) -> usize {

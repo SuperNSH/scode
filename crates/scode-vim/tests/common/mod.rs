@@ -103,6 +103,9 @@ impl VimDoc for TestDoc {
         let b = boundary_down(&self.text, byte - 1);
         self.text[b..].chars().next()
     }
+    fn is_char_boundary(&self, byte: usize) -> bool {
+        self.text.is_char_boundary(byte)
+    }
     fn first_non_blank(&self, line: usize) -> usize {
         self.line_slice(line)
             .chars()
