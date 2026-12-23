@@ -7,6 +7,8 @@
 //! quarantine. Exits 0 on socket EOF. One worker thread (`child::run_concurrent`) so `cancel`
 //! is answered while a `watch` long-poll is blocked.
 
+#![forbid(unsafe_code)]
+
 use std::process::ExitCode;
 
 use scode_git::service::GitService;
