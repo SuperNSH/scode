@@ -1004,6 +1004,9 @@ fn reader_main(
     let pending = service.waiters.lock().len();
     let decided = match (outcome_fault, status.as_ref().map(ExitStatus::success)) {
         (Fault::Protocol(_) | Fault::Reader(_), _) => None,
+        // why: close() shuts the host's read side, so a service answering on its way out can
+        // hit EPIPE and exit non-zero; a host-initiated close is never a fault.
+        (_, Some(false)) if service.closing.load(Ordering::Acquire) => None,
         (_, Some(false)) => status.map(Fault::Exit),
         (_, Some(true)) if pending > 0 => Some(Fault::EofWithWaiters(pending)),
         _ => None,
