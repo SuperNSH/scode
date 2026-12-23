@@ -67,6 +67,54 @@ pub enum PackageVerifier {
     AllowUnsigned,
 }
 
+/// Wire form of `scode_ext::wasm::Limits` (the `--limits <json>` argv knob).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsDto {
+    /// Fuel per call and per activation.
+    pub fuel_per_call: u64,
+    /// Wall budget of one call, in milliseconds.
+    pub epoch_deadline_ms: u64,
+    /// Wall budget of `editor.read`, in milliseconds.
+    pub editor_read_deadline_ms: u64,
+    /// Linear memory cap in pages.
+    pub memory_pages: u32,
+    /// Activation budget, in milliseconds.
+    pub activation_budget_ms: u64,
+    /// Hard kill for an activation still running, in milliseconds.
+    pub activation_kill_ms: u64,
+    /// Also accept `wasi:*` imports, bound to the empty context.
+    pub empty_wasi: bool,
+}
+
+impl From<LimitsDto> for Limits {
+    fn from(dto: LimitsDto) -> Self {
+        Self {
+            fuel_per_call: dto.fuel_per_call,
+            epoch_deadline_ms: dto.epoch_deadline_ms,
+            editor_read_deadline_ms: dto.editor_read_deadline_ms,
+            memory_pages: dto.memory_pages,
+            activation_budget_ms: dto.activation_budget_ms,
+            activation_kill_ms: dto.activation_kill_ms,
+            empty_wasi: dto.empty_wasi,
+        }
+    }
+}
+
+impl From<Limits> for LimitsDto {
+    fn from(limits: Limits) -> Self {
+        Self {
+            fuel_per_call: limits.fuel_per_call,
+            epoch_deadline_ms: limits.epoch_deadline_ms,
+            editor_read_deadline_ms: limits.editor_read_deadline_ms,
+            memory_pages: limits.memory_pages,
+            activation_budget_ms: limits.activation_budget_ms,
+            activation_kill_ms: limits.activation_kill_ms,
+            empty_wasi: limits.empty_wasi,
+        }
+    }
+}
+
 /// Startup options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -910,6 +958,28 @@ pub fn verifier_from_args(args: &[std::ffi::OsString]) -> PackageVerifier {
     } else {
         PackageVerifier::Ed25519
     }
+}
+
+/// `--limits <json>` out of the argv: the wasmtime budgets of every instance. `E_PARSE` on a
+/// malformed object, `E_PARSE` from `Limits::validate` on a zero budget or an over-large cap.
+pub fn limits_from_args(args: &[std::ffi::OsString]) -> ScodeResult<Option<Limits>> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--limits" {
+            let json = iter
+                .next()
+                .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "--limits needs a json object"))?;
+            let dto: LimitsDto = serde_json::from_str(
+                json.to_str()
+                    .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "--limits is not UTF-8"))?,
+            )
+            .map_err(|error| ScodeError::new(ErrorCode::Parse, format!("--limits: {error}")))?;
+            let limits = Limits::from(dto);
+            limits.validate()?;
+            return Ok(Some(limits));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether argv carries `--sandbox` (enables the `selftest` op).

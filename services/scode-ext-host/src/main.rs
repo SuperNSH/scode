@@ -6,7 +6,11 @@
 //! receives a path and never writes a file; it exits 0 on socket EOF and on its own 2 s after
 //! the last active extension is deactivated.
 //!
-//! `scode-ext-host [--sandbox [policy.json]] [--allow-unsigned]`
+//! `scode-ext-host [--sandbox [policy.json]] [--allow-unsigned] [--limits <json>]`
+//!
+//! `--limits` overrides the wasmtime budgets (`scode_ext::wasm::Limits` as JSON); the PRD 070 §8
+//! defaults apply otherwise. `--allow-unsigned` accepts unsigned packages (tests and local
+//! development only; a warning goes to stderr).
 
 #![forbid(unsafe_code)]
 
@@ -14,7 +18,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use scode_ext_host::service::HostService;
-use scode_ext_host::service::{Options, sandboxed, verifier_from_args};
+use scode_ext_host::service::{Options, limits_from_args, sandboxed, verifier_from_args};
 use scode_proto::ScodeResult;
 use scode_service::PlatformSandbox;
 use scode_service::child::{self, sandbox_arg};
@@ -22,10 +26,17 @@ use scode_service::sandbox::SandboxPolicy;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let limits = match limits_from_args(&args) {
+        Ok(limits) => limits,
+        Err(error) => {
+            eprintln!("scode-ext-host: {error}");
+            return ExitCode::from(2);
+        }
+    };
     let options = Options {
         verifier: verifier_from_args(&args),
         selftest: sandboxed(&args),
-        ..Options::default()
+        limits: limits.unwrap_or_default(),
     };
     let policy = policy_of(&args);
     #[cfg(target_os = "linux")]
