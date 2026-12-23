@@ -1,0 +1,73 @@
+[workspace]
+resolver = "2"
+members = [".", "vendor/memtag"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+scode-proto = { path = "../../crates/scode-proto" }
+scode-service = { path = "../../crates/scode-service", default-features = false, features = ["sandbox"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+# why: same pin as crates/scode-app::classify so the router and the service never read a header differently.
+imagesize = "=0.15.0"
+# why: image 0.25's default features pull `rayon` (a thread pool) and the avif/hdr/exr/ff codecs, none of which belong in a one-thread viewer.
+image = { version = "=0.25.10", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "gif",
+    "bmp",
+    "ico",
+    "tiff",
+] }
+# why: `image` decodes a PNG whole; its row API is what lets an image over the decode cap still get a reduced overview.
+png = "=0.18.1"
+# why: vendored verbatim, so the `unsafe impl GlobalAlloc` stays in its own crate and `src/` keeps `#![forbid(unsafe_code)]`.
+memtag = { path = "vendor/memtag" }
+
+[package]
+name = "scode-img"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "C3 tiled renderer for oversized and exotic images: scode-ipc/v1 over fd 0 (read-only image) + fd 1 (socket), self-sandboxed before byte 0, straight RGBA8, 512 MiB decode cap"
+
+[[bin]]
+name = "scode-img"
+path = "src/main.rs"
+
+[[bench]]
+name = "img_bench"
+harness = false
+
+[dependencies]
+scode-proto.workspace = true
+scode-service.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+imagesize.workspace = true
+image.workspace = true
+png.workspace = true
+memtag.workspace = true
+
+[dev-dependencies]
+divan = "0.1"
+tempfile = "3.27"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# why: the decoders (image, zune-jpeg, png, image-webp, tiff, miniz_oxide) are an order of magnitude slower at opt-level 0 and dominate the test and bench timings.
+[profile.dev.package."*"]
+opt-level = 3
+debug = 0
+
+[profile.bench]
+debug = 1
