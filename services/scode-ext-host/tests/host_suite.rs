@@ -418,8 +418,25 @@ fn editor_read_is_gated_by_the_grant_and_serves_the_pushed_document() {
     assert_eq!(read["result"], "{\"text\":\"line one\n\"}");
     let status = ok(&req(&supervisor, &handle, Op::Status, serde_json::json!({})).unwrap());
     assert_eq!(status["extensions"][1]["editorReads"], 1);
-    ok(&deactivate(&supervisor, &handle, "n").unwrap());
     ok(&deactivate(&supervisor, &handle, "r").unwrap());
+    ok(&activate(&supervisor, &handle, "r").unwrap());
+    let gone = expect_err(
+        &call(
+            &supervisor,
+            &handle,
+            "r",
+            "editor.read",
+            serde_json::json!({}),
+        )
+        .unwrap(),
+        ErrorCode::Parse,
+    );
+    assert!(
+        gone.message.contains("no document"),
+        "{gone:?}: the snapshot is dropped on deactivate"
+    );
+    ok(&deactivate(&supervisor, &handle, "r").unwrap());
+    ok(&deactivate(&supervisor, &handle, "n").unwrap());
     assert!(wait_until(Duration::from_secs(4), || handle.reaped()));
     assert_eq!(handle.state(), ServiceState::Closed);
     assert!(supervisor.quarantined().is_empty());

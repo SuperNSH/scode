@@ -8,7 +8,7 @@
 //! | `activate` | `{ id }` | `{ id, active }` |
 //! | `call` | `{ id, op, params }` | `{ id, result }` (the guest's JSON text) |
 //! | `event` | `{ id: "x" \| "*", event: { kind, fields } }` | `{ delivered, skipped, failed }` |
-//! | `deactivate` | `{ id }` | `{ id, active }` |
+//! | `deactivate` | `{ id }` | `{ id, active }` (drops the document snapshot) |
 //! | `document` | `{ doc?: { uri, language-id, revision }, text, more? }` | `{ bytes, final }` |
 //! | `receipts` | `{}` | `{ receipts, ndjson }` |
 //! | `status` | `{}` | `{ installed, active, receipts, memtag, threads, epochTicks, … }` |
@@ -53,8 +53,8 @@ pub const MAX_ID_BYTES: usize = 64;
 pub const RUNNER_DEADLINE_MS: u64 = 2_000;
 /// Threads this process is known to have once it serves requests: main, worker, ticker.
 pub const KNOWN_THREADS: usize = 3;
-/// `editor.read` refusals relayed by the guest start with this.
-const DENIED_PREFIX: &str = "denied:";
+/// The host's `editor.read` grant refusal, relayed verbatim by a guest as its error string.
+const DENIED_PREFIX: &str = "denied: editor.read not granted";
 /// The dev-only panic hook op (debug builds started with `--allow-unsigned`).
 const DEV_PANIC: &str = "dev.panic";
 
@@ -677,6 +677,7 @@ impl HostService {
                 generation,
             );
         }
+        *self.document.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 
