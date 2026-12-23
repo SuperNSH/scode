@@ -13,6 +13,7 @@ members = [
     "crates/scode-app",
     "crates/scode-service",
     "crates/scode-vim",
+    "crates/scode-ext",
 ]
 
 [workspace.package]
@@ -36,6 +37,13 @@ scode-search = { path = "crates/scode-search" }
 scode-app = { path = "crates/scode-app" }
 scode-service = { path = "crates/scode-service" }
 scode-vim = { path = "crates/scode-vim" }
+scode-ext = { path = "crates/scode-ext" }
+
+# --- extension host (scode-ext, feature 'wasm'; ADR-0005, M4) ---
+# Components only; threads, GC, async, parallel compilation, cache and profiling stay off.
+wasmtime = { version = "=50.0.4", default-features = false, features = ["runtime", "std", "cranelift", "component-model", "async"] }
+wasmtime-wasi = { version = "=50.0.4", default-features = false, features = ["p2"] }
+wat = "=1.261.0"
 
 # --- text / diff (scode-doc) ---
 ropey = { version = "=1.6.1", default-features = false, features = ["simd", "cr_lines"] }
