@@ -20,8 +20,8 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 | 4a | `services/scode-archive` (ZIP) | merged `98b3ead` | **merged** | 31/0/1 (service ws, kache-free); clippy 0; fmt clean; bomb refused 228 µs; PSS slope 0.0 KiB/cycle | `research/notes/core-archive.md` |
 | 4b | `services/scode-img` (> 24 MP / exotic tiled renderer) | `core/img` / `../scode-wt-img` (from `5b3d5a8`) | agent `img` (t1dk) running | — | `research/notes/core-img.md` |
 | 4c | `services/scode-git` (gitublo + comonad parsers, notify, 0 polling) | `core/git` / `../scode-wt-git` (from `7535083`) | agent `git` (t1ds) running | — | `research/notes/core-git.md` |
-| 5a | `crates/scode-vim` (C1, opt-in, default off) | merged `4410ba8` + `550d3d3` | **merged** | 1320/0/12 workspace; clippy 0; fmt clean; 160 tests; 6.9 µs/key p50 | `research/notes/core-vim.md` |
-| 5b | `services/scode-acp` (lane wire, 0 warm agents, trust gate) | `core/acp` / `../scode-wt-acp` (from `98b3ead`) | agent `acp` (t1dp) running | — | `research/notes/core-acp.md` |
+| 5a | `crates/scode-vim` (C1, opt-in, default off) | merged `4410ba8` + `550d3d3` + `5bde475` | **merged** | 1322/0/12 workspace; clippy 0; fmt clean; 163 tests; 6.9 µs/key p50; proptests 25/25 fresh seeds | `research/notes/core-vim.md` |
+| 5b | `services/scode-acp` (lane wire, 0 warm agents, trust gate) | merged `856c48e` | **merged** | 55/0/1 (service ws, kache-free); clippy 0; fmt clean; TLC 8/8; idle 0 ticks/0 agents | `research/notes/core-acp.md` |
 | 6 | `crates/scode-ext` (+ `scode-ext-host`) C4 WASM foundation | `core/ext` / `../scode-wt-ext` (from `1e0d187`) | agent `ext` (t1dw) running (6a crate; 6b host service after) | — | `research/notes/core-ext.md` |
 
 Merged results and measured numbers: `research/notes/ROOT-CORE-SUMMARY.md` §14 onward.

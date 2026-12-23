@@ -626,3 +626,62 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
   (3) `:e` cannot check dirty state (no `is_dirty` on `VimDoc`); (4) file marks / `Ctrl-o` across files / `:b N` need the
   app's buffer list; (5) 12 nsvim syntax-object tests wait for grammars scode-syntax does not ship (JS, C, C++, Java,
   Ruby, Bash, Lua, Markdown fences).
+
+#### 14.5.1 WS5a fix 2 (orchestrator, `5bde475` + `855215e`, verified `~/cache/scode-verify-vim5.log`)
+- The first fix was incomplete: re-running `vim_properties` on **fresh seeds** (25 runs) failed 17/25 after the
+  `document_changed` fix — the single green full-suite run had been a lucky seed. Two more panics on public input, both
+  found by the property tests and now pinned as regression seeds (`tests/vim_properties.proptest-regressions`):
+  1. `buf.rs::pos()` sliced a line at a raw byte offset that an edit had shifted inside a multi-byte char
+     (`"ab cd\n\nef"` + `j s é <esc> > l` → "byte index 1 is not a char boundary; it is inside 'é'"). Now the offset is
+     floored to the char boundary (`str::is_char_boundary`), the position is the start of that char.
+  2. `regex.rs::is_match_line()` indexed `needle[0]` of an **empty literal pattern** (`/` + Enter → "len is 0 but the
+     index is 0"). An empty pattern now matches at every position.
+- Deterministic regressions added: `tests/vim_regressions.rs` (2). After the fix: `vim_properties` 25/25 on fresh seeds
+  (twice: worktree build and master build); `cargo test -p scode-vim` 163 / 0 / 1; root `cargo test --workspace` →
+  **1 322 passed / 0 failed / 12 ignored**, clippy 0, fmt clean.
+- Lesson recorded for the harness: proptests with random seeds must be run several times on fresh seeds before a merge is
+  called verified; one green run is not evidence. The §14.5 numbers above otherwise stand.
+
+### 14.6 WS5b — `services/scode-acp` (merged `856c48e`, verified)
+- Worker note: `research/notes/core-acp.md` (branch `core/acp`, 5 commits; 3 833 lines of Rust in `src/`, 1 966 in
+  tests). Separate workspace: `scode-service` with `default-features = false, features = ["host"]` (**no `sandbox`
+  feature**), `scode-proto`, `serde`, `serde_json`, `regex =1.13.2` (answer validation), `rustix =1.1.6` (`poll`,
+  `kill_process_group`, `pidfd_open` — safe APIs). Modules `wire` (strict ACP v1 JSON-RPC 2.0 over stdio, ported from
+  lane `acp_wire.rs`), `permission` (the screen + typed elicitation), `turn` (`AgentProcess`, `TurnDriver`, `run_turn`),
+  `catalog` (probe, no cache), `receipts` (≤ 64), `service` (`Dispatch`), `bin/acp-mock-agent.rs` (mock CLI, 8 modes),
+  `specs/tla/AcpApproval.{tla,cfg}` + `AcpCatalog.{tla,cfg}` + README rows.
+- **0 warm agents, proven**: every `prompt` spawns the CLI (`initialize` → `session/new` or `session/load` →
+  `session/prompt`) and terminates its process group (SIGINT → pidfd wait 2 s → SIGKILL → wait) at turn end, cancel,
+  close and socket EOF; `service_suite` asserts the mock's pid is gone *in the same reply* and a guard fails on any
+  `pgrep` survivor; `lifecycle` asserts 0 agents with a panel open and no turn.
+- **Trust gate**: `open` refuses `E_PERMISSION "workspace not trusted"` unless `trusted == true` and `root` is an
+  absolute existing directory without `..`; a consent receipt is recorded before any spawn; `open` alone never spawns.
+- **Permission screen**: read-only tools inside the roots auto-allowed; absolute / `..` / drive / `~` targets resolved
+  lexically against the canonical root and **denied without asking** when outside (even under `autoApprove`); protected-home
+  scans denied; otherwise the agent's own option ids are forwarded; elicitation forms typed and validated on the loop
+  thread before the agent sees the answer.
+- **No self-sandbox — recorded decision** (service never calls `LinuxSandbox`): it execs a user-chosen agent CLI that
+  needs network, home and workspace; seccomp/Landlock are inherited across `exec`, so the viewer sandbox cannot apply.
+  Containment = supervisor process group + per-request deadline + sticky quarantine; the agent in its own process group.
+- Verified in the main tree, kache-free: `cargo test --workspace` (service) → **55 passed / 0 failed / 1 ignored** (lib 7,
+  `acp_wire` 12, `permission` 11, `turn_direct` 4, `service_suite` 17 through the real `Supervisor`, `lifecycle` 4 + the
+  60 s variant green); clippy 0; fmt clean; `specs/tla/run.sh` → **8/8 green** (AcpApproval 66/40, AcpCatalog 40/24,
+  + the six earlier). Root `Cargo.lock` untouched.
+- TLA+ mutation check 7/7 (`NoWriteWithoutDecision`, `OutsideRootNeverAsked`, `DecisionAnsweredOnce`,
+  `NoWriteAfterCancel`, `NoProbeOutlivesTimeout`, `NothingPublishedAfterKill` ×2).
+- Measured (worker): idle panel 5 s / 60 s → **0 CPU ticks, 0 voluntary context switches, 0 agents, 2 threads**;
+  20 × open → prompt → close: service PSS slope **16.5 KiB/cycle**, host 5.0 KiB/cycle (≤ 64); EOF with a parked panel →
+  exit 0 < 250 ms; EOF during a turn → exit 0 < 500 ms, no survivor; `cancel` mid-turn → `cancelled` < 2.5 s; `catalog`
+  probe < 1 s. Bench p50: `wire_parse_session_update_1k` 0.895 ms, `permission_evaluate` 0.61 µs,
+  `turn_mock_roundtrip` 11.6 ms median on the loaded box (1.45 ms fastest), `catalog_probe_mock` 1.07 ms.
+- Security review (in the note): what an agent CLI can and cannot make the service do; secrets redacted on every
+  outbound path (`sk-`, `AIza`, `ghp_`, … ≥ 12 chars); env of the agent = `PATH/HOME/TMPDIR/LANG/USER` + `agent.env`.
+- Orchestrator check on the note's residual "the host socket dup has no `CLOEXEC`, observed as fd 4 in the mock":
+  **refuted** — `OwnedFd::try_clone_to_owned` uses `F_DUPFD_CLOEXEC` (std 1.100 `os/fd/owned.rs:119`) and an empirical
+  spawn with the same `Command` set-up (piped stdio, `process_group(0)`) left the child with fds 0–2 only; fd 4 was the
+  mock's own pidfile/log handle. No host-crate change.
+- Residuals: no `PR_SET_DEATHSIG` (needs `unsafe`; orphan prevention = stdin EOF + explicit pgid kill); the loop is
+  synchronous on the branch's `master` (`child::run`; `cancel` cannot overtake a pending `prompt` — `run_concurrent`
+  is on `master` now and the next wave should switch); symlinks inside the root are not resolved by the screen (the agent
+  CLI has the user's rights anyway — a consent question, not confinement); steering protocols and `session/cancel` not
+  ported.
