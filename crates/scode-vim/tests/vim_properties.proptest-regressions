@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc e7c8128f80875fc6ae603969f5cc51eea86b8390423b3dd9519fd36d185b83f2 # shrinks to (t, ks) = ("ab cd\n\nef", [":", "/", "<cr>"])
+cc b2e37be2e117d67311349eb99af35f33b665e004d1cb09f98bbbe7ffae3e2e76 # shrinks to (t, ks) = ("ab cd\n\nef", ["j", "s", "é", "<esc>", ">", "l"])
