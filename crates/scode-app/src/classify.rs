@@ -17,9 +17,11 @@
 //!    [`ResourceKind::TextSource`].
 //! 6. Otherwise [`ResourceKind::UnknownBinary`] with the first 8 bytes.
 //!
-//! [`classify_path`] opens `O_RDONLY | O_NOFOLLOW | O_CLOEXEC`, checks
+//! [`classify_path`] opens `O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, checks
 //! with `fstat` that the entry is a regular file and reads at most
-//! [`CLASSIFY_MAX_READ`] bytes; it never reads a file body.
+//! [`CLASSIFY_MAX_READ`] bytes; it never reads a file body. `O_NONBLOCK` is a no-op on a
+//! regular file and keeps `open(2)` from parking on a named pipe with no writer; the pipe is
+//! then refused as not a regular file like every other special file.
 
 use crate::{App, ProjectHandle, resolve_inside};
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
@@ -226,7 +228,7 @@ fn io_error(path: &Path, op: &str, error: rustix::io::Errno) -> ScodeError {
 fn read_head(path: &Path) -> ScodeResult<(Vec<u8>, u64)> {
     let fd = open(
         path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::empty(),
     )
     .map_err(|e| io_error(path, "classify (open)", e))?;
@@ -255,8 +257,8 @@ fn read_head(path: &Path) -> ScodeResult<(Vec<u8>, u64)> {
 
 /// Classifies the file at `path` from at most [`CLASSIFY_MAX_READ`]
 /// header bytes. Never follows symlinks (`E_UNSUPPORTED`), refuses
-/// anything but a regular file (`E_UNSUPPORTED`), reports a missing
-/// path as `E_NOT_FOUND` and an unreadable one as `E_PERMISSION`.
+/// anything but a regular file (`E_UNSUPPORTED`, a named pipe without blocking), reports a
+/// missing path as `E_NOT_FOUND` and an unreadable one as `E_PERMISSION`.
 pub fn classify_path(path: &Path) -> ScodeResult<ClassifiedResource> {
     classify_open(path, read_head)
 }

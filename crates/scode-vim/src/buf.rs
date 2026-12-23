@@ -308,13 +308,16 @@ impl<'a> Ctx<'a> {
                 same_start_delta += d;
             }
         }
-        for e in &edits {
+        for change in &changes {
+            let start = change.start_byte as usize;
+            let end = change.end_byte_exclusive as usize;
+            let removed = end.saturating_sub(start);
             for i in vm.eng.marks.values_mut() {
                 let byte = *i;
-                if byte >= e.end {
-                    *i = byte - (e.end - e.start) + e.text.len();
-                } else if byte > e.start {
-                    *i = e.start;
+                if byte >= end {
+                    *i = byte - removed + change.inserted.len();
+                } else if byte > start {
+                    *i = start;
                 }
             }
         }
@@ -350,4 +353,135 @@ pub(crate) fn replace_lines(
     let bl = buf.line_len(b);
     let e = buf.idx(Pos::new(b, bl));
     replace(edits, s, e, &lines.join("\n"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scode_proto::EolKind;
+
+    struct Text(String);
+
+    impl VimDoc for Text {
+        fn len_bytes(&self) -> usize {
+            self.0.len()
+        }
+        fn line_count(&self) -> usize {
+            1 + usize::from(self.0.ends_with('\n'))
+        }
+        fn line_start(&self, line: usize) -> usize {
+            if line == 0 { 0 } else { self.0.len() }
+        }
+        fn line_slice(&self, line: usize) -> String {
+            if line == 0 {
+                self.0.trim_end_matches('\n').to_owned()
+            } else {
+                String::new()
+            }
+        }
+        fn slice_bytes(&self, start: usize, end: usize) -> String {
+            let cut = |b: usize| {
+                let mut b = b.min(self.0.len());
+                while b > 0 && !self.0.is_char_boundary(b) {
+                    b -= 1;
+                }
+                b
+            };
+            self.0[cut(start)..cut(end)].to_owned()
+        }
+        fn char_at(&self, byte: usize) -> Option<char> {
+            self.0.get(byte..).and_then(|rest| rest.chars().next())
+        }
+        fn char_before(&self, byte: usize) -> Option<char> {
+            self.0.get(..byte).and_then(|rest| rest.chars().next_back())
+        }
+        fn is_char_boundary(&self, byte: usize) -> bool {
+            self.0.is_char_boundary(byte)
+        }
+        fn first_non_blank(&self, _line: usize) -> usize {
+            self.0
+                .chars()
+                .take_while(|c| matches!(c, ' ' | '\t'))
+                .count()
+        }
+        fn eol_kind(&self) -> EolKind {
+            EolKind::Lf
+        }
+        fn edit(&mut self, changes: Vec<ByteChange>) -> scode_proto::ScodeResult<()> {
+            for change in &changes {
+                let s = change.start_byte as usize;
+                let e = change.end_byte_exclusive as usize;
+                assert!(
+                    s <= e && e <= self.0.len(),
+                    "change {s}..{e} outside {}",
+                    self.0.len()
+                );
+                assert!(self.0.is_char_boundary(s) && self.0.is_char_boundary(e));
+                self.0.replace_range(s..e, &change.inserted);
+            }
+            Ok(())
+        }
+    }
+
+    fn flush(
+        text: &str,
+        edits: Vec<Edit>,
+        marks: &[(char, usize)],
+    ) -> (String, Vec<(char, usize)>, Vec<VimAction>) {
+        let mut doc = Text(text.to_owned());
+        let mut ctx = Ctx::new(&mut doc, None);
+        ctx.edits = edits;
+        let mut vm = VimKeymap::new();
+        for (name, byte) in marks {
+            vm.eng.marks.insert(*name, *byte);
+        }
+        ctx.flush(&mut vm);
+        let mut marks: Vec<_> = vm.eng.marks.into_iter().collect();
+        marks.sort();
+        let out = std::mem::take(&mut ctx.out);
+        drop(ctx);
+        (doc.0, marks, out)
+    }
+
+    fn edit(start: usize, end: usize, text: &str) -> Edit {
+        Edit {
+            start,
+            end,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn dropped_edits_never_move_marks_or_underflow() {
+        let (text, marks, out) = flush(
+            "a\u{e9}cd",
+            vec![edit(5, 2, ""), edit(3, 99, "x"), edit(2, 3, "x")],
+            &[('a', 4), ('b', 0), ('c', 5)],
+        );
+        assert_eq!(text, "a\u{e9}cd");
+        assert_eq!(marks, vec![('a', 4), ('b', 0), ('c', 5)]);
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn valid_edits_move_marks_once() {
+        let (text, marks, _) = flush(
+            "abcdefgh",
+            vec![edit(1, 3, "XY"), edit(6, 8, "")],
+            &[('a', 5), ('b', 2), ('c', 8), ('d', 1)],
+        );
+        assert_eq!(text, "aXYdef");
+        assert_eq!(marks, vec![('a', 5), ('b', 1), ('c', 6), ('d', 1)]);
+    }
+
+    #[test]
+    fn later_edits_compare_against_the_shifted_marks() {
+        let (text, marks, _) = flush(
+            "0123456789",
+            vec![edit(2, 5, ""), edit(5, 7, "")],
+            &[('a', 6), ('b', 9)],
+        );
+        assert_eq!(text, "01789");
+        assert_eq!(marks, vec![('a', 2), ('b', 4)]);
+    }
 }

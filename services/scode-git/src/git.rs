@@ -210,25 +210,43 @@ impl Git {
         self.runs.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Runs `git <args>` and returns stdout. Errors: `E_IO` when git cannot be spawned, exits
-    /// non-zero (the stderr tail is the detail) or exceeds [`DEADLINE`]; `E_UNSUPPORTED` when
-    /// its output exceeds [`MAX_OUTPUT`] (the child is killed first).
+    /// Runs `git <args>` and returns stdout. Errors: `E_IO` when git cannot be spawned or exits
+    /// non-zero (the stderr tail is the detail); `E_TIMEOUT` when it exceeds [`DEADLINE`] (the
+    /// child is killed first); `E_UNSUPPORTED` when its output exceeds [`MAX_OUTPUT`] (the child
+    /// is killed first).
     pub fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> ScodeResult<Vec<u8>> {
         let joined = args
             .iter()
             .map(|a| a.as_ref().to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
-        let spawned = command(&self.root)
+        let mut command = command(&self.root);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                ScodeError::new(ErrorCode::Io, format!("git {joined}: {e}"))
-                    .with_detail(format!("spawn git: {e}"))
-            });
+            .stderr(Stdio::piped());
+        self.run_command(&mut command, &format!("git {joined}"), DEADLINE)
+    }
+
+    /// Runs `command` (stdout and stderr piped) under the same bounds as [`Self::run`]: the
+    /// pipes are drained until EOF, then the child is reaped before `deadline` elapses. `label`
+    /// names the command in errors.
+    fn run_command(
+        &self,
+        command: &mut Command,
+        label: &str,
+        deadline: Duration,
+    ) -> ScodeResult<Vec<u8>> {
+        let deadline_at = Instant::now() + deadline;
+        let expired = || {
+            ScodeError::new(ErrorCode::Timeout, format!("{label}: deadline"))
+                .with_detail(format!("deadline:{} ms", deadline.as_millis()))
+        };
+        let spawned = command.spawn().map_err(|e| {
+            ScodeError::new(ErrorCode::Io, format!("{label}: {e}"))
+                .with_detail(format!("spawn {label}: {e}"))
+        });
         self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut child = spawned?;
         let pipes = Pipes {
@@ -240,30 +258,35 @@ impl Git {
                 total: 0,
             },
         };
-        let (buffers, breach) = pipes.pump(Instant::now() + DEADLINE);
+        let (buffers, breach) = pipes.pump(deadline_at);
         if let Some(breach) = breach {
             let _ = child.kill();
             let _ = child.wait();
             return Err(match breach {
-                Breach::Deadline => {
-                    ScodeError::new(ErrorCode::Timeout, format!("git {joined}: deadline"))
-                        .with_detail(format!("deadline:{} ms", DEADLINE.as_millis()))
+                Breach::Deadline => expired(),
+                Breach::Output => {
+                    ScodeError::new(ErrorCode::Unsupported, format!("{label}: output too large"))
+                        .with_detail(format!("output > {MAX_OUTPUT} bytes; git killed"))
                 }
-                Breach::Output => ScodeError::new(
-                    ErrorCode::Unsupported,
-                    format!("git {joined}: output too large"),
-                )
-                .with_detail(format!("output > {MAX_OUTPUT} bytes; git killed")),
             });
         }
-        let status = child.wait().map_err(|e| {
-            ScodeError::new(ErrorCode::Io, format!("git {joined}: {e}")).with_detail(e.to_string())
-        })?;
+        let status = match wait_bounded(&mut child, deadline_at) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(expired());
+            }
+            Err(e) => {
+                return Err(ScodeError::new(ErrorCode::Io, format!("{label}: {e}"))
+                    .with_detail(e.to_string()));
+            }
+        };
         if !status.success() {
             let detail = String::from_utf8_lossy(&buffers.err).trim().to_owned();
             return Err(ScodeError::new(
                 ErrorCode::Io,
-                format!("git {joined}: exit {}", status.code().unwrap_or(-1)),
+                format!("{label}: exit {}", status.code().unwrap_or(-1)),
             )
             .with_detail(if detail.is_empty() {
                 "no stderr".to_owned()
@@ -278,6 +301,26 @@ impl Git {
     pub fn text<S: AsRef<OsStr>>(&self, args: &[S]) -> ScodeResult<String> {
         self.run(args)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+}
+
+/// How long [`wait_bounded`] sleeps between two `try_wait` calls.
+const WAIT_POLL: Duration = Duration::from_millis(5);
+
+/// Reaps `child` before `deadline`: `Ok(Some(status))` once it exited, `Ok(None)` when it was
+/// still running at the deadline (the caller kills it).
+fn wait_bounded(
+    child: &mut std::process::Child,
+    deadline: Instant,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(WAIT_POLL);
     }
 }
 
@@ -346,5 +389,77 @@ mod tests {
         let out = git.run(&["log", "-n", "10", "--format=%H"]).unwrap();
         eprintln!("second log: {} bytes in {:?}", out.len(), started.elapsed());
         assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 10);
+    }
+
+    #[test]
+    fn child_alive_after_pipe_eof_is_killed_at_the_deadline() {
+        let dir = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
+        let pidfile = dir.path().join("pid");
+        let git = Git::new(dir.path());
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                &format!(
+                    "echo $$ > '{}'; exec 1>&- 2>&-; exec sleep 30",
+                    pidfile.display()
+                ),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        let err = git
+            .run_command(&mut command, "stall", Duration::from_millis(300))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        eprintln!("stalled child: {err:?} after {elapsed:?}");
+        assert_eq!(err.code, ErrorCode::Timeout, "{err:?}");
+        assert!(err.message.starts_with("stall: deadline"), "{err:?}");
+        assert_eq!(err.detail.as_deref(), Some("deadline:300 ms"));
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut alive = true;
+        for _ in 0..200 {
+            alive = std::fs::metadata(format!("/proc/{pid}/stat")).is_ok();
+            if !alive {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive, "the child past the deadline was killed");
+        assert_eq!(git.runs(), 1);
+    }
+
+    #[test]
+    fn child_exiting_after_pipe_eof_is_reaped_with_its_status() {
+        let dir = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
+        let git = Git::new(dir.path());
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "exec 1>&- 2>&-; sleep 0.2; exit 3"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let err = git
+            .run_command(&mut command, "late", Duration::from_secs(5))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Io, "{err:?}");
+        assert!(err.message.ends_with("exit 3"), "{err:?}");
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "exec 1>&- 2>&-; exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        assert_eq!(
+            git.run_command(&mut command, "quiet", Duration::from_secs(5))
+                .unwrap(),
+            Vec::<u8>::new()
+        );
     }
 }

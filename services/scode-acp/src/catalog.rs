@@ -154,7 +154,7 @@ fn expect_reply(
             }
             Err(error) if error.kind() == io::ErrorKind::TimedOut => {
                 if Instant::now() >= deadline {
-                    return Err(cancelled("catalog deadline"));
+                    return Err(ScodeError::new(ErrorCode::Timeout, "catalog deadline"));
                 }
             }
             Err(error) => return Err(parse(format!("agent stdout: {error}"))),

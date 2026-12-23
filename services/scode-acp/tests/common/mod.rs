@@ -94,6 +94,7 @@ pub fn spawn_with(
     doc: OwnedFd,
 ) -> ScodeResult<scode_service::supervisor::ServiceHandle> {
     let mut launch = Launch::new(doc, Vec::<OsString>::new());
+    launch.sandbox = false;
     launch.env = vec![
         (
             "PATH".into(),
@@ -172,6 +173,8 @@ pub fn open_params_trusted(
 
 pub fn agent_params(dir: &tempfile::TempDir, args: &[&str]) -> Value {
     json!({
+        "root": root(dir),
+        "trusted": true,
         "agent": {
             "command": mock_exe(dir),
             "args": args,

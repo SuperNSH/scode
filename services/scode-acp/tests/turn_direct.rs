@@ -122,6 +122,22 @@ fn catalog_probe_direct() {
 }
 
 #[test]
+fn catalog_probe_deadline_is_e_timeout() {
+    let root = temp();
+    let spec = AgentSpec {
+        command: "sleep".to_owned(),
+        args: vec!["30".to_owned()],
+        env: Vec::new(),
+    };
+    let started = std::time::Instant::now();
+    let error = catalog::probe(&spec, &root, &[], std::time::Duration::from_millis(300))
+        .expect_err("a silent agent hits the deadline");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(error.code, scode_proto::ErrorCode::Timeout, "{error:?}");
+    assert!(error.message.starts_with("catalog deadline"), "{error:?}");
+}
+
+#[test]
 fn cancelled_flag_ends_the_turn_as_cancelled() {
     let root = temp();
     let mut driver = TurnDriver::new(&root, None, false, "hi");

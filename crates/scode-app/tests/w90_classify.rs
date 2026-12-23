@@ -414,6 +414,108 @@ fn w90_classify_path_errors() {
     assert_eq!(ok.kind, ResourceKind::TextSource { is_svg: false });
 }
 
+fn fifo(path: &Path) {
+    let dir = std::fs::File::open(path.parent().expect("fifo parent")).expect("open parent");
+    let name = path.file_name().expect("fifo name");
+    rustix::fs::mknodat(
+        &dir,
+        name,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .expect("mkfifo");
+}
+
+/// Runs `probe` on its own thread and fails when it has not answered within `bound`: a
+/// blocking router shows as this timeout, not as a hung test binary.
+fn within<T: Send + 'static>(
+    bound: std::time::Duration,
+    what: &'static str,
+    probe: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(probe());
+    });
+    rx.recv_timeout(bound)
+        .unwrap_or_else(|_| panic!("{what} did not answer within {bound:?} (blocked)"))
+}
+
+#[test]
+fn w90_classify_path_refuses_a_fifo_without_blocking() {
+    let fx = make_fixture("w90-fifo-");
+    let pipe = fx.root.join("pipe");
+    fifo(&pipe);
+    let probed = pipe.clone();
+    let resource = within(
+        std::time::Duration::from_secs(5),
+        "classify_path on a FIFO with no writer",
+        move || classify_path(&probed),
+    )
+    .expect_err("a FIFO is not a regular file");
+    assert_eq!(resource.code, ErrorCode::Unsupported, "{resource:?}");
+    assert!(
+        resource.message.contains("not a regular file"),
+        "{resource:?}"
+    );
+    let app = App::new(AppConfig::with_storage_root(fx.storage.clone())).expect("app");
+    let project = open_untrusted(&app, &fx.root);
+    let app2 = App::new(AppConfig::with_storage_root(fx.storage.clone())).expect("app");
+    let project2 = open_untrusted(&app2, &fx.root);
+    let pipe2 = pipe.clone();
+    let refused = within(
+        std::time::Duration::from_secs(5),
+        "open_document_with on a FIFO",
+        move || {
+            app2.open_document_with(
+                project2,
+                &pipe2,
+                &scode_app::OpenOpts {
+                    allow_binary: true,
+                    ..Default::default()
+                },
+            )
+        },
+    )
+    .expect_err("a FIFO is never a document");
+    assert_eq!(refused.code, ErrorCode::Unsupported, "{refused:?}");
+    assert!(
+        refused.message.contains("not a regular file"),
+        "{refused:?}"
+    );
+    assert!(app.documents(project).is_empty());
+}
+
+#[test]
+fn w90_open_document_fails_closed_on_router_errors() {
+    let fx = make_fixture("w90-closed-");
+    let dir = fx.root.join("sub");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let app = App::new(AppConfig::with_storage_root(fx.storage.clone())).expect("app");
+    let project = open_untrusted(&app, &fx.root);
+    for opts in [
+        scode_app::OpenOpts::default(),
+        scode_app::OpenOpts {
+            allow_binary: true,
+            ..Default::default()
+        },
+    ] {
+        let err = app
+            .open_document_with(project, &dir, &opts)
+            .expect_err("a directory is not a document");
+        assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+        assert!(
+            err.message.contains("not a regular file"),
+            "the router's own refusal, not the read error: {err:?}"
+        );
+    }
+    assert!(app.documents(project).is_empty());
+    let text = write_bytes(&fx.root, "ok.txt", b"hi\n");
+    let doc = app.open_document(project, &text).expect("text still opens");
+    assert!(!app.document(doc).expect("info").binary);
+}
+
 #[test]
 fn w90_open_document_refusal_tokens_and_allow_binary_override() {
     let fx = make_fixture("w90-tokens-");

@@ -23,6 +23,7 @@ pub const ID: &str = "scode-ext-host";
 
 pub const WELL_BEHAVED: &str =
     include_str!("../../../../crates/scode-ext/tests/fixtures/well_behaved.wat");
+pub const ACTIVATE_LOOP: &str = include_str!("../fixtures/activate_loop.wat");
 pub const FUEL_LOOP: &str =
     include_str!("../../../../crates/scode-ext/tests/fixtures/fuel_loop.wat");
 pub const EPOCH_BLOCKED: &str = include_str!("../fixtures/epoch_blocked.wat");
@@ -155,11 +156,21 @@ pub fn install(
     handle: &scode_service::supervisor::ServiceHandle,
     id: &str,
 ) -> ScodeResult<Delivered> {
+    install_with(supervisor, handle, id, &[], "policy")
+}
+
+pub fn install_with(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+    id: &str,
+    grants: &[&str],
+    source: &str,
+) -> ScodeResult<Delivered> {
     req(
         supervisor,
         handle,
         custom("install"),
-        serde_json::json!({ "id": id }),
+        serde_json::json!({ "id": id, "grants": grants, "scope": "global", "source": source }),
     )
 }
 
