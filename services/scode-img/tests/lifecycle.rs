@@ -1,6 +1,3 @@
-//! Lifecycle of `scode-img` (brief §Tests 2): PSS slope over 20 open → decode → tile → close
-//! cycles, idle-open CPU/context-switch deltas, one thread, EOF → exit 0.
-
 mod common;
 
 use std::io::{Read, Write};

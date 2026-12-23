@@ -1,6 +1,3 @@
-//! `scode-img` through the real `ProcessSupervisor`: spawned with the fixture on fd 0 and
-//! `--sandbox` on, every reply checked against the pixel contract (brief §Tests 1).
-
 mod common;
 
 use std::io::Read;
