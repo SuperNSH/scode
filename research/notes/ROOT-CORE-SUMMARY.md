@@ -589,3 +589,40 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
 - Residuals: text `quad` is the glyph's font box, not the ink box; `find`/`export` keep a session until the next
   search or `close` (≤ 10 000 offsets / the whole Markdown); a 512 MiB-cap hit is unit-exercised only (the bomb peaked
   at 221 MB); Windows/macOS assumed.
+
+### 14.5 WS5a — `crates/scode-vim` (merged `4410ba8` + fix `550d3d3`, verified)
+- Worker note: `research/notes/core-vim.md` (branch `core/vim`, 9 commits, 15 k lines). Root-workspace crate, nothing
+  depends on it (opt-in, default off → 0 B when unused): `key.rs`, `doc.rs` (`VimDoc` trait over byte offsets — one
+  `edit()` = one undo unit — + `impl VimDoc for ShadowDoc` behind `shadow-doc`), `state.rs`, `buf.rs`, `engine.rs`,
+  `motion/regex/search/sentence/tags/textobj.rs`, `operator/cmds.rs`, `visual/insert/replace/system.rs`,
+  `cmdline/ex/confirm/options.rs`, `objects/langs.rs` (tree-sitter objects over `scode_syntax::Document::visit_tree`,
+  the one allowed accessor added to `scode-syntax`, +1 test). 160 tests (118 ported from nsvim with MIT headers, 44 new:
+  conformance ×2 vs a `String`-backed `VimDoc` double, 3 proptests × 600 cases, zero-idle ×3, budget ×2), `benches/vim_bench.rs`.
+- Verified in the main tree (`~/cache/scode-verify-vim3.log`): `cargo test --workspace --no-fail-fast` → **1 320 passed /
+  0 failed / 12 ignored** (+162), clippy 0, fmt clean. `vim_properties` re-run 8× on fresh seeds after the fix (below).
+- Orchestrator interventions: (a) stopped the worker's third dependency rebuild for re-measurement ("no endless audit
+  loops"); (b) my first full-suite run failed `vim_properties::random_keys_never_panic_and_keep_the_cursor_in_the_text`
+  on a fresh seed — `cursor col 6 after "u" in "  r\n"`: `settle()` was `pub(crate)`, so the host had **no public way to
+  report undo/redo or an external `EditBatch`** to the keymap. Fixed by the worker in `4bdc000`: public
+  `VimKeymap::document_changed(&mut self, &dyn VimDoc)` (clamps cursor/visual/pending; contract in the crate doc: the
+  bridge calls it after Undo/Redo and for every external batch per ADR-0013), harness + deterministic regression test,
+  proptest persistence on. (c) two `scode-service` fault-suite races exposed under load fixed test-only (`1e0d187`):
+  `f6` counts `sleep 60` only inside the mock's process group (`pgrep -g <pid>`), `f4` accepts the late-arrival
+  `E_PERMISSION "quarantined"` refusal in addition to the settled `E_CANCELLED`.
+- Zero-idle proof (worker): `/proc/self/task` unchanged over 10 000 keys; `VimKeymap` + heap < 64 KiB fresh and after 100
+  keys; source scan for `thread::`, non-`&'static` `static`s, `std::env`, `fs::`, `Instant::now`, `unsafe` → 0 hits.
+- Mutation self-check 5/5 (dot repeat, `aw` on the last word, `:%s` `g`, visual-line `>`, block-visual `d`).
+- Measured (worker, bench profile, `ShadowDoc`, 200 samples): `dw`/`x`/`dd` ≈ 6–7 µs p50, ≤ 12 µs p95 per key at 10k
+  lines (budget ≤ 1 ms p95 — met); bench medians `key_1000dw_10k_lines` 6.9 ms (≈ 6.9 µs/key), `search_needle_10k_lines`
+  5.2 ms, `substitute_all_10k_lines` 211 ms, `dot_repeat_100x_1k_lines` 1.46 ms, `insert_typing_1000_chars` 3.9 ms.
+  **Budget misses, both floors of `scode-doc`/the trait, not the keymap**: `/needle` at 10k lines 4.8 ms p50 (10 000
+  `line_text` fetches = 4.1 ms measured alone; `VimDoc::line_slice -> String` forces an allocation per line) and
+  `:%s/…/…/g` with 10 000 matches 206.8 ms p50 (193 ms is `ShadowDoc::edit` with 10 k changes — its segment
+  bookkeeping is quadratic in the change count). Numbers after the worker's last regex/ex micro-optimisations were not
+  re-measured (stopped). nsvim's 0.15–0.6 ms/key at 200k lines: assumed, not reproduced.
+- Owner decisions (non-blocking): (1) undo granularity — one `edit()` = one unit, so an insert session / macro / `:normal`
+  is N units unless the bridge coalesces consecutive `EditBatch`es; (2) `VimDoc::line_slice` → `Cow<str>`/borrow and a
+  linear `ShadowDoc::edit` for large batches would bring search/`:s` near their budgets (outside this workstream's edits);
+  (3) `:e` cannot check dirty state (no `is_dirty` on `VimDoc`); (4) file marks / `Ctrl-o` across files / `:b N` need the
+  app's buffer list; (5) 12 nsvim syntax-object tests wait for grammars scode-syntax does not ship (JS, C, C++, Java,
+  Ruby, Bash, Lua, Markdown fences).

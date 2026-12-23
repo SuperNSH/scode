@@ -19,9 +19,9 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 | 3 | `services/scode-pdf` (darkline reader-core + export + memtag, 14 fuzz seeds) | merged `37af0ef` (verified `b1c7322`) | **merged** | root 1158/0/11; service 121/0/1; 14/14 seeds; PSS slope −10.8 KiB/cycle; idle 0 ticks; cancel 1 ms | `research/notes/core-pdf.md` |
 | 4a | `services/scode-archive` (ZIP) | merged `98b3ead` | **merged** | 31/0/1 (service ws, kache-free); clippy 0; fmt clean; bomb refused 228 µs; PSS slope 0.0 KiB/cycle | `research/notes/core-archive.md` |
 | 4b | `services/scode-img` (> 24 MP / exotic tiled renderer) | `core/img` / `../scode-wt-img` (from `5b3d5a8`) | agent `img` (t1dk) running | — | `research/notes/core-img.md` |
-| 4c | `services/scode-git` (gitublo + comonad parsers, notify, 0 polling) | `core/git` / `../scode-wt-git` | unblocked | — | `research/notes/core-git.md` |
-| 5a | `crates/scode-vim` (C1, opt-in, default off) | `core/vim` / `../scode-wt-vim` | agent `vim` (t1dc) running | — | `research/notes/core-vim.md` |
+| 4c | `services/scode-git` (gitublo + comonad parsers, notify, 0 polling) | `core/git` / `../scode-wt-git` (from `7535083`) | agent `git` (t1ds) running | — | `research/notes/core-git.md` |
+| 5a | `crates/scode-vim` (C1, opt-in, default off) | merged `4410ba8` + `550d3d3` | **merged** | 1320/0/12 workspace; clippy 0; fmt clean; 160 tests; 6.9 µs/key p50 | `research/notes/core-vim.md` |
 | 5b | `services/scode-acp` (lane wire, 0 warm agents, trust gate) | `core/acp` / `../scode-wt-acp` (from `98b3ead`) | agent `acp` (t1dp) running | — | `research/notes/core-acp.md` |
-| 6 | `crates/scode-ext` (+ `scode-ext-host`) C4 WASM foundation | `core/ext` / `../scode-wt-ext` | unblocked | — | `research/notes/core-ext.md` |
+| 6 | `crates/scode-ext` (+ `scode-ext-host`) C4 WASM foundation | `core/ext` / `../scode-wt-ext` (from `1e0d187`) | agent `ext` (t1dw) running (6a crate; 6b host service after) | — | `research/notes/core-ext.md` |
 
 Merged results and measured numbers: `research/notes/ROOT-CORE-SUMMARY.md` §14 onward.
