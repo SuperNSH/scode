@@ -932,3 +932,32 @@ built once (`~/cache/followup-verify.log`, full logs `~/cache/followup-*.log`); 
 | `services/scode-git` | **56 / 0 / 1** | 0 | 0 | runner deadline → `E_TIMEOUT` (no test asserts the 10 s path) |
 | `services/scode-img` | **31 / 0 / 1** | 0 | 0 (`-p scode-img`) | compiles with the trimmed `imagesize` feature set |
 | `services/scode-pdf`, `services/scode-archive` | not rebuilt | — | — | no code or test change; their deadline-free `E_CANCELLED` assertions (user cancel, memory cap) verified by reading |
+
+### 15.4 Follow-up pass — owner decisions applied (merged `da87d21` + `49879f4`, closing gate green)
+- Implemented per `research/notes/CORE-DECISIONS-APPLIED.md`: **D10(e)** `E_TIMEOUT` is the 12th `ErrorCode`
+  (`scode-proto`); used for the supervisor's per-request deadline (detail `deadline:<ms>` unchanged), the `scode-ext`
+  epoch fault, the `scode-acp` agent-handshake deadline, the `scode-git` runner wall deadline; user cancel, fuel and
+  memory caps stay `E_CANCELLED`/`E_PERMISSION`. The pass also found and fixed that a **cancelled** in-flight
+  `scode-ext-host` call had been recorded as an epoch fault (it only looked cancelled because epoch mapped to
+  `E_CANCELLED`). **F06** `ipc::verify_shm_fd`: `fstat` regular + `st_nlink == 0` + `st_size == shm.len` + `F_GET_SEALS`
+  (safe `rustix::fs::fcntl_get_seals`) requiring SEAL|SHRINK|GROW|WRITE, else `E_PARSE` → the service faults; the `c5`
+  reproducer is a live test (gap: rustix 1.1.6 does not re-export `SealFlags`, the mask is the UAPI value `0xF` with a
+  `why:`). **D11** `scode-ext` call deadline 50 → **120 ms** (≈ 2× the 50 M fuel time; measured on a quiet debug host:
+  fuel 49.3 ms, epoch 132.8 ms = deadline + one 10 ms tick; under a full parallel compile the tight loop can be
+  CPU-starved and the epoch fires first, so determinism is a quiet-host property — `default_budgets_*` asserts `fuel`).
+  **D2** `OversizeReason::UnknownDimensions` (standard or exotic format whose dimensions are not in the 64 KiB head);
+  `imagesize` `default-features = false` with bmp/exr/gif/heif/ico/jpeg/png/psd/tiff/webp only (ASCII PPM `P3` and
+  RADIANCE HDR now classify as text), same set in `services/scode-img`. Deferred: D5, D8(a)/(c), D10(b) → follow-up
+  list F-1…F-12 in the decisions note.
+- One more proptest fresh-seed defect in `scode-vim`, fixed in `49879f4`: `repeat_dot` replayed the recorded insert
+  keys **before** the operator edit was flushed, so `<del>` read stale text and queued a second `0..1` delete on an
+  already-empty document (`" "` + `s <del> h <esc> d z.`). Fix: flush before replay + `Ctx::flush` validates boundaries
+  and the running length at emission (the keymap can never emit an out-of-range `ByteChange`). Regression test added;
+  `vim_properties` 25/25 on fresh seeds; `cargo test -p scode-vim` 164 / 0 / 1.
+- Closing gate at `49879f4` (`~/cache/scode-final-verify.log`, kache-free, sequential): root **1 394 / 0 / 12**, clippy 0,
+  fmt clean; `scode-ext --features wasm` 50 / 0; `scode-archive` 31/0/1, `scode-pdf` 121/0/1, `scode-img` 31/0/1,
+  `scode-git` 56/0/1, `scode-acp` 71/0/1, `scode-ext-host` 26/0/1 — clippy 0 and fmt clean in every workspace; TLC 8/8.
+  **Total 1 780 passed, 0 failed.** Observed once under build load: `scode-search` `cancel_props` red in an agent's run,
+  green in isolation and in both closing gates (pre-existing load sensitivity; logged).
+- Docs amendments still for the owner (no `docs/` edit made): PRD 030 §7 → 12 codes; PRD 070 §8 → 120 ms epoch deadline;
+  PRD 070 §5 manifest keys (F-7); Decision 71 → CC0-1.0 for `notify`; PRD 110 / W94 → cgroup delegation on Linux.
