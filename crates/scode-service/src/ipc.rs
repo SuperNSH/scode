@@ -14,4 +14,4 @@ pub use frame::{Frame, FrameCodec, FrameError, Limits, MAX_HEADER, MAX_PAYLOAD};
 pub use wire::{Delivered, Op, PixelHeader, PixelSource, Reply, Request, ShmSlot, WireError};
 
 #[cfg(feature = "host")]
-pub use channel::{Channel, MAX_FDS_PER_FRAME, Received};
+pub use channel::{Channel, MAX_FDS_PER_FRAME, Received, verify_shm_fd};

@@ -193,6 +193,85 @@ impl Channel {
     }
 }
 
+/// `F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE`: the seals a shm slot must carry.
+// why: rustix 1.1.6 returns a flags value from `fcntl_get_seals` but does not re-export its
+// `SealFlags` type, so the mask is the stable UAPI value instead of a named constant.
+const REQUIRED_SEALS: u32 = 0x1 | 0x2 | 0x4 | 0x8;
+
+/// Checks that `fd` is the sealed memfd a `shm` reply promises before it is handed to a
+/// caller: a regular file with no links (`st_nlink == 0`), exactly `len` bytes, and
+/// [`REQUIRED_SEALS`]. `Err` is an `E_PARSE` naming the first failed check; the caller drops
+/// the fd and treats the frame as a protocol violation.
+pub fn verify_shm_fd(fd: BorrowedFd, len: u64) -> ScodeResult<()> {
+    let not = |what: &str| ScodeError::new(ErrorCode::Parse, format!("shm slot {what}"));
+    let stat = rustix::fs::fstat(fd).map_err(|_| not("cannot be fstat-ed"))?;
+    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
+        return Err(not("is not a regular file"));
+    }
+    if stat.st_nlink != 0 {
+        return Err(not("is a linked file"));
+    }
+    let size = u64::try_from(stat.st_size).unwrap_or(u64::MAX);
+    if size != len {
+        return Err(not(&format!("is {size} bytes, header says {len}")));
+    }
+    let seals = rustix::fs::fcntl_get_seals(fd).map_err(|_| not("has no seals (not a memfd)"))?;
+    if seals.bits() & REQUIRED_SEALS != REQUIRED_SEALS {
+        return Err(not("lacks a seal (seal/shrink/grow/write)"));
+    }
+    Ok(())
+}
+
 fn poisoned() -> ScodeError {
     ScodeError::internal("channel writer lock poisoned")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_shm_fd;
+    use memfd::{FileSeal, MemfdOptions, SealsHashSet};
+    use scode_proto::ErrorCode;
+    use std::os::fd::AsFd;
+
+    fn reason(fd: impl AsFd, len: u64) -> String {
+        let error = verify_shm_fd(fd.as_fd(), len).expect_err("accepted");
+        assert_eq!(error.code, ErrorCode::Parse, "{error:?}");
+        error.message
+    }
+
+    #[test]
+    fn sealed_memfd_of_the_announced_length_passes() {
+        let fd = crate::child::sealed_memfd("verify", &[7; 48]).unwrap();
+        assert_eq!(verify_shm_fd(fd.as_fd(), 48).map(|_| ()), Ok(()));
+        assert!(reason(&fd, 47).contains("is 48 bytes, header says 47"));
+    }
+
+    #[test]
+    fn unsealed_or_partially_sealed_memfd_is_refused() {
+        let unsealed = MemfdOptions::new()
+            .create("verify-unsealed")
+            .unwrap()
+            .into_file();
+        assert!(reason(&unsealed, 0).contains("lacks a seal"));
+        let partial = MemfdOptions::new()
+            .allow_sealing(true)
+            .create("verify-partial")
+            .unwrap();
+        let mut seals = SealsHashSet::new();
+        seals.insert(FileSeal::SealWrite);
+        seals.insert(FileSeal::SealShrink);
+        seals.insert(FileSeal::SealGrow);
+        partial.add_seals(&seals).unwrap();
+        let partial = partial.into_file();
+        assert!(reason(&partial, 0).contains("lacks a seal"));
+    }
+
+    #[test]
+    fn pipe_and_linked_file_are_refused() {
+        let (read, _write) = rustix::pipe::pipe().unwrap();
+        assert!(reason(&read, 0).contains("not a regular file"));
+        let dir = tempfile::tempdir().unwrap();
+        let linked = std::fs::File::create(dir.path().join("linked")).unwrap();
+        assert!(reason(&linked, 0).contains("linked file"));
+    }
 }
