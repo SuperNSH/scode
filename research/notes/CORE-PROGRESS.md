@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | in progress |
+| Status | **complete** — all 8 workstreams merged and verified at `5496fe4` (root 1389/0/13; wasm 50/0; services 336/0; TLC 8/8); owner decisions in `ROOT-CORE-SUMMARY.md` §15.2 |
 | Owner | orchestrator (pi `zai/glm-5.4`, terminal `t1d7`) |
-| Last updated | 2026-12-22 |
+| Last updated | 2026-12-23 |
 | Depends on | `/home/thragg/cache/scode-orch-prompt.md`, `docs/ARCHITECTURE-EXTENSIONS.md`, `research/notes/ROOT-CORE-SUMMARY.md` |
 
 Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services/`), TLA+ specs
@@ -25,6 +25,6 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 | 5a | `crates/scode-vim` (C1, opt-in, default off) | merged `4410ba8` + `550d3d3` + `5bde475` | **merged** | 1322/0/12 workspace; clippy 0; fmt clean; 163 tests; 6.9 µs/key p50; proptests 25/25 fresh seeds | `research/notes/core-vim.md` |
 | 5b | `services/scode-acp` (lane wire, 0 warm agents, trust gate) | merged `856c48e` | **merged** | 55/0/1 (service ws, kache-free); clippy 0; fmt clean; TLC 8/8; idle 0 ticks/0 agents | `research/notes/core-acp.md` |
 | 6a | `crates/scode-ext` C4 core (capability algebra, manifest, receipts, runner, MCP, wasmtime behind `wasm`) | merged `95fe16c` | **merged** | root 1363/0/12 (no wasmtime); `--features wasm` 50/0; clippy 0; fmt clean; RPC p95 15 µs | `research/notes/core-ext.md` |
-| 6b | `services/scode-ext-host` lazy C4 host process (FD-only `.scx`, epoch ticker, exits when 0 active) | `core/ext-host` / `../scode-wt-exthost` (from `0452050`) | agent `ext-host` (t1f5) running | — | `research/notes/core-ext-host.md` |
+| 6b | `services/scode-ext-host` lazy C4 host process (FD-only `.scx`, epoch ticker, exits when 0 active) | merged `5496fe4` | **merged** | 26/0/1 (service ws, kache-free); clippy 0; fmt clean; cold 2.6 ms; RPC p95 162 µs; idle 0 ticks | `research/notes/core-ext-host.md` |
 
 Merged results and measured numbers: `research/notes/ROOT-CORE-SUMMARY.md` §14 onward.

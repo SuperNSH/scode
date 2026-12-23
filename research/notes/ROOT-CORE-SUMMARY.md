@@ -867,3 +867,50 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
   (re-push before the next `editor.read`). R7 real Ed25519 roots/revocations are still an owner decision. R2 the crate's
   `epoch_blocked.wat` heap is too small for a release-speed host (the service carries a 1 000-page copy; the crate fixture
   should grow — root-crate edit, not done here).
+
+## 15. Final report — pure core & services pass (2026-12-23, orchestrator `t1d7`)
+
+### 15.1 Closing gate (one sequential kache-free run at HEAD `5496fe4`, `~/cache/scode-final-verify.log`)
+| Workspace | Tests (passed/failed/ignored) | clippy `-D warnings` | fmt | Note |
+|---|---:|---|---|---|
+| root (`cargo test --workspace`, default features; wasmtime not built) | **1 389 / 0 / 13** | 0 | clean | baseline 1 105 → +284 |
+| root `scode-ext --features wasm` | 50 / 0 / 0 | 0 | clean | +9 wasm tests |
+| `services/scode-archive` | 31 / 0 / 1 | 0 | clean | |
+| `services/scode-pdf` | 121 / 0 / 1 | 0 (our crates) | clean (our files) | vendored `reader-core`/`reader-export` excluded by design |
+| `services/scode-img` | 31 / 0 / 1 | 0 | clean (`-p scode-img`) | verbatim `vendor/memtag.rs` excluded |
+| `services/scode-git` | 56 / 0 / 1 | 0 | clean | |
+| `services/scode-acp` | 71 / 0 / 1 | 0 | clean | |
+| `services/scode-ext-host` | 26 / 0 / 1 | 0 | clean | |
+| `specs/tla/run.sh` | 8 / 8 specs green | — | — | +ServiceLifecycle, AcpApproval, AcpCatalog |
+| **Total passed** | **1 775** | | | 0 failed; 18 ignored = 60 s idle variants + pre-existing |
+
+Ignored tests: the pre-existing 10 (release/real-server probes) + 8 workstream 60 s idle/wakeup variants, each run green
+separately by its worker (`--ignored`). No UI file, `nsh.json`, `src/`, `App.tsx`, `ext/scode-native`, `docs/` or existing
+spec was created or modified (the only `specs/` edits are the three new specs + README rows). `THIRD_PARTY_NOTICES.md`
+has 24 rows, every adapted component MIT/Apache-2.0 (notify CC0, see D9). Per-agent target dirs and all worktrees removed;
+disk 57 % used (219 G free), `~/cache/verify-target` 27 G kept.
+
+### 15.2 Decisions for the owner (decisions only; nothing below blocks the UI/bridge wave)
+| # | Decision | Options (recommended first) | Evidence |
+|---|---|---|---|
+| D1 | Text/binary boundary for `classify`/`open_document` | (a) keep the editor's 8 192-byte NUL sniff (current; pinned by `w32_gaps` g4/g8) · (b) 64 KiB NUL-free + UTF-8 rule per the brief (flips those tests) · (c) both: 64 KiB NUL sniff, legacy encodings via chardetng | `research/notes/core-classify.md` D1/D2 |
+| D2 | `classify` details | add `OversizeReason::UnknownDimensions`; ASCII PNM/HDR as text or image; trim `imagesize` features | `core-classify.md` residuals |
+| D3 | Memory-bomb containment kernel support | (a) accept memtag-only on usr1 · (b) systemd `Delegate=`/`Slice=` for the scode app so cgroup v2 `memory.max` works (`EBUSY` today) | `core-service.md`, `core-pdf.md` |
+| D4 | Long results over a one-reply wire | (a) keep paging with cursors (pdf search/text/outline/export, git lists, acp events) · (b) add server-push frames to `scode-ipc/v1` (§7.2 says "streaming") | `core-pdf.md` deviation 1, `core-git.md`, `core-acp.md` |
+| D5 | One worker per service: a pending long-poll `watch`/`prompt` blocks other ops | (a) answer `watch`/`cancel` on the main thread or add a second worker in `child` · (b) host cancels first | `core-git.rs` residual, `core-acp.md` |
+| D6 | Panel services that exec tools (`scode-git`, `scode-acp`) run **unsandboxed** | (a) accept (recorded) · (b) Landlock read-only grant on the repo + no seccomp (filters are inherited across exec) | `core-git.md`, `core-acp.md` security review |
+| D7 | Host-side glibc arena growth with 1 MiB pixel payloads | (a) `mallopt(M_ARENA_MAX, 1)`/`MALLOC_ARENA_MAX=1` in the app · (b) a reader-thread pool in `scode-service` · measured 109 → 5.4 KiB/cycle | `core-img.md` R1 |
+| D8 | `scode-vim` floors and gaps | (a) `VimDoc::line_slice -> Cow<str>` + a linear `ShadowDoc::edit` for large batches (search 4.8 ms / `:%s` 207 ms → budgets) · (b) bridge coalesces `EditBatch`es into one undo unit per insert session · (c) `is_dirty` on `VimDoc` · (d) grammars for the 12 deferred syntax-object tests | `core-vim.md` §6 |
+| D9 | Licence allowlist | name `notify` (CC0-1.0) explicitly in Decision 71 / `cargo-deny` (in the root graph since W5) | `core-git.md` residuals |
+| D10 | `scode-ext` schema | (a) keep the 7 PRD 070 §4 capability codes · (b) reconcile manifest keys (`name`/`contributions` vs PRD §5 `id`/`contributes`/`activation`/`entry`) and the cap (256 KiB vs 64 KB) · (c) `.scx` flat v1 container vs PRD §7 zstd tar · (d) `editor.decorations`/`editor.diagnostics ⇒ editor.read` implication · (e) add `E_TIMEOUT` to `scode-proto` (today timeouts are `E_CANCELLED`) | `core-ext.md` R1–R8 |
+| D11 | Extension-host budgets | fuel (50 M ≈ 46–58 ms) and the 50 ms epoch deadline coincide → (a) raise the epoch deadline to ≈ 2× fuel time so `fuel`/`epoch` faults are deterministic · (b) accept either | `core-ext-host.md` R1 |
+| D12 | `.scx` on fd 0 | a refused container header desynchronises the stream → (a) app closes + respawns the host · (b) length-prefixed framing for resync | `core-ext-host.md` R3 |
+| D13 | Signing | real Ed25519 roots for `ServiceLocator::Ed25519Verifier` and `scode-ext`'s verifier (both stubs refuse today) | `core-service.md`, `core-ext-host.md` R7 |
+| D14 | Review lows (10) + F06 | F06: a received fd is handed over as the shm slot without checking it is a memfd → verify `fstat`/seals on receive in the bridge wave; the other lows are in the note | `core-review-services.md` |
+| D15 | Harness | `kache` (`rustc-wrapper`) serves worktree-built objects into the main tree and shifts perf-ratio tests by ~7 points: verify with `RUSTC_WRAPPER` bypassed (scripts in `~/cache/scode-verify*.sh`); run proptests on fresh seeds several times before calling a merge verified | §14.1, §14.5.1 |
+
+### 15.3 Deviations from the orchestrator prompt (all recorded in the worker notes)
+Vim regex/`:%s` budgets miss on `scode-doc` floors (D8); PDF search is paged (D4); `services/scode-img` 100 MP bomb is
+under the 512 MiB cap (136.5 MP used for the cap proof); `scode-git` oversized `git` output does not quarantine (the
+host crate cannot fault "after a reply"); ACP steering protocols and `session/cancel` not ported; `cargo fuzz` is not
+installed (pdf seeds regression is the gate); `wasm32-wasip2` target not installed (WAT components are the wasm tests).
