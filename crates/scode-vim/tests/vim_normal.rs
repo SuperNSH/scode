@@ -6,7 +6,7 @@
 mod common;
 
 use common::*;
-use scode_vim::{Pos, VimAction, VimMode, VisualKind};
+use scode_vim::{Pos, VimAction, VimDoc, VimKeymap, VimMode, VisualKind};
 
 fn acts(h: &mut Harness, s: &str) -> Vec<VimAction> {
     feed(h, s)
@@ -1322,4 +1322,39 @@ fn set_flips_and_shows_core_options_and_hands_the_others_to_the_app() {
     assert!(h.vm.options().gdefault);
     feed(&mut h, ":set ww=h,l<cr>");
     assert_eq!(h.vm.options().whichwrap, "h,l");
+}
+
+#[test]
+fn undo_that_shrinks_the_line_keeps_the_cursor_on_the_text() {
+    let mut h = ed("  r\n");
+    feed(&mut h, "Axyz<esc>");
+    assert_eq!(text(&h), "  rxyz\n");
+    assert_eq!(cur(&h), (0, 5));
+    feed(&mut h, "uuu");
+    assert_eq!(text(&h), "  r\n");
+    assert_eq!(
+        cur(&h),
+        (0, 2),
+        "the host reports the undo through document_changed and the cursor is clamped"
+    );
+    feed(&mut h, "<c-r><c-r><c-r>");
+    assert_eq!(text(&h), "  rxyz\n");
+    assert_eq!(
+        cur(&h),
+        (0, 2),
+        "where the undo left it; the Editor may move the cursor itself"
+    );
+    feed(&mut h, "A!");
+    assert_eq!(text(&h), "  rxyz!\n");
+    let mut vm = VimKeymap::new();
+    let mut doc = TestDoc::new("abcdef");
+    vm.cursor = Pos::new(0, 5);
+    doc.edit(vec![scode_proto::ByteChange::delete(2, 6).unwrap()])
+        .unwrap();
+    vm.document_changed(&doc);
+    assert_eq!(
+        vm.cursor(),
+        Pos::new(0, 1),
+        "an external EditBatch: the keymap only needs to be told"
+    );
 }

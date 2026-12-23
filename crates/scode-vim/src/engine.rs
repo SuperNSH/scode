@@ -130,6 +130,14 @@ impl VimKeymap {
         ctx.settle(self);
     }
 
+    /// Tells the keymap that the document changed underneath it: after applying the
+    /// `Undo`/`Redo` actions, and for every `EditBatch` that did not come from this keymap
+    /// (ADR-0013 `subscribe`). Clamps the cursor and the Visual anchor to the text and keeps
+    /// the view on the cursor. Pending keys, registers and marks are left as they are.
+    pub fn document_changed(&mut self, doc: &dyn VimDoc) {
+        settle(self, doc);
+    }
+
     /// Puts the cursor's place on the jump list, as a jump does. The app calls it before it
     /// moves the cursor far (Go to Line, a symbol, a definition), so `Ctrl-o` comes back.
     pub fn remember_jump(&mut self, doc: &dyn VimDoc) {

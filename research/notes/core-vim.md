@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | done (builds, 160 tests green, clippy clean; the bench-profile p50/p95 run after the last regex/ex optimisation was not re-run: orchestrator stop) |
+| Status | done (builds, 161 tests green; fix 2026-12-23: `VimKeymap::document_changed`, see §7) |
 | Owner | WS5a vim agent (orchestrator `t1d7`, pi `zai/glm-5.4`) |
 | Last updated | 2026-12-23 |
 | Depends on | `docs/ARCHITECTURE-EXTENSIONS.md` §1/§2 C1/§9 row 58, `docs/adr/0013-shared-editor-document.md`, `research/notes/ext-survey/nsvim.md` R2/R3/R6, `/home/thragg/cache/scode-brief-vim.md` |
@@ -59,7 +59,7 @@ Total `cargo test -p scode-vim`: **160 passed / 0 failed / 1 ignored** (`per_key
 
 | Command | Result |
 |---|---|
-| `cargo test -p scode-vim -p scode-syntax` | 181 passed / 0 failed / 1 ignored |
+| `cargo test -p scode-vim -p scode-syntax` | 181 passed / 0 failed / 1 ignored (before the §7 fix; after it `cargo test -p scode-vim` alone: 161 passed / 0 failed / 1 ignored) |
 | `cargo clippy -p scode-vim -p scode-syntax --all-targets -- -D warnings` | clean (only the workspace "unused dependency scode-vim" note, which is the opt-in default-off design) |
 | `cargo fmt --all -- --check` | clean |
 | `cargo bench -p scode-vim` | ran once (bench profile, ShadowDoc): `key_1000dw_10k_lines` median 6.9 ms (1000 keys ≈ 6.9 µs/key), `search_needle_10k_lines` 5.2 ms, `substitute_all_10k_lines` 211 ms, `dot_repeat_100x_1k_lines` 1.46 ms (100 keys ≈ 15 µs/key), `insert_typing_1000_chars_10k_lines` 3.9 ms |
@@ -107,3 +107,9 @@ nsvim's quoted 0.15–0.6 ms/key at 200k lines and 182 ms for `:%s` at 200k line
 7. `whichwrap` default is `"b,s"` (Vim's default); `wrap`, `number`, etc. pass through as `SetOption` to the app.
 8. `crates/scode-syntax` gained `visit_tree` (one method + one test); the C/JS/Java/Ruby/Bash/Lua object tests wait for grammars.
 9. `cargo check --workspace` was not run before the stop; run it before merging.
+
+## 7. Fix (2026-12-23): the host had no way to report an undo
+
+**Defect** (found by `vim_properties::random_keys_never_panic_and_keep_the_cursor_in_the_text` on a fresh seed during the orchestrator's verification): `cursor Pos { line: 0, col: 6 } after "u" in "  r\n"`. `settle` is `pub(crate)` and ran only inside `handle_key`; the host applies `Undo`/`Redo` (and any external `EditBatch`) outside the keymap, so the cursor was never clamped to the shrunken text.
+
+**Fix**: public, documented `VimKeymap::document_changed(&mut self, doc: &dyn VimDoc)` (`src/engine.rs`): clamps the cursor and the Visual anchor for the current mode and keeps the view on the cursor, exactly what `settle` does after a key; pending keys, registers and marks are untouched. The crate doc (`src/lib.rs`) now states the contract: the bridge calls it after applying an `Undo`/`Redo` action and for every external `EditBatch` (ADR-0013 `subscribe`). The test harness `tests/common/mod.rs::feed` calls it after every `Undo`/`Redo`. Regression test `vim_normal::undo_that_shrinks_the_line_keeps_the_cursor_on_the_text`: `"  r\n"`, `Axyz<esc>uuu` → text `"  r\n"`, cursor `(0, 2)`; redo keeps the cursor where the undo left it (the Editor may move it itself); plus an external `ByteChange` applied to the `TestDoc` with the keymap only told through `document_changed`. The proptest keeps proptest's default file failure persistence (`tests/vim_properties.proptest-regressions` on failure). Verified with one `cargo test -p scode-vim` run (161 passed / 0 failed / 1 ignored) and `cargo fmt --all -- --check`; no bench or re-measurement, per the orchestrator.

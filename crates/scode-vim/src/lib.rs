@@ -10,7 +10,10 @@
 //! I/O, and nothing is static: a [`VimKeymap`] costs its own bytes until a key arrives, and
 //! the workspace links none of it unless a crate depends on `scode-vim`. Everything outside
 //! the text comes back as a [`VimAction`] for the app; the Editor owns undo (one
-//! [`doc::VimDoc::edit`] call is one undo unit).
+//! [`doc::VimDoc::edit`] call is one undo unit). The contract for text the keymap did not
+//! write: the bridge calls [`VimKeymap::document_changed`] after it applies an
+//! `Undo`/`Redo` action and for every external `EditBatch` (ADR-0013 `subscribe`), so the
+//! cursor and the selection stay on the text.
 //!
 //! Layout: [`key`] (keys), [`doc`] (the document trait and the `ShadowDoc` binding),
 //! [`state`] (the keymap, modes, actions, registers, options), [`regex`], [`langs`]

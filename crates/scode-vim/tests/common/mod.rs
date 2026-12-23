@@ -170,8 +170,14 @@ pub fn feed(h: &mut Harness, s: &str) -> Vec<VimAction> {
         let acts = h.vm.handle_key(&mut h.doc, k);
         for a in acts {
             match &a {
-                VimAction::Undo => h.doc.undo(),
-                VimAction::Redo => h.doc.redo(),
+                VimAction::Undo => {
+                    h.doc.undo();
+                    h.vm.document_changed(&h.doc);
+                }
+                VimAction::Redo => {
+                    h.doc.redo();
+                    h.vm.document_changed(&h.doc);
+                }
                 VimAction::ClipboardWrite { text, .. } => h.clipboard = text.clone(),
                 VimAction::ClipboardRead { .. } => {
                     let clip = h.clipboard.clone();
