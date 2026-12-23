@@ -100,8 +100,21 @@ tracing = { version = "0.1", default-features = false }
 # --- universal resource router (scode-app::classify, W89 WS1) ---
 # why: O_NOFOLLOW / fstat / read on a raw fd without unsafe; already transitive in Cargo.lock.
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
-# why: header-only image type + dimensions (no decode); pinned so the format table cannot drift.
-imagesize = "=0.15.0"
+# why: header-only image type + dimensions (no decode); pinned so the format table cannot drift,
+# and trimmed to the formats `scode_app::ImageFormat` models (PRD 030 §4, owner decision D2) so
+# ASCII PNM/HDR parsers are not compiled and those files classify as text.
+imagesize = { version = "=0.15.0", default-features = false, features = [
+    "bmp",
+    "exr",
+    "gif",
+    "heif",
+    "ico",
+    "jpeg",
+    "png",
+    "psd",
+    "tiff",
+    "webp",
+] }
 
 # --- shared ---
 serde = { version = "1.0", features = ["derive", "rc"] }

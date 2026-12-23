@@ -49,8 +49,10 @@ pub enum OversizeReason {
     Pixels,
     /// More than [`MAX_STANDARD_RASTER_BYTES`] on disk.
     Bytes,
-    /// A format the in-app viewer does not decode (or unmeasurable).
+    /// A format the in-app viewer does not decode.
     Exotic,
+    /// Dimensions not within the first 64 KiB head (a standard or exotic format).
+    UnknownDimensions,
 }
 
 /// Image container as read from the header.
@@ -175,6 +177,11 @@ impl ResourceKind {
                 format,
                 ..
             } => format!("{format:?} image {width}×{height}"),
+            Self::OversizedOrExoticImage {
+                format,
+                reason: OversizeReason::UnknownDimensions,
+                ..
+            } => format!("{format:?} image, dimensions not in the first 64 KiB"),
             Self::OversizedOrExoticImage { format, .. } => format!("{format:?} image"),
             Self::Pdf { .. } => "PDF document".to_string(),
             Self::Archive { format, .. } => format!("{format:?} archive"),
@@ -366,17 +373,12 @@ impl ImageHeader {
                 | ImageFormat::Bmp
         );
         let (Some(w), Some(h)) = (width, height) else {
-            let reason = if total_len > MAX_STANDARD_RASTER_BYTES {
-                OversizeReason::Bytes
-            } else {
-                OversizeReason::Exotic
-            };
             return ResourceKind::OversizedOrExoticImage {
                 width,
                 height,
                 bytes: total_len,
                 format,
-                reason,
+                reason: OversizeReason::UnknownDimensions,
             };
         };
         let pixels = u64::from(w) * u64::from(h);
@@ -527,7 +529,7 @@ mod tests {
                 height: None,
                 bytes: 1,
                 format: ImageFormat::Tiff,
-                reason: OversizeReason::Exotic,
+                reason: OversizeReason::UnknownDimensions,
             },
             ResourceKind::Pdf { bytes: 1 },
             ResourceKind::Archive {

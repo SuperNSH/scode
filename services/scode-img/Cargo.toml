@@ -13,8 +13,20 @@ scode-proto = { path = "../../crates/scode-proto" }
 scode-service = { path = "../../crates/scode-service", default-features = false, features = ["sandbox"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-# why: same pin as crates/scode-app::classify so the router and the service never read a header differently.
-imagesize = "=0.15.0"
+# why: same pin and the same feature set as crates/scode-app::classify so the router and the
+# service never read a header differently (only the formats `ImageFormat` models are compiled).
+imagesize = { version = "=0.15.0", default-features = false, features = [
+    "bmp",
+    "exr",
+    "gif",
+    "heif",
+    "ico",
+    "jpeg",
+    "png",
+    "psd",
+    "tiff",
+    "webp",
+] }
 # why: image 0.25's default features pull `rayon` (a thread pool) and the avif/hdr/exr/ff codecs, none of which belong in a one-thread viewer.
 image = { version = "=0.25.10", default-features = false, features = [
     "png",
