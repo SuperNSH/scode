@@ -61,8 +61,9 @@ fn prefix(header_len: u32, payload_len: u32) -> [u8; 8] {
 const HEADER: &[u8] = br#"{"id":1,"gen":0,"ok":true,"result":{}}"#;
 
 #[test]
-#[ignore = "F04: the fd cap is per recvmsg, not per frame; a split prefix delivers 4x the cap"]
-fn b1_f04_fd_cap_is_per_message_not_per_frame() {
+fn b1_f04_fds_accumulated_over_a_split_prefix_beyond_the_cap_are_a_parse_fault() {
+    let _serial = serial();
+    let baseline = open_fds();
     let (host, mut service) = Channel::pair(Limits::default()).unwrap();
     let fds = memfd(8);
     let prefix = prefix(HEADER.len() as u32, 0);
@@ -73,14 +74,20 @@ fn b1_f04_fd_cap_is_per_message_not_per_frame() {
         host.stream().write_all(HEADER).unwrap();
         let _ = host.shutdown_write();
     });
-    let received = service.recv().unwrap().expect("frame");
+    let result = service.recv();
     writer.join().unwrap();
-    assert!(received.frame.payload.is_empty());
-    eprintln!("b1: fds received with one frame: {}", received.fds.len());
+    eprintln!("b1: split prefix × 8 fds per chunk → {result:?}");
+    let Err(error) = &result else {
+        panic!("a frame carrying 4× the fd cap was delivered: {result:?}");
+    };
+    assert_eq!(error.code, scode_proto::ErrorCode::Parse, "{error:?}");
+    assert!(error.message.contains("fds"), "{error:?}");
+    drop(service);
+    std::thread::sleep(std::time::Duration::from_millis(20));
     assert!(
-        received.fds.len() <= MAX_FDS_PER_FRAME,
-        "one frame carried {} fds, cap is {MAX_FDS_PER_FRAME}",
-        received.fds.len()
+        (open_fds() as isize - baseline as isize).abs() <= 1,
+        "fd leak: baseline {baseline}, now {}",
+        open_fds()
     );
 }
 
@@ -128,7 +135,6 @@ fn b2b_sixteen_fds_in_one_message_extras_closed_by_kernel() {
 }
 
 #[test]
-#[ignore = "F04: MAX_FDS_PER_FRAME (8) is not the receive cap; 10 arrive through the control buffer"]
 fn b2_f04_max_fds_per_frame_is_not_the_receive_cap() {
     let (host, mut service) = Channel::pair(Limits::default()).unwrap();
     let fds = memfd(16);

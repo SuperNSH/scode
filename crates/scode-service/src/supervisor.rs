@@ -6,13 +6,19 @@
 //!   crashed request is answered with exactly one structured error per waiter.
 //! * **Sticky quarantine** (darkline `crates/plugins/src/instance.rs:51-57`): a faulted service
 //!   key stays quarantined until [`Supervisor::release_quarantine`].
-//! * **Stale replies never reach a waiter** (§5.2): `reply.generation < generation` is dropped on the reader
+//! * **Stale replies never reach a waiter** (§5.2): `reply.generation != generation` is dropped on the reader
 //!   thread before delivery.
 //!
 //! Threads: one blocked reader per active service and one timer thread while anything is active
 //! or a timer is pending; both exit when the last service is reaped. Orphan prevention is
 //! socket EOF + own process group + `killpg`; `PR_SET_PDEATHSIG` is deliberately not used
 //! (`why:` it fires when the creating thread exits, not the process).
+//!
+//! The reader polls `{socket, wake pipe}` so it never depends on EOF alone: a grandchild that
+//! left the process group (`setsid`) and inherited fd 1 keeps the socket open, so `close()` and
+//! `Drop` write to the wake pipe and the supervisor reaps the child itself with `try_wait` in a
+//! bounded loop (`kill_grace`, `killpg`, 5 s more, `killpg`). A `setsid` grandchild itself cannot
+//! be killed this way; the sandbox denies `setsid` for sandboxed services.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -26,6 +32,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex, MutexGuard};
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{Pid, Signal, kill_process_group};
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use serde_json::Value;
@@ -41,6 +49,12 @@ pub const DEFAULT_KILL_GRACE: Duration = Duration::from_millis(250);
 pub const DEFAULT_HIDDEN_SHUTDOWN: Duration = Duration::from_secs(30);
 /// Default per-request wall deadline.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bound on reaping after `kill_grace` and the first `killpg`: `close()` returns within
+/// `kill_grace + REAP_GRACE` whatever the service or its grandchildren do.
+pub const REAP_GRACE: Duration = Duration::from_secs(5);
+const REAP_TICK: Duration = Duration::from_millis(10);
+const REAP_TICK_FINE: Duration = Duration::from_millis(1);
+const REAP_FINE_WINDOW: Duration = Duration::from_millis(20);
 
 /// Supervisor configuration.
 #[derive(Clone, Debug)]
@@ -160,7 +174,7 @@ pub struct SupervisorStats {
     pub reaper_alive: bool,
     /// Reader + timer threads alive.
     pub threads_alive: usize,
-    /// Replies dropped because `reply.generation < generation`.
+    /// Replies dropped because `reply.generation != generation`.
     pub stale_dropped: u64,
     /// Keys currently quarantined.
     pub quarantined: Vec<String>,
@@ -258,6 +272,7 @@ struct Service {
     state: Mutex<ServiceState>,
     timers: Mutex<Timers>,
     child: Mutex<Option<Child>>,
+    wake: OwnedFd,
     reaped: Mutex<bool>,
     reaped_cv: Condvar,
     closing: AtomicBool,
@@ -290,6 +305,14 @@ impl Service {
 
     fn kill_group(&self) {
         kill_group(self.pid);
+    }
+
+    fn wake_reader(&self) {
+        let _ = rustix::io::write(&self.wake, &[1]);
+    }
+
+    fn try_wait(&self) -> Option<ExitStatus> {
+        self.child.lock().as_mut()?.try_wait().ok().flatten()
     }
 
     fn drain_waiters(&self) -> Vec<Arc<Waiter>> {
@@ -508,7 +531,8 @@ impl Supervisor {
             )
         })?;
         let reader = parent.try_clone().map_err(ScodeError::from)?;
-        self.register(key, child, parent, reader)
+        let (wake_reader, wake) = pipe_with(PipeFlags::CLOEXEC).map_err(io_error)?;
+        self.register(key, child, parent, reader, wake_reader, wake)
     }
 
     fn register(
@@ -517,6 +541,8 @@ impl Supervisor {
         mut child: Child,
         parent: std::os::unix::net::UnixStream,
         reader: std::os::unix::net::UnixStream,
+        wake_reader: OwnedFd,
+        wake: OwnedFd,
     ) -> ScodeResult<ServiceHandle> {
         let mut state = self.inner.state.lock();
         let refused = state
@@ -552,6 +578,7 @@ impl Supervisor {
             state: Mutex::new(ServiceState::Active),
             timers: Mutex::new(Timers::default()),
             child: Mutex::new(Some(child)),
+            wake,
             reaped: Mutex::new(false),
             reaped_cv: Condvar::new(),
             closing: AtomicBool::new(false),
@@ -566,7 +593,7 @@ impl Supervisor {
         spawn_thread(&self.inner, &mut state, {
             let inner = self.inner.clone();
             let service = service.clone();
-            move || reader_main(&inner, service, reader)
+            move || reader_main(&inner, service, reader, wake_reader)
         });
         ensure_timer(&self.inner, &mut state);
         self.inner.timer_cv.notify_all();
@@ -681,7 +708,7 @@ impl Supervisor {
     }
 
     /// Closes: socket write side down → EOF exit → after `kill_grace` `killpg` → reaped.
-    /// Blocks until the process is reaped. Idempotent.
+    /// Blocks until the process is reaped, at most `kill_grace + REAP_GRACE`. Idempotent.
     pub fn close(&self, handle: &ServiceHandle) -> ScodeResult<()> {
         close(&self.inner, &handle.service)
     }
@@ -706,6 +733,7 @@ impl Drop for Supervisor {
                 )));
             }
             let _ = service.writer.shutdown_write();
+            service.wake_reader();
         }
         self.inner.timer_cv.notify_all();
     }
@@ -797,7 +825,8 @@ fn fault(
 
 fn close(inner: &Arc<Inner>, service: &Arc<Service>) -> ScodeResult<()> {
     if service.closing.swap(true, Ordering::AcqRel) {
-        return wait_reaped(service);
+        let bound = inner.config.kill_grace + REAP_GRACE;
+        return wait_reaped(service, Instant::now() + bound, bound);
     }
     {
         let mut state = service.state.lock();
@@ -813,29 +842,70 @@ fn close(inner: &Arc<Inner>, service: &Arc<Service>) -> ScodeResult<()> {
         waiter.settle(Err(ScodeError::new(ErrorCode::Cancelled, "service closed")));
     }
     inner.timer_cv.notify_all();
+    service.wake_reader();
+    inner.timer_cv.notify_all();
     shutdown?;
-    wait_reaped(service)?;
+    let bound = inner.config.kill_grace + REAP_GRACE;
+    let limit = Instant::now() + bound;
+    reap(inner, service, limit);
+    wait_reaped(service, limit, bound)?;
     service.kill_group();
     Ok(())
 }
 
-fn wait_reaped(service: &Arc<Service>) -> ScodeResult<()> {
+fn wait_reaped(service: &Arc<Service>, limit: Instant, bound: Duration) -> ScodeResult<()> {
     let mut reaped = service.reaped.lock();
     while !*reaped {
-        service
-            .reaped_cv
-            .wait_for(&mut reaped, Duration::from_secs(5));
-        if !*reaped {
+        let now = Instant::now();
+        if now >= limit {
             service.kill_group();
+            return Err(ScodeError::new(
+                ErrorCode::Io,
+                format!("service {} did not exit within {bound:?}", service.pid),
+            ));
         }
+        service.reaped_cv.wait_for(&mut reaped, limit - now);
     }
     Ok(())
 }
 
-fn reader_main(inner: &Arc<Inner>, service: Arc<Service>, reader: std::os::unix::net::UnixStream) {
+/// Reaps with `try_wait` until `limit`: `killpg` once `kill_grace` has elapsed and once more
+/// at `limit`. `None` when the process outlived the bound (uninterruptible); the child is then
+/// released without a `wait` and stays a zombie of the host until it exits.
+fn reap(inner: &Arc<Inner>, service: &Arc<Service>, limit: Instant) -> Option<ExitStatus> {
+    let started = Instant::now();
+    let kill_at = started + inner.config.kill_grace;
+    let mut killed = false;
+    loop {
+        if let Some(status) = service.try_wait() {
+            return Some(status);
+        }
+        let now = Instant::now();
+        if now >= limit {
+            service.kill_group();
+            return None;
+        }
+        if !killed && now >= kill_at {
+            service.kill_group();
+            killed = true;
+        }
+        std::thread::sleep(if now - started < REAP_FINE_WINDOW {
+            REAP_TICK_FINE
+        } else {
+            REAP_TICK
+        });
+    }
+}
+
+fn reader_main(
+    inner: &Arc<Inner>,
+    service: Arc<Service>,
+    reader: std::os::unix::net::UnixStream,
+    wake: OwnedFd,
+) {
     let mut channel = Channel::new(reader, inner.limits);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        read_loop(inner, &service, &mut channel)
+        read_loop(inner, &service, &mut channel, &wake)
     }));
     let outcome_fault = match outcome {
         Ok(fault) => fault,
@@ -850,11 +920,11 @@ fn reader_main(inner: &Arc<Inner>, service: Arc<Service>, reader: std::os::unix:
     if let Some(protocol) = stream_fault(&outcome_fault) {
         fault(inner, &service, protocol, None);
     }
-    let status = service
-        .child
-        .lock()
-        .as_mut()
-        .and_then(|child| child.wait().ok());
+    let status = reap(
+        inner,
+        &service,
+        Instant::now() + inner.config.kill_grace + REAP_GRACE,
+    );
     let pending = service.waiters.lock().len();
     let decided = match (outcome_fault, status.as_ref().map(ExitStatus::success)) {
         (Fault::Protocol(_) | Fault::Reader(_), _) => None,
@@ -875,8 +945,45 @@ fn stream_fault(fault: &Fault) -> Option<Fault> {
     }
 }
 
-fn read_loop(inner: &Arc<Inner>, service: &Arc<Service>, channel: &mut Channel) -> Fault {
+enum Ready {
+    Socket,
+    Wake,
+}
+
+fn wait_readable(
+    stream: &std::os::unix::net::UnixStream,
+    wake: &OwnedFd,
+) -> rustix::io::Result<Ready> {
+    let mut fds = [
+        PollFd::new(stream, PollFlags::IN),
+        PollFd::new(wake, PollFlags::IN),
+    ];
     loop {
+        poll(&mut fds, None)?;
+        let socket = fds[0].revents();
+        if socket.contains(PollFlags::IN)
+            || socket.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+        {
+            return Ok(Ready::Socket);
+        }
+        let pipe = fds[1].revents();
+        if pipe.contains(PollFlags::IN) || pipe.intersects(PollFlags::HUP | PollFlags::ERR) {
+            return Ok(Ready::Wake);
+        }
+    }
+}
+
+fn read_loop(
+    inner: &Arc<Inner>,
+    service: &Arc<Service>,
+    channel: &mut Channel,
+    wake: &OwnedFd,
+) -> Fault {
+    loop {
+        match wait_readable(channel.stream(), wake) {
+            Ok(Ready::Socket) => {}
+            Ok(Ready::Wake) | Err(_) => return Fault::Exit(ExitStatus::from_raw(0)),
+        }
         let received = match channel.recv() {
             Ok(Some(received)) => received,
             Ok(None) => return Fault::Exit(ExitStatus::from_raw(0)),
@@ -889,7 +996,7 @@ fn read_loop(inner: &Arc<Inner>, service: &Arc<Service>, channel: &mut Channel) 
                 received.frame.header
             ));
         };
-        if reply.generation() < service.generation.load(Ordering::Acquire) {
+        if reply.generation() != service.generation.load(Ordering::Acquire) {
             inner.stale_dropped.fetch_add(1, Ordering::Relaxed);
             continue;
         }

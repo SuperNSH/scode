@@ -15,6 +15,12 @@ use scode_proto::{ErrorCode, ScodeError};
 use scode_service::ipc::{Op, Reply};
 use scode_service::supervisor::{Launch, ServiceState, Supervisor};
 
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|guard| guard.into_inner())
+}
+
 fn pyagent() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/review_pyagent.py")
 }
@@ -71,8 +77,8 @@ fn kill_review_sleepers() {
 }
 
 #[test]
-#[ignore = "F01: close() never returns when a setsid grandchild keeps the socket open"]
 fn c1_f01_setsid_grandchild_holding_the_socket_blocks_close_forever() {
+    let _serial = serial();
     let dir = scratch_py("setsid");
     let supervisor = Arc::new(Supervisor::new(config(&dir)));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
@@ -104,8 +110,8 @@ fn c1_f01_setsid_grandchild_holding_the_socket_blocks_close_forever() {
 }
 
 #[test]
-#[ignore = "F01: Drop for Supervisor leaks the reader + timer threads while a setsid grandchild holds the socket"]
 fn c2_f01_drop_with_setsid_grandchild_leaks_threads() {
+    let _serial = serial();
     let dir = scratch_py("setsid-drop");
     let before = scode_threads();
     let pid = {
@@ -128,39 +134,42 @@ fn c2_f01_drop_with_setsid_grandchild_leaks_threads() {
 }
 
 #[test]
-#[ignore = "F02: a reply whose gen is greater than the current generation is delivered instead of dropped"]
-fn c3_f02_reply_with_gen_ahead_of_current_is_delivered() {
+fn c3_f02_reply_with_gen_ahead_of_current_is_dropped() {
+    let _serial = serial();
     let dir = scratch_py("gen");
     let supervisor = Supervisor::new(config(&dir));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
     let handle = spawn_py(&supervisor, &dir, doc, "gen-ahead").unwrap();
+    let started = Instant::now();
     let result = supervisor.request(
         &handle,
         Op::Status,
         serde_json::json!({}),
-        Duration::from_secs(2),
+        Duration::from_millis(500),
     );
+    let error = result.expect_err("a reply with gen ahead of the current gen was delivered");
     eprintln!(
-        "c3: request at gen {} answered with: {:?}",
+        "c3: request at gen {} answered with {:?} after {:?}; stale_dropped {}",
         handle.generation(),
-        result
-            .as_ref()
-            .map(|d| (d.reply.generation(), supervisor.stats().stale_dropped))
+        (error.code, error.detail.clone()),
+        started.elapsed(),
+        supervisor.stats().stale_dropped
     );
-    let _ = supervisor.close(&handle);
-    let Reply::Ok(frame) = result.unwrap().reply else {
-        panic!("expected the stale reply to be delivered for this reproducer");
-    };
-    assert_eq!(frame.generation, 5);
-    assert_eq!(supervisor.stats().stale_dropped, 0);
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(2));
     assert!(
-        false,
-        "reply gen 5 > current gen 0 was delivered (stale_dropped = 0); §5.2 only names the `<` case"
+        wait_until(Duration::from_secs(2), || supervisor.stats().stale_dropped
+            == 1),
+        "stale_dropped = {}",
+        supervisor.stats().stale_dropped
     );
+    assert!(matches!(handle.state(), ServiceState::Quarantined { .. }));
+    assert!(wait_zero_threads(&supervisor));
 }
 
 #[test]
 fn c4_zero_length_fd_message_does_not_disturb_the_reader() {
+    let _serial = serial();
     let dir = scratch_py("zerolen");
     let supervisor = Supervisor::new(config(&dir));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
@@ -213,6 +222,7 @@ fn c5_f06_non_memfd_fd_is_delivered_as_the_shm_slot() {
 
 #[test]
 fn c7_unknown_reply_id_is_ignored_and_the_real_reply_is_delivered() {
+    let _serial = serial();
     let dir = scratch_py("unknownid");
     let supervisor = Supervisor::new(config(&dir));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
@@ -233,6 +243,7 @@ fn c7_unknown_reply_id_is_ignored_and_the_real_reply_is_delivered() {
 
 #[test]
 fn c8_late_reply_after_the_deadline_is_dropped_and_service_quarantined() {
+    let _serial = serial();
     let dir = scratch_py("late");
     let supervisor = Supervisor::new(config(&dir));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
@@ -260,6 +271,7 @@ fn c8_late_reply_after_the_deadline_is_dropped_and_service_quarantined() {
 
 #[test]
 fn c9_many_waiters_mixed_deadlines_are_each_settled_exactly_once() {
+    let _serial = serial();
     let dir = scratch_py("crash");
     let supervisor = Arc::new(Supervisor::new(config(&dir)));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
@@ -303,6 +315,7 @@ fn c9_many_waiters_mixed_deadlines_are_each_settled_exactly_once() {
 
 #[test]
 fn c10_release_quarantine_racing_spawn_keeps_one_process_per_key() {
+    let _serial = serial();
     let dir = scratch_py("race");
     let supervisor = Arc::new(Supervisor::new(config(&dir)));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");

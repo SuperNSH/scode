@@ -395,6 +395,7 @@ fn d1_sandbox_probes_in_a_child_process() {
         "raw_clone_fork_flags",
         "raw_socket",
         "raw_socketpair",
+        "raw_setsid",
     ] {
         assert_eq!(report[key], "errno 1", "{key}: {}", report[key]);
     }
@@ -417,8 +418,7 @@ fn d1_sandbox_probes_in_a_child_process() {
 }
 
 #[test]
-#[ignore = "F09: io_uring_setup succeeds inside the sandbox; io_uring ops bypass the seccomp deny-list"]
-fn d4_f09_io_uring_setup_succeeds_inside_the_sandbox() {
+fn d4_f09_io_uring_setup_is_denied_inside_the_sandbox() {
     let output = probe_command("probes")
         .stdin(Stdio::null())
         .output()
@@ -433,12 +433,9 @@ fn d4_f09_io_uring_setup_succeeds_inside_the_sandbox() {
         .expect("probe output");
     let report: serde_json::Value = serde_json::from_str(report).unwrap();
     eprintln!("d4: io_uring_setup → {}", report["raw_io_uring_setup"]);
-    assert!(
-        report["raw_io_uring_setup"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("errno")),
-        "{}",
-        report["raw_io_uring_setup"]
+    assert_eq!(
+        report["raw_io_uring_setup"], "errno 1",
+        "io_uring_setup must fail with EPERM inside the sandbox"
     );
 }
 

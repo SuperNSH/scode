@@ -36,8 +36,7 @@ fn e1_try_new_failure_is_e_unsupported_with_syscall_text_and_leaves_no_scode_cgr
     for result in [&first, &second] {
         let error = result
             .as_ref()
-            .err()
-            .expect("a cgroup was created on this box");
+            .expect_err("a cgroup was created on this box");
         assert_eq!(error.code, ErrorCode::Unsupported, "{error:?}");
         eprintln!(
             "e1: {error} | detail: {}",
@@ -75,9 +74,7 @@ fn e1_try_new_failure_is_e_unsupported_with_syscall_text_and_leaves_no_scode_cgr
 
 #[test]
 fn e2_remove_is_only_reachable_after_a_successful_try_new() {
-    let error = CgroupV2::try_new("review", 64 * 1024 * 1024)
-        .err()
-        .expect("created");
+    let error = CgroupV2::try_new("review", 64 * 1024 * 1024).expect_err("created");
     eprintln!("e2: try_new → {error}");
     let callers = grep_remove_callers();
     eprintln!("e2: `.remove()` call sites in crates/scode-service/src: {callers:?}");
