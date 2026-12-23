@@ -65,7 +65,11 @@ impl ArchiveService {
         });
         let (comment, comment_truncated) = match comment {
             Some(text) if text.len() > caps::HEADER_BUDGET / 2 => {
-                (Some(text[..caps::HEADER_BUDGET / 2].to_owned()), true)
+                let mut cut = caps::HEADER_BUDGET / 2;
+                while !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                (Some(text[..cut].to_owned()), true)
             }
             other => (other, false),
         };

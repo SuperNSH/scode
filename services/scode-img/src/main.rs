@@ -1,9 +1,14 @@
 //! The `scode-img` binary: sandbox → `memtag` → `scode_service::child::run` → dispatch (see `scode_img` for the core).
+//!
+//! `scode-img --sandbox [policy.json]` is the only production form (the supervisor passes the
+//! host policy). Without `--sandbox` the binary exits 2 before touching byte 0, and so does a
+//! malformed policy; `--no-sandbox` is an explicit test-only opt-out.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::ffi::OsString;
 use std::fs::File;
+use std::io::Write;
 use std::process::ExitCode;
 
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
@@ -24,15 +29,18 @@ const EXIT_SANDBOX: u8 = 2;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if let Some(policy) = child::sandbox_arg(&args) {
-        let mut policy: SandboxPolicy = policy
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        policy.font_dirs = Vec::new();
-        if let Err(error) = LinuxSandbox.apply(&policy) {
-            eprintln!("scode-img: {error}");
+    let policy = match policy_of(&args) {
+        Ok(policy) => policy,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "scode-img: {error}");
             return ExitCode::from(EXIT_SANDBOX);
         }
+    };
+    if let Some(policy) = &policy
+        && let Err(error) = LinuxSandbox.apply(policy)
+    {
+        let _ = writeln!(std::io::stderr(), "scode-img: {error}");
+        return ExitCode::from(EXIT_SANDBOX);
     }
     let file = match child::document() {
         Ok(file) => file,
@@ -42,6 +50,24 @@ fn main() -> ExitCode {
         }
     };
     child::run(ImgService::new(file))
+}
+
+/// `None` only for the explicit `--no-sandbox` opt-out; `--sandbox` without a JSON policy is
+/// the empty-rules policy; a policy that does not parse is an error.
+fn policy_of(args: &[OsString]) -> ScodeResult<Option<SandboxPolicy>> {
+    match child::sandbox_choice(args)? {
+        None => Ok(None),
+        Some(policy) => {
+            let mut policy: SandboxPolicy = match policy {
+                None => SandboxPolicy::default(),
+                Some(json) => serde_json::from_str(&json).map_err(|error| {
+                    ScodeError::new(ErrorCode::Parse, format!("sandbox policy json: {error}"))
+                })?,
+            };
+            policy.font_dirs = Vec::new();
+            Ok(Some(policy))
+        }
+    }
 }
 
 struct ImgService {

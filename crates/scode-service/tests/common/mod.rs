@@ -131,7 +131,7 @@ pub fn spawn(
     doc: OwnedFd,
     args: Vec<OsString>,
 ) -> ScodeResult<scode_service::supervisor::ServiceHandle> {
-    supervisor.spawn(&service_id(), Launch::new(doc, args))
+    supervisor.spawn(&service_id(), Launch::new_unsandboxed(doc, args))
 }
 
 pub fn param(name: &str, value: u64) -> serde_json::Value {

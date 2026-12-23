@@ -2,16 +2,19 @@
 //!
 //! `scode-mock-service <mode> [--slow-ms N] [--panic-op OP] [--sandbox [policy.json]]`
 //! Modes: `echo`, `hang`, `lie-payload`, `flood-header`, `crash`, `ignore-eof`, `spawn-child`,
-//! `slow`, `panic-on-op`, `sandbox-selftest`, `cgroup-selftest`, `shm-pixels`, `fd0`.
+//! `slow`, `panic-on-op`, `sandbox-selftest`, `cgroup-selftest`, `shm-pixels`, `fd0`, `wedge`.
+//! A `cancel` request is logged as `cancel <gen>` (then its id).
 //! Every request id is appended to `$SCODE_MOCK_LOG` (one per line) when set.
 
 use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::process::Stdio;
 use std::time::Duration;
 
 use scode_proto::{ScodeError, ScodeResult};
 use scode_service::PlatformSandbox;
 use scode_service::child::{self, Answer, Dispatch};
-use scode_service::ipc::{Limits, PixelSource, Request};
+use scode_service::ipc::{Limits, Op, PixelSource, Request};
 use serde_json::Value;
 
 fn main() -> std::process::ExitCode {
@@ -113,6 +116,7 @@ fn run(
             std::process::ExitCode::SUCCESS
         }
         "flood-header" | "lie-payload" => raw_mode(mode),
+        "wedge" => wedge(),
         "sandbox-selftest" => {
             let report = match &policy {
                 None => serde_json::json!({"error": "no --sandbox flag"}),
@@ -182,6 +186,23 @@ struct Mock {
 impl Dispatch for Mock {
     fn call(&mut self, request: &Request) -> ScodeResult<Answer> {
         log_request(request.id);
+        if request.op == Op::Cancel
+            && let Some(path) = std::env::var_os("SCODE_MOCK_LOG")
+            && let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        {
+            let _ = writeln!(
+                file,
+                "cancel {}",
+                request
+                    .params
+                    .get("gen")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+            );
+        }
         if let Some(ms) = self.slow {
             std::thread::sleep(Duration::from_millis(ms));
         }
@@ -213,6 +234,32 @@ impl Dispatch for Mock {
         }
         Ok(answer)
     }
+}
+
+/// Writes half a prefix, then leaves a `/bin/sleep` in its own process group holding fd 1 so
+/// the host reader stays blocked mid-frame after this process has exited.
+fn wedge() -> std::process::ExitCode {
+    let channel = child::stdout_channel(Limits::default()).expect("fd 1 socket");
+    let _ = channel.stream().write_all(&1u32.to_le_bytes());
+    let _ = channel.stream().flush();
+    let mut sleep = std::process::Command::new("/bin/sleep");
+    sleep
+        .arg("60")
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(std::process::Stdio::null());
+    let child = sleep.spawn().expect("spawn sleep");
+    if let Some(path) = std::env::var_os("SCODE_MOCK_LOG")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        let _ = writeln!(file, "grandchild {}", child.id());
+    }
+    std::mem::forget(child);
+    std::process::ExitCode::SUCCESS
 }
 
 fn log_request(id: u64) {
@@ -311,6 +358,7 @@ fn sandbox_selftest(policy: &scode_service::SandboxPolicy) -> Value {
         "applied": report.is_ok(),
         "report": report.as_ref().ok(),
         "error": report.as_ref().err().map(ToString::to_string),
+        "write_probes": write_probes(),
         "read_etc_hostname": describe(hostname),
         "udp_bind": describe(udp),
         "tcp_connect": describe(tcp),
@@ -318,6 +366,26 @@ fn sandbox_selftest(policy: &scode_service::SandboxPolicy) -> Value {
         "thread_ran": thread_ran,
         "fd0_bytes": describe(document),
         "memfd_size": describe(memfd),
+    })
+}
+
+/// Create, truncate, unlink, rename, mkdir and symlink attempts inside `SCODE_PROBE_DIR`, i.e.
+/// after the sandbox was applied (every one must be denied; none may change the directory).
+#[cfg(all(feature = "sandbox", target_os = "linux"))]
+fn write_probes() -> Value {
+    use std::os::unix::fs::symlink;
+    let Some(dir) = std::env::var_os("SCODE_PROBE_DIR").map(std::path::PathBuf::from) else {
+        return serde_json::json!({ "error": "no SCODE_PROBE_DIR" });
+    };
+    let file = dir.join("victim.txt");
+    let other = dir.join("other.txt");
+    serde_json::json!({
+        "create": describe(std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join("created.txt")).map(|_| ())),
+        "truncate": describe(std::fs::OpenOptions::new().write(true).truncate(true).open(&file).map(|_| ())),
+        "unlink": describe(std::fs::remove_file(&file).map(|_| ())),
+        "rename": describe(std::fs::rename(&file, &other).map(|_| ())),
+        "mkdir": describe(std::fs::create_dir(dir.join("made-dir")).map(|_| ())),
+        "symlink": describe(symlink("/etc/hostname", dir.join("made-link")).map(|_| ())),
     })
 }
 
