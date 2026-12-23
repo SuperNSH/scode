@@ -6,9 +6,11 @@
 //! `ext/core/src/acp_questions.rs` (typed elicitation forms), Apache-2.0.
 //!
 //! Pure and lexical: roots must be canonical (the service canonicalises the workspace at
-//! `open`); `.`/`..` segments are folded without touching the filesystem. This is a policy
-//! screen in front of the user's consent, **not** a sandbox: the agent CLI runs with the
-//! user's own rights (see `research/notes/core-acp.md`, security review).
+//! `open`); `.`/`..` segments are folded without touching the filesystem. Targets that cannot
+//! be placed lexically are unresolvable and refused: a `file://` URL with a host part,
+//! percent-encoded path syntax (the agent CLI may decode it), `$`-expansions, leading
+//! whitespace. This is a policy screen in front of the user's consent, **not** a sandbox: the
+//! agent CLI runs with the user's own rights (see `research/notes/core-acp.md`, security review).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -81,12 +83,12 @@ fn bare_mcp_tool_name<'a>(tool_name: &'a str, known: &[&'static str]) -> &'a str
 }
 
 /// Read-only by tool name (`mcp__server__read_file`, `Read(…)`, `ls`) or by `toolCall.kind`.
+/// A `kind` that is present and not read-only (`edit`, `delete`, `execute`, `write`, …) wins
+/// over the name: mixed signals never auto-allow.
 #[must_use]
 pub fn is_read_only_tool(tool_name: Option<&str>, tool_kind: Option<&str>) -> bool {
-    if let Some(kind) = tool_kind
-        && READ_ONLY_KINDS.contains(&kind)
-    {
-        return true;
+    if let Some(kind) = tool_kind {
+        return READ_ONLY_KINDS.contains(&kind);
     }
     let Some(name) = tool_name else {
         return false;
@@ -118,14 +120,36 @@ pub fn is_absolute_or_unsafe(path: &str) -> bool {
         || Path::new(path).is_absolute()
 }
 
+fn is_percent_encoded(target: &str) -> bool {
+    ["%2e", "%2f", "%5c"]
+        .iter()
+        .any(|seq| target.to_ascii_lowercase().contains(seq))
+}
+
+fn path_of(target: &str) -> Option<&str> {
+    match target.strip_prefix("file://") {
+        Some(rest) if rest.starts_with('/') => Some(rest),
+        Some(_) => None,
+        None => Some(target),
+    }
+}
+
 /// Lexically resolves `target` against `base`. `None` for targets that cannot be placed
-/// inside a POSIX workspace: a Windows drive prefix, a `\\` root, or a `~` path.
+/// inside a POSIX workspace: a Windows drive prefix, a `\\` root, a `~` path, a `file://` URL
+/// with a host part (`file:///x` is absolute), percent-encoded path syntax, `$` or leading
+/// whitespace.
 #[must_use]
 pub fn lexical_join(base: &Path, target: &str) -> Option<PathBuf> {
-    if has_windows_drive(target) || target.starts_with('~') || target.starts_with('\\') {
+    if has_windows_drive(target)
+        || target.starts_with('~')
+        || target.starts_with('\\')
+        || target.starts_with(char::is_whitespace)
+        || target.contains('$')
+        || is_percent_encoded(target)
+    {
         return None;
     }
-    let path = Path::new(target.strip_prefix("file://").unwrap_or(target));
+    let path = Path::new(path_of(target)?);
     let mut out = if path.is_absolute() {
         PathBuf::new()
     } else {
@@ -472,6 +496,60 @@ mod tests {
                 "{target}"
             );
         }
+    }
+
+    #[test]
+    fn unresolvable_targets_are_denied() {
+        for target in [
+            "file://localhost/etc/passwd",
+            "file://%2e%2e/etc/passwd",
+            "file://%2E./x",
+            "a%2fb",
+            "a%5Cb",
+            "$HOME/x",
+            " x",
+        ] {
+            assert_eq!(
+                evaluate(Some("read_file"), None, Some(target), true, &roots()).0,
+                Decision::Deny,
+                "{target}"
+            );
+            assert!(lexical_join(&roots()[0], target).is_none(), "{target}");
+        }
+        assert_eq!(
+            lexical_join(&roots()[0], "file:///ws/proj/x"),
+            Some(PathBuf::from("/ws/proj/x"))
+        );
+        assert_eq!(
+            lexical_join(&roots()[0], "file:///etc/passwd"),
+            Some(PathBuf::from("/etc/passwd"))
+        );
+    }
+
+    #[test]
+    fn kind_wins_over_a_read_only_name() {
+        for kind in ["edit", "delete", "execute", "write", "fetch"] {
+            assert!(!is_read_only_tool(Some("read_file"), Some(kind)), "{kind}");
+            assert_eq!(
+                evaluate(
+                    Some("read_file"),
+                    Some(kind),
+                    Some("src/x"),
+                    false,
+                    &roots()
+                )
+                .0,
+                Decision::Ask,
+                "{kind}"
+            );
+            assert_eq!(
+                evaluate(Some("read_file"), Some(kind), Some("../x"), false, &roots()).0,
+                Decision::Deny,
+                "{kind}"
+            );
+        }
+        assert!(is_read_only_tool(Some("read_file"), Some("read")));
+        assert!(is_read_only_tool(Some("read_file"), None));
     }
 
     #[test]

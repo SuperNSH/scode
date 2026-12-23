@@ -14,7 +14,9 @@
 //!
 //! `status` is one of `awaiting_permission`, `awaiting_input`, `done`, `cancelled`, `error`.
 //! Events are paged: ≤ [`EVENTS_PER_REPLY`] per reply, ≤ [`REPLY_BUDGET`] bytes, each text
-//! ≤ [`MAX_EVENT_TEXT`]; `next` is the cursor to pass to `events`.
+//! ≤ [`MAX_EVENT_TEXT`] and each `data` ≤ [`crate::turn::MAX_EVENT_DATA`]; `next` is the cursor to pass to
+//! `events`. An event that alone exceeds the budget is delivered truncated (`truncated: true`)
+//! so the cursor always advances.
 //!
 //! Concurrency: the host crate on this branch exposes only the synchronous `child::run`
 //! loop, so ops are serialised on the loop thread and every blocking wait happens on the
@@ -996,15 +998,46 @@ fn page(state: &TurnState, cursor: Option<u64>) -> (Vec<Event>, Option<u64>) {
     let mut bytes = 0usize;
     let mut next = None;
     for event in state.events.iter().filter(|e| e.seq >= from) {
-        let size = event.text.len() + event.data.to_string().len() + 64;
+        let mut event = event.clone();
+        let mut size = event.text.len() + event.data.to_string().len() + 64;
         if events.len() >= EVENTS_PER_REPLY || bytes + size > REPLY_BUDGET {
-            next = Some(event.seq);
-            break;
+            if !events.is_empty() {
+                next = Some(event.seq);
+                break;
+            }
+            event = fit_to_budget(&event);
+            size = event.text.len() + event.data.to_string().len() + 64;
         }
         bytes += size;
-        events.push(event.clone());
+        events.push(event);
     }
     (events, next)
+}
+
+/// Delivers an event that alone exceeds [`REPLY_BUDGET`] truncated to it: the text at the
+/// char-boundary floor of what fits, the payload replaced by its size when still too large.
+fn fit_to_budget(event: &Event) -> Event {
+    let data_len = event.data.to_string().len();
+    let room = REPLY_BUDGET.saturating_sub(data_len + 128);
+    let (text, text_cut) = turn::cut_text(&event.text, room);
+    let mut fitted = Event {
+        text,
+        data: event.data.clone(),
+        ..event.clone()
+    };
+    let mut data_cut = false;
+    if fitted.text.len() + event.data.to_string().len() + 64 > REPLY_BUDGET {
+        fitted.data = json!({ "truncated": true, "bytes": data_len });
+        data_cut = true;
+    }
+    if text_cut || data_cut {
+        if let Value::Object(map) = &mut fitted.data {
+            map.insert("truncated".into(), Value::Bool(true));
+        } else {
+            fitted.data = json!({ "truncated": true, "value": fitted.data });
+        }
+    }
+    fitted
 }
 
 fn interrupt_title(interrupt: &Interrupt) -> String {

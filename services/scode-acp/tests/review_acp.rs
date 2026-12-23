@@ -25,7 +25,7 @@ fn screen(name: Option<&str>, kind: Option<&str>, target: Option<&str>) -> Decis
 
 #[test]
 fn f01_envelope_is_strict() {
-    let parse = |line: &str| Incoming::parse(line).map(|_| ()).map_err(|e| e);
+    let parse = |line: &str| Incoming::parse(line).map(|_| ());
     assert!(
         parse(r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":1}}"#).is_err(),
         "both result and error"
@@ -175,8 +175,7 @@ fn f02_permission_screen_holds_for_the_documented_cases() {
 }
 
 #[test]
-#[ignore = "F10: a file:// URL with a host part is treated as a relative path inside the root and auto-allowed"]
-fn f03_f10_file_url_with_host_is_auto_allowed_for_read_only_tools() {
+fn f03_f10_file_url_with_host_is_unresolvable_and_denied() {
     let decision = screen(Some("read_file"), None, Some("file://localhost/etc/passwd"));
     eprintln!(
         "f03: read_file file://localhost/etc/passwd → {decision:?} ({})",
@@ -193,8 +192,7 @@ fn f03_f10_file_url_with_host_is_auto_allowed_for_read_only_tools() {
 }
 
 #[test]
-#[ignore = "F11 (low): a read-only tool name wins over a toolCall.kind that says edit/delete/execute"]
-fn f04_f11_kind_edit_with_read_only_name_is_auto_allowed() {
+fn f04_f11_kind_edit_with_read_only_name_asks() {
     let (decision, reason) = permission::evaluate(
         Some("read_file"),
         Some("edit"),
@@ -207,8 +205,7 @@ fn f04_f11_kind_edit_with_read_only_name_is_auto_allowed() {
 }
 
 #[test]
-#[ignore = "F12 (low): percent-encoded `..` resolves lexically inside the root"]
-fn f05_f12_percent_encoded_dotdot_is_auto_allowed() {
+fn f05_f12_percent_encoded_dotdot_is_denied() {
     let decision = screen(Some("read_file"), None, Some("file://%2e%2e/etc/passwd"));
     eprintln!("f05: read_file file://%2e%2e/etc/passwd → {decision:?}");
     assert_eq!(decision, Decision::Deny);
@@ -354,8 +351,7 @@ fn f07_elicitation_validation_paths() {
 }
 
 #[test]
-#[ignore = "F13: tool_call/plan/usage event `data` leaves the service unredacted (only `text` is redacted)"]
-fn f08_f13_tool_call_title_is_not_redacted() {
+fn f08_f13_tool_call_title_is_redacted() {
     let mut driver = TurnDriver::new(std::path::Path::new("/ws/proj"), None, false, "hi");
     driver.start();
     assert!(driver.take_out().len() == 1);
@@ -403,8 +399,7 @@ fn f08_f13_tool_call_title_is_not_redacted() {
 }
 
 #[test]
-#[ignore = "F14 (low): event text is truncated to 16 KiB before redaction, so a secret cut at the boundary leaks its prefix"]
-fn f09_f14_truncation_before_redaction_leaks_a_secret_prefix() {
+fn f09_f14_redaction_before_truncation_leaks_no_secret_prefix() {
     let mut driver = TurnDriver::new(std::path::Path::new("/ws/proj"), None, false, "hi");
     driver.start();
     assert!(
@@ -457,8 +452,7 @@ fn scratch_review(tag: &str) -> tempfile::TempDir {
 }
 
 #[test]
-#[ignore = "F15: one event larger than the 56 KiB reply budget is never delivered and `next` never advances (paging stalls)"]
-fn f10_f15_oversized_event_stalls_paging_and_hides_later_events() {
+fn f10_f15_oversized_event_is_delivered_truncated_and_paging_advances() {
     let dir = scratch_review("bigplan");
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();

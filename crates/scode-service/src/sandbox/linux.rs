@@ -5,7 +5,10 @@
 //! 1. **seccomp-bpf** via `seccompiler` (it sets `PR_SET_NO_NEW_PRIVS` itself): deny-list with
 //!    default action Allow so `mmap`/`madvise`/`memfd_create` keep working for PDFs > 4 MiB.
 //!    `clone3` answers `ENOSYS` so glibc falls back to `clone`; `clone` is denied **only when
-//!    `CLONE_THREAD` is not set** (process creation), so threads keep working.
+//!    `CLONE_THREAD` is not set** (process creation), so threads keep working. `setsid` is denied
+//!    with `deny_fork` so a service never leaves the process group the host kills. `io_uring_*`
+//!    is denied with `deny_network`: io_uring operations do not pass the syscall gate, so an
+//!    open ring would bypass every deny below.
 //! 2. **Landlock**: probe ABI 6 → 1 (hard requirement, no silent downgrade), read-only rules for
 //!    `font_dirs` only, `restrict_self()`. Inherited fd 0 stays readable (Landlock does not
 //!    restrict already-open fds).
@@ -49,6 +52,10 @@ mod sysno {
     pub const VFORK: i64 = 58;
     pub const CLONE: i64 = 56;
     pub const CLONE3: i64 = 435;
+    pub const SETSID: i64 = 112;
+    pub const IO_URING_SETUP: i64 = 425;
+    pub const IO_URING_ENTER: i64 = 426;
+    pub const IO_URING_REGISTER: i64 = 427;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -66,6 +73,10 @@ mod sysno {
     pub const VFORK: i64 = -1;
     pub const CLONE: i64 = 220;
     pub const CLONE3: i64 = 435;
+    pub const SETSID: i64 = 157;
+    pub const IO_URING_SETUP: i64 = 425;
+    pub const IO_URING_ENTER: i64 = 426;
+    pub const IO_URING_REGISTER: i64 = 427;
 }
 
 /// Outcome of a successful [`LinuxSandbox::apply`], for logs and self-tests.
@@ -145,6 +156,9 @@ fn apply_seccomp(policy: &SandboxPolicy, arch: &str) -> ScodeResult<()> {
             sysno::ACCEPT4,
             sysno::BIND,
             sysno::LISTEN,
+            sysno::IO_URING_SETUP,
+            sysno::IO_URING_ENTER,
+            sysno::IO_URING_REGISTER,
         ] {
             deny(&mut denied, syscall);
         }
@@ -156,6 +170,7 @@ fn apply_seccomp(policy: &SandboxPolicy, arch: &str) -> ScodeResult<()> {
     if policy.deny_fork {
         deny(&mut denied, sysno::FORK);
         deny(&mut denied, sysno::VFORK);
+        deny(&mut denied, sysno::SETSID);
         let no_thread = SeccompCondition::new(
             0,
             SeccompCmpArgLen::Qword,

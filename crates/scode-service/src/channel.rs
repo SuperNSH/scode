@@ -12,8 +12,27 @@ use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 
 use super::frame::{Frame, FrameCodec, FrameError, Limits, PREFIX_LEN};
 
-/// Maximum number of fds accepted on one frame; extra fds are closed by the kernel.
+/// Maximum number of fds accepted on one frame. The receive control buffer fits exactly this
+/// many (the kernel closes the rest of a larger message); fds accumulated over a split prefix
+/// beyond it are a protocol violation (`E_PARSE`) and are closed.
 pub const MAX_FDS_PER_FRAME: usize = 8;
+
+/// `CMSG_SPACE` for exactly [`MAX_FDS_PER_FRAME`] fds, without the alignment slack
+/// `rustix::cmsg_space!` adds (a larger control buffer lets the kernel deliver more).
+const CONTROL_SPACE: usize = rustix::cmsg_aligned_space!(ScmRights(MAX_FDS_PER_FRAME));
+
+/// The control buffer, declared with the `cmsghdr` alignment so rustix trims nothing.
+#[repr(align(8))]
+struct Control([MaybeUninit<u8>; CONTROL_SPACE]);
+
+impl Control {
+    fn new() -> Self {
+        Self([MaybeUninit::uninit(); CONTROL_SPACE])
+    }
+}
+
+const _: () = assert!(std::mem::align_of::<usize>() <= 8);
+const _: () = assert!(CONTROL_SPACE >= MAX_FDS_PER_FRAME * 4);
 
 /// One received frame plus the fds that arrived with it.
 #[derive(Debug)]
@@ -79,8 +98,8 @@ impl Channel {
                 format!("at most {MAX_FDS_PER_FRAME} fds per frame"),
             ));
         }
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS_PER_FRAME))];
-        let mut control = SendAncillaryBuffer::new(&mut space);
+        let mut control = Control::new();
+        let mut control = SendAncillaryBuffer::new(&mut control.0);
         if !control.push(SendAncillaryMessage::ScmRights(fds)) {
             return Err(ScodeError::internal("ancillary buffer too small"));
         }
@@ -125,6 +144,12 @@ impl Channel {
                 Ok(n) => filled += n,
                 Err(error) => return Err(error),
             }
+            if fds.len() > MAX_FDS_PER_FRAME {
+                return Err(FrameError::Parse(format!(
+                    "more than {MAX_FDS_PER_FRAME} fds attached to one frame"
+                ))
+                .into());
+            }
         }
         let header_len = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
         let payload_len = u32::from_le_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]);
@@ -133,8 +158,8 @@ impl Channel {
     }
 
     fn recv_prefix_chunk(&mut self, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> ScodeResult<usize> {
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS_PER_FRAME))];
-        let mut control = RecvAncillaryBuffer::new(&mut space);
+        let mut control = Control::new();
+        let mut control = RecvAncillaryBuffer::new(&mut control.0);
         let msg = rustix::net::recvmsg(
             self.stream.as_fd(),
             &mut [std::io::IoSliceMut::new(buf)],
