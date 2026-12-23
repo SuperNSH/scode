@@ -1,12 +1,19 @@
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 
+/// Largest header read from fd 0.
 pub const HEADER_MAX: usize = 64 * 1024;
+/// Decoded RGBA8 ceiling in bytes.
 pub const DECODE_CAP: u64 = 512 << 20;
+/// Pixel count above which `tileMode` is set.
 pub const TILE_MODE_PIXELS: u64 = 4_000_000;
+/// Side of a tile in device pixels.
 pub const TILE: u32 = 512;
+/// Largest overview long edge the host may ask for.
 pub const MAX_EDGE_LIMIT: u32 = 4096;
+/// Default overview long edge.
 pub const MAX_EDGE_DEFAULT: u32 = 2048;
 
+/// `w * h * 4` in checked u64 math.
 #[must_use]
 pub fn decoded_bytes(width: u32, height: u32) -> Option<u64> {
     u64::from(width)
@@ -14,6 +21,7 @@ pub fn decoded_bytes(width: u32, height: u32) -> Option<u64> {
         .and_then(|pixels| pixels.checked_mul(4))
 }
 
+/// The `E_UNSUPPORTED` for anything over `DECODE_CAP`.
 #[must_use]
 pub fn cap_error(what: &str) -> ScodeError {
     ScodeError::new(
@@ -23,6 +31,7 @@ pub fn cap_error(what: &str) -> ScodeError {
     .with_detail(format!("decodeCap:{DECODE_CAP}"))
 }
 
+/// `w * h * 4` when within `DECODE_CAP`, else the cap error.
 pub fn check_cap(width: u32, height: u32) -> ScodeResult<u64> {
     match decoded_bytes(width, height) {
         Some(bytes) if bytes <= DECODE_CAP => Ok(bytes),
@@ -30,6 +39,7 @@ pub fn check_cap(width: u32, height: u32) -> ScodeResult<u64> {
     }
 }
 
+/// `png::Limits` for the streaming path.
 #[must_use]
 pub fn png_limits() -> png::Limits {
     png::Limits {
@@ -37,6 +47,7 @@ pub fn png_limits() -> png::Limits {
     }
 }
 
+/// Live allocation watchdog over `memtag`'s thread-local counter.
 #[derive(Clone, Copy, Debug)]
 pub struct Watchdog {
     cap: u64,
@@ -44,17 +55,20 @@ pub struct Watchdog {
 
 impl Watchdog {
     // why: `memtag::watched_high` is thread-local, so every decode must run on the thread that called `start`.
+    /// Starts watching this thread's net allocations.
     #[must_use]
     pub fn start() -> Self {
         memtag::watch();
         Self { cap: DECODE_CAP }
     }
 
+    /// Highest net bytes this thread has held since `start`.
     #[must_use]
     pub fn high(&self) -> u64 {
         u64::try_from(memtag::watched_high()).unwrap_or(0)
     }
 
+    /// `E_UNSUPPORTED` once `high` is past the cap.
     pub fn check(&self) -> ScodeResult<()> {
         if self.high() > self.cap {
             Err(cap_error("live allocation"))
@@ -65,6 +79,7 @@ impl Watchdog {
     }
 }
 
+/// `memtag`'s formatted live/peak report.
 #[must_use]
 pub fn memtag_report() -> String {
     memtag::report()

@@ -1,4 +1,4 @@
-//! `scode-img`: C3 tiled renderer for oversized (`> 24 MP`) and exotic images over `scode-ipc/v1`.
+//! The `scode-img` binary: sandbox → `memtag` → `scode_service::child::run` → dispatch (see `scode_img` for the core).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -12,14 +12,10 @@ use scode_service::ipc::{Op, Request};
 use scode_service::{LinuxSandbox, PlatformSandbox, SandboxPolicy};
 use serde_json::{Value, json};
 
-use crate::decode::Decoded;
-use crate::header::Info;
-use crate::tiles::{Rect, Scale};
-
-mod decode;
-mod header;
-mod memory;
-mod tiles;
+use scode_img::decode::{self, Decoded};
+use scode_img::header::{self, Info};
+use scode_img::memory;
+use scode_img::tiles::{self, Rect, Scale};
 
 #[global_allocator]
 static ALLOC: memtag::Counting = memtag::Counting;

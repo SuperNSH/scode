@@ -9,9 +9,12 @@ use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use crate::header::{Format, Info};
 use crate::memory::Watchdog;
 
+/// A decoded image held while the document is open.
 #[derive(Clone, Debug)]
 pub struct Decoded {
+    /// Straight RGBA8, row-major, oriented.
     pub rgba: RgbaImage,
+    /// Source pixels per pixel: 1 for a full decode, `k` for a reduced streaming decode.
     pub factor: u32,
 }
 
@@ -37,6 +40,7 @@ fn orientation_of(info: &Info) -> image::metadata::Orientation {
         .unwrap_or(image::metadata::Orientation::NoTransforms)
 }
 
+/// Whole-image decode of `info` (first frame), orientation applied, straight RGBA8; refused over the cap.
 pub fn full(file: &File, info: &Info) -> ScodeResult<Decoded> {
     let format = info
         .format
@@ -68,6 +72,7 @@ pub fn full(file: &File, info: &Info) -> ScodeResult<Decoded> {
     Ok(Decoded { rgba, factor: 1 })
 }
 
+/// Reduced PNG decode by an integer `factor` box filter; output `floor(w/k) × floor(h/k)`.
 pub fn stream_png_reduced(file: &File, info: &Info, factor: u32) -> ScodeResult<Decoded> {
     if info.format != Format::Png {
         return Err(undecodable(info.format));
@@ -241,11 +246,13 @@ fn undecodable(format: Format) -> ScodeError {
     )
 }
 
+/// Whether the reduced path can serve `info` at `factor` (over the cap only PNG streams).
 // why: zune-jpeg 0.5.15 has no DCT scaling; `set_max_width` refuses the image (src/headers.rs:215) instead, so JPEG over the cap cannot be reduced at decode time.
 pub fn reduced_possible(info: &Info, factor: u32) -> bool {
     factor >= 2 && info.format.streams()
 }
 
+/// Downscales `image` so its long edge is at most `max_edge`, aspect kept, never upscaled.
 #[must_use]
 pub fn fit_to_edge(image: &RgbaImage, max_edge: u32) -> RgbaImage {
     let (w, h) = image.dimensions();
@@ -261,6 +268,7 @@ pub fn fit_to_edge(image: &RgbaImage, max_edge: u32) -> RgbaImage {
     image::imageops::resize(image, tw, th, FilterType::Triangle)
 }
 
+/// The `w × h` device-pixel tile at (`x`, `y`) from a decode at `factor` source pixels per device pixel.
 #[must_use]
 pub fn crop_tile(
     decoded: &Decoded,

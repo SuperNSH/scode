@@ -38,6 +38,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "C3 tiled renderer for oversized and exotic images: scode-ipc/v1 over fd 0 (read-only image) + fd 1 (socket), self-sandboxed before byte 0, straight RGBA8, 512 MiB decode cap"
 
+[lib]
+name = "scode_img"
+path = "src/lib.rs"
+
 [[bin]]
 name = "scode-img"
 path = "src/main.rs"

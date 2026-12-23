@@ -7,23 +7,37 @@ use serde::Serialize;
 
 use crate::memory::HEADER_MAX;
 
+/// Container format as read from the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum Format {
+    /// PNG.
     Png,
+    /// JPEG / Exif.
     Jpeg,
+    /// WebP (VP8, VP8L, VP8X).
     WebP,
+    /// GIF87a / GIF89a.
     Gif,
+    /// Windows icon.
     Ico,
+    /// Windows / OS-2 bitmap.
     Bmp,
+    /// Tagged image file format.
     Tiff,
+    /// Photoshop document.
     Psd,
+    /// OpenEXR.
     Exr,
+    /// HEIF / HEIC.
     Heic,
+    /// AVIF.
     Avif,
+    /// Any other format `imagesize` names.
     Other,
 }
 
 impl Format {
+    /// The serde variant name of `scode_app::classify::ImageFormat`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -42,6 +56,7 @@ impl Format {
         }
     }
 
+    /// Whether this service decodes the format.
     #[must_use]
     pub const fn decodable(self) -> bool {
         matches!(
@@ -50,6 +65,7 @@ impl Format {
         )
     }
 
+    /// Why the format is not decoded, when it is not.
     #[must_use]
     pub const fn undecodable_reason(self) -> Option<&'static str> {
         match self {
@@ -60,6 +76,7 @@ impl Format {
         }
     }
 
+    /// The `image` crate decoder to use.
     #[must_use]
     pub const fn image_format(self) -> Option<image::ImageFormat> {
         Some(match self {
@@ -74,28 +91,38 @@ impl Format {
         })
     }
 
+    /// Whether a row-streaming decoder exists for reduced decodes over the cap.
     #[must_use]
     pub fn streams(self) -> bool {
         self == Self::Png
     }
 }
 
+/// What the header says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Info {
+    /// Pixel width from the header (`None` when the header did not fit in the head).
     pub width: Option<u32>,
+    /// Pixel height from the header.
     pub height: Option<u32>,
+    /// Container.
     pub format: Format,
+    /// On-disk size (`fstat`).
     pub bytes: u64,
+    /// EXIF orientation 1–8 (1 when absent or unreadable).
     pub orientation: u16,
+    /// Whether tiles are the only way to look at the image (`w * h > 4 Mpx`).
     pub tile_mode: bool,
 }
 
 impl Info {
+    /// `w * h * 4` when the dimensions are known.
     #[must_use]
     pub fn decoded_bytes(&self) -> Option<u64> {
         crate::memory::decoded_bytes(self.width?, self.height?)
     }
 
+    /// Dimensions as displayed (orientation 5–8 swaps width and height).
     #[must_use]
     pub fn oriented_size(&self) -> Option<(u32, u32)> {
         let (w, h) = (self.width?, self.height?);
@@ -107,6 +134,7 @@ impl Info {
     }
 }
 
+/// Reads at most 64 KiB from the start of `file` without moving its cursor.
 pub fn read_head(file: &File) -> ScodeResult<Vec<u8>> {
     let mut head = vec![0u8; HEADER_MAX];
     let mut filled = 0usize;
@@ -122,6 +150,7 @@ pub fn read_head(file: &File) -> ScodeResult<Vec<u8>> {
     Ok(head)
 }
 
+/// Classifies a header of a file of `bytes` bytes; `E_PARSE` when it is not an image.
 pub fn inspect(head: &[u8], bytes: u64) -> ScodeResult<Info> {
     let image_type = imagesize::image_type(head).map_err(|_| not_an_image(head))?;
     let format = match image_type {
@@ -159,6 +188,7 @@ pub fn inspect(head: &[u8], bytes: u64) -> ScodeResult<Info> {
     })
 }
 
+/// Refuses a file whose container end is missing (`E_PARSE`); no-op for formats without such a marker.
 pub fn check_complete(file: &File, info: &Info) -> ScodeResult<()> {
     let len = info.bytes;
     if len < 16 {
@@ -210,6 +240,7 @@ fn not_an_image(head: &[u8]) -> ScodeError {
     )
 }
 
+/// EXIF orientation from the container; `None` when it has none or the head ended before the chunk.
 #[must_use]
 pub fn orientation_of(head: &[u8], format: Format) -> Option<u16> {
     let exif = |chunk: &[u8]| {
