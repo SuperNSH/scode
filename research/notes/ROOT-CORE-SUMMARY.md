@@ -507,3 +507,35 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
 - Residuals: `Ed25519Verifier` is a stub (`E_UNSUPPORTED`, no key on this box); the `child` loop is synchronous (one
   reply per request, the next request is read only after the reply) — WS3 adds `child::run_concurrent` so a queued
   `cancel` can interrupt a long render; `Channel::send` with fds on a non-blocking socket untested.
+
+### 14.3 WS4a — `services/scode-archive` (merged `98b3ead`, verified)
+- Worker note: `research/notes/core-archive.md` (branch `core/archive`, 4 commits, 3 974 lines). Separate Cargo
+  workspace (`services/scode-archive/{Cargo.toml,Cargo.lock}`, `.gitignore target/`): lib (`caps`, `zip`, `listing`,
+  `service`) + bin `scode-archive`; deps `scode-service` (`default-features = false, features = ["sandbox"]`),
+  `scode-proto`, `serde`, `serde_json`, `miniz_oxide =0.8.9` (inflate only; MIT OR Zlib OR Apache-2.0); dev `zip =9.9.0`
+  (fixtures only). Root `Cargo.lock` untouched; root tree gained only the notice rows and the note.
+- Reader adapted from OwlCommander `app/crates/owl-bridge/src/archive.rs` (MIT, headers kept): EOCD search in the last
+  66 KiB + 22 B; hand-parsed central directory through ranged reads on fd 0 (no whole-file read); methods 0/8 (streamed
+  inflate with consumed/produced accounting); ZIP64/encrypted/other methods → `E_UNSUPPORTED`; UTF-8 flag else CP437;
+  local-header/method/name cross-check before every read; size + CRC-32 verified when an entry is read whole.
+- Caps (typed, number in `detail`): entries 100 000, name 4 KiB, archive 16 GiB, entry 256 MiB, 1 GiB produced per
+  `open`, ratio 1 000:1 declared **and** measured, comment 64 KiB, `read` ≤ 16 MiB; zip-slip names listed but `read` →
+  `E_PERMISSION`; nested archives listed, never followed. `list`/`tree` honour a 60 KiB header budget (the codec caps
+  headers at 64 KiB) and page with `offset += len`.
+- Ops: `open`, `list`, `tree`, `read` (bytes in the frame payload, no `pixels`), `status`, `close`. Sandbox (seccomp +
+  empty Landlock) applied **before byte 0**; consequence: `/proc/self/task` is unreadable inside, so thread counts are
+  measured by the host from `/proc/<pid>/status`.
+- Verified in the main tree, kache-free (`~/cache/scode-verify-archive.log`): `cargo test --workspace` (inside the
+  service) → **31 passed / 0 failed / 1 ignored** (zip_reader 19, fault_suite 8, lifecycle 4 + the 60 s variant, run
+  green by the worker at 60.27 s); clippy `-D warnings` → 0; fmt → clean; root `cargo check --workspace` ok.
+- Measured (worker; real binary through `Supervisor`, sandbox on): zip bomb 16 MiB zeros (1 028:1) refused in
+  **228 µs** after the `read` request; 150 000-entry archive refused in 83.9 ms incl. spawn; 20 × (open 2 001 entries →
+  list → read 64 KiB → close) service-PSS slope **0.0 KiB/cycle** (series 2 143–2 185 KiB), host-PSS slope −8.5
+  KiB/cycle; idle-open 5 s / 60 s: **0 CPU ticks, 0 voluntary context switches, 1 thread**; EOF → exit 0 in
+  **594 µs**. Bench (divan, release, 100 samples): `open_10k_entries` p50 **6.54 ms** (11 201 entries),
+  `list_page_500` **750 µs**, `read_64k_deflated` **159 µs** (≈ 412 MiB/s inflate).
+- Mutation check (worker): disabling the ratio check fails `f1_zip_bomb` + `zip_bomb_ratio`; disabling `is_safe` fails
+  `f4_traversal` + `zip_slip_names`.
+- Residuals: deflate's ceiling (~1 032:1) means the 1 000:1 cap only catches near-zero-entropy streams — the 256 MiB /
+  1 GiB caps bound real bombs (cgroup still `E_UNSUPPORTED` on this box); partial reads of deflated entries are not
+  checksummed; divan 0.1.21 prints no p95.

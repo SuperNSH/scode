@@ -17,11 +17,11 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 | 1 | `scode-app::classify()` universal resource router | merged `2ee27a1` (verified `1d85b2f`) | **merged** | 1115/0/10 workspace; clippy 0; fmt clean; p95 0.0091 ms | `research/notes/core-classify.md` |
 | 2 | `crates/scode-service` (`scode-ipc/v1`, supervisor, locator, sandbox) + `ServiceLifecycle.tla` | merged `5c87f20` | **merged** | 1153/0/11 workspace; clippy 0; fmt clean; TLC 6/6; Landlock ABI 6 enforced; cgroup EBUSY (memtag-only) | `research/notes/core-service.md` |
 | 3 | `services/scode-pdf` (darkline reader-core + export + memtag, 14 fuzz seeds) | `core/pdf` / `../scode-wt-pdf` (from `0d58062`) | agent `pdf` (t1dh) running | — | `research/notes/core-pdf.md` |
-| 4a | `services/scode-archive` (ZIP) | `core/archive` / `../scode-wt-archive` (from `0d58062`) | agent `archive` (t1dj) running | — | `research/notes/core-archive.md` |
-| 4b | `services/scode-img` (> 24 MP / exotic tiled renderer) | `core/img` / `../scode-wt-img` | unblocked | — | `research/notes/core-img.md` |
+| 4a | `services/scode-archive` (ZIP) | merged `98b3ead` | **merged** | 31/0/1 (service ws, kache-free); clippy 0; fmt clean; bomb refused 228 µs; PSS slope 0.0 KiB/cycle | `research/notes/core-archive.md` |
+| 4b | `services/scode-img` (> 24 MP / exotic tiled renderer) | `core/img` / `../scode-wt-img` (from `5b3d5a8`) | agent `img` (t1dk) running | — | `research/notes/core-img.md` |
 | 4c | `services/scode-git` (gitublo + comonad parsers, notify, 0 polling) | `core/git` / `../scode-wt-git` | unblocked | — | `research/notes/core-git.md` |
 | 5a | `crates/scode-vim` (C1, opt-in, default off) | `core/vim` / `../scode-wt-vim` | agent `vim` (t1dc) running | — | `research/notes/core-vim.md` |
-| 5b | `services/scode-acp` (lane wire, 0 warm agents, trust gate) | `core/acp` / `../scode-wt-acp` | unblocked | — | `research/notes/core-acp.md` |
+| 5b | `services/scode-acp` (lane wire, 0 warm agents, trust gate) | `core/acp` / `../scode-wt-acp` (from `98b3ead`) | agent `acp` (t1dp) running | — | `research/notes/core-acp.md` |
 | 6 | `crates/scode-ext` (+ `scode-ext-host`) C4 WASM foundation | `core/ext` / `../scode-wt-ext` | unblocked | — | `research/notes/core-ext.md` |
 
 Merged results and measured numbers: `research/notes/ROOT-CORE-SUMMARY.md` §14 onward.
