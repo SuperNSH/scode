@@ -1951,6 +1951,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "scode-vim"
+version = "0.1.0"
+dependencies = [
+ "divan",
+ "proptest",
+ "scode-doc",
+ "scode-languages",
+ "scode-proto",
+ "scode-syntax",
+ "serde",
+ "serde_json",
+ "tree-sitter",
+]
+
+[[package]]
 name = "scode-workspace"
 version = "0.1.0"
 dependencies = [
