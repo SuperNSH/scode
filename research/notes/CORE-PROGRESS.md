@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **complete** — 8 workstreams + owner-decision follow-up merged and verified at `49879f4` (root 1394/0/12; wasm 50/0; services 336/0; TLC 8/8; total 1780 passed); decisions in `CORE-DECISIONS-APPLIED.md`, follow-ups F-1…F-12 tracked there |
+| Status | **complete** — 8 workstreams + decision follow-up + post-audit fix pass merged and verified at `cc52d66` (root 1403/0/12; wasm 50/0 + clippy; vim_properties 25/25; services 349/0; TLC 8/8; **1 761 unique passed, 0 failed**); decisions in `CORE-DECISIONS-APPLIED.md`, follow-ups F-1…F-12 tracked there |
 | Owner | orchestrator (pi `zai/glm-5.4`, terminal `t1d7`) |
 | Last updated | 2026-12-23 |
 | Depends on | `/home/thragg/cache/scode-orch-prompt.md`, `docs/ARCHITECTURE-EXTENSIONS.md`, `research/notes/ROOT-CORE-SUMMARY.md` |

@@ -882,12 +882,12 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
 | `services/scode-acp` | 71 / 0 / 1 | 0 | clean | |
 | `services/scode-ext-host` | 26 / 0 / 1 | 0 | clean | |
 | `specs/tla/run.sh` | 8 / 8 specs green | — | — | +ServiceLifecycle, AcpApproval, AcpCatalog |
-| **Total passed** | **1 775** | | | 0 failed; 18 ignored = 60 s idle variants + pre-existing |
+| **Total passed (sum of runs)** | 1 775 | | | 0 failed; 18 ignored = 60 s idle variants + pre-existing. Sum of runs, not unique tests: the root run already contains `scode-ext`'s 41 non-wasm tests and the `--features wasm` run repeats them (+9) — unique ≈ 1 734 (see §15.5 for the final count) |
 
 Ignored tests: the pre-existing 10 (release/real-server probes) + 8 workstream 60 s idle/wakeup variants, each run green
 separately by its worker (`--ignored`). No UI file, `nsh.json`, `src/`, `App.tsx`, `ext/scode-native`, `docs/` or existing
 spec was created or modified (the only `specs/` edits are the three new specs + README rows). `THIRD_PARTY_NOTICES.md`
-has 24 rows, every adapted component MIT/Apache-2.0 (notify CC0, see D9). Per-agent target dirs and all worktrees removed;
+has 44 data rows (§15.5), every adapted component MIT/Apache-2.0 (notify CC0, see D9). Per-agent target dirs and all worktrees removed;
 disk 57 % used (219 G free), `~/cache/verify-target` 27 G kept.
 
 ### 15.2 Decisions for the owner (decided 2026-12-23 — see `research/notes/CORE-DECISIONS-APPLIED.md` for the applied form and the follow-up list; nothing below blocks the UI/bridge wave)
@@ -961,3 +961,47 @@ built once (`~/cache/followup-verify.log`, full logs `~/cache/followup-*.log`); 
   green in isolation and in both closing gates (pre-existing load sensitivity; logged).
 - Docs amendments still for the owner (no `docs/` edit made): PRD 030 §7 → 12 codes; PRD 070 §8 → 120 ms epoch deadline;
   PRD 070 §5 manifest keys (F-7); Decision 71 → CC0-1.0 for `notify`; PRD 110 / W94 → cgroup delegation on Linux.
+
+### 15.5 Post-audit fix pass — three independent audits, two parallel batches (merged `e2539bc`, `fa6bc12`, `cc52d66`; gate green)
+Audits: `/home/thragg/cache/audit-security.md` (3 HIGH / 7 MEDIUM), `audit-correctness.md` (2 HIGH / 8 MEDIUM / 16 LOW),
+`audit-verify.md` (0 / 0 / 2 MEDIUM). Brief: `/home/thragg/cache/scode-audit-fix-brief.md`. Every HIGH and MEDIUM plus the
+attacker-triggerable panics L-4/L-5/L-8 fixed, red-first where practical; worker notes
+`research/notes/core-audit-fix-a.md` (Batch A, commit `80621ec`) and `core-audit-fix-b.md` (Batch B, `d7b68cf`).
+- **Batch A — `scode-service`, `scode-pdf`, `scode-img`, `scode-archive`, notices.** SEC H-1 Landlock handles the read **and
+  write** families (`from_read | from_write` per ABI: create/truncate/unlink/mkdir/symlink/rename denied by default; rules
+  still read-only on `font_dirs`); SEC H-2 aarch64 `SOCKET = 198`, `ACCEPT = 202` (verified against
+  `/usr/include/asm-generic/unistd.h`, `linux-libc-dev 6.12.94-1` on this host); SEC H-3 every denied syscall gets its x32
+  twin (`nr | 0x4000_0000`, `with_x32_twins`), `raw_x32_socket` probe asserted; SEC M-6 `ptrace`, `process_vm_readv/writev`,
+  `kcmp`, `pidfd_open/getfd`, `unshare`, `setns`, `mount`, `fsopen`, `open_tree`, `userfaultfd`, `bpf` denied with
+  `deny_fork`; SEC M-1/M-2 **fail-closed defaults**: `Launch::new` is sandboxed (`sandbox: true`; opt-out only via
+  `Launch::new_unsandboxed` or `launch.sandbox = false`), `scode-pdf`/`scode-img` refuse to start without `--sandbox` and
+  exit 2 on malformed policy JSON (`--no-sandbox` is an explicit test-only flag); SEC M-3 `close()` shuts the read side down
+  so a reader blocked mid-frame cannot wedge the key; L-8 `killpg` only while the pid is pinned (`waitid(WNOWAIT)`); CORR
+  bystander `E_TIMEOUT` for `Fault::Deadline`; CORR `request()`/`bump_gen()` race closed (generation re-checked after the
+  waiter is inserted; 3 threads × 200 requests fuzzed); `bump_gen` sends a best-effort `cancel {gen}` (ungated; proven safe
+  on both child loops); L-4 zip comment cut on a char boundary; L-5 `scode-img` header slices checked (`get(..)` → `None`);
+  VERIFY (a) notices **40 → 44 data rows** (Foxit/PDFium BSD-3 base-14 fonts, CC0 ICC profiles, `vello_shaders/shader/UNLICENSE`,
+  `hayro-ccitt`/`hayro-postscript`, wasmtime `Apache-2.0 WITH LLVM-exception`). Found on the way: `child::run_concurrent`
+  hung forever on a non-socket fd 1 → now exits 1 (`stdout_channel` checks `S_ISSOCK`).
+- **Batch B — `scode-acp`, `scode-ext-host`, `scode-git`, `scode-app`, `scode-vim`.** CORR HIGH-1 `scode-ext-host` `activate`
+  checks `cancelled(generation)` → a user cancel mid-activation is `E_CANCELLED`, not a sticky `E_TIMEOUT "epoch"`; SEC M-5
+  `install` consent fails closed (`grants` omitted → `[]`, `scope` and `source` required; no forged `Source::User`); CORR
+  HIGH-2 `scode-acp` catalog probe deadline → `E_TIMEOUT`; SEC M-4 `catalog` gated behind the workspace `trusted` check
+  (refused before any spawn); CORR `scode-git` child reaped within the runner deadline after pipe EOF (`try_wait` loop →
+  killpg → `E_TIMEOUT`); CORR `scode-vim` mark remap iterates accepted edits only, with underflow-proof math; CORR ×3
+  `scode-app`: `open_document` fails closed on router errors (except `NotFound`), session restore classifies first (no blind
+  `allow_binary: true`), `classify`'s `read_head` is FIFO-safe (`O_NONBLOCK` + regular-file check; FIFO regression test).
+- **Orchestrator fix after merging both (`cc52d66`)**: the gate caught `scode-acp::eof_during_a_turn_exits_0…` red —
+  Batch A's `shutdown_read` in `close()` makes a service that answers on its way out hit `EPIPE` and exit 1, which the
+  reader classified as a fault ("exit code 1" → quarantine). A host-initiated `close()` is now never a fault (`Closed`);
+  a crash without `close()` still quarantines (`fault_suite::f4`). scode-service 77/0/1, fault suite 8/8.
+- **Closing gate at `cc52d66`** (`~/cache/scode-final-verify.log`, kache-free, sequential, now also clippy `--features wasm`
+  and `vim_properties` 25×): root **1 403 / 0 / 12** (clippy 0 default and `--features wasm`, fmt clean); `scode-ext
+  --features wasm` 50 / 0; `vim_properties` **25 / 25** fresh seeds; `scode-archive` 32/0/1, `scode-pdf` 125/0/1,
+  `scode-img` 33/0/1, `scode-git` 58/0/1, `scode-acp` 73/0/1, `scode-ext-host` 28/0/1 (clippy 0, fmt clean in all six);
+  TLC 8/8. **Unique tests: 1 403 (root, incl. `scode-ext`'s 41 non-wasm) + 9 wasm-only + 349 services = 1 761 passed,
+  0 failed, 18 ignored** (12 root + 6 service 60 s variants, each green separately).
+- Licence allowlist (verify audit MEDIUM, recorded in `CORE-DECISIONS-APPLIED.md`): the lock files are not literally
+  "MIT/Apache-2.0 only" — permissive exceptions: `notify` CC0-1.0 (D9), wasmtime/cranelift `Apache-2.0 WITH LLVM-exception`,
+  Zlib/BSD-2/BSD-3/Unicode-3.0 crates, Unlicense shader file, Foxit BSD-3 fonts, CC0 ICC profiles; no copyleft beyond
+  file-level MPL-2.0 where present. A `deny.toml` must list these explicitly (owner, F-6).

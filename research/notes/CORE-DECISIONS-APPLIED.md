@@ -29,6 +29,16 @@ fresh seeds (25×) before a merge is called verified.
 | D14 | Review lows | **F06 fixed** (verify `fstat`/seals on the received shm fd before handing it over); the other 10 lows stay logged in `core-review-services.md` | F06 implemented (`a9f76c9`) |
 | D15 | Harness | kache-free verification (`RUSTC_WRAPPER=/usr/bin/env`, scripts `~/cache/scode-verify*.sh`, `~/cache/scode-final-verify.sh`) and 25× fresh-seed proptest loops are the standard | applied throughout |
 
+## Licence allowlist / `deny.toml` (from the verify audit; no `docs/` edit)
+Decision 71's "MIT / Apache-2.0 only" is true of every *adapted component* row in `THIRD_PARTY_NOTICES.md` (44 rows) but
+not literally of the lock files. Permissive exceptions a `deny.toml` must name explicitly: `notify` CC0-1.0 (D9);
+`wasmtime`/`cranelift` `Apache-2.0 WITH LLVM-exception`; Zlib / BSD-2-Clause / BSD-3-Clause / Unicode-3.0 crates (e.g.
+`miniz_oxide` Zlib OR MIT OR Apache-2.0, `seccompiler` BSD-3 OR Apache-2.0, `zerocopy`, `unicode-ident`); PDF assets:
+Foxit/PDFium BSD-3 base-14 fonts, CC0 ICC profiles, one Unlicense shader file under `services/scode-pdf/vendor/`. No
+copyleft beyond file-level MPL-2.0 where present; zero datum/giallo/unrar/Rune/ink/render-gpu/wgpu/nsh-* code or deps.
+→ **F-6**: author `deny.toml` (licenses allow = MIT, Apache-2.0, MIT OR Apache-2.0, BSD-2/3, Zlib, Unicode-3.0, CC0-1.0
+(`notify` only), Unlicense (vendor assets only), Apache-2.0 WITH LLVM-exception) and wire it into CI.
+
 ## Docs amendments the owner may want (not made here — `docs/` is untouched)
 - PRD 030 §7 lists 11 `E_*` codes; `E_TIMEOUT` is now the 12th (`scode-proto`).
 - PRD 070 §5 manifest keys (`id`/`contributes`/`activation`/`entry`) vs the implemented `name`/`contributions` (F-7).
