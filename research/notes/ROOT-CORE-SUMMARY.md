@@ -828,3 +828,42 @@ Scope per `/home/thragg/cache/scode-orch-prompt.md`: `crates/`, `services/` (sep
   slot without checking it is a memfd", logged for the bridge wave), clippy 0, fmt clean; `services/scode-acp`
   `cargo test --workspace` → **71 passed / 0 failed / 1 ignored**, clippy 0, fmt clean. Fault suite 5× stable (worker).
 - The 10 lows stay logged in the note (test-seam-only or owner-policy items); no further audit loop per the rules.
+
+### 14.11 WS6b — `services/scode-ext-host` (merged `5496fe4`, verified)
+- Worker note: `research/notes/core-ext-host.md` (branch `core/ext-host`, 3 commits; 3 410 LOC). Separate workspace: lib +
+  bin `scode-ext-host`, `src/{main,install,service,epoch,document}.rs`, tests (`host_suite` 17 through the real
+  `Supervisor`, `lifecycle` 7 + 60 s variant, lib 2), two local WAT fixtures, `benches/host_bench.rs`. Deps: `scode-ext`
+  (`wasm`), `scode-service` (`sandbox`), `scode-proto`, `serde`, `serde_json`, `wasmtime `=50.0.4`` (direct, same five
+  features as the root pin — `Installed` names `Component`; compiled once); `tokio` only transitively via `wasmtime-wasi`.
+- Behaviour: `LinuxSandbox` (empty Landlock + seccomp) **before `child::document()`** → `child::run_concurrent(HostService)`.
+  fd 0 = a stream of self-delimiting `SCX1` containers (header validated before any body byte; ≤ 20 MiB each, read once).
+  Verifier: `Ed25519Verifier` stub by default (unsigned → `E_PERMISSION`), `AllowUnsigned` only with `--allow-unsigned`.
+  Compile-at-install (safe; `Component::deserialize` is `unsafe` → never called), import check (`scode:*` only),
+  trial instantiation, **inactive** registration; a store exists only while activated (`Runner<InstanceBackend>` per
+  activation, `Cap` `MAX_LIVE = 8`). Ops: `install`, `activate`, `call`, `event` (redaction by grants, unknown fields
+  stripped for every extension), `deactivate`, `document` (chunked snapshot ≤ 1 MiB for `editor-read`, gated by
+  `editor.read`, dropped on deactivate), `receipts`, `status`, `close`, `selftest`, `cancel`. **The one added thread**
+  (ticker): bumps the epoch by `elapsed_ms` every 10 ms only while a guest call is in flight (sub-10 ms calls never wake
+  it), enforces the 2 s kill, and drives the **2 s idle-exit countdown** armed on the > 0 → 0 active transition (postponed
+  by any served request, disarmed by `activate`); otherwise an untimed condvar wait. The only `Instant::now`/`SystemTime::now`
+  site. Self-exit = `exit(0)` → the supervisor sees EOF → `Closed`, no quarantine.
+- Verified in the main tree, kache-free (`~/cache/scode-verify-exthost.log`): `cargo test --workspace` → **26 passed /
+  0 failed / 1 ignored** (60 s variant green per the worker), clippy 0, fmt clean. Root `Cargo.lock` untouched.
+- Measured vs S8 (worker, release / debug): **cold start 2.6 ms / 5.4 ms** (spawn → first reply; budget ≤ 150 ms); service
+  PSS at first reply 4.8 MiB; **RPC p50 119 µs / p95 162 µs** over the socket, 200 calls (budget ≤ 2 ms p95), `epochTicks`
+  0 after 250 sub-ms calls; **10 installs + 5 activations 27.7–31.6 ms / 287–366 ms**, service `VmRSS` Δ **7.8 MiB**
+  (budget ≤ 100 ms / ≤ 64 MB); idle 5 s / 60 s with one inactive extension **0 CPU ticks, 0 voluntary context switches,
+  3 threads**; last `deactivate` → self-exit in 2.00 s (budget ≤ 3 s), `activate` during the countdown keeps it alive;
+  EOF → exit 0 in 0.6 ms; 20 × (spawn → install → activate → call → deactivate) host PSS slope **2.7 KiB/cycle**; fuel
+  fault 45 ms, epoch fault 51.4 ms, memory fault `E_PERMISSION`; `cancel` mid-call → `E_CANCELLED` in 2.4 ms. Bench
+  medians: `install_compile_2ms_component` 2.42 ms, `activate` 52.8 µs, `rpc_echo_66b` 6.2 µs, `redact_event_1k` 2.52 µs.
+  Sandbox self-check: `/etc/hostname` → EACCES (Landlock), `UdpSocket::bind` / `/bin/true` → EPERM (seccomp), `memfd_create`
+  and thread spawn OK.
+- Owner decisions (recorded): **R1** fuel (50 M ≈ 46–58 ms on a tight loop) and the 50 ms epoch deadline coincide at the §8
+  budgets, so a runaway loop reports `fuel` or `epoch` nondeterministically (both `E_CANCELLED`, sticky) — option (b) raise
+  the epoch deadline to ≈ 2× the fuel time so each fault class is deterministic; `--limits <json>` exists for tuning but the
+  app should not pass it. R3 a refused container **header** desynchronises the fd 0 stream (the app closes + respawns the
+  host; a length-prefixed framing would allow resync). R4 the document snapshot is per host and dropped on any deactivate
+  (re-push before the next `editor.read`). R7 real Ed25519 roots/revocations are still an owner decision. R2 the crate's
+  `epoch_blocked.wat` heap is too small for a release-speed host (the service carries a 1 000-page copy; the crate fixture
+  should grow — root-crate edit, not done here).
