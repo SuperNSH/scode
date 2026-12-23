@@ -45,6 +45,34 @@ fn per_key(name: &str, text: &str, setup: &str, sequence: &str, repeat: usize) -
     (p50, p95)
 }
 
+fn per_key_testdoc(
+    name: &str,
+    text: &str,
+    setup: &str,
+    sequence: &str,
+    repeat: usize,
+) -> (f64, f64) {
+    let setup = keys(setup);
+    let sequence = keys(sequence);
+    let mut v = Vec::new();
+    for _ in 0..200 {
+        let mut h = ed(text);
+        for k in &setup {
+            h.vm.handle_key(&mut h.doc, *k);
+        }
+        let t = std::time::Instant::now();
+        for _ in 0..repeat {
+            for k in &sequence {
+                h.vm.handle_key(&mut h.doc, *k);
+            }
+        }
+        v.push(t.elapsed().as_secs_f64() * 1e6 / repeat as f64);
+    }
+    let (p50, p95) = (pct(v.clone(), 0.5), pct(v, 0.95));
+    eprintln!("{name}: p50 {p50:.0} us, p95 {p95:.0} us (200 samples, TestDoc)");
+    (p50, p95)
+}
+
 fn ten_k_lines() -> String {
     (0..10_000)
         .map(|i| format!("line {i} has some words here to delete\n"))
@@ -97,6 +125,41 @@ fn per_key_p50_p95_at_10k_lines() {
     );
     per_key("dd at 10k lines", &text, "", "dd", 1);
     per_key("% on a 3-line file", "fn a() {\n}\n", "", "%", 1);
+    per_key_testdoc(
+        "key dw at 10k lines (TestDoc, 1000 dw, per key)",
+        &text,
+        "",
+        "dw",
+        1000,
+    );
+    per_key_testdoc(
+        "search /needle (absent) at 10k lines (TestDoc)",
+        &text,
+        "",
+        "/needle<cr>",
+        1,
+    );
+    per_key_testdoc(
+        ":%s/words/terms/g at 10k lines (TestDoc)",
+        &text,
+        "",
+        ":%s/words/terms/g<cr>",
+        1,
+    );
+    per_key(
+        ":%s/zzz/terms/g at 10k lines (no match)",
+        &text,
+        "",
+        ":%s/zzz/terms/g<cr>",
+        1,
+    );
+    per_key(
+        ":%s/zzz/terms/g at 10k lines (TestDoc, no match)",
+        &text,
+        "",
+        ":%s/zzz/terms/g<cr>",
+        1,
+    );
     let key_p95 = dw.1.max(x.1).max(j.1).max(typing.1);
     assert!(
         key_p95 < 1000.0,

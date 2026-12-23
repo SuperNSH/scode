@@ -67,6 +67,8 @@ pub struct Regex {
     /// The pattern as plain text, when it is one literal string: lines are then searched
     /// with the standard library's `str` search.
     literal: Option<String>,
+    /// The bytes a match can start with, folded for `icase`, for a one-pass line scan.
+    first_bytes: [bool; 128],
 }
 
 /// Where a match is: char offsets in the line, and each group's span.
@@ -437,26 +439,44 @@ impl Regex {
                     })
                     .collect()
             });
+        let mut first_bytes = [false; 128];
+        if let Some(first) = &first {
+            for &c in first {
+                for v in [c, c.to_ascii_lowercase(), c.to_ascii_uppercase()] {
+                    if (v as u32) < 128 {
+                        first_bytes[v as usize] = true;
+                    }
+                }
+            }
+        }
         Ok(Regex {
             alts,
             icase,
             groups: p.groups,
             first,
             literal,
+            first_bytes,
         })
     }
 
     /// Whether a line can hold a match: it has a char a match can start with.
     pub fn may_start(&self, line: &str) -> bool {
-        match &self.first {
-            None => true,
-            Some(first) => first.iter().any(|&c| {
-                line.contains(c)
-                    || (self.icase
-                        && (line.contains(c.to_ascii_lowercase())
-                            || line.contains(c.to_ascii_uppercase())))
-            }),
+        let Some(first) = &self.first else {
+            return true;
+        };
+        if first.iter().all(|c| (*c as u32) < 128) {
+            let table = &self.first_bytes;
+            return line
+                .as_bytes()
+                .iter()
+                .any(|&b| (b as usize) < 128 && table[b as usize]);
         }
+        first.iter().any(|&c| {
+            line.contains(c)
+                || (self.icase
+                    && (line.contains(c.to_ascii_lowercase())
+                        || line.contains(c.to_ascii_uppercase())))
+        })
     }
 
     /// Whether `line` holds a match anywhere, through the `str` search for a literal pattern.
@@ -472,10 +492,22 @@ impl Regex {
                 return line.contains(lit.as_str());
             }
             let needle = lit.as_bytes();
-            return line
-                .as_bytes()
-                .windows(needle.len())
-                .any(|w| w.eq_ignore_ascii_case(needle));
+            let first = needle[0].to_ascii_lowercase();
+            let bytes = line.as_bytes();
+            let mut at = 0;
+            while let Some(pos) = bytes[at..]
+                .iter()
+                .position(|&b| b.to_ascii_lowercase() == first)
+            {
+                let hit = at + pos;
+                if bytes[hit..].len() >= needle.len()
+                    && bytes[hit..hit + needle.len()].eq_ignore_ascii_case(needle)
+                {
+                    return true;
+                }
+                at = hit + 1;
+            }
+            return false;
         }
         let chars: Vec<char> = line.chars().collect();
         self.find_at(&chars, 0).is_some()
