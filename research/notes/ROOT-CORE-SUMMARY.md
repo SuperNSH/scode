@@ -968,7 +968,7 @@ Audits: `/home/thragg/cache/audit-security.md` (3 HIGH / 7 MEDIUM), `audit-corre
 attacker-triggerable panics L-4/L-5/L-8 fixed, red-first where practical; worker notes
 `research/notes/core-audit-fix-a.md` (Batch A, commit `80621ec`) and `core-audit-fix-b.md` (Batch B, `d7b68cf`).
 - **Batch A — `scode-service`, `scode-pdf`, `scode-img`, `scode-archive`, notices.** SEC H-1 Landlock handles the read **and
-  write** families (`from_read | from_write` per ABI: create/truncate/unlink/mkdir/symlink/rename denied by default; rules
+  write** families (`AccessFs::from_all(abi)`, which is `from_read | from_write` plus `Refer`/`Truncate`/`IoctlDev` where the ABI has them: create/truncate/unlink/mkdir/symlink/rename denied by default; rules
   still read-only on `font_dirs`); SEC H-2 aarch64 `SOCKET = 198`, `ACCEPT = 202` (verified against
   `/usr/include/asm-generic/unistd.h`, `linux-libc-dev 6.12.94-1` on this host); SEC H-3 every denied syscall gets its x32
   twin (`nr | 0x4000_0000`, `with_x32_twins`), `raw_x32_socket` probe asserted; SEC M-6 `ptrace`, `process_vm_readv/writev`,
@@ -988,7 +988,7 @@ attacker-triggerable panics L-4/L-5/L-8 fixed, red-first where practical; worker
   `install` consent fails closed (`grants` omitted → `[]`, `scope` and `source` required; no forged `Source::User`); CORR
   HIGH-2 `scode-acp` catalog probe deadline → `E_TIMEOUT`; SEC M-4 `catalog` gated behind the workspace `trusted` check
   (refused before any spawn); CORR `scode-git` child reaped within the runner deadline after pipe EOF (`try_wait` loop →
-  killpg → `E_TIMEOUT`); CORR `scode-vim` mark remap iterates accepted edits only, with underflow-proof math; CORR ×3
+  `child.kill()` → `E_TIMEOUT`; a helper `git` forked survives until the service-level `close()` kills the group); CORR `scode-vim` mark remap iterates accepted edits only, with underflow-proof math; CORR ×3
   `scode-app`: `open_document` fails closed on router errors (except `NotFound`), session restore classifies first (no blind
   `allow_binary: true`), `classify`'s `read_head` is FIFO-safe (`O_NONBLOCK` + regular-file check; FIFO regression test).
 - **Orchestrator fix after merging both (`cc52d66`)**: the gate caught `scode-acp::eof_during_a_turn_exits_0…` red —
@@ -1001,6 +1001,17 @@ attacker-triggerable panics L-4/L-5/L-8 fixed, red-first where practical; worker
   `scode-img` 33/0/1, `scode-git` 58/0/1, `scode-acp` 73/0/1, `scode-ext-host` 28/0/1 (clippy 0, fmt clean in all six);
   TLC 8/8. **Unique tests: 1 403 (root, incl. `scode-ext`'s 41 non-wasm) + 9 wasm-only + 349 services = 1 761 passed,
   0 failed, 18 ignored** (12 root + 6 service 60 s variants, each green separately).
+- **Round-2 polish (`f6a15f5` + follow-up commit; gate kache-free)**: `scode-git/src/main.rs` carries `#![forbid(unsafe_code)]` (`f6a15f5`);
+  L-8 `kill_group` now takes the `child` lock and `try_wait` reaps only once `waitid(WNOWAIT)` reports a zombie, closing
+  both µs windows of audit round 2 (`~/cache/audit-round2.md` §1 L-8, §3 N-2); N-1 `scode-acp`/`scode-git` mains exit 2
+  on `--sandbox` (panel services exec external CLIs and are intentionally unsandboxed; their harnesses already spawn with
+  `launch.sandbox = false`; new `sandbox_flag_is_rejected_with_exit_2` test in each). Gate: `scode-service` **77 / 0 / 1**, `scode-acp`
+  **74 / 0 / 1** (+1), `scode-git` **59 / 0 / 1** (+1); clippy `-D warnings` 0 and fmt clean in all three. Host note: `~/.nsh/bin/nsh` on usr1 was upgraded to nsh **0.11.0** (`02c8f4f`).
+- **NSH 0.11.0 fork pass** (`~/cache/nsh-fork`): tag `v0.11.0` fetched, resolves to `02c8f4f`. Branch
+  `scode/shared-document-0.11` cut from it; cherry-pick of `7a49ab8` (the first of the three EditorDocument commits) conflicts in
+  exactly one file, `crates/nsh-base/tests/base/editor.rs` (one hunk; the four `src/editor` files auto-merged). Aborted with
+  `git cherry-pick --abort`, the partial branch was deleted, `scode/shared-document-0.10` (`654a1767`) is untouched and still the
+  active fork branch. Rebasing the three commits onto 0.11.0 needs a manual resolution of that test file (owner).
 - Licence allowlist (verify audit MEDIUM, recorded in `CORE-DECISIONS-APPLIED.md`): the lock files are not literally
   "MIT/Apache-2.0 only" — permissive exceptions: `notify` CC0-1.0 (D9), wasmtime/cranelift `Apache-2.0 WITH LLVM-exception`,
   Zlib/BSD-2/BSD-3/Unicode-3.0 crates, Unlicense shader file, Foxit BSD-3 fonts, CC0 ICC profiles; no copyleft beyond

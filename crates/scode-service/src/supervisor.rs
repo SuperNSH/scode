@@ -333,7 +333,16 @@ impl Service {
     /// Signals the process group unless the child was already reaped: a reaped pid may have
     /// been recycled, and `killpg` would then hit an unrelated group. While the child is alive
     /// or a zombie its pid is pinned, so the group id is still ours.
+    ///
+    /// Serialized with the reap through the `child` lock: a `killpg` can never land between
+    /// the `waitpid` that frees the pid and the `exited` flag that marks it freed.
     fn kill_group(&self) {
+        let _child = self.child.lock();
+        self.kill_group_pinned();
+    }
+
+    /// `kill_group` for a caller that already holds the `child` lock.
+    fn kill_group_pinned(&self) {
         if !self.exited.load(Ordering::Acquire) && !*self.reaped.lock() {
             kill_group(self.pid);
         }
@@ -345,12 +354,17 @@ impl Service {
 
     /// Reaps the child if it has exited. The group is signalled first, while the zombie still
     /// pins the pid: a leftover member of the group (a non-`setsid` grandchild) never outlives
-    /// the reap, and no `killpg` ever follows a reap.
+    /// the reap, and no `killpg` ever follows a reap. The reap only happens once the child is
+    /// known to be a zombie, under the same lock as `kill_group`, so every reap is preceded by
+    /// exactly one group kill and no kill can race the freed pid.
     fn try_wait(&self) -> Option<ExitStatus> {
         let mut guard = self.child.lock();
         let child = guard.as_mut()?;
-        if Self::exited_unreaped(self.pid) {
-            self.kill_group();
+        if !self.exited.load(Ordering::Acquire) {
+            if !Self::exited_unreaped(self.pid) {
+                return None;
+            }
+            self.kill_group_pinned();
         }
         let status = child.try_wait().ok().flatten();
         if status.is_some() {
@@ -933,6 +947,7 @@ fn wait_reaped(service: &Arc<Service>, limit: Instant, bound: Duration) -> Scode
     while !*reaped {
         let now = Instant::now();
         if now >= limit {
+            drop(reaped);
             service.kill_group();
             return Err(ScodeError::new(
                 ErrorCode::Io,

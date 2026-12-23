@@ -267,3 +267,29 @@ fn after_close_no_scode_git_or_git_process_is_left() {
     let left = pgrep(GIT_PATTERN);
     assert!(left.is_empty(), "git children left: {left:?}");
 }
+
+#[test]
+fn sandbox_flag_is_rejected_with_exit_2() {
+    let dir = repo("sandbox-flag");
+    let root = dir.path().join("repo");
+    let supervisor = Supervisor::new(config(&dir));
+    let launch = scode_service::supervisor::Launch::new(
+        open_dir(&root),
+        vec![std::ffi::OsString::from("--sandbox")],
+    );
+    let handle = supervisor.spawn(&service_id(), launch).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(3), || handle.reaped()),
+        "still running"
+    );
+    assert!(
+        matches!(
+            handle.state(),
+            scode_service::supervisor::ServiceState::Quarantined { .. }
+        ),
+        "{:?}",
+        handle.state()
+    );
+    assert!(req(&supervisor, &handle, Op::Status, serde_json::json!({})).is_err());
+    assert!(pgrep(GIT_PATTERN).is_empty());
+}

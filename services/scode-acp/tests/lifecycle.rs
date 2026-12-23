@@ -222,3 +222,34 @@ fn eof_during_a_turn_exits_0_and_kills_the_agent() {
         mock_agents_alive(&dir)
     );
 }
+
+#[test]
+fn sandbox_flag_is_rejected_with_exit_2() {
+    let dir = scratch("sandbox-flag");
+    let supervisor = Supervisor::new(config(&dir));
+    let launch = scode_service::supervisor::Launch::new(
+        doc_fd(),
+        vec![std::ffi::OsString::from("--sandbox")],
+    );
+    let handle = supervisor.spawn(&service_id(), launch).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(3), || handle.reaped()),
+        "still running: {:?}",
+        handle.state()
+    );
+    assert!(
+        matches!(handle.state(), ServiceState::Quarantined { .. }),
+        "{:?}",
+        handle.state()
+    );
+    assert!(
+        req(
+            &supervisor,
+            &handle,
+            scode_service::ipc::Op::Status,
+            json!({})
+        )
+        .is_err()
+    );
+    assert_no_agents(&dir, "no agent was ever spawned");
+}
