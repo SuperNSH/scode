@@ -1,0 +1,23 @@
+package scode:host@1.0.0;
+
+/// The one interface a guest may import. Every other import is refused at instantiation.
+interface host {
+    /// Read a half-open range of the active document (lines and columns, 0-based).
+    /// Needs the `editor.read` grant; the host answers `err` with the refusal
+    /// otherwise. 200 ms wall budget.
+    editor-read: func(start-line: u32, start-col: u32, end-line: u32, end-col: u32) -> result<string, string>;
+}
+
+/// What an extension component exports.
+world extension {
+    import host;
+
+    /// Start the extension; 500 ms budget, killed after 2 s.
+    export activate: func() -> result<_, string>;
+    /// Stop it; contributions are dropped.
+    export deactivate: func();
+    /// One host-API call with JSON in and out; 50 ms budget.
+    export call: func(op: string, json: string) -> result<string, string>;
+    /// A redacted host event.
+    export on-event: func(json: string);
+}
