@@ -42,7 +42,7 @@ prop_compose! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 600, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 600, failure_persistence: ProptestConfig::default().failure_persistence, ..ProptestConfig::default() })]
     #[test]
     fn random_keys_never_panic_and_keep_the_cursor_in_the_text((t, ks) in doc_and_keys()) {
         let mut h = ed(&t);
