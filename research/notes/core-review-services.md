@@ -121,3 +121,59 @@ Memory/disk during the review: ≥ 3 GiB available at every build (guard), disk 
 - `pgrep -fa acp-mock-agent` on usr1 lists **10 orphan `acp-mock-agent` processes** from earlier waves (PIDs 330659…402905, scratch dirs under `$HOME/cache/tmp/scode-acp-*` and one under `/tmp/scode-acp-eof-turn-*`). Not from this review; they should be reaped and their wave's EOF path re-checked (the `--ask`/`--form` variants wait on stdin forever).
 - `rustix::cmsg_space!` adds `align_of::<cmsghdr>()` to the requested size (`rustix-1.1.6/src/net/send_recv/msg.rs:120-126`), which is why the "8 fd" buffer admits 10.
 - `CapInh` of this terminal's process tree carries `CAP_PERFMON` (`/proc/self/status` of the review shell); the first `apply` in the probe therefore reported `had_capabilities: true` and cleared it. Why the supervisor-spawned mock reports `false` in `sandbox_linux` was not investigated — *assumed*: the supervisor's `env_clear`/fd set-up is unrelated, the difference is most likely the spawning process tree of that earlier run.
+
+## Fix wave
+
+| | |
+|---|---|
+| Status | done (10/10 listed findings fixed, 13 `#[ignore]`d reproducers un-ignored and green; F06, F16–F21 deliberately left) |
+| Owner | fix subagent `fix` (pi `zai/glm-5.4` `--thinking low`, terminal `t1d7` orchestrator) |
+| Last updated | 2026-12-23 |
+| Branch / worktree | `core/fix` @ `/home/thragg/nsh/scode-wt-fix` (cut from `master` `aa14200`); commits `d8b1d18` (service), `f407977` (acp) |
+
+Environment for every command: `PATH=~/.bun/bin:~/.cargo/bin:~/.local/bin`, `TMPDIR=$HOME/cache/tmp`,
+`CARGO_BUILD_JOBS=2`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_TARGET_DIR=$HOME/cache/fix-target` (root) /
+`$HOME/cache/fix-acp-target` (`services/scode-acp`), `bash ~/cache/scode-build-guard.sh` before every cargo invocation.
+No new dependency, `#![forbid(unsafe_code)]` + `#![deny(missing_docs)]` untouched, nothing under `docs/`, `specs/`,
+`references/` or UI files edited.
+
+### What was fixed (`crates/scode-service`, commit `d8b1d18`)
+
+| # | Change | Evidence |
+|---|---|---|
+| **F01** | `supervisor.rs`: each service gets a **wake pipe** (`rustix::pipe::pipe_with(CLOEXEC)`, write end held by the `Service`, read end by its reader). The reader `poll`s `{socket, wake}` (`wait_readable`) and exits on wake, closing its pipe end; `close()` and `Drop for Supervisor` write one byte to it. Reaping moved off the reader's blocking `wait()`: `reap()` runs `Child::try_wait` every 1 ms (first 20 ms) then 10 ms until `kill_grace`, `killpg`, then at most `REAP_GRACE` (5 s) more, `killpg` again; `close()` calls it and then waits on `reaped_cv` only until the same limit (`kill_grace + REAP_GRACE`), returning `E_IO` if the child outlived the bound; `Drop` never blocks (it only kills, drains, shuts the write side down and wakes). `linux.rs`: `setsid` (x86_64 112, aarch64 157) denied `EPERM` under `deny_fork`, so a sandboxed service cannot leave the host-killed process group; unsandboxed panel services keep the bounded close. | `review_supervisor::c1_f01_…` (close returns, was "blocked after 4 s"), `c2_f01_…` (0 threads 500 ms after Drop, child reaped) green; `fault_suite` + `review_supervisor` binaries run **5×** each: 14/0/1 and 8/0/1 every run, no `sleep 321`/`review_pyagent.py` survivor |
+| **F09** | `sandbox/linux.rs`: `io_uring_setup`/`io_uring_enter`/`io_uring_register` (425/426/427, both arches) added to the `deny_network` list, `EPERM`; default action still `Allow`. | `review_sandbox::d4_f09_io_uring_setup_is_denied_inside_the_sandbox` → `errno 1`; `d1` now also asserts `raw_setsid == errno 1` |
+| **F02** | `read_loop` drops `reply.generation() != current` (`stale_dropped += 1`); `SupervisorStats` doc and module doc updated to `!=`. | `review_supervisor::c3_f02_reply_with_gen_ahead_of_current_is_dropped` (rewritten: `E_CANCELLED`, `stale_dropped == 1`, quarantined, zero threads) |
+| **F04** | `channel.rs`: the control buffer is sized with `rustix::cmsg_aligned_space!(ScmRights(MAX_FDS_PER_FRAME))` inside a `#[repr(align(8))]` wrapper, so rustix trims nothing and the kernel delivers exactly 8 fds per message (was 10); fds accumulated over a split prefix beyond 8 are `E_PARSE` ("more than 8 fds attached to one frame") and closed by drop. | `review_channel::b2_f04_…` (16 sent → exactly 8), `b1_f04_…` (rewritten: 4×8 fds over a split prefix → `E_PARSE`, fd count back to baseline) |
+
+Note the brief said "per-supervisor wake pipe"; one pipe read end cannot broadcast a byte to several
+readers (the first one consumes it), so the pipe is **per service** and owned by the supervisor — same
+wake semantic, no cross-service wake stealing.
+
+### What was fixed (`services/scode-acp`, commit `f407977`)
+
+| # | Change | Evidence |
+|---|---|---|
+| **F10** | `permission.rs::lexical_join`: `file://` is stripped only when followed by `/` (`file:///x` stays absolute); any host part → `None` → unresolvable → `Deny`. | `review_acp::f03_f10_…` → `Deny`; unit `unresolvable_targets_are_denied` |
+| **F12** | `lexical_join` also refuses percent-encoded path syntax (`%2e`, `%2f`, `%5c`, case-insensitive), `$` and leading whitespace. | `review_acp::f05_f12_…` → `Deny`; unit `unresolvable_targets_are_denied` |
+| **F11** | `is_read_only_tool`: a present `toolCall.kind` decides alone — read-only kinds allow, every other kind (`edit`, `delete`, `execute`, `write`, `fetch`, unknown) never auto-allows by name → `Ask` inside the root, `Deny` outside. | `review_acp::f04_f11_…` → `Ask`; unit `kind_wins_over_a_read_only_name` |
+| **F13** | `turn.rs::emit` runs the new `wire::redact_value` over every string in `Event.data` (tool titles/names/paths, plan entries, usage, permission/question payloads). `redact_secrets` additionally redacts a secret that is one `/`-segment of a larger token (`/ws/proj/ghp_…` → `/ws/proj/[REDACTED]`) because the F13 reproducer's secret is a path segment; the rest of F21 is unchanged (`desk-top-…`, `task-…` stay untouched, asserted). | `review_acp::f08_f13_tool_call_title_is_redacted`; `wire::tests::redacts_only_credential_tokens` |
+| **F14** | `emit` redacts first, then truncates (`cut_text`). | `review_acp::f09_f14_…`: tail `"[REDACT…"`, no `sk-` |
+| **F15** | `emit` bounds `data`: every string inside is cut to `MAX_EVENT_TEXT` at a char boundary (as `text`), and a payload still above the new `MAX_EVENT_DATA` (32 KiB) is replaced by `{truncated: true, bytes}`; any cut event carries `data.truncated: true`. `service.rs::page` additionally fits an event that alone exceeds `REPLY_BUDGET` (text cut to the char-boundary floor of what fits, payload replaced by its size) instead of stalling the cursor. | `review_acp::f10_f15_…`: prompt reply `events=4 next=null`, cursor-0 page kinds `[plan, tool_call, agent_message, plan]`; `f11` unchanged |
+
+### Verification
+
+| Command | Result |
+|---|---|
+| `cargo test -p scode-service --no-fail-fast` (root) | **69 passed / 0 failed / 2 ignored** (ignored: `f8b` 60 s variant, `c5` F06) — lib 12, `child_concurrent` 5, `child_loop` 3, `fault_suite` 14 (+1), `ipc_props` 8, `sandbox_linux` 1, `review_fuzz` 3, `review_channel` 9, `review_supervisor` 8 (+1), `review_sandbox` 4, `review_cgroup` 2 |
+| `fault_suite` + `review_supervisor` test binaries, 5× each | 5× `14 passed / 0 failed / 1 ignored` and 5× `8 passed / 0 failed / 1 ignored` (~2.1 s each) |
+| `cargo clippy -p scode-service --all-targets -- -D warnings`, `cargo fmt --all -- --check` | clean (two pre-existing `err_expect` lints in the reviewer's `tests/review_cgroup.rs` fixed: `.err().expect(..)` → `expect_err(..)`) |
+| `cargo test --workspace --no-fail-fast` (`services/scode-acp`) | **71 passed / 0 failed / 1 ignored** (`idle_open_60_s`) — lib 9, `acp_wire` 12, `lifecycle` 4 (+1), `permission` 11, `service_suite` 17, `turn_direct` 4, `review_acp` 14 |
+| `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check` (acp) | clean (one pre-existing `map_identity` lint in the reviewer's `tests/review_acp.rs` fixed) |
+
+### Deliberately left
+
+- **F06** (shm slot fd not checked to be a memfd), **F16** (cgroup dir rollback), **F17/F18** (thread/`try_clone` failure paths), **F19** (deadline racing close), **F20** (lexical-screen gaps kept as documented behaviour), **F21** beyond the path-segment case above — not in the fix list; `c5` stays `#[ignore]`d.
+- A `setsid` **grandchild** of an unsandboxed service still survives `close()`/`Drop` (it is outside the process group; killing it needs `PR_SET_CHILD_SUBREAPER` or a cgroup). What is fixed is the host side: `close()` returns within `kill_grace + 5 s`, `Drop` does not block, the child is reaped and `threads_alive` returns to 0. Sandboxed services can no longer create one (`setsid` → `EPERM`).
+- If a service outlives `killpg` twice (uninterruptible), `close()` returns `E_IO` and the child is released without a `wait` (a zombie of the host until it exits); not reproducible on this box.
+- Redaction that lands inside the trailing `…`/`[REDACTED]` marker can cut the marker itself (`"[REDACT…"`); no secret bytes leak.
