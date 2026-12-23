@@ -594,24 +594,54 @@ pub fn parse_type<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, S
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from Lane (references/lane, Apache-2.0): ext/core/src/acp.rs
 
-/// Replaces credential-looking tokens (`sk-…`, `ghp_…`, `xoxb-…`, …) with `[REDACTED]`.
-/// Applied to every byte that leaves the service: event text, stderr tails, error messages.
+const SECRET_PREFIXES: [&str; 6] = ["sk-", "AIza", "fal_", "fal-", "ghp_", "xoxb-"];
+
+fn is_secret(token: &str) -> bool {
+    token.len() >= 12 && SECRET_PREFIXES.iter().any(|p| token.starts_with(p))
+}
+
+/// Replaces credential-looking tokens (`sk-…`, `ghp_…`, `xoxb-…`, …) with `[REDACTED]`,
+/// including a secret that is one path segment of a larger token (`…/ghp_…`). Applied to
+/// every byte that leaves the service: event text and `data` strings, stderr tails, error
+/// messages.
 #[must_use]
 pub fn redact_secrets(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for token in input.split_inclusive(char::is_whitespace) {
         let trimmed = token.trim_end();
-        let is_secret = ["sk-", "AIza", "fal_", "fal-", "ghp_", "xoxb-"]
-            .iter()
-            .any(|p| trimmed.starts_with(p));
-        if is_secret && trimmed.len() >= 12 {
+        if is_secret(trimmed) {
             out.push_str("[REDACTED]");
-            out.push_str(&token[trimmed.len()..]);
+        } else if trimmed.contains('/') {
+            for piece in trimmed.split_inclusive('/') {
+                let stem = piece.strip_suffix('/').unwrap_or(piece);
+                if is_secret(stem) {
+                    out.push_str("[REDACTED]");
+                    out.push_str(&piece[stem.len()..]);
+                } else {
+                    out.push_str(piece);
+                }
+            }
         } else {
-            out.push_str(token);
+            out.push_str(trimmed);
         }
+        out.push_str(&token[trimmed.len()..]);
     }
     out
+}
+
+/// [`redact_secrets`] over every string in `value` (object keys are left alone).
+#[must_use]
+pub fn redact_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(redact_secrets(text)),
+        Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), redact_value(item)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// Splits `<think>…</think>` (and `AgentThoughtChunk`) text out of the visible stream.
@@ -687,6 +717,14 @@ mod tests {
             "key [REDACTED] tail"
         );
         assert_eq!(redact_secrets("sk-short"), "sk-short");
+        assert_eq!(
+            redact_secrets("/ws/proj/ghp_abcdefghijklmnop/x sk-abcdefghijkl"),
+            "/ws/proj/[REDACTED]/x [REDACTED]"
+        );
+        assert_eq!(
+            redact_secrets("desk-top-12345678 /usr/lib/task-123456789012"),
+            "desk-top-12345678 /usr/lib/task-123456789012"
+        );
     }
 
     #[test]

@@ -47,6 +47,9 @@ pub const KILL_GRACE: Duration = Duration::from_millis(2_000);
 pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 /// Longest text of one event.
 pub const MAX_EVENT_TEXT: usize = 16 * 1024;
+/// Longest serialised `Event.data` after bounding (each string inside is cut to
+/// [`MAX_EVENT_TEXT`]); above it the payload is replaced by `{truncated: true, bytes}`.
+pub const MAX_EVENT_DATA: usize = 32 * 1024;
 /// Events kept per turn (oldest dropped, counted in `dropped`).
 pub const MAX_EVENTS_PER_TURN: usize = 2_000;
 /// Stderr lines kept for error messages.
@@ -1039,20 +1042,75 @@ impl TurnDriver {
     }
 
     fn emit(&mut self, kind: &'static str, text: String, data: Option<Value>) {
-        let mut text = text;
-        if text.len() > MAX_EVENT_TEXT {
-            let mut cut = MAX_EVENT_TEXT;
-            while !text.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            text = format!("{}…", &text[..cut]);
+        let (text, text_cut) = cut_text(&wire::redact_secrets(&text), MAX_EVENT_TEXT);
+        let mut data = wire::redact_value(&data.unwrap_or(Value::Null));
+        let (bounded, data_cut) = bound_data(&data);
+        if text_cut || data_cut {
+            data = mark_truncated(bounded);
         }
         self.events.push(Event {
             seq: 0,
             kind,
-            text: wire::redact_secrets(&text),
-            data: data.unwrap_or(Value::Null),
+            text,
+            data,
         });
+    }
+}
+
+/// Cuts `text` at the largest char boundary `<= max` and appends `…`; `true` when cut.
+#[must_use]
+pub fn cut_text(text: &str, max: usize) -> (String, bool) {
+    if text.len() <= max {
+        return (text.to_owned(), false);
+    }
+    let mut cut = max;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    (format!("{}…", &text[..cut]), true)
+}
+
+fn bound_strings(value: &Value, cut: &mut bool) -> Value {
+    match value {
+        Value::String(text) => {
+            let (bounded, was_cut) = cut_text(text, MAX_EVENT_TEXT);
+            *cut |= was_cut;
+            Value::String(bounded)
+        }
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| bound_strings(item, cut)).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), bound_strings(item, cut)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Cuts every string of `data` to [`MAX_EVENT_TEXT`]; still above [`MAX_EVENT_DATA`] the
+/// payload is replaced by its size. `true` when anything was cut or replaced.
+#[must_use]
+pub fn bound_data(data: &Value) -> (Value, bool) {
+    let mut cut = false;
+    let out = bound_strings(data, &mut cut);
+    if out.to_string().len() > MAX_EVENT_DATA {
+        return (
+            json!({ "truncated": true, "bytes": data.to_string().len() }),
+            true,
+        );
+    }
+    (out, cut)
+}
+
+fn mark_truncated(data: Value) -> Value {
+    match data {
+        Value::Object(mut map) => {
+            map.insert("truncated".into(), Value::Bool(true));
+            Value::Object(map)
+        }
+        other => json!({ "truncated": true, "value": other }),
     }
 }
 
