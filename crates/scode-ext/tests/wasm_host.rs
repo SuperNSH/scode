@@ -227,6 +227,17 @@ fn well_behaved_round_trip_and_refusals() {
         .code,
         ErrorCode::Parse
     );
+    let defaults = Limits::default();
+    assert_eq!(defaults.epoch_deadline_ms, 120);
+    assert_eq!(defaults.editor_read_deadline_ms, 200);
+    let short_read = Limits {
+        editor_read_deadline_ms: 100,
+        ..Limits::default()
+    };
+    assert_eq!(
+        Host::new(short_read).unwrap_err().message,
+        "editor_read_deadline_ms must be >= epoch_deadline_ms"
+    );
     assert!(host.compile("(component (core module)) garbage").is_err());
     assert!(host.compile_bytes(b"\0asm").is_err() || host.compile_bytes(b"\0asm").is_ok());
     let component = host

@@ -202,10 +202,8 @@ fn foreign_and_wasi_imports_are_refused_at_install() {
     supervisor.close(&handle).unwrap();
 }
 
-/// The PRD 070 §8 budgets (50 M fuel, 50 ms) coincide for a tight `br` loop: whether `fuel`
-/// or `epoch` fires first is a coin flip in either profile (46–58 ms measured for the fuel).
-/// The classification and stickiness of the `fuel` fault are proven with the epoch budget
-/// widened through `--limits`; the default-budget path is proven by `default_budgets_*`.
+/// The classification and stickiness of the `fuel` fault, with the epoch budget widened
+/// through `--limits` so the epoch can never be the fault.
 #[test]
 fn fuel_fault_is_sticky_until_close_or_reinstall() {
     let dir = scratch("fuel");
@@ -290,7 +288,7 @@ fn fuel_fault_is_sticky_until_close_or_reinstall() {
 }
 
 #[test]
-fn default_budgets_stop_a_tight_loop_within_2s_and_bad_limits_exit_2() {
+fn default_budgets_stop_a_tight_loop_on_fuel_within_2s_and_bad_limits_exit_2() {
     let dir = scratch("defaults");
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor, packages_fd(&[scx(FUEL_LOOP, &[])]), true).unwrap();
@@ -304,7 +302,12 @@ fn default_budgets_stop_a_tight_loop_within_2s_and_bad_limits_exit_2() {
     let wall = started.elapsed();
     eprintln!("measured: default budgets stopped the tight loop after {wall:?}: {error}");
     assert!(wall < Duration::from_secs(2), "{wall:?}");
-    assert!(error.message.ends_with("fuel") || error.message.ends_with("epoch"));
+    assert_eq!(
+        error.message, "extension fault: fuel",
+        "deterministic at the default budgets (D11: call deadline 120 ms > 50 M fuel)"
+    );
+    let status = ok(&req(&supervisor, &handle, Op::Status, serde_json::json!({})).unwrap());
+    assert_eq!(status["extensions"][0]["fault"], "fuel");
     supervisor.close(&handle).unwrap();
     for limits in [
         "{bogus",
