@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = ["."]
+
+[package]
+name = "scode-ext-host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+description = "C4 lazy WASM extension host: scode-ipc/v1 over fd 0 (.scx packages) + fd 1 (socket), wasmtime components behind scode-ext, FD-only sandbox before byte 0, exits when 0 active"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "scode-ext-host"
+path = "src/main.rs"
+
+[[bench]]
+name = "host_bench"
+harness = false
+test = false
+
+[dependencies]
+scode-ext = { path = "../../crates/scode-ext", features = ["wasm"] }
+scode-service = { path = "../../crates/scode-service", default-features = false, features = ["sandbox"] }
+scode-proto = { path = "../../crates/scode-proto" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+wasmtime = { version = "=50.0.4", default-features = false, features = ["runtime", "std", "cranelift", "component-model", "async"] }
+
+[dev-dependencies]
+wat = "=1.261.0"
+divan = "0.1"
+rustix = { version = "=1.1.6", features = ["fs"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[profile.bench]
+inherits = "release"
+debug = 1
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
