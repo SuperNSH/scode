@@ -657,7 +657,7 @@ impl Supervisor {
         drop(done);
         let ms = timeout.as_millis();
         let specific =
-            ScodeError::new(ErrorCode::Cancelled, "deadline").with_detail(format!("deadline:{ms}"));
+            ScodeError::new(ErrorCode::Timeout, "deadline").with_detail(format!("deadline:{ms}"));
         fault(
             &self.inner,
             service,

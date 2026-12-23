@@ -246,7 +246,7 @@ impl Git {
             let _ = child.wait();
             return Err(match breach {
                 Breach::Deadline => {
-                    ScodeError::new(ErrorCode::Io, format!("git {joined}: deadline"))
+                    ScodeError::new(ErrorCode::Timeout, format!("git {joined}: deadline"))
                         .with_detail(format!("deadline:{} ms", DEADLINE.as_millis()))
                 }
                 Breach::Output => ScodeError::new(

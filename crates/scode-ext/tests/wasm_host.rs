@@ -107,7 +107,8 @@ fn epoch_stops_a_guest_blocked_on_a_host_call() {
     let error = instance.call("block", "{}").unwrap_err();
     let wall = started.elapsed();
     assert!(wall < Duration::from_secs(2), "{wall:?}");
-    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert_eq!(error.message, "extension fault: epoch");
     assert_eq!(instance.fault().map(|f| f.reason.as_str()), Some("epoch"));
     assert!(reads.load(std::sync::atomic::Ordering::Relaxed) >= 1);
     assert!(instance.editor_reads() >= 1);

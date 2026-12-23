@@ -335,7 +335,7 @@ fn epoch_fault_for_a_guest_looping_on_host_calls() {
     let started = Instant::now();
     let error = expect_err(
         &call(&supervisor, &handle, "b", "block", serde_json::json!({})).unwrap(),
-        ErrorCode::Cancelled,
+        ErrorCode::Timeout,
     );
     let wall = started.elapsed();
     eprintln!("measured: epoch fault after {wall:?}");

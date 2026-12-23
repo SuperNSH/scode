@@ -524,6 +524,8 @@ pub enum TurnError {
     Parse(String),
     /// Killed, cancelled, exited (`E_CANCELLED`).
     Cancelled(String),
+    /// A wall-clock deadline elapsed (`E_TIMEOUT`): the agent handshake deadline.
+    Timeout(String),
 }
 
 impl From<TurnError> for ScodeError {
@@ -531,6 +533,7 @@ impl From<TurnError> for ScodeError {
         match error {
             TurnError::Parse(message) => Self::new(ErrorCode::Parse, message),
             TurnError::Cancelled(message) => Self::new(ErrorCode::Cancelled, message),
+            TurnError::Timeout(message) => Self::new(ErrorCode::Timeout, message),
         }
     }
 }
@@ -1266,6 +1269,9 @@ pub fn run_turn(
         Err(TurnError::Cancelled(message)) => {
             TurnOutcome::Cancelled(ScodeError::new(ErrorCode::Cancelled, message))
         }
+        Err(TurnError::Timeout(message)) => {
+            TurnOutcome::Failed(ScodeError::new(ErrorCode::Timeout, message))
+        }
         Err(TurnError::Parse(message)) => TurnOutcome::Failed(ScodeError::new(
             ErrorCode::Parse,
             with_tail(&message, &tail, status.as_ref()),
@@ -1350,7 +1356,7 @@ fn drive(
             Err(error) if error.kind() == io::ErrorKind::TimedOut => {
                 if !driver.has_session() && Instant::now() >= handshake_deadline {
                     driver.cancel();
-                    return Err(TurnError::Cancelled("agent handshake deadline".into()));
+                    return Err(TurnError::Timeout("agent handshake deadline".into()));
                 }
             }
             Err(error) => {
