@@ -28,8 +28,8 @@ fn indent_after_a_multibyte_substitute_keeps_the_cursor_in_the_text() {
 #[test]
 fn an_empty_literal_pattern_matches_everywhere() {
     let re = Regex::with_case("", None, true).unwrap();
-    assert!(re.is_match_line("abcd"));
-    assert!(re.is_match_line(""));
+    assert!(re.try_is_match_line("abcd").unwrap());
+    assert!(re.try_is_match_line("").unwrap());
     let mut h = ed("abcd\n\nef");
     feed(&mut h, "/<cr>");
     feed(&mut h, ":/<cr>");

@@ -454,7 +454,7 @@ fn parse_addr<'a>(
                 } else {
                     (cur - k).rem_euclid(n)
                 } as usize;
-                if re.is_match_line(buf.line(l)) {
+                if re.try_is_match_line(buf.line(l))? {
                     hit = Some(l);
                     break;
                 }
@@ -614,9 +614,9 @@ fn substitute(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str) 
             continue;
         }
         let ms: Vec<crate::regex::Match> = if global {
-            re.find_all(&text)
+            re.find_all(&text)?
         } else {
-            re.find_at(&text, 0).into_iter().collect()
+            re.find_at(&text, 0)?.into_iter().collect()
         };
         if ms.is_empty() {
             continue;
@@ -740,9 +740,22 @@ fn global(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str, inve
     let re = Regex::with_case(&pat, vm.case(), vm.opts.magic)?;
     let lines: Vec<usize> = {
         let mut buf = ctx.buf();
-        (r.0..=r.1.min(buf.last_line()))
-            .filter(|&l| re.is_match_line(buf.line(l)) != invert)
-            .collect()
+        let mut lines = Vec::new();
+        let mut overran = false;
+        for l in r.0..=r.1.min(buf.last_line()) {
+            match re.try_is_match_line(buf.line(l)) {
+                Ok(hit) => {
+                    if hit != invert {
+                        lines.push(l);
+                    }
+                }
+                Err(_) => overran = true,
+            }
+        }
+        if lines.is_empty() && overran {
+            return Err(crate::regex::E363.to_owned());
+        }
+        lines
     };
     vm.search.pattern = pat.clone();
     vm.opts.hlsearch = true;

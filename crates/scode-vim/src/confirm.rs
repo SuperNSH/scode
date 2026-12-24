@@ -76,7 +76,7 @@ fn find(
         if from > chars.len() {
             continue;
         }
-        if let Some(m) = re.find_at(&chars, from) {
+        if let Ok(Some(m)) = re.find_at(&chars, from) {
             return Some((l, (m.start, m.end)));
         }
     }
@@ -150,7 +150,13 @@ fn replace_one(vm: &mut VimKeymap, ctx: &mut Ctx) -> (usize, usize) {
     let (mut buf, edits, _, _) = ctx.parts();
     let text = buf.line_to_string(st.line);
     let chars: Vec<char> = text.chars().collect();
-    let Some(m) = st.re.find_at(&chars, st.m.0).filter(|m| m.start == st.m.0) else {
+    let Some(m) = st
+        .re
+        .find_at(&chars, st.m.0)
+        .ok()
+        .flatten()
+        .filter(|m| m.start == st.m.0)
+    else {
         drop((buf, edits));
         return (st.line, st.m.1 + 1);
     };

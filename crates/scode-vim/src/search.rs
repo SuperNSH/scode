@@ -8,7 +8,8 @@ use crate::buf::Buf;
 use crate::regex::Regex;
 use crate::state::{Pos, Search, VimAction, VimKeymap};
 
-/// The byte ranges of the matches on lines `first_line..=last_line`, for highlighting.
+/// The byte ranges of the matches on lines `first_line..=last_line`, for highlighting. A
+/// pattern that overruns its budget highlights nothing on that line.
 pub(crate) fn search_matches(
     buf: &mut Buf,
     re: &Regex,
@@ -21,32 +22,36 @@ pub(crate) fn search_matches(
         let start = buf.line_start(l);
         buf.line_chars(l, &mut chars);
         let line = buf.line_to_string(l);
-        if !re.is_match_line(&line) {
+        let Ok(ms) = line_matches(buf, re, l, &mut chars) else {
             continue;
-        }
-        for m in re.find_all(&chars) {
-            if m.end > m.start {
-                out.push((
-                    start + crate::buf::byte_at_col(&line, m.start),
-                    start + crate::buf::byte_at_col(&line, m.end),
-                ));
-            }
+        };
+        for (a, b) in ms {
+            out.push((
+                start + crate::buf::byte_at_col(&line, a),
+                start + crate::buf::byte_at_col(&line, b),
+            ));
         }
     }
     out
 }
 
 /// The char ranges of the matches on line `l`. `chars` is scratch space, reused across lines.
-fn line_matches(buf: &mut Buf, re: &Regex, l: usize, chars: &mut Vec<char>) -> Vec<(usize, usize)> {
+fn line_matches(
+    buf: &mut Buf,
+    re: &Regex,
+    l: usize,
+    chars: &mut Vec<char>,
+) -> Result<Vec<(usize, usize)>, String> {
     let text = buf.line_to_string(l);
-    if !re.is_match_line(&text) {
-        return Vec::new();
+    if !re.try_is_match_line(&text)? {
+        return Ok(Vec::new());
     }
     buf.line_chars(l, chars);
-    re.find_all(chars)
+    Ok(re
+        .find_all(chars)?
         .into_iter()
         .map(|m| (m.start, m.end))
-        .collect()
+        .collect())
 }
 
 /// The byte range of char columns `[a, b)` on line `l`.
@@ -59,23 +64,28 @@ fn byte_range(buf: &mut Buf, l: usize, a: usize, b: usize) -> (usize, usize) {
     )
 }
 
-/// The next match after (or before) `from`, wrapping around the text. Returns its byte range
-/// and whether the search wrapped.
-pub(crate) fn find(
-    buf: &mut Buf,
-    re: &Regex,
-    from: Pos,
-    backward: bool,
-) -> Option<((usize, usize), bool)> {
+/// A found match: its byte range and whether the search wrapped.
+type Hit = ((usize, usize), bool);
+
+/// The next match after (or before) `from`, wrapping around the text: the match, and
+/// whether a line overran the pattern's budget (such lines match nothing).
+fn find(buf: &mut Buf, re: &Regex, from: Pos, backward: bool) -> (Option<Hit>, bool) {
     let n = buf.last_line() + 1;
     let mut chars = Vec::new();
+    let mut overran = false;
     for step in 0..=n {
         let (l, wrapped) = if backward {
             ((from.line + n - step % n) % n, step > from.line)
         } else {
             ((from.line + step) % n, from.line + step > n - 1)
         };
-        let ms = line_matches(buf, re, l, &mut chars);
+        let ms = match line_matches(buf, re, l, &mut chars) {
+            Ok(ms) => ms,
+            Err(_) => {
+                overran = true;
+                continue;
+            }
+        };
         let hit = if backward {
             if step == 0 {
                 ms.iter().rev().find(|m| m.0 < from.col).copied()
@@ -92,10 +102,10 @@ pub(crate) fn find(
             ms.first().copied()
         };
         if let Some((a, b)) = hit {
-            return Some((byte_range(buf, l, a, b), wrapped));
+            return (Some((byte_range(buf, l, a, b), wrapped)), overran);
         }
     }
-    None
+    (None, overran)
 }
 
 /// Searches `count` times for the last pattern, in its direction or the other way when
@@ -119,12 +129,16 @@ pub(crate) fn step_match(
     let mut hit = None;
     for _ in 0..count.max(1) {
         match find(buf, &re, p, backward) {
-            Some(((a, b), w)) => {
+            (Some(((a, b), w)), _) => {
                 p = buf.pos(a);
                 wrapped |= w;
                 hit = Some((a, b));
             }
-            None => {
+            (None, true) => {
+                vm.error(crate::regex::E363);
+                return None;
+            }
+            (None, false) => {
                 vm.error(format!("E486: Pattern not found: {pat}"));
                 return None;
             }
@@ -237,18 +251,28 @@ pub(crate) fn match_here(
     }
     let re = compile(vm, &pat)?;
     let cur = vm.cursor;
-    let ms = line_matches(buf, &re, cur.line, &mut Vec::new());
-    let here = if forward {
-        ms.iter()
-            .find(|m| m.1 > cur.col || (m.0 == cur.col && m.1 == m.0))
-    } else {
-        ms.iter().rev().find(|m| m.0 <= cur.col)
+    let overran = match line_matches(buf, &re, cur.line, &mut Vec::new()) {
+        Ok(ms) => {
+            let here = if forward {
+                ms.iter()
+                    .find(|m| m.1 > cur.col || (m.0 == cur.col && m.1 == m.0))
+            } else {
+                ms.iter().rev().find(|m| m.0 <= cur.col)
+            };
+            if let Some(&(a, b)) = here {
+                return found(Some(byte_range(buf, cur.line, a, b)), vm, out, false);
+            }
+            false
+        }
+        Err(_) => true,
     };
-    if let Some(&(a, b)) = here {
-        return found(Some(byte_range(buf, cur.line, a, b)), vm, out, false);
-    }
-    match find(buf, &re, cur, !forward) {
+    let (hit, overran_there) = find(buf, &re, cur, !forward);
+    match hit {
         Some((m, _)) => found(Some(m), vm, out, !forward),
+        None if overran || overran_there => {
+            vm.error(crate::regex::E363);
+            None
+        }
         None => {
             vm.error(format!("E486: Pattern not found: {pat}"));
             None
