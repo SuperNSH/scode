@@ -1,9 +1,10 @@
 //! The ticker: the only thread `scode-ext-host` adds.
 //!
 //! It owns every clock in the process (`Instant::now` / `SystemTime::now` appear nowhere else
-//! in this crate). While a call is in flight it wakes every [`TICK_PERIOD`] and advances the
-//! wasmtime epoch by the milliseconds elapsed, so a 50-tick deadline is 50 ms of wall time and a
-//! guest looping on a host call is interrupted (fuel alone cannot stop it). When nothing is in
+//! in this crate). While a call or an instantiation is in flight it wakes every [`TICK_PERIOD`]
+//! and advances the wasmtime epoch by the milliseconds elapsed, so a 50-tick deadline is 50 ms
+//! of wall time and a guest looping on a host call (or a start function doing so) is
+//! interrupted (fuel alone cannot stop it). When nothing is in
 //! flight it blocks on a condvar with no timeout: 0 wakeups at idle.
 //!
 //! It also drives the two timers of the host:
@@ -27,8 +28,8 @@ pub const TICK_PERIOD: Duration = Duration::from_millis(10);
 pub const IDLE_EXIT: Duration = Duration::from_secs(2);
 /// A call in flight this long is killed.
 pub const KILL_AFTER: Duration = Duration::from_secs(2);
-/// Epoch ticks pushed by a kill or a cancel: far past any per-call deadline, far below the
-/// instantiation deadline (`scode_ext::wasm::INSTANTIATION_EPOCH_TICKS`).
+/// Epoch ticks pushed by a kill or a cancel: far past any per-call or instantiation deadline
+/// (both are at most the activation budget, 500 ticks by default).
 pub const PUSH_TICKS: u64 = 1_000_000;
 
 struct Timers {

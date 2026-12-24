@@ -38,11 +38,10 @@ pub const PAGE_BYTES: usize = 64 * 1024;
 pub const IMPORT_NAMESPACE: &str = "scode:";
 /// The WASI namespace, resolved to the empty context only when [`Limits::empty_wasi`] is set.
 pub const WASI_NAMESPACE: &str = "wasi:";
-/// Epoch ticks granted to instantiation (no wall budget beyond "the embedder's ticker is far
-/// away"); activation and calls set their own deadlines.
-pub const INSTANTIATION_EPOCH_TICKS: u64 = 1 << 40;
 /// Fuel granted to instantiation (the data-segment initialisers run as guest code).
 pub const INSTANTIATION_FUEL: u64 = 50_000_000;
+/// Memories (one per core instance) one extension may hold; a further one is a `memory` fault.
+pub const MAX_MEMORIES_PER_INSTANCE: usize = 64;
 /// The `editor.read` operation name, which gets the longer deadline.
 pub const OP_EDITOR_READ: &str = "editor.read";
 
@@ -167,22 +166,33 @@ impl host::Host for StoreData {
     }
 }
 
-/// Linear memory cap; records a refused growth so a later trap can be attributed.
+/// Linear memory cap for the whole store (every memory of the instance together), the number of
+/// memories, and the table cap; records a refusal so a later trap can be attributed.
 #[derive(Debug)]
 pub struct MemoryLimiter {
     max_bytes: usize,
+    granted_bytes: usize,
+    memories: usize,
     refused: bool,
 }
 
 impl ResourceLimiter for MemoryLimiter {
     fn memory_growing(
         &mut self,
-        _current: usize,
+        current: usize,
         desired: usize,
         _maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        let allowed = desired <= self.max_bytes;
-        if !allowed {
+        let fresh = current == 0 && desired > 0;
+        let allowed = desired >= current
+            && self.granted_bytes + (desired - current) <= self.max_bytes
+            && !(fresh && self.memories >= MAX_MEMORIES_PER_INSTANCE);
+        if allowed {
+            self.granted_bytes += desired - current;
+            if fresh {
+                self.memories += 1;
+            }
+        } else {
             self.refused = true;
         }
         Ok(allowed)
@@ -310,6 +320,8 @@ impl Host {
                 table: ResourceTable::new(),
                 limiter: MemoryLimiter {
                     max_bytes: self.limits.memory_pages as usize * PAGE_BYTES,
+                    granted_bytes: 0,
+                    memories: 0,
                     refused: false,
                 },
                 editor_reads: 0,
@@ -342,7 +354,10 @@ impl std::fmt::Debug for Instance {
 
 impl Instance {
     /// Instantiates `component` (import-checked) with `backend` behind `editor-read` and
-    /// `grants` deciding what the host answers.
+    /// `grants` deciding what the host answers. The activation budget bounds the start
+    /// function: `epoch` once the embedder has advanced the engine that far, `epoch` again when
+    /// the wall time passes it without a ticker; a further core instance memory than
+    /// [`MAX_MEMORIES_PER_INSTANCE`], or a grow past the store-wide cap, is `memory`.
     pub fn new(
         host: &Host,
         component: &wasmtime::component::Component,
@@ -353,7 +368,8 @@ impl Instance {
         let mut store = host.store(backend, grants);
         store.set_fuel(INSTANTIATION_FUEL).map_err(internal)?;
         store.epoch_deadline_trap();
-        store.set_epoch_deadline(INSTANTIATION_EPOCH_TICKS);
+        store.set_epoch_deadline(host.limits.activation_budget_ms / EPOCH_TICK_MS);
+        let started = Instant::now();
         let pre = ExtensionPre::new(
             host.linker
                 .instantiate_pre(component)
@@ -363,6 +379,13 @@ impl Instance {
         let extension = pre
             .instantiate(&mut store)
             .map_err(|e| Instance::classify(&mut store, e, &host.limits).to_error())?;
+        let elapsed = started.elapsed();
+        if elapsed > Duration::from_millis(host.limits.activation_budget_ms) {
+            return Err(
+                ScodeError::new(ErrorCode::Timeout, "extension fault: epoch")
+                    .with_detail(format!("instantiation took {} ms", elapsed.as_millis())),
+            );
+        }
         Ok(Instance {
             store,
             extension,
@@ -527,6 +550,7 @@ impl Instance {
                 Fault::new("memory").with_detail(trap.to_string())
             }
             Some(trap) => Fault::new("script").with_detail(trap.to_string()),
+            None if memory_refused => Fault::new("memory").with_detail(error.to_string()),
             None => Fault::new("protocol").with_detail(error.to_string()),
         }
     }

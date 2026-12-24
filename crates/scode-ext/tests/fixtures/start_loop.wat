@@ -40,7 +40,13 @@
       (i32.store offset=8 (local.get $ptr) (local.get $json_len))
       (local.get $ptr))
     (func (export "on-event") (param i32 i32))
-    (func $l (loop $spin (br $spin)))
+    (func $l
+      (local $n i32)
+      (drop (memory.grow (i32.const 200)))
+      (loop $spin
+        (call $editor_read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 0) (i32.const 1024))
+        (local.set $n (i32.add (local.get $n) (i32.const 1)))
+        (br_if $spin (i32.lt_u (local.get $n) (i32.const 40)))))
     (start $l)
   )
   (core func $lower_editor_read (canon lower (func $host "editor-read")

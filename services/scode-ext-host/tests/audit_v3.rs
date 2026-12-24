@@ -7,8 +7,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use scode_proto::ErrorCode;
 use scode_ext_host::service::{HostService, Options, PackageVerifier};
+use scode_proto::ErrorCode;
 use scode_service::child::{CancelHook, Dispatch};
 use scode_service::ipc::{Op, Request};
 use scode_service::supervisor::{ServiceState, Supervisor};
@@ -78,7 +78,11 @@ fn h3_guest_error_over_64_kib_is_answered_with_its_code_and_the_host_stays_healt
         &error.message[..80.min(error.message.len())]
     );
     assert!(
-        error.message.len() <= 4096 && error.detail.as_ref().is_none_or(|detail| detail.len() <= 16_384),
+        error.message.len() <= 4096
+            && error
+                .detail
+                .as_ref()
+                .is_none_or(|detail| detail.len() <= 16_384),
         "error reply stays inside the caps: {} / {:?}",
         error.message.len(),
         error.detail.as_ref().map(String::len)
@@ -115,7 +119,10 @@ fn improvement_4_one_mib_document_travels_in_one_frame() {
         }),
     )
     .unwrap());
-    eprintln!("measured: 1 MiB document in one frame in {:?}", started.elapsed());
+    eprintln!(
+        "measured: 1 MiB document in one frame in {:?}",
+        started.elapsed()
+    );
     assert_eq!(reply["bytes"], 1024 * 1024);
     assert_eq!(reply["final"], true);
     assert_eq!(reply["revision"], 7);
@@ -130,7 +137,14 @@ fn improvement_4_one_mib_document_travels_in_one_frame() {
         ErrorCode::Parse,
     );
     assert!(over.message.contains("over"), "{over:?}");
-    let read = ok(&call(&supervisor, &handle, "r", "editor.read", serde_json::json!({})).unwrap());
+    let read = ok(&call(
+        &supervisor,
+        &handle,
+        "r",
+        "editor.read",
+        serde_json::json!({}),
+    )
+    .unwrap());
     let text = read["result"].as_str().unwrap();
     assert_eq!(text, "{\"text\":\"first\n\"}", "the guest read line 0");
     supervisor.close(&handle).unwrap();
@@ -207,7 +221,11 @@ fn m32_cancelling_a_broadcast_keeps_the_extensions_not_visited() {
     let mut service = in_process(&packages, &hook, std::sync::Arc::clone(&document));
     for (index, (id, grants)) in ["a", "b", "c"]
         .into_iter()
-        .zip([serde_json::json!([]), serde_json::json!(["editor.read"]), serde_json::json!(["editor.read"])])
+        .zip([
+            serde_json::json!([]),
+            serde_json::json!(["editor.read"]),
+            serde_json::json!(["editor.read"]),
+        ])
         .enumerate()
     {
         ask(
@@ -217,7 +235,12 @@ fn m32_cancelling_a_broadcast_keeps_the_extensions_not_visited() {
             serde_json::json!({"id": id, "grants": grants, "scope": "global", "source": "policy"}),
         );
         let activated = ask(&mut service, 2, "activate", serde_json::json!({"id": id}));
-        assert_eq!(activated.result["active"], index + 1, "{:?}", activated.result);
+        assert_eq!(
+            activated.result["active"],
+            index + 1,
+            "{:?}",
+            activated.result
+        );
     }
     let held = document.lock().unwrap();
     let event = serde_json::json!({"id": "*", "event": {"kind": "command", "fields": {}}});
@@ -237,7 +260,10 @@ fn m32_cancelling_a_broadcast_keeps_the_extensions_not_visited() {
         let (answer, service) = worker.join().unwrap();
         (answer, service)
     });
-    eprintln!("measured: cancel → broadcast reply in {:?}", started.elapsed());
+    eprintln!(
+        "measured: cancel → broadcast reply in {:?}",
+        started.elapsed()
+    );
     let result = answer.result;
     eprintln!("broadcast reply: {result}");
     assert_eq!(
@@ -246,17 +272,30 @@ fn m32_cancelling_a_broadcast_keeps_the_extensions_not_visited() {
         "{result}"
     );
     let failed = result["failed"].as_array().unwrap();
-    assert_eq!(failed.len(), 1, "only b, in flight at the cancel, fails: {result}");
+    assert_eq!(
+        failed.len(),
+        1,
+        "only b, in flight at the cancel, fails: {result}"
+    );
     assert_eq!(failed[0]["id"], "b");
     assert_eq!(failed[0]["error"]["code"], "E_CANCELLED");
-    let status = ask(&mut service, 4, "status", serde_json::json!({}));
+    assert_eq!(result["skipped"], serde_json::json!(["c"]), "{result}");
+    let status = service
+        .call(&Request::new(4, 0, Op::Status, serde_json::json!({})))
+        .unwrap();
     let extensions = status.result["extensions"].as_array().unwrap().clone();
     for (index, extension) in extensions.iter().enumerate() {
         eprintln!("extension {index}: {extension}");
     }
     assert_eq!(extensions[0]["active"], true);
-    assert_eq!(extensions[1]["active"], false, "b was in flight: cancelled and deactivated");
-    assert_eq!(extensions[2]["active"], true, "c was never visited: it stays active");
+    assert_eq!(
+        extensions[1]["active"], false,
+        "b was in flight: cancelled and deactivated"
+    );
+    assert_eq!(
+        extensions[2]["active"], true,
+        "c was never visited: it stays active"
+    );
     assert_eq!(extensions[2]["calls"], 0, "{:?}", extensions[2]);
     assert_eq!(status.result["active"], 2);
 }

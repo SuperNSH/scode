@@ -7,7 +7,7 @@
 //! | `install` | `{ id?, grants?, scope, source }` — reads the next `.scx` on fd 0; omitted `grants` is `[]` (a package that requests anything is then `E_PERMISSION`), `scope` and `source` are required (`E_PARSE`) | `{ id, name, version, grants, receipt, installed }` |
 //! | `activate` | `{ id }` | `{ id, active }` |
 //! | `call` | `{ id, op, params }` | `{ id, result }` (the guest's JSON text) |
-//! | `event` | `{ id: "x" \| "*", event: { kind, fields } }` | `{ delivered, skipped, failed }` |
+//! | `event` | `{ id: "x" \| "*", event: { kind, fields } }` | `{ delivered, skipped, failed }` (`skipped`: inactive, or not visited because the broadcast was cancelled) |
 //! | `deactivate` | `{ id }` | `{ id, active }` (drops the document snapshot) |
 //! | `document` | `{ doc?: { uri, language-id, revision }, text, more? }` | `{ bytes, final }` |
 //! | `receipts` | `{}` | `{ receipts, ndjson }` |
@@ -20,7 +20,9 @@
 //! and keeps the compiled component plus the grants — that is the inactive registration.
 //! `activate` builds a fresh store from it under a `runner::Runner` holding one slot of the
 //! process-wide `Cap` (≤ 8 active); `deactivate` drops the runner and with it the decoded linear
-//! memory. Faults are sticky in the runner until `close` or a re-`install`.
+//! memory. Every instantiation runs under the ticker, so a start function that loops or blocks
+//! on `editor.read` is trapped `epoch` at the activation budget. Faults are sticky in the runner
+//! until `close` or a re-`install`.
 
 use std::io::Read;
 use std::sync::Arc;
@@ -369,6 +371,15 @@ impl HostService {
         packages: impl Read + Send + 'static,
         options: Options,
     ) -> ScodeResult<Self> {
+        Self::with_document(packages, options, crate::document::new_handle())
+    }
+
+    /// A host whose document slot is the embedder's (`document` replaces it on every push).
+    pub fn with_document(
+        packages: impl Read + Send + 'static,
+        options: Options,
+        document: DocumentHandle,
+    ) -> ScodeResult<Self> {
         let host = Host::new(options.limits)?;
         let ticker = Ticker::spawn(host.clone());
         Ok(Self {
@@ -377,7 +388,7 @@ impl HostService {
             cap: Cap::new(),
             installed: Vec::new(),
             receipts: ReceiptLog::new(),
-            document: crate::document::new_handle(),
+            document,
             pending_document: None,
             packages: Box::new(packages),
             options,
@@ -442,20 +453,15 @@ impl HostService {
             .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "install needs a source"))?;
         let component = self.host.compile_bytes(&package.component_bytes)?;
         self.host.check_imports(&component)?;
-        let trial = InstanceBackend::new(
-            &self.host,
-            &component,
-            &grants,
-            Arc::clone(&self.document),
-            Arc::new(AtomicU64::new(0)),
-        )
-        .map_err(|error| {
-            ScodeError::new(
-                error.code,
-                format!("extension does not instantiate: {}", error.message),
-            )
-            .with_detail(error.detail.unwrap_or_default())
-        })?;
+        let trial = self
+            .instantiate(&component, &grants, Arc::new(AtomicU64::new(0)))
+            .map_err(|error| {
+                ScodeError::new(
+                    error.code,
+                    format!("extension does not instantiate: {}", error.message),
+                )
+                .with_detail(error.detail.unwrap_or_default())
+            })?;
         drop(trial);
         if let Some(at) = self.installed.iter().position(|e| e.id == id) {
             self.installed.remove(at);
@@ -497,6 +503,22 @@ impl HostService {
         }))
     }
 
+    fn instantiate(
+        &self,
+        component: &Component,
+        grants: &[Capability],
+        reads: Arc<AtomicU64>,
+    ) -> ScodeResult<InstanceBackend> {
+        let _in_flight = self.ticker.enter();
+        InstanceBackend::new(
+            &self.host,
+            component,
+            grants,
+            Arc::clone(&self.document),
+            reads,
+        )
+    }
+
     fn activate(&mut self, params: &Value, generation: u32) -> ScodeResult<Value> {
         self.ticker.activity();
         let params: IdParams = parse_params(params, &["id"])?;
@@ -510,11 +532,9 @@ impl HostService {
                 params.id
             )));
         }
-        let backend = InstanceBackend::new(
-            &self.host,
+        let backend = self.instantiate(
             &self.installed[at].component,
             &self.installed[at].grants,
-            Arc::clone(&self.document),
             Arc::clone(&self.installed[at].editor_reads),
         )?;
         let mut runner = Runner::new(&self.cap, backend, RUNNER_DEADLINE_MS)?;
@@ -618,6 +638,10 @@ impl HostService {
         let mut failed = Vec::new();
         for at in targets {
             let id = self.installed[at].id.clone();
+            if self.cancelled(generation) {
+                skipped.push(id);
+                continue;
+            }
             let removed;
             let outcome = {
                 let entry = &mut self.installed[at];
