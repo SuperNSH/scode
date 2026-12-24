@@ -529,27 +529,27 @@ fn sandbox_selftest(
     serde_json::json!({"error": "sandbox feature off"})
 }
 
+/// The service's own cgroup and its `memory.max`: the proof that a `MemoryMax` scope is in
+/// force when the supervisor was configured with a memory limit.
 fn cgroup_selftest() -> Value {
-    match scode_service::cgroup::CgroupV2::try_new("selftest", 512 * 1024 * 1024) {
-        Ok(cgroup) => {
-            let applied = cgroup.apply(std::process::id());
-            let max = std::fs::read_to_string(cgroup.path().join("memory.max"));
-            let procs = std::fs::read_to_string(cgroup.path().join("cgroup.procs"));
-            let path = cgroup.path().display().to_string();
-            cgroup.remove();
-            serde_json::json!({
-                "created": true,
-                "path": path,
-                "apply": describe(applied),
-                "memory.max": describe(max),
-                "cgroup.procs": describe(procs),
-            })
-        }
-        Err(error) => serde_json::json!({
-            "created": false,
-            "error": error.to_string(),
-            "code": error.code.as_str(),
-            "detail": error.detail,
-        }),
-    }
+    let own = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("0::").map(str::to_owned))
+        })
+        .map(|relative| relative.trim_start_matches('/').to_owned());
+    let max = own.as_deref().and_then(|relative| {
+        std::fs::read_to_string(
+            std::path::Path::new("/sys/fs/cgroup")
+                .join(relative)
+                .join("memory.max"),
+        )
+        .ok()
+        .map(|text| text.trim().to_owned())
+    });
+    serde_json::json!({
+        "cgroup": own,
+        "memory.max": max,
+    })
 }

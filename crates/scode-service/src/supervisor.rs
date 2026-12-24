@@ -38,7 +38,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, wa
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use serde_json::{Value, json};
 
-use crate::cgroup::CgroupV2;
+use crate::cgroup::{MemoryScope, PROBE_TIMEOUT};
 use crate::ipc::{
     Channel, Delivered, Frame, Limits, Op, PixelSource, Received, Reply, Request,
     as_started_notice, verify_shm_fd,
@@ -55,6 +55,8 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bound on reaping after `kill_grace` and the first `killpg`: `close()` returns within
 /// `kill_grace + REAP_GRACE` whatever the service or its grandchildren do.
 pub const REAP_GRACE: Duration = Duration::from_secs(5);
+/// Process-wide numbering of scope unit names: `systemd-run --unit` refuses a name in use.
+static UNIT_SEQ: AtomicU64 = AtomicU64::new(0);
 const REAP_TICK: Duration = Duration::from_millis(10);
 const REAP_TICK_FINE: Duration = Duration::from_millis(1);
 const REAP_FINE_WINDOW: Duration = Duration::from_millis(20);
@@ -74,7 +76,9 @@ pub struct SupervisorConfig {
     pub kill_grace: Duration,
     /// Hidden → stopped delay.
     pub hidden_shutdown: Duration,
-    /// cgroup v2 `memory.max` per service in bytes (`None`: `memtag`-only).
+    /// Memory limit per service in bytes, applied through a systemd user scope
+    /// (`MemoryMax`); `None`: `memtag`-only. Unavailable on the box: reported in
+    /// [`SupervisorStats::memory_limit`], never a refused spawn.
     pub memory_limit: Option<u64>,
 }
 
@@ -201,12 +205,13 @@ pub enum ServiceState {
     Closed,
 }
 
-/// Outcome of the cgroup memory limit setup.
+/// Outcome of the memory limit setup at [`Supervisor::new`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MemoryLimitStatus {
-    /// `memory.max` is applied to every spawned service.
+    /// Every service runs in a systemd user scope with `MemoryMax`; the string describes it.
     Applied(String),
-    /// No cgroup on this box; services rely on `memtag` only.
+    /// No user manager (or no `systemd-run`) on this box; the string says why; services rely
+    /// on `memtag` only.
     MemtagOnly(String),
     /// Not configured.
     Disabled,
@@ -227,7 +232,7 @@ pub struct SupervisorStats {
     pub quarantined: Vec<String>,
     /// Total services spawned.
     pub spawned_total: u64,
-    /// cgroup outcome.
+    /// Memory limit outcome.
     pub memory_limit: MemoryLimitStatus,
 }
 
@@ -513,7 +518,7 @@ struct Inner {
     next_id: AtomicU64,
     stale_dropped: AtomicU64,
     spawned_total: AtomicU64,
-    cgroup: Mutex<Option<CgroupV2>>,
+    scope: Option<MemoryScope>,
     memory_limit: Mutex<MemoryLimitStatus>,
 }
 
@@ -542,26 +547,21 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    /// Creates a supervisor. No threads and no processes until the first [`Self::spawn`].
+    /// Creates a supervisor. No threads and no service processes until the first
+    /// [`Self::spawn`]; with `memory_limit` set, the systemd user manager is probed once here
+    /// (a throwaway scope running `/bin/true`, bounded by [`PROBE_TIMEOUT`]).
     pub fn new(config: SupervisorConfig) -> Self {
         let locator = ServiceLocator::new(
             BundledRoot(config.services_dir.clone()),
             DataDir(config.data_dir.clone()),
         );
-        let (cgroup, memory_limit) = match config.memory_limit {
-            Some(limit) => match CgroupV2::try_new("scode", limit) {
-                Ok(cgroup) => (
-                    Some(cgroup),
-                    MemoryLimitStatus::Applied(format!("memory.max={limit}")),
+        let (scope, memory_limit) = match config.memory_limit {
+            Some(limit) => match MemoryScope::available(limit, PROBE_TIMEOUT) {
+                Ok(scope) => (
+                    Some(scope.clone()),
+                    MemoryLimitStatus::Applied(scope.describe()),
                 ),
-                Err(error) => (
-                    None,
-                    MemoryLimitStatus::MemtagOnly(format!(
-                        "{} | {}",
-                        error.message,
-                        error.detail.unwrap_or_default()
-                    )),
-                ),
+                Err(reason) => (None, MemoryLimitStatus::MemtagOnly(reason)),
             },
             None => (None, MemoryLimitStatus::Disabled),
         };
@@ -580,7 +580,7 @@ impl Supervisor {
                 next_id: AtomicU64::new(1),
                 stale_dropped: AtomicU64::new(0),
                 spawned_total: AtomicU64::new(0),
-                cgroup: Mutex::new(cgroup),
+                scope,
                 memory_limit: Mutex::new(memory_limit),
                 config,
             }),
@@ -653,7 +653,21 @@ impl Supervisor {
             }
         }
         let resolved = self.inner.locator.resolve(id, None)?;
-        let mut command = Command::new(&resolved.path);
+        let mut command = match &self.inner.scope {
+            Some(scope) => {
+                let unit = format!(
+                    "scode-{}-{}-{}",
+                    id.as_str(),
+                    std::process::id(),
+                    UNIT_SEQ.fetch_add(1, Ordering::Relaxed)
+                );
+                let mut command = Command::new(scope.program());
+                command.args(scope.prefix(&unit)?);
+                command.arg(&resolved.path);
+                command
+            }
+            None => Command::new(&resolved.path),
+        };
         if launch.sandbox {
             let json = serde_json::to_string(&self.inner.config.sandbox)
                 .map_err(|error| ScodeError::internal(format!("sandbox policy: {error}")))?;
@@ -662,6 +676,7 @@ impl Supervisor {
         command
             .args(&launch.args)
             .env_clear()
+            .envs(MemoryScope::bus_env())
             .envs(launch.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::from(launch.doc))
             .stdout(Stdio::inherit())
@@ -732,11 +747,6 @@ impl Supervisor {
             exited: AtomicBool::new(false),
         });
         state.services.insert(seq, service.clone());
-        if let Some(cgroup) = self.inner.cgroup.lock().as_ref()
-            && let Err(error) = cgroup.apply(pid as u32)
-        {
-            *self.inner.memory_limit.lock() = MemoryLimitStatus::MemtagOnly(error.to_string());
-        }
         let reader = spawn_thread(&self.inner, &mut state, {
             let inner = self.inner.clone();
             let service = service.clone();

@@ -1,102 +1,128 @@
-//! Review E: cgroup v2 helper — every failure is `E_UNSUPPORTED` with the syscall text; no
-//! partial state on this box; `remove()` reachability.
+//! Review E: the per-service memory limit through a systemd user scope — enforced and
+//! reported when the user manager is reachable, reported honestly and skipped cleanly when
+//! it is not, never a refused spawn.
 
+mod common;
+
+use std::path::Path;
+use std::time::Duration;
+
+use common::*;
 use scode_proto::ErrorCode;
-use scode_service::cgroup::CgroupV2;
+use scode_service::cgroup::{MemoryScope, PROBE_TIMEOUT};
+use scode_service::ipc::{Op, Reply};
+use scode_service::supervisor::{MemoryLimitStatus, Supervisor, SupervisorConfig};
 
-fn scode_cgroups() -> Vec<String> {
-    let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/sys/fs/cgroup/user.slice") else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with("scode-") {
-            found.push(entry.path().to_string_lossy().into_owned());
+const LIMIT: u64 = 64 * 1024 * 1024;
+
+fn limited(dir: &tempfile::TempDir) -> Supervisor {
+    Supervisor::new(SupervisorConfig {
+        memory_limit: Some(LIMIT),
+        ..config(dir)
+    })
+}
+
+#[test]
+fn e1_memory_limit_is_enforced_through_a_scope_or_skipped_with_the_reason() {
+    let dir = scratch("review-cgroup");
+    let supervisor = limited(&dir);
+    let status = supervisor.stats().memory_limit;
+    eprintln!("e1: memory_limit status: {status:?}");
+    let MemoryLimitStatus::Applied(description) = status else {
+        if let MemoryLimitStatus::MemtagOnly(reason) = &status {
+            eprintln!("e1: skipped, no user manager scope on this box: {reason}");
+            return;
         }
-    }
-    found
+        panic!("memory_limit configured but status is {status:?}");
+    };
+    assert!(description.contains("MemoryMax=67108864"), "{description}");
+    let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
+    let handle = spawn(&supervisor, doc, args("cgroup-selftest")).unwrap();
+    let delivered = supervisor
+        .request(
+            &handle,
+            Op::Status,
+            serde_json::json!({}),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    let Reply::Ok(frame) = &delivered.reply else {
+        panic!("{:?}", delivered.reply)
+    };
+    eprintln!("e1: service cgroup: {}", frame.result["cgroup"]);
+    let cgroup = frame.result["cgroup"]["cgroup"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        cgroup.starts_with("user.slice/") && cgroup.ends_with(".scope"),
+        "the service does not run in a user scope: {cgroup}"
+    );
+    assert_eq!(frame.result["cgroup"]["memory.max"], "67108864");
+    assert!(handle.pid() > 0);
+    supervisor.close(&handle).unwrap();
+    assert!(wait_zero_threads(&supervisor));
 }
 
 #[test]
-fn e1_try_new_failure_is_e_unsupported_with_syscall_text_and_leaves_no_scode_cgroup() {
-    let before = std::fs::read_to_string("/proc/self/cgroup").unwrap();
-    let parent_subtree = std::fs::read_to_string(
-        std::path::Path::new("/sys/fs/cgroup")
-            .join(
-                before
-                    .lines()
-                    .find_map(|l| l.strip_prefix("0::"))
-                    .unwrap()
-                    .trim_start_matches('/'),
-            )
-            .join("cgroup.subtree_control"),
-    );
-    let first = CgroupV2::try_new("review", 64 * 1024 * 1024);
-    let second = CgroupV2::try_new("review", 64 * 1024 * 1024);
-    for result in [&first, &second] {
-        let error = result
-            .as_ref()
-            .expect_err("a cgroup was created on this box");
-        assert_eq!(error.code, ErrorCode::Unsupported, "{error:?}");
-        eprintln!(
-            "e1: {error} | detail: {}",
-            error.detail.clone().unwrap_or_default()
-        );
-        assert!(!error.message.is_empty());
+fn e2_a_missing_systemd_run_is_reported_not_fatal() {
+    let started = std::time::Instant::now();
+    let probe = MemoryScope::probe("/nonexistent/systemd-run", Duration::from_secs(2));
+    let reason = probe.expect_err("a nonexistent wrapper must not probe clean");
+    eprintln!("e2: probe → {reason}");
+    assert!(reason.contains("No such file"), "{reason}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let dir = scratch("review-cgroup-none");
+    let disabled = Supervisor::new(config(&dir));
+    assert_eq!(disabled.stats().memory_limit, MemoryLimitStatus::Disabled);
+    let scope = MemoryScope::available(LIMIT, PROBE_TIMEOUT);
+    match &scope {
+        Ok(scope) => {
+            assert_eq!(scope.limit_bytes(), LIMIT);
+            assert!(scope.describe().ends_with("MemoryMax=67108864"));
+            assert_eq!(scope.program(), Path::new("systemd-run"));
+            let argv: Vec<String> = scope
+                .prefix("scode-test-unit")
+                .unwrap()
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                argv,
+                [
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "--collect",
+                    "--unit",
+                    "scode-test-unit",
+                    "-p",
+                    "MemoryMax=67108864",
+                    "--"
+                ]
+            );
+            let error = scope.prefix("bad/unit").unwrap_err();
+            assert_eq!(error.code, ErrorCode::Parse);
+        }
+        Err(reason) => eprintln!("e2: skipped, no user manager scope on this box: {reason}"),
     }
-    let after = std::fs::read_to_string("/proc/self/cgroup").unwrap();
-    assert_eq!(before, after);
-    let parent_subtree_after = std::fs::read_to_string(
-        std::path::Path::new("/sys/fs/cgroup")
-            .join(
-                after
-                    .lines()
-                    .find_map(|l| l.strip_prefix("0::"))
-                    .unwrap()
-                    .trim_start_matches('/'),
-            )
-            .join("cgroup.subtree_control"),
-    );
-    assert_eq!(
-        parent_subtree.ok(),
-        parent_subtree_after.ok(),
-        "parent subtree_control changed by a failed try_new"
-    );
-    eprintln!(
-        "e1: scode-* cgroups visible under /sys/fs/cgroup/user.slice after failures: {:?}",
-        scode_cgroups()
-    );
-    assert!(
-        scode_cgroups().is_empty(),
-        "partial cgroup state left behind"
-    );
 }
 
 #[test]
-fn e2_remove_is_only_reachable_after_a_successful_try_new() {
-    let error = CgroupV2::try_new("review", 64 * 1024 * 1024).expect_err("created");
-    eprintln!("e2: try_new → {error}");
-    let callers = grep_remove_callers();
-    eprintln!("e2: `.remove()` call sites in crates/scode-service/src: {callers:?}");
-    assert!(
-        callers
-            .iter()
-            .all(|site| site.contains("bin/mock.rs") || site.contains("cgroup.rs"))
-    );
-}
-
-fn grep_remove_callers() -> Vec<String> {
-    let output = std::process::Command::new("grep")
-        .args([
-            "-rn",
-            ".remove()",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/src"),
-        ])
-        .output()
-        .expect("grep");
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| line.contains("cgroup"))
-        .map(str::to_owned)
-        .collect()
+fn e3_a_scope_unit_cannot_outlive_its_service_on_close() {
+    let dir = scratch("review-cgroup-close");
+    let supervisor = limited(&dir);
+    if !matches!(
+        supervisor.stats().memory_limit,
+        MemoryLimitStatus::Applied(_)
+    ) {
+        eprintln!("e3: skipped, no user manager scope on this box");
+        return;
+    }
+    let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
+    let handle = spawn(&supervisor, doc, args("ignore-eof")).unwrap();
+    let pid = handle.pid();
+    assert!(proc_exists(pid));
+    supervisor.close(&handle).unwrap();
+    assert!(wait_zero_threads(&supervisor));
+    assert!(!proc_exists(pid), "the scoped service survived close()");
 }
