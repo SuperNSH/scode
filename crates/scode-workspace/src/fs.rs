@@ -911,7 +911,7 @@ fn open_regular(path: &Path) -> ScodeResult<File> {
                 format!("read {}: not a regular file", path.display()),
             ));
         }
-        return Ok(File::from(fd));
+        Ok(File::from(fd))
     }
     #[cfg(not(unix))]
     {
@@ -1833,7 +1833,6 @@ mod tests {
     fn m7_cross_device_trash_keeps_the_finished_copy_when_source_removal_fails() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = TestDir::new("fs-trash-xdev-partial");
-        let fs = local(&dir);
         let src = dir.path().join("folder");
         std::fs::create_dir_all(src.join("sub")).unwrap();
         std::fs::write(src.join("sub/data.txt"), b"precious").unwrap();

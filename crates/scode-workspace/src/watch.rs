@@ -1028,6 +1028,20 @@ impl Watcher {
         Ok(watcher)
     }
 
+    /// Watches `root` non-recursively (one directory level) with the
+    /// standard debounce; see [`Watcher::add_path`] for more folders.
+    pub fn new_non_recursive(
+        root: impl AsRef<Path>,
+        user_excludes: &[String],
+    ) -> ScodeResult<Self> {
+        Self::build(
+            root.as_ref(),
+            RecursiveMode::NonRecursive,
+            DEFAULT_DEBOUNCE,
+            user_excludes,
+        )
+    }
+
     /// Watches `root` recursively with an explicit debounce window.
     pub fn with_timeout(
         root: impl AsRef<Path>,

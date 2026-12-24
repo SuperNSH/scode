@@ -184,8 +184,9 @@ impl DocFileState {
     /// nothing is on disk and nothing is expected (a document whose
     /// file never existed). A changed, replaced or deleted file raises
     /// a visible conflict on this state and returns `E_CONFLICT`
-    /// without writing: the watcher may have missed the change. Other
-    /// read errors are returned unchanged.
+    /// without writing: the watcher may have missed the change. A
+    /// recorded KeepMine (`consented`) accepts whatever is on disk.
+    /// Other read errors are returned unchanged.
     pub fn verify_disk(&mut self, fs: &dyn FileSystem) -> ScodeResult<Option<FileBytes>> {
         let max = match self.disk_len {
             Some(len) => usize::try_from(len.saturating_add(1)).unwrap_or(usize::MAX),
@@ -200,16 +201,24 @@ impl DocFileState {
                 return Ok(None);
             }
             Err(e) if e.code == ErrorCode::NotFound => {
-                self.raise_disk_mismatch(None);
+                let was_deleted = self.deleted;
+                self.deleted_on_disk();
+                if !was_deleted {
+                    self.consented = false;
+                }
                 return Err(ScodeError::conflict(format!(
                     "save {}: file was deleted on disk; choose KeepMine (or Reload) before saving",
                     self.path.display()
                 )));
             }
+            // Too large to be the bytes this document was synced with
+            // (after KeepMine the overwrite is consented regardless).
+            Err(e) if e.code == ErrorCode::Unsupported && self.consented => return Ok(None),
             Err(e) if e.code == ErrorCode::Unsupported => {
                 self.raise_disk_mismatch(None);
                 return Err(ScodeError::conflict(format!(
-                    "save {}: file on disk grew beyond the readable size",
+                    "save {}: file changed on disk; resolve the conflict \
+                     (KeepMine or Reload) before saving",
                     self.path.display()
                 )));
             }
@@ -217,7 +226,7 @@ impl DocFileState {
         };
         let bytes = bytes.unwrap_or_default();
         let hash = hash_bytes(bytes.as_slice());
-        if hash != self.disk_hash {
+        if hash != self.disk_hash && !self.consented {
             self.raise_disk_mismatch(Some(&bytes));
             return Err(ScodeError::conflict(format!(
                 "save {}: file changed on disk; resolve the conflict \
@@ -232,14 +241,11 @@ impl DocFileState {
         self.disk_rev = self.disk_rev.saturating_add(1);
         self.conflict = true;
         self.consented = false;
-        match bytes {
-            Some(bytes) => {
-                self.disk_hash = hash_bytes(bytes.as_slice());
-                self.disk_len = Some(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-                self.disk_edges = crate::fs::edge_hashes(bytes.as_slice());
-                self.deleted = false;
-            }
-            None => self.deleted = true,
+        self.deleted = false;
+        if let Some(bytes) = bytes {
+            self.disk_hash = hash_bytes(bytes.as_slice());
+            self.disk_len = Some(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            self.disk_edges = crate::fs::edge_hashes(bytes.as_slice());
         }
     }
 
