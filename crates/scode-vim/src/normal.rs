@@ -634,7 +634,10 @@ pub(crate) fn exec(vm: &mut VimKeymap, ctx: &mut Ctx, cmd: Cmd) {
         Act::Scroll(s) => cmds::scroll(vm, ctx, s, cmd.count),
         Act::App(keys) => ctx.push(VimAction::Ex { cmd: keys }),
         Act::SaveQuit => {
-            ctx.push(VimAction::Save(None));
+            ctx.push(VimAction::Save {
+                path: None,
+                force: false,
+            });
             ctx.push(VimAction::Quit { force: false });
         }
         Act::JumpOlder => cmds::jump(vm, ctx, -(n as isize)),

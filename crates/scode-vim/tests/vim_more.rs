@@ -308,8 +308,14 @@ fn key_names_parse_and_show() {
 #[test]
 fn every_action_round_trips_through_json() {
     let all = vec![
-        VimAction::Save(None),
-        VimAction::Save(Some("x.rs".into())),
+        VimAction::Save {
+            path: None,
+            force: false,
+        },
+        VimAction::Save {
+            path: Some("x.rs".into()),
+            force: false,
+        },
         VimAction::SaveAll,
         VimAction::Quit { force: true },
         VimAction::QuitAll { force: false },

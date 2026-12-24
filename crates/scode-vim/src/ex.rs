@@ -121,6 +121,7 @@ fn run(vm: &mut VimKeymap, ctx: &mut Ctx, line: &str) -> Res {
     }
     let (range, rest) = parse_range(vm, ctx, s)?;
     let (name, bang, args) = split_cmd(rest.trim_start());
+    let (args, after) = split_bar(name, args);
     let cur_line = vm.cursor.line;
     let r = range.unwrap_or((cur_line, cur_line));
     let last = ctx.doc.line_count().saturating_sub(1);
@@ -149,10 +150,29 @@ fn run(vm: &mut VimKeymap, ctx: &mut Ctx, line: &str) -> Res {
                 set_cur(vm, &mut buf, Pos::new(b, col));
             }
         }
-        "w" | "write" | "sav" | "saveas" => ctx.push(VimAction::Save(path(args))),
+        "w" | "write" | "sav" | "saveas" => {
+            let args = args.trim_start();
+            if let Some(cmd) = args.strip_prefix('!') {
+                return Err(format!("E: :w !{} cannot pipe the buffer yet", cmd.trim()));
+            }
+            if range.is_some() {
+                return Err(if bang {
+                    "E: partial writes are not supported".into()
+                } else {
+                    "E140: Use ! to write partial buffer".into()
+                });
+            }
+            ctx.push(VimAction::Save {
+                path: path(args),
+                force: bang,
+            });
+        }
         "wa" | "wall" => ctx.push(VimAction::SaveAll),
         "wq" | "x" | "xit" | "exi" | "exit" => {
-            ctx.push(VimAction::Save(path(args)));
+            ctx.push(VimAction::Save {
+                path: path(args),
+                force: bang,
+            });
             ctx.push(VimAction::Quit { force: bang });
         }
         "q" | "quit" | "clo" | "close" => ctx.push(VimAction::Quit { force: bang }),
@@ -300,7 +320,32 @@ fn run(vm: &mut VimKeymap, ctx: &mut Ctx, line: &str) -> Res {
             }
         }
     }
+    if let Some(after) = after {
+        return run(vm, ctx, after);
+    }
     Ok(())
+}
+
+/// The commands whose argument is a file name, so an unescaped `|` in it starts the next
+/// command (`:w|q`). Elsewhere the bar belongs to the command.
+const FILE_ARGS: &[&str] = &[
+    "w", "write", "sav", "saveas", "wq", "x", "xit", "exi", "exit", "e", "edit",
+];
+
+/// Splits `args` at its first unescaped `|` when `name` takes a file name; `\|` is a bar.
+fn split_bar<'a>(name: &str, args: &'a str) -> (&'a str, Option<&'a str>) {
+    if !FILE_ARGS.contains(&name) {
+        return (args, None);
+    }
+    let mut esc = false;
+    for (i, c) in args.char_indices() {
+        match c {
+            '\\' => esc = true,
+            '|' if !esc => return (&args[..i], Some(&args[i + 1..])),
+            _ => esc = false,
+        }
+    }
+    (args, None)
 }
 
 /// The first non-blank column of line `k` of `text` (whole lines ending in `\n`).

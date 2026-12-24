@@ -89,8 +89,13 @@ impl VimMode {
 /// keymap only asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VimAction {
-    /// Write the document (`:w`), optionally to a new path (`:w path`).
-    Save(Option<String>),
+    /// Write the document (`:w`), optionally to a new path (`:w path`); `force` is `:w!`.
+    Save {
+        /// The path to write to, or the document's own.
+        path: Option<String>,
+        /// `:w!`: overwrite a read-only file or one that changed on disk.
+        force: bool,
+    },
     /// Write every modified document (`:wa`).
     SaveAll,
     /// Close the document (`:q`, `:q!`).

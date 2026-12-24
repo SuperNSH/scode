@@ -1158,11 +1158,20 @@ fn app_keys_and_prefixes_in_normal_mode() {
     assert_eq!(acts(&mut h, "K"), vec![VimAction::Ex { cmd: "K".into() }]);
     assert_eq!(
         acts(&mut h, "ZZ"),
-        vec![VimAction::Save(None), VimAction::Quit { force: false }]
+        vec![
+            VimAction::Save {
+                path: None,
+                force: false,
+            },
+            VimAction::Quit { force: false }
+        ]
     );
     let a = acts(&mut h, "xZZ");
     assert!(
-        a.contains(&VimAction::Save(None)) && a.contains(&VimAction::Quit { force: false }),
+        a.contains(&VimAction::Save {
+            path: None,
+            force: false,
+        }) && a.contains(&VimAction::Quit { force: false }),
         "{a:?}"
     );
     feed(&mut h, "<c-q>");
