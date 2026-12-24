@@ -242,7 +242,8 @@ fn run(vm: &mut VimKeymap, ctx: &mut Ctx, line: &str) -> Res {
                 return Err("E353: Nothing in register".into());
             };
             let (mut buf, edits, out, _) = ctx.parts();
-            let (first, col) = put_lines_at(&mut buf, edits, r.1, &text, bang);
+            let above = bang || (s.starts_with('0') && !s.starts_with("0,"));
+            let (first, col) = put_lines_at(&mut buf, edits, r.1, &text, above);
             drop((buf, edits, out));
             let mut buf = ctx.buf();
             set_cur(vm, &mut buf, Pos::new(first, col));
