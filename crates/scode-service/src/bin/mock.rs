@@ -9,7 +9,8 @@
 //! The `big-*` modes answer with a `blob` of `params.n` (default 70 000) bytes: in the result
 //! (`big-reply`), next to inline pixels (`big-pixel-reply`), in a plain error message and
 //! detail (`big-error`) or in an error made of control characters, which JSON escapes 6×
-//! (`big-error-hostile`).
+//! (`big-error-hostile`), `fd-list` (answers `/proc/self/fd` as `{ fd: target }`, read before
+//! anything else is opened).
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -144,6 +145,10 @@ fn run(
         }
         "flood-header" | "lie-payload" => raw_mode(mode),
         "wedge" => wedge(),
+        "fd-list" => {
+            let report = serde_json::json!({ "fds": fd_table() });
+            child::run(move |_request: &Request| Ok(Answer::from(report.clone())))
+        }
         "sandbox-selftest" => {
             let report = match &policy {
                 None => serde_json::json!({"error": "no --sandbox flag"}),
@@ -306,6 +311,34 @@ fn wedge() -> std::process::ExitCode {
     }
     std::mem::forget(child);
     std::process::ExitCode::SUCCESS
+}
+
+/// `/proc/self/fd` as `{ fd: target }`; the listing's own directory handle (a target under
+/// `/proc/`) is left out.
+#[cfg(target_os = "linux")]
+fn fd_table() -> Value {
+    let mut fds = serde_json::Map::new();
+    if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
+        for entry in entries.flatten() {
+            let Ok(target) = std::fs::read_link(entry.path()) else {
+                continue;
+            };
+            let target = target.to_string_lossy().into_owned();
+            if target.starts_with("/proc/") {
+                continue;
+            }
+            fds.insert(
+                entry.file_name().to_string_lossy().into_owned(),
+                Value::String(target),
+            );
+        }
+    }
+    Value::Object(fds)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fd_table() -> Value {
+    Value::Null
 }
 
 fn log_request(id: u64) {
