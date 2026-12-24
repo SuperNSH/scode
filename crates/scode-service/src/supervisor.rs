@@ -19,6 +19,11 @@
 //! `Drop` write to the wake pipe and the supervisor reaps the child itself with `try_wait` in a
 //! bounded loop (`kill_grace`, `killpg`, 5 s more, `killpg`). A `setsid` grandchild itself cannot
 //! be killed this way; the sandbox denies `setsid` for sandboxed services.
+//!
+//! Process groups a service reports (`{"notice":"pgid","pgid":N}`, e.g. the agent CLI of
+//! the ACP panel spawned in its own group) are killed wherever the service's own group is, so
+//! none outlives a `SIGKILL` of the service either; `pgid_clear` retires one. Only a group led
+//! by a descendant of the service is taken ([`Service::track_group`]).
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -42,8 +47,8 @@ use serde_json::{Value, json};
 
 use crate::cgroup::{MemoryScope, PROBE_TIMEOUT};
 use crate::ipc::{
-    Channel, Delivered, Frame, Limits, Op, PixelSource, Received, Reply, Request,
-    as_started_notice, verify_shm_fd,
+    Channel, Delivered, Frame, Limits, Notice, Op, PixelSource, Received, Reply, Request,
+    as_notice, verify_shm_fd,
 };
 use crate::locator::{BundledRoot, DataDir, ServiceId, ServiceLocator};
 use crate::sandbox::SandboxPolicy;
@@ -404,6 +409,8 @@ struct Service {
     reaped_cv: Condvar,
     closing: AtomicBool,
     exited: AtomicBool,
+    /// Process groups the service reported and not yet retired or killed.
+    pgids: Mutex<Vec<i32>>,
 }
 
 impl Service {
@@ -433,7 +440,9 @@ impl Service {
 
     /// Signals the process group unless the child was already reaped: a reaped pid may have
     /// been recycled, and `killpg` would then hit an unrelated group. While the child is alive
-    /// or a zombie its pid is pinned, so the group id is still ours.
+    /// or a zombie its pid is pinned, so the group id is still ours. The process groups the
+    /// service reported are killed on every call, reaped or not: outliving the service is
+    /// exactly what they must not do.
     ///
     /// Serialized with the reap through the `child` lock: a `killpg` can never land between
     /// the `waitpid` that frees the pid and the `exited` flag that marks it freed.
@@ -446,6 +455,42 @@ impl Service {
     fn kill_group_pinned(&self) {
         if !self.exited.load(Ordering::Acquire) && !*self.reaped.lock() {
             kill_group(self.pid);
+        }
+        self.kill_extra_groups();
+    }
+
+    fn kill_extra_groups(&self) {
+        for pgid in self.pgids.lock().iter() {
+            kill_group(*pgid);
+        }
+    }
+
+    /// Registers a process group the service announced so every kill of the service's own
+    /// group reaches it too. Only a group led by a descendant of the service is taken: a
+    /// service must not aim the host's `killpg` anywhere else. Its own group (killed anyway),
+    /// pid 0 and 1 and the host's group are refused whatever their ancestry. Returns whether
+    /// the group is now tracked.
+    fn track_group(&self, pgid: u32) -> bool {
+        let Some(pgid) = i32::try_from(pgid).ok().filter(|pgid| *pgid > 1) else {
+            return false;
+        };
+        if pgid == self.pid
+            || pgid == rustix::process::getpgrp().as_raw_pid()
+            || !group_descends_from(pgid, self.pid)
+        {
+            return false;
+        }
+        let mut groups = self.pgids.lock();
+        if !groups.contains(&pgid) {
+            groups.push(pgid);
+        }
+        true
+    }
+
+    /// Retires a group on the service's `pgid_clear` notice: never killed again.
+    fn forget_group(&self, pgid: u32) {
+        if let Ok(pgid) = i32::try_from(pgid) {
+            self.pgids.lock().retain(|group| *group != pgid);
         }
     }
 
@@ -781,6 +826,7 @@ impl Supervisor {
             reaped_cv: Condvar::new(),
             closing: AtomicBool::new(false),
             exited: AtomicBool::new(false),
+            pgids: Mutex::new(Vec::new()),
         });
         state.services.insert(seq, service.clone());
         let reader = spawn_thread(&self.inner, &mut state, {
@@ -999,6 +1045,7 @@ impl Supervisor {
 
     /// Closes: socket write side down → EOF exit → after `kill_grace` `killpg` → reaped.
     /// Blocks until the process is reaped, at most `kill_grace + REAP_GRACE`. Idempotent.
+    /// The process groups the service reported are killed with it.
     pub fn close(&self, handle: &ServiceHandle) -> ScodeResult<()> {
         close(&self.inner, &handle.service)
     }
@@ -1034,6 +1081,50 @@ fn kill_group(pid: i32) {
     if let Some(pid) = Pid::from_raw(pid) {
         let _ = kill_process_group(pid, Signal::KILL);
     }
+}
+
+/// `(ppid, pgrp)` of `/proc/<pid>/stat`, whose command name may contain spaces.
+fn proc_stat(pid: i32) -> Option<(i32, i32)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut fields = text.rsplit_once(')')?.1.split_whitespace().skip(1);
+    let ppid = fields.next()?.parse().ok()?;
+    let pgrp = fields.next()?.parse().ok()?;
+    Some((ppid, pgrp))
+}
+
+/// Whether `pid` or one of its ancestors is `ancestor` (bounded: a cycle would need a
+/// broken `/proc`).
+fn reaches(pid: i32, ancestor: i32) -> bool {
+    let mut current = pid;
+    for _ in 0..64 {
+        if current == ancestor {
+            return true;
+        }
+        let Some((ppid, _)) = proc_stat(current) else {
+            return false;
+        };
+        if ppid <= 0 || ppid == current {
+            return false;
+        }
+        current = ppid;
+    }
+    false
+}
+
+/// Whether process group `pgid` has a member that descends from `ancestor`: its leader
+/// while it exists, else any surviving member (a group outlives its leader).
+fn group_descends_from(pgid: i32, ancestor: i32) -> bool {
+    if proc_stat(pgid).is_some_and(|(_, pgrp)| pgrp == pgid) {
+        return reaches(pgid, ancestor);
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| proc_stat(*pid).is_some_and(|(_, pgrp)| pgrp == pgid))
+        .any(|pid| reaches(pid, ancestor))
 }
 
 fn io_error(error: rustix::io::Errno) -> ScodeError {
@@ -1356,12 +1447,22 @@ fn read_loop(
         if let Err(error) = frame.reassemble() {
             return Fault::Protocol(format!("reply payload: {error}"));
         }
-        if let Some((id, generation)) = as_started_notice(&frame.header) {
-            let waiters = service.waiters.lock();
-            if let Some(waiter) = waiters.get(&id)
-                && waiter.generation == generation
-            {
-                waiter.mark_started();
+        if let Some(notice) = as_notice(&frame.header) {
+            match notice {
+                Notice::Started { id, generation } => {
+                    let waiters = service.waiters.lock();
+                    if let Some(waiter) = waiters.get(&id)
+                        && waiter.generation == generation
+                    {
+                        waiter.mark_started();
+                    }
+                }
+                Notice::Pgid(pgid) => {
+                    service.track_group(pgid);
+                }
+                Notice::PgidClear(pgid) => {
+                    service.forget_group(pgid);
+                }
             }
             continue;
         }
@@ -1410,6 +1511,11 @@ fn finish(inner: &Arc<Inner>, service: &Arc<Service>) {
         timers.hidden = None;
         timers.kill_at = None;
     }
+    // why: the reader is the only thread that registers reported groups and it is done, so
+    // one last kill here covers them all and the list can be dropped: a late close() on this
+    // handle must never hit a recycled pid.
+    service.kill_extra_groups();
+    service.pgids.lock().clear();
     for waiter in service.drain_waiters() {
         waiter.settle(Err(ScodeError::new(ErrorCode::Cancelled, "service exited")));
     }

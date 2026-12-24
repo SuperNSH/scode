@@ -11,7 +11,10 @@
 //! detail (`big-error`) or in an error made of control characters, which JSON escapes 6×
 //! (`big-error-hostile`), `fd-list` (answers `/proc/self/fd` as `{ fd: target }`, read before
 //! anything else is opened), `cancellable --slow-ms N` (concurrent; every request polls its
-//! cancellation for N ms and answers `E_CANCELLED` when it is fired).
+//! cancellation for N ms and answers `E_CANCELLED` when it is fired), `pgid` (concurrent;
+//! `spawn` starts a `/bin/sleep` in its own process group and hands it to the host with a
+//! `pgid` notice, `claim { pgid }` and `clear { pgid }` send notices for any group, `hang`
+//! never answers).
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -20,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use scode_service::PlatformSandbox;
-use scode_service::child::{self, Answer, CancelHook, Dispatch};
+use scode_service::child::{self, Answer, CancelHook, Dispatch, Notices};
 use scode_service::ipc::{Limits, Op, PixelHeader, PixelSource, Request};
 use serde_json::Value;
 
@@ -155,6 +158,10 @@ fn run(
             panic_op,
             cancellable: true,
             hook: None,
+        }),
+        "pgid" => child::run_concurrent(Pgid {
+            notices: None,
+            groups: Vec::new(),
         }),
         "sandbox-selftest" => {
             let report = match &policy {
@@ -346,6 +353,67 @@ fn wedge() -> std::process::ExitCode {
     }
     std::mem::forget(child);
     std::process::ExitCode::SUCCESS
+}
+
+/// Argument of the `pgid` mode's fixture sleeper: unique on the box, so a test can count it.
+const SLEEP: &str = "600.4171";
+
+/// `pgid` mode: hands process groups to the host, its own (`spawn`) or any (`claim`), and
+/// retires them (`clear`); `hang` never answers so a host deadline fires.
+struct Pgid {
+    notices: Option<Notices>,
+    groups: Vec<std::process::Child>,
+}
+
+impl Dispatch for Pgid {
+    fn set_notices(&mut self, notices: Notices) {
+        self.notices = Some(notices);
+    }
+
+    fn call(&mut self, request: &Request) -> ScodeResult<Answer> {
+        let notices = self
+            .notices
+            .as_ref()
+            .ok_or_else(|| ScodeError::internal("no notices: run under run_concurrent"))?;
+        let named = || {
+            request
+                .params
+                .get("pgid")
+                .and_then(Value::as_u64)
+                .and_then(|pgid| u32::try_from(pgid).ok())
+                .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "pgid must be a u32"))
+        };
+        match &request.op {
+            Op::Custom(name) if name == "spawn" => {
+                let sleep = std::process::Command::new("/bin/sleep")
+                    .arg(SLEEP)
+                    .process_group(0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(ScodeError::from)?;
+                let pgid = sleep.id();
+                self.groups.push(sleep);
+                notices.pgid(pgid);
+                Ok(Answer::from(serde_json::json!({ "pgid": pgid })))
+            }
+            Op::Custom(name) if name == "claim" => {
+                let pgid = named()?;
+                notices.pgid(pgid);
+                Ok(Answer::from(serde_json::json!({ "pgid": pgid })))
+            }
+            Op::Custom(name) if name == "clear" => {
+                let pgid = named()?;
+                notices.pgid_clear(pgid);
+                Ok(Answer::from(serde_json::json!({ "pgid": pgid })))
+            }
+            Op::Custom(name) if name == "hang" => loop {
+                std::thread::park();
+            },
+            other => Ok(Answer::from(serde_json::json!({ "op": other }))),
+        }
+    }
 }
 
 /// `/proc/self/fd` as `{ fd: target }`; the listing's own directory handle (a target under

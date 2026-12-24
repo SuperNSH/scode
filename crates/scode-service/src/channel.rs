@@ -199,14 +199,15 @@ impl Channel {
         Ok(Some(Received { frame, fds }))
     }
 
-    /// Receives the next frame that is not a [`started_notice`] (those serve the supervisor's
-    /// deadline only; a host that reads replies itself skips them). `Ok(None)` on clean EOF.
+    /// Receives the next frame that is not a notice ([`super::wire::Notice`]: `started`
+    /// serves the supervisor's deadline, `pgid`/`pgid_clear` its process-group tracking; a
+    /// host that reads replies itself has no use for either). `Ok(None)` on clean EOF.
     pub fn recv_reply(&mut self) -> ScodeResult<Option<Received>> {
         loop {
             let Some(received) = self.recv()? else {
                 return Ok(None);
             };
-            if super::wire::as_started_notice(&received.frame.header).is_none() {
+            if super::wire::as_notice(&received.frame.header).is_none() {
                 return Ok(Some(received));
             }
         }
@@ -308,6 +309,24 @@ mod tests {
         let error = verify_shm_fd(fd.as_fd(), len).expect_err("accepted");
         assert_eq!(error.code, ErrorCode::Parse, "{error:?}");
         error.message
+    }
+
+    #[test]
+    fn recv_reply_skips_every_notice() {
+        use crate::ipc::{Channel, Frame};
+        let (host, mut service) = Channel::pair(crate::ipc::Limits::default()).unwrap();
+        for header in [
+            super::super::wire::started_notice(1, 0),
+            super::super::wire::pgid_notice(4242),
+            super::super::wire::pgid_clear_notice(4242),
+            serde_json::json!({"id": 1, "gen": 0, "ok": true, "result": {"a": 1}}),
+        ] {
+            host.send_frame(&Frame::json(header)).unwrap();
+        }
+        host.shutdown_write().unwrap();
+        let received = service.recv_reply().unwrap().expect("reply");
+        assert_eq!(received.frame.header["id"], 1);
+        assert!(service.recv_reply().unwrap().is_none());
     }
 
     #[test]

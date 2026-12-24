@@ -4,6 +4,7 @@
 //! read-only document, fd 1 is the socket (requests in, replies out), there is no path. The
 //! binary applies its sandbox before reading byte 0 and exits 0 on EOF.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -33,6 +34,10 @@ pub trait Dispatch: Send + 'static {
     /// Hands over the hook [`run_concurrent`] cancels through; called once, before the first
     /// request. A dispatch that renders registers each in-flight cancellation here.
     fn set_cancel_hook(&mut self, _hook: CancelHook) {}
+
+    /// Hands over the [`Notices`] queue; called once by [`run_concurrent`] before the first
+    /// request, never by the synchronous loop.
+    fn set_notices(&mut self, _notices: Notices) {}
 }
 
 impl<F> Dispatch for F
@@ -307,6 +312,79 @@ impl Drop for Tracked {
     }
 }
 
+/// How a service hands the process groups it spawns to the host: [`Self::pgid`] right
+/// after a spawn in its own group, [`Self::pgid_clear`] once that group is gone. The host
+/// kills every group still registered wherever it kills the service — `close`, a fault, a
+/// request deadline, its own drop — so a group outlives none of them, not even a `SIGKILL`
+/// of the service. Queueed here by any thread and written by the main loop of
+/// [`run_concurrent`], which hands the queue to the dispatch through
+/// [`Dispatch::set_notices`]; the synchronous loop never does, so a service that spawns
+/// groups runs under `run_concurrent`.
+#[derive(Clone)]
+pub struct Notices {
+    inner: Arc<NoticeInner>,
+}
+
+struct NoticeInner {
+    queue: Mutex<VecDeque<Value>>,
+    wake: Option<OwnedFd>,
+}
+
+impl std::fmt::Debug for Notices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Notices")
+            .field(
+                "queued",
+                &self
+                    .inner
+                    .queue
+                    .lock()
+                    .map(|queue| queue.len())
+                    .unwrap_or(0),
+            )
+            .finish()
+    }
+}
+
+impl Notices {
+    fn with_wake(wake: OwnedFd) -> Self {
+        Self {
+            inner: Arc::new(NoticeInner {
+                queue: Mutex::new(VecDeque::new()),
+                wake: Some(wake),
+            }),
+        }
+    }
+
+    fn push(&self, notice: Value) {
+        self.inner
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(notice);
+        if let Some(wake) = &self.inner.wake {
+            let _ = retry_on_intr(|| rustix::io::write(wake, &[1]));
+        }
+    }
+
+    /// Takes the queued notices, oldest first.
+    fn take(&self) -> Vec<Value> {
+        std::mem::take(&mut *self.inner.queue.lock().unwrap_or_else(|e| e.into_inner()))
+            .into_iter()
+            .collect()
+    }
+
+    /// The service spawned the process group `pgid` (its leader's pid).
+    pub fn pgid(&self, pgid: u32) {
+        self.push(crate::ipc::pgid_notice(pgid));
+    }
+
+    /// The process group `pgid` is gone.
+    pub fn pgid_clear(&self, pgid: u32) {
+        self.push(crate::ipc::pgid_clear_notice(pgid));
+    }
+}
+
 struct Job {
     request: Request,
     token: CancelToken,
@@ -326,7 +404,8 @@ type Done = (u64, u32, Result<Answer, WireError>);
 /// writes as soon as it arrives; a request whose token was fired while queued is answered
 /// `E_CANCELLED` before it starts. The worker exits on EOF. Replies may interleave; the host
 /// matches by id. Both loops write a [`started_notice`] before a request is dispatched,
-/// which is where the host's request deadline starts.
+/// which is where the host's request deadline starts. [`Notices`] the dispatch queues from
+/// any thread are written by the main thread as soon as they arrive.
 pub fn run_concurrent(dispatch: impl Dispatch) -> ExitCode {
     let channel = match stdout_channel(Limits::default()) {
         Ok(channel) => channel,
@@ -352,6 +431,14 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
             return ExitCode::from(EXIT_SOCKET);
         }
     };
+    let notices = match wake.try_clone() {
+        Ok(wake) => Notices::with_wake(wake),
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "scode-service: wake pipe: {error}");
+            return ExitCode::from(EXIT_SOCKET);
+        }
+    };
+    dispatch.set_notices(notices.clone());
     let (jobs, pending) = mpsc::channel::<Job>();
     let (done, finished) = mpsc::channel::<Done>();
     let (begun, started) = mpsc::channel::<(u64, u32)>();
@@ -392,6 +479,11 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
         if !fds[1].revents().is_empty() {
             let mut byte = [0u8; 64];
             while matches!(rustix::io::read(&woke, &mut byte), Ok(n) if n == byte.len()) {}
+            for notice in notices.take() {
+                if channel.send_frame(&Frame::json(notice)).is_err() {
+                    return ExitCode::from(EXIT_SOCKET);
+                }
+            }
             while let Ok((id, generation)) = started.try_recv() {
                 if channel
                     .send_frame(&Frame::json(started_notice(id, generation)))
