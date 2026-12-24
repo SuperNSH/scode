@@ -434,8 +434,8 @@ fn diff_numstat_and_diff_text_of_a_20_mib_file_is_binary_without_a_read() {
     .unwrap());
     assert_eq!(
         info["gitRuns"].as_u64().unwrap(),
-        runs_before,
-        "no git run for a refused file"
+        runs_before + 1,
+        "one git cat-file -s for the index blob, no diff, for a refused file"
     );
 
     let text = req(

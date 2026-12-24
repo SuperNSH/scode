@@ -114,8 +114,9 @@ fn run_joined(
 
 /// The patch of one file as the `patch` field of the result (UTF-8, lossy; an oversized
 /// result travels in the frame payload as JSON, see `scode-service` H3), cut at the last newline
-/// within `max_bytes`. `size` is the working-tree file's size (the `BigFile` guard); `None`
-/// when it does not exist (a deletion).
+/// within `max_bytes`. `size` is what the `BigFile` guard measures: the working-tree file for
+/// a work-tree diff, the blob at `:path` for a staged one, the blob at `HEAD:path` for a
+/// deletion; `None` when none exists (an addition that was staged then unstaged).
 pub fn diff_text(
     git: &Git,
     staged_base: Option<&str>,
@@ -186,6 +187,12 @@ fn cut(out: &[u8], max_bytes: u64) -> (Vec<u8>, bool) {
 pub fn worktree_size(root: &Path, path: &str) -> Option<u64> {
     let full = root.join(path);
     std::fs::symlink_metadata(&full).ok().map(|m| m.len())
+}
+
+/// Size in bytes of the blob `spec` names (`:path`, `HEAD:path`), `None` when there is none.
+pub fn blob_size(git: &Git, spec: &str) -> Option<u64> {
+    let out = git.run_tolerating(&["cat-file", "-s", spec], &[128]).ok()?;
+    String::from_utf8_lossy(&out).trim().parse().ok()
 }
 
 /// `E_PARSE` with the number in `detail`.

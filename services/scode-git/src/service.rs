@@ -3,7 +3,7 @@
 //! | op | params | result |
 //! |---|---|---|
 //! | `open` | `{ root, trusted? }` | `{ root, workdir, commonDir, gitDir, head: { oid, symbolicRef }, branch, upstream?, detached, bare, shallow, gitVersion, trusted }`; untrusted: described by gix only, `gitVersion: null` |
-//! | `status` (wire `{"custom":"status"}`) | `{ cursor?: 0, limit?: 500 (≤ 5 000) }` | `{ branch, upstream: { ahead, behind }, staged, unstaged, untracked, conflicted, counts: { staged, unstaged, untracked, conflicted }, len, next, truncated }` |
+//! | `status` (wire `{"custom":"status"}`) | `{ cursor?: 0, limit?: 500 (≤ 5 000) }` (`git status` runs for `cursor` 0 only; later pages slice that snapshot) | `{ branch, upstream: { ahead, behind }, staged, unstaged, untracked, conflicted, counts: { staged, unstaged, untracked, conflicted }, len, next, truncated }` |
 //! | `log` | `{ limit?: 100 (≤ 1 000), cursor?: 0 }` | `{ commits: [{ oid, parents, author, email, time, subject, refs }], len, next }` |
 //! | `diff` | `{ path?, staged?, cursor?: 0, limit?: 500 }` | `{ files: [{ path, status, from?, additions?, deletions?, binary, similarity? }], total, len, next }` |
 //! | `diff_text` | `{ path, staged?, maxBytes?: 256 KiB (≤ 1 MiB) }` | `{ path, staged, binary, truncated, len, sizeBytes, patch }` (`patch` UTF-8 lossy, empty when binary; a result over the header cap rides in the frame payload as JSON) |
@@ -121,7 +121,8 @@ pub struct Opened {
     watcher: Watcher,
     git: Git,
     trusted: bool,
-    log_memo: BoundedMemo<(String, u64, u64), Vec<Commit>>,
+    status_snapshot: Option<StatusParse>,
+    log_memo: BoundedMemo<(String, u64, u64, u64), Vec<Commit>>,
 }
 
 /// State of the service: at most one repository open at a time.
@@ -164,6 +165,7 @@ impl GitService {
             watcher,
             git,
             trusted,
+            status_snapshot: None,
             log_memo: BoundedMemo::new(MEMO_CAP),
         });
         self.opened
@@ -192,47 +194,39 @@ impl GitService {
     }
 
     /// Porcelain v2 status, paged by position over `staged ++ unstaged ++ untracked ++ conflicted`.
+    /// `git status` runs for the first page only (`cursor` 0 or absent), which also replaces
+    /// the snapshot of this open panel; the following pages are slices of that snapshot, so
+    /// 100 000 changes cost one `git status`, not one per page (and pages never shift under
+    /// a change made while paging).
     pub fn status(&mut self, params: &Value) -> ScodeResult<Value> {
         let opened = self.trusted_mut()?;
         let cursor = u64_param(params, "cursor")?.unwrap_or(0);
         let limit = u64_param(params, "limit")?
             .unwrap_or(DEFAULT_LIMIT)
             .min(MAX_LIMIT);
-        let parsed = status::status(&opened.git)?;
-        let StatusParse {
-            branch,
-            staged,
-            unstaged,
-            untracked,
-            conflicted,
-        } = parsed;
-        let counts = json!({
-            "staged": staged.len(),
-            "unstaged": unstaged.len(),
-            "untracked": untracked.len(),
-            "conflicted": conflicted.len(),
-        });
-        let all: Vec<(Value, Side)> = staged
-            .iter()
-            .map(|c| (to_value(c), Side::Staged))
-            .chain(unstaged.iter().map(|c| (to_value(c), Side::Unstaged)))
-            .chain(untracked.iter().map(|c| (to_value(c), Side::Untracked)))
-            .chain(conflicted.iter().map(|c| (to_value(c), Side::Conflicted)))
-            .collect();
-        let total = all.len() as u64;
         let skip =
             usize::try_from(cursor).map_err(|_| param_error("cursor out of range", "cursor"))?;
         let limit_us =
             usize::try_from(limit).map_err(|_| param_error("limit out of range", "limit"))?;
-        let page: Vec<(Value, Side)> = all
-            .into_iter()
-            .skip(skip)
-            .take(limit_us.saturating_add(1))
-            .collect();
-        let mut more = page.len() > limit_us;
+        let parsed = match opened.status_snapshot.take() {
+            Some(snapshot) if cursor > 0 => snapshot,
+            _ => status::status(&opened.git)?,
+        };
+        let page = status_page(&parsed, skip, limit_us.saturating_add(1));
+        let total = page.total;
+        opened.status_snapshot = Some(parsed);
+        let snapshot = opened.status_snapshot.as_ref().expect("just stored");
+        let branch = &snapshot.branch;
+        let counts = json!({
+            "staged": snapshot.staged.len(),
+            "unstaged": snapshot.unstaged.len(),
+            "untracked": snapshot.untracked.len(),
+            "conflicted": snapshot.conflicted.len(),
+        });
+        let mut more = page.items.len() > limit_us;
         let mut lists = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut used = 0usize;
-        for (item, side) in page.into_iter().take(limit_us) {
+        for (item, side) in page.items.into_iter().take(limit_us) {
             let cost = item.to_string().len() + 1;
             if used + cost > HEADER_BUDGET && page_len(&lists.0, &lists.1, &lists.2, &lists.3) > 0 {
                 more = true;
@@ -268,15 +262,22 @@ impl GitService {
         }))
     }
 
-    /// `git log`, paged by skip cursor, memoized on `(HEAD, cursor, limit)` in a capped memo.
+    /// `git log`, paged by skip cursor, memoized in a capped memo keyed on the HEAD resolved
+    /// for this call plus the watcher's change counter (refs and index moved), so a commit,
+    /// checkout or fetch never leaves a page seen before stale.
     pub fn log(&mut self, params: &Value) -> ScodeResult<Value> {
         let opened = self.trusted_mut()?;
         let cursor = u64_param(params, "cursor")?.unwrap_or(0);
         let limit = u64_param(params, "limit")?
             .unwrap_or(DEFAULT_LOG_LIMIT)
             .min(MAX_LOG_LIMIT);
-        let head = opened.info.head.oid.clone().unwrap_or_default();
-        let key = (head, cursor, limit);
+        let head = opened
+            .repo
+            .gix
+            .head_id()
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let key = (head, opened.watcher.changes(), cursor, limit);
         let cached = opened.log_memo.get(&key).cloned();
         let fetched: Vec<Commit> = match cached {
             Some(commits) => commits,
@@ -344,7 +345,13 @@ impl GitService {
             None
         };
         let root = opened.repo.workdir.as_deref().unwrap_or(&opened.repo.root);
-        let size = diff::worktree_size(root, path);
+        let head_blob = || format!("HEAD:{path}");
+        let size = if staged {
+            diff::blob_size(&opened.git, &format!(":{path}"))
+                .or_else(|| diff::blob_size(&opened.git, &head_blob()))
+        } else {
+            diff::worktree_size(root, path).or_else(|| diff::blob_size(&opened.git, &head_blob()))
+        };
         diff::diff_text(&opened.git, base.as_deref(), staged, path, max_bytes, size)
     }
 
@@ -411,6 +418,7 @@ impl GitService {
             "gitRuns": opened.map_or(0, |o| o.git.runs()),
             "watch": { "buffered": buffered, "seq": seq },
             "memo": opened.map_or(0, |o| o.log_memo.len()),
+            "changes": opened.map_or(0, |o| o.watcher.changes()),
             "threads": thread_count(),
         })
     }
@@ -486,6 +494,36 @@ fn u64_param(params: &Value, key: &str) -> ScodeResult<Option<u64>> {
             format!("{key}: not an integer"),
             other.to_string(),
         )),
+    }
+}
+
+/// Items `skip..skip + take` of `staged ++ unstaged ++ untracked ++ conflicted`, with `total`.
+struct StatusPage {
+    items: Vec<(Value, Side)>,
+    total: u64,
+}
+
+fn status_page(parsed: &StatusParse, skip: usize, take: usize) -> StatusPage {
+    let lists = [
+        (&parsed.staged, Side::Staged),
+        (&parsed.unstaged, Side::Unstaged),
+        (&parsed.untracked, Side::Untracked),
+        (&parsed.conflicted, Side::Conflicted),
+    ];
+    let total: usize = lists.iter().map(|(l, _)| l.len()).sum();
+    let mut items = Vec::new();
+    let mut start = skip;
+    for (list, side) in lists {
+        let end = start.saturating_add(take.saturating_sub(items.len()));
+        if start < list.len() {
+            let hi = end.min(list.len());
+            items.extend(list[start..hi].iter().map(|c| (to_value(c), side)));
+        }
+        start = start.saturating_sub(list.len());
+    }
+    StatusPage {
+        items,
+        total: total as u64,
     }
 }
 

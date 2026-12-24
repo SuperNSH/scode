@@ -6,7 +6,9 @@
 //! `fsmonitor--daemon` skip list and the Linux non-recursive work-tree watch. Replaced: the
 //! per-folder inotify walk (one watch per directory, hundreds on a big tree) by a single watch
 //! on the git dir (recursive) and one on the work-tree root; the `git check-ignore` process
-//! spawn on new build folders by nothing (events there are reported, the host decides).
+//! spawn on new build folders by nothing (events there are reported, the host decides). A
+//! linked work tree also watches its common dir (one level, plus `refs/` recursive): its
+//! branches live there, not under the private git dir.
 //!
 //! Threads: only notify's own backend thread. Raw events set a pending flag and wake the
 //! condvar; a blocked `watch` waits for `DEBOUNCE` of quiet (or `MAX_WAIT` since the burst
@@ -85,6 +87,9 @@ struct State {
     oldest: u64,
     /// `seq` of the newest event ever emitted (0 before the first).
     newest: u64,
+    /// Raw bursts seen, emitted or still debouncing; a cache key over it goes stale with the
+    /// next change, not with the next emission.
+    changes: u64,
     /// Set while `close` runs so a blocked `watch` returns at once.
     closed: bool,
 }
@@ -100,31 +105,24 @@ pub struct Watcher {
     watcher: Option<RecommendedWatcher>,
 }
 
-/// Classifies a path relative to the repository (`git_dir` first, then the work tree).
-/// `None` for events that cannot change what the panel shows.
+/// Classifies a path relative to the repository (`git_dir`, then the common dir of a linked
+/// work tree, then the work tree). `None` for events that cannot change what the panel shows.
 #[must_use]
-pub fn classify(git_dir: &Path, workdir: Option<&Path>, path: &Path) -> Option<EventKind> {
+pub fn classify(
+    git_dir: &Path,
+    common_dir: &Path,
+    workdir: Option<&Path>,
+    path: &Path,
+) -> Option<EventKind> {
     if let Ok(rel) = path.strip_prefix(git_dir) {
-        let parts: Vec<&str> = rel
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(s) => s.to_str(),
-                _ => None,
-            })
-            .collect();
-        let first = parts.first().copied();
-        if matches!(first, Some("objects" | "lfs")) {
-            return None;
-        }
-        if first.is_some_and(|p| p.starts_with("fsmonitor--daemon")) {
-            return None;
-        }
-        return Some(match parts.as_slice() {
-            ["HEAD"] => EventKind::Head,
-            ["index"] | ["index.lock"] => EventKind::Index,
-            ["config"] | ["hooks" | "info", ..] | ["description"] => EventKind::Config,
-            _ => EventKind::Refs,
-        });
+        return classify_git_path(rel);
+    }
+    if let Ok(rel) = path.strip_prefix(common_dir) {
+        return match classify_git_path(rel) {
+            // why: the common dir's HEAD is the main work tree's, a ref change for this panel
+            Some(EventKind::Head) => Some(EventKind::Refs),
+            kind => kind,
+        };
     }
     if workdir.is_some_and(|w| path.starts_with(w)) {
         return Some(EventKind::Workdir);
@@ -132,14 +130,44 @@ pub fn classify(git_dir: &Path, workdir: Option<&Path>, path: &Path) -> Option<E
     None
 }
 
+/// Kind of a file below a git dir (`objects/` and `lfs/` are noise).
+fn classify_git_path(rel: &Path) -> Option<EventKind> {
+    let parts: Vec<&str> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect();
+    let first = parts.first().copied();
+    if matches!(first, Some("objects" | "lfs")) {
+        return None;
+    }
+    if first.is_some_and(|p| p.starts_with("fsmonitor--daemon")) {
+        return None;
+    }
+    Some(match parts.as_slice() {
+        ["HEAD"] => EventKind::Head,
+        ["index"] | ["index.lock"] => EventKind::Index,
+        ["config"] | ["hooks" | "info", ..] | ["description"] => EventKind::Config,
+        _ => EventKind::Refs,
+    })
+}
+
 impl Watcher {
-    /// Starts watching `repo`'s git dir (recursive) and work-tree root (one level).
+    /// Starts watching `repo`'s git dir (recursive), the common dir of a linked work tree
+    /// (one level, plus `refs/` recursive) and the work-tree root (one level).
     pub fn start(repo: &Repo) -> ScodeResult<Self> {
-        Self::start_paths(&repo.git_dir, repo.workdir.as_deref())
+        Self::start_paths(&repo.git_dir, &repo.common_dir, repo.workdir.as_deref())
     }
 
-    /// Watches `git_dir` (recursive) and `workdir` (one level).
-    pub fn start_paths(git_dir: &Path, workdir: Option<&Path>) -> ScodeResult<Self> {
+    /// Watches `git_dir` (recursive), `common_dir` (one level, plus its `refs/` recursive,
+    /// when it differs from `git_dir`) and `workdir` (one level).
+    pub fn start_paths(
+        git_dir: &Path,
+        common_dir: &Path,
+        workdir: Option<&Path>,
+    ) -> ScodeResult<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 oldest: 1,
@@ -148,9 +176,15 @@ impl Watcher {
             cv: Condvar::new(),
         });
         let git_dir = git_dir.to_path_buf();
+        let common_dir = if common_dir == git_dir {
+            git_dir.clone()
+        } else {
+            common_dir.to_path_buf()
+        };
         let workdir = workdir.map(Path::to_path_buf);
         let event_shared = shared.clone();
         let event_git_dir = git_dir.clone();
+        let event_common_dir = common_dir.clone();
         let event_workdir = workdir.clone();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(event) = res else { return };
@@ -164,7 +198,14 @@ impl Watcher {
             let kinds: Vec<EventKind> = event
                 .paths
                 .iter()
-                .filter_map(|p| classify(&event_git_dir, event_workdir.as_deref(), p))
+                .filter_map(|p| {
+                    classify(
+                        &event_git_dir,
+                        &event_common_dir,
+                        event_workdir.as_deref(),
+                        p,
+                    )
+                })
                 .collect();
             if !kinds.is_empty() {
                 mark(&event_shared, &kinds);
@@ -177,6 +218,18 @@ impl Watcher {
                 ScodeError::new(ErrorCode::Io, format!("watch {}", git_dir.display()))
                     .with_detail(e.to_string())
             })?;
+        if common_dir != git_dir {
+            let mut watch = |target: &Path, mode: RecursiveMode| {
+                watcher.watch(target, mode).map_err(|e| {
+                    ScodeError::new(ErrorCode::Io, format!("watch {}", target.display()))
+                        .with_detail(e.to_string())
+                })
+            };
+            watch(&common_dir, RecursiveMode::NonRecursive)?;
+            if common_dir.join("refs").is_dir() {
+                watch(&common_dir.join("refs"), RecursiveMode::Recursive)?;
+            }
+        }
         if let Some(workdir) = &workdir
             && workdir != &git_dir
         {
@@ -281,6 +334,11 @@ impl Watcher {
         let state = self.shared.state.lock();
         (state.events.len(), state.newest)
     }
+
+    /// Bursts seen so far (emitted or pending); changes on every raw repository event.
+    pub fn changes(&self) -> u64 {
+        self.shared.state.lock().changes
+    }
 }
 
 impl Drop for Watcher {
@@ -362,6 +420,7 @@ fn plain_repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
 fn mark(shared: &Shared, kinds: &[EventKind]) {
     let mut state = shared.state.lock();
     let now = Instant::now();
+    state.changes += 1;
     state.pending.extend(kinds);
     if state.first_pending.is_none() {
         state.first_pending = Some(now);
@@ -386,9 +445,42 @@ mod tests {
     }
 
     #[test]
+    fn linked_worktree_common_dir() {
+        let kind = |p: &str| {
+            classify(
+                Path::new("/m/.git/worktrees/wt"),
+                Path::new("/m/.git"),
+                Some(Path::new("/m/wt")),
+                Path::new(p),
+            )
+        };
+        assert_eq!(kind("/m/.git/refs/heads/topic"), Some(EventKind::Refs));
+        assert_eq!(
+            kind("/m/.git/refs/remotes/origin/main"),
+            Some(EventKind::Refs)
+        );
+        assert_eq!(kind("/m/.git/packed-refs"), Some(EventKind::Refs));
+        assert_eq!(
+            kind("/m/.git/HEAD"),
+            Some(EventKind::Refs),
+            "the main work tree's HEAD"
+        );
+        assert_eq!(kind("/m/.git/config"), Some(EventKind::Config));
+        assert_eq!(kind("/m/.git/objects/ab/cdef"), None);
+        assert_eq!(kind("/m/.git/worktrees/wt/HEAD"), Some(EventKind::Head));
+        assert_eq!(kind("/m/.git/worktrees/wt/index"), Some(EventKind::Index));
+        assert_eq!(kind("/m/wt/src/main.rs"), Some(EventKind::Workdir));
+        assert_eq!(
+            kind("/m/src/main.rs"),
+            None,
+            "the main work tree is not ours"
+        );
+    }
+
+    #[test]
     fn ignore_rules() {
         let (git, work) = repo_parts();
-        let kind = |p: &str| classify(&git, work.as_deref(), Path::new(p));
+        let kind = |p: &str| classify(&git, &git, work.as_deref(), Path::new(p));
         assert_eq!(kind("/r/.git/objects/ab/cdef"), None);
         assert_eq!(kind("/r/.git/lfs/x"), None);
         assert_eq!(kind("/r/.git/fsmonitor--daemon.ipc"), None);
@@ -404,7 +496,7 @@ mod tests {
     #[test]
     fn buffer_is_capped_and_reports_truncation() {
         let (_dir, git_dir, workdir) = plain_repo();
-        let watcher = Watcher::start_paths(&git_dir, Some(&workdir)).unwrap();
+        let watcher = Watcher::start_paths(&git_dir, &git_dir, Some(&workdir)).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         assert!(
             watcher
@@ -442,7 +534,7 @@ mod tests {
     #[test]
     fn debounce_waits_for_quiet_time() {
         let (_dir, git_dir, workdir) = plain_repo();
-        let watcher = Watcher::start_paths(&git_dir, Some(&workdir)).unwrap();
+        let watcher = Watcher::start_paths(&git_dir, &git_dir, Some(&workdir)).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         watcher.settle();
         let cursor = watcher.stats().1;
@@ -483,13 +575,13 @@ mod tests {
     fn bare_repository_has_no_workdir() {
         let git = std::path::PathBuf::from("/b.git");
         assert_eq!(
-            classify(&git, None, Path::new("/b.git/HEAD")),
+            classify(&git, &git, None, Path::new("/b.git/HEAD")),
             Some(EventKind::Head)
         );
         assert_eq!(
-            classify(&git, None, Path::new("/b.git/MERGE_HEAD")),
+            classify(&git, &git, None, Path::new("/b.git/MERGE_HEAD")),
             Some(EventKind::Refs)
         );
-        assert_eq!(classify(&git, None, Path::new("/elsewhere")), None);
+        assert_eq!(classify(&git, &git, None, Path::new("/elsewhere")), None);
     }
 }

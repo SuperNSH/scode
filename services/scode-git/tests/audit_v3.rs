@@ -557,7 +557,7 @@ fn low_path_is_literal_not_a_pattern() {
             "diff_text {path}: {patch}"
         );
         assert!(
-            patch.contains(&format!("b/{path} ")),
+            patch.contains(&format!("b/{path}\n")),
             "diff_text {path}: {patch}"
         );
     }
@@ -625,7 +625,10 @@ fn low_staged_diff_text_uses_the_index_blob_size() {
         "the worktree file is small: {result}"
     );
     assert_eq!(result["sizeBytes"], 6);
-    assert!(result["patch"].as_str().unwrap().contains("-line 1699999"));
+    assert!(
+        result["patch"].as_str().unwrap().contains("-line 0\n"),
+        "{result}"
+    );
     supervisor.close(&handle).unwrap();
 }
 

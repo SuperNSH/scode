@@ -61,12 +61,14 @@ fn is_filter_command(key: &str) -> bool {
     !driver.is_empty() && matches!(command, "clean" | "smudge" | "process")
 }
 
-/// Builds the `git` command line: no optional locks, no fsmonitor daemon, no quoting, no colour,
-/// no automatic gc or maintenance, no signature verification; then one `-c key=` per entry of
+/// Builds the `git` command line: no optional locks, literal pathspecs (a path holding `*`,
+/// `[` or `?` is a path, never a glob), no fsmonitor daemon, no quoting, no colour, no
+/// automatic gc or maintenance, no signature verification; then one `-c key=` per entry of
 /// `overrides` (blanks a configured command); never prompts; `LC_ALL=C`; an empty environment.
 fn command(root: &Path, overrides: &[String]) -> Command {
     let mut c = Command::new("git");
     c.arg("--no-optional-locks")
+        .arg("--literal-pathspecs")
         .arg("-C")
         .arg(root)
         .args(["-c", "core.fsmonitor=false"])
@@ -173,9 +175,13 @@ impl Pipes {
             let mut idx = 0;
             if stdout.is_some() {
                 if ready[idx]
-                    && read_into(stdout.as_ref().expect("checked"), &mut buf, &mut |bytes| {
-                        buffers.push_out(bytes)
-                    })
+                    && read_side(
+                        stdout.as_ref().expect("checked"),
+                        &mut buf,
+                        &mut buffers,
+                        false,
+                        deadline,
+                    )
                 {
                     stdout = None;
                 }
@@ -183,9 +189,13 @@ impl Pipes {
             }
             if stderr.is_some()
                 && ready[idx]
-                && read_into(stderr.as_ref().expect("checked"), &mut buf, &mut |bytes| {
-                    buffers.push_err(bytes)
-                })
+                && read_side(
+                    stderr.as_ref().expect("checked"),
+                    &mut buf,
+                    &mut buffers,
+                    true,
+                    deadline,
+                )
             {
                 stderr = None;
             }
@@ -194,14 +204,29 @@ impl Pipes {
     }
 }
 
-/// Reads what is available on `fd`, handing each chunk to `sink`; `true` at EOF or on an
-/// error.
-fn read_into(fd: impl AsFd, buf: &mut [u8], sink: &mut dyn FnMut(&[u8])) -> bool {
+/// Reads what is available on `fd` (stderr when `err`) into `buffers` until the pipe drains,
+/// the deadline passes or the output cap is reached; `true` at EOF or on an error. The
+/// deadline and the cap hold inside this loop too: a writer that keeps the pipe full never
+/// lets a single `read` come back short.
+fn read_side(
+    fd: impl AsFd,
+    buf: &mut [u8],
+    buffers: &mut Buffers,
+    err: bool,
+    deadline: Instant,
+) -> bool {
     loop {
+        if Instant::now() >= deadline || buffers.total > MAX_OUTPUT {
+            return false;
+        }
         match rustix::io::read(fd.as_fd(), &mut *buf) {
             Ok(0) => return true,
             Ok(n) => {
-                sink(&buf[..n]);
+                if err {
+                    buffers.push_err(&buf[..n]);
+                } else {
+                    buffers.push_out(&buf[..n]);
+                }
                 if n < buf.len() {
                     return false;
                 }
@@ -504,6 +529,58 @@ mod tests {
         }
         assert!(!alive, "the child past the deadline was killed");
         assert_eq!(git.runs(), 1);
+    }
+
+    #[test]
+    fn a_pipe_that_is_always_full_cannot_escape_the_deadline_or_the_cap() {
+        let dir = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
+        let pidfile = dir.path().join("pid");
+        let git = Git::new(dir.path());
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                &format!("echo $$ > '{}'; exec python3 -c \"import os,fcntl\nfcntl.fcntl(1, 1031, 1<<20)\nb=b'x'*(1<<20)\nwhile True: os.write(1,b)\"", pidfile.display()),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel::<ScodeResult<Vec<u8>>>();
+        std::thread::spawn(move || {
+            let _ =
+                tx.send(git.run_command(&mut command, "endless", Duration::from_millis(300), &[]));
+        });
+        let result = rx.recv_timeout(Duration::from_secs(15));
+        let elapsed = started.elapsed();
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        if result.is_err() {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .output();
+        }
+        let error = result
+            .expect("an endless writer escaped the deadline")
+            .unwrap_err();
+        eprintln!("endless writer: {error:?} after {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+        assert!(
+            matches!(error.code, ErrorCode::Timeout | ErrorCode::Unsupported),
+            "{error:?}"
+        );
+        let mut alive = true;
+        for _ in 0..200 {
+            alive = std::fs::metadata(format!("/proc/{pid}/stat")).is_ok();
+            if !alive {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive, "the writer was killed");
     }
 
     #[test]
