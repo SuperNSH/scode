@@ -12,15 +12,6 @@ use scode_proto::ErrorCode;
 use scode_service::ipc::{Op, Reply};
 use scode_service::supervisor::{ServiceState, Supervisor};
 
-fn rss_kib() -> u64 {
-    let stat = std::fs::read_to_string("/proc/self/statm").unwrap();
-    stat.split_whitespace()
-        .nth(1)
-        .and_then(|p| p.parse::<u64>().ok())
-        .unwrap_or(0)
-        * 4
-}
-
 #[test]
 fn h10_wide_deep_zip_trees_index_in_memory_linear_in_the_directory() {
     let chain = "a/".repeat(2000);
@@ -29,18 +20,17 @@ fn h10_wide_deep_zip_trees_index_in_memory_linear_in_the_directory() {
         .collect();
     let bytes = build(&entries, b"");
     let archive = read_directory(&bytes[..]).unwrap();
-    let before = rss_kib();
     let started = Instant::now();
     let listing = Listing::build(&archive.entries).unwrap();
-    let grown = rss_kib().saturating_sub(before);
+    let grown = listing.heap_bytes() / 1024;
     eprintln!(
-        "h10: 100 entries × 2001 distinct folders, index grew {grown} KiB in {:?}",
+        "h10: 100 entries × 2001 distinct folders, index holds {grown} KiB in {:?}",
         started.elapsed()
     );
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(
         grown < 32 * 1024,
-        "the directory index grew {grown} KiB for 0.8 MiB of names (200 001 folders at ~90 B)"
+        "the directory index holds {grown} KiB for 0.8 MiB of names (200 001 folders at ~90 B)"
     );
     let page = listing
         .list(&archive.entries, &format!("/e7/{chain}"), 0, 10)

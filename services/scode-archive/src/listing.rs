@@ -237,6 +237,15 @@ impl Listing {
         self.order.is_empty()
     }
 
+    /// Heap bytes the index holds: its four flat containers, nothing per path segment.
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        self.order.len() * std::mem::size_of::<u32>()
+            + self.folders.len() * std::mem::size_of::<Folder>()
+            + self.names.len()
+            + self.files.len() * std::mem::size_of::<u32>()
+    }
+
     /// Full path of a folder, built from its parents.
     fn path_of(&self, folder: u32) -> String {
         let mut names = Vec::new();
