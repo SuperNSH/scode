@@ -22,6 +22,10 @@ fn linux_sandbox_denies_fs_net_exec_but_keeps_threads_fd0_and_memfd() {
     let probe_dir = dir.path().join("probe");
     std::fs::create_dir(&probe_dir).unwrap();
     std::fs::write(probe_dir.join("victim.txt"), b"victim").unwrap();
+    let victim_mode = std::fs::metadata(probe_dir.join("victim.txt"))
+        .unwrap()
+        .permissions()
+        .mode();
     let mut launch = Launch::new(doc, args("sandbox-selftest"));
     launch.sandbox = true;
     launch.env.push((
@@ -106,10 +110,9 @@ fn linux_sandbox_denies_fs_net_exec_but_keeps_threads_fd0_and_memfd() {
         std::fs::metadata(probe_dir.join("victim.txt"))
             .unwrap()
             .permissions()
-            .mode()
-            & 0o777,
-        0o644,
-        "victim.txt was chmod-ed"
+            .mode(),
+        victim_mode,
+        "victim.txt was chmod-ed or chown-ed under the sandbox"
     );
     let fd0 = &report["fd0_probes"];
     let ferr = |key: &str| fd0[key]["err"].as_str().unwrap_or_default().to_owned();

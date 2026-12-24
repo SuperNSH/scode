@@ -273,7 +273,7 @@ fn run_probes() -> serde_json::Value {
         );
         report.insert(
             "raw_x32_kill".into(),
-            serde_json::json!(errno(call(0x4000_0000 + 62))),
+            serde_json::json!(errno(call1(0x4000_0000 + 62, parent))),
         );
         let forked = call(57);
         if forked == 0 {
