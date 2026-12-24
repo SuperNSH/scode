@@ -110,6 +110,63 @@ fn large_file_policy(
 /// (W16-M2: reload builds its replacement from the bytes it
 /// already read, so a second-read failure cannot lose the
 /// buffer after the old entry was closed).
+/// Decodes `bytes` for an entry on reload: with the encoding the
+/// user chose explicitly (`EncodingInfo::explicit`), else detection.
+pub(crate) fn decode_for_entry(encoding: &EncodingInfo, bytes: &[u8]) -> ScodeResult<Decoded> {
+    if encoding.explicit && encoding.encoding != scode_workspace::Encoding::Guessed {
+        let (text, bom, eol, dominant_eol) =
+            crate::gaps::decode_as_encoding(bytes, encoding.encoding)?;
+        return Ok(Decoded {
+            text,
+            encoding: encoding.encoding,
+            lossy: false,
+            bom,
+            eol,
+            dominant_eol,
+            guessed_label: None,
+        });
+    }
+    Ok(decode(bytes))
+}
+
+/// The one open gate every path into an editor buffer goes through
+/// (open, reload, reopen, automatic reload): the router must classify
+/// `path` as text and the content must not be binary, unless
+/// `allow_binary` was consented. A missing file is left to the read.
+pub(crate) fn open_gate(path: &Path, bytes: &[u8], allow_binary: bool) -> ScodeResult<()> {
+    classify_gate(path, allow_binary)?;
+    binary_gate(path, bytes, allow_binary)
+}
+
+/// The header half of [`open_gate`]: runs before any body byte is
+/// read, so a refused file costs its first 64 KiB and nothing else.
+pub(crate) fn classify_gate(path: &Path, allow_binary: bool) -> ScodeResult<()> {
+    match crate::classify::classify_path(path) {
+        Ok(resource)
+            if !matches!(
+                resource.kind,
+                crate::classify::ResourceKind::TextSource { .. }
+            ) && !allow_binary =>
+        {
+            return Err(crate::classify::refusal(path, &resource.kind));
+        }
+        Ok(_) => {}
+        Err(e) if e.code == ErrorCode::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+fn binary_gate(path: &Path, bytes: &[u8], allow_binary: bool) -> ScodeResult<()> {
+    if !allow_binary && crate::gaps::is_binary_bytes(bytes) {
+        return Err(ScodeError::new(
+            ErrorCode::Unsupported,
+            format!("{} is a binary file", path.display()),
+        ));
+    }
+    Ok(())
+}
+
 fn open_document_locked_inner(
     state: &mut AppState,
     project: ProjectHandle,
@@ -118,45 +175,43 @@ fn open_document_locked_inner(
     prefetched: Option<Vec<u8>>,
     opts: &OpenOpts,
 ) -> ScodeResult<DocHandle> {
+    open_document_locked_mode(state, project, path, persist, prefetched, opts, false)
+}
+
+/// [`open_document_locked_inner`] with `reopen = true` building a
+/// second entry for a path that may already be open (reload): the
+/// caller closes the old entry only once the new one exists.
+fn open_document_locked_mode(
+    state: &mut AppState,
+    project: ProjectHandle,
+    path: &Path,
+    persist: bool,
+    prefetched: Option<Vec<u8>>,
+    opts: &OpenOpts,
+    reopen: bool,
+) -> ScodeResult<DocHandle> {
     let root = project_root(state, project)?;
     let resolved = resolve_inside(&root, path)?;
-    if let Some(existing) = crate::poll::document_at(state, project, &resolved, None) {
+    if !reopen && let Some(existing) = crate::poll::document_at(state, project, &resolved, None) {
         return Ok(existing);
     }
-    let classified = match crate::classify::classify_path(&resolved) {
-        Ok(resource) => Some(resource),
-        Err(e) if e.code == ErrorCode::NotFound => None,
-        Err(e) => return Err(e),
-    };
-    if let Some(resource) = &classified
-        && !matches!(
-            resource.kind,
-            crate::classify::ResourceKind::TextSource { .. }
-        )
-        && !opts.allow_binary
-    {
-        return Err(crate::classify::refusal(&resolved, &resource.kind));
-    }
+    classify_gate(&resolved, opts.allow_binary)?;
     let raw = match prefetched {
         Some(bytes) => bytes,
         None => state.fs.read(&resolved, MAX_DOC_BYTES)?.as_slice().to_vec(),
     };
+    binary_gate(&resolved, &raw, opts.allow_binary)?;
     let doc_config = state.settings_effective.config().document;
     let (large_file_mode, syntax_enabled, lsp_enabled, size_read_only) =
         large_file_policy(state, raw.len(), opts);
     let decoded = decode(&raw);
     let binary = crate::gaps::is_binary_bytes(&raw);
-    if binary && !opts.allow_binary {
-        return Err(ScodeError::new(
-            ErrorCode::Unsupported,
-            format!("{} is a binary file", resolved.display()),
-        ));
-    }
     let (text, encoding) = if binary {
         (
             String::from_utf8_lossy(&raw).into_owned(),
             EncodingInfo {
                 encoding: scode_workspace::Encoding::Utf8,
+                explicit: false,
                 bom: false,
                 lossy: std::str::from_utf8(&raw).is_err(),
                 eol: decoded.eol,
@@ -169,6 +224,7 @@ fn open_document_locked_inner(
     };
     let meta = state.fs.metadata(&resolved).ok();
     let mtime = meta.and_then(|m| m.modified);
+    let path_is_symlink = meta.is_some_and(|m| m.is_symlink);
     let lang_found = language_for(&state.registry, &resolved, &text);
     let language_name = lang_found.as_ref().map(|(_, n)| n.clone());
     let syntax_language_id = lang_found.as_ref().map(|(id, _)| *id);
@@ -199,6 +255,7 @@ fn open_document_locked_inner(
         doc_id,
         project,
         path: resolved.clone(),
+        path_is_symlink,
         doc: DocumentRef::Headless(Box::new(shadow)),
         file_state,
         encoding,
@@ -315,20 +372,18 @@ fn open_document_shared_locked(
         Err(e) if e.code == ErrorCode::NotFound => (text.as_bytes().to_vec(), false),
         Err(e) => return Err(e),
     };
+    if existed {
+        open_gate(&resolved, &raw, opts.allow_binary)?;
+    }
     let (large_file_mode, syntax_enabled, lsp_enabled, size_read_only) =
         large_file_policy(state, raw.len(), opts);
     let decoded = decode(&raw);
     let binary = crate::gaps::is_binary_bytes(&raw);
-    if binary && !opts.allow_binary {
-        return Err(ScodeError::new(
-            ErrorCode::Unsupported,
-            format!("{} is a binary file", resolved.display()),
-        ));
-    }
     let encoding = if existed {
         if binary {
             EncodingInfo {
                 encoding: scode_workspace::Encoding::Utf8,
+                explicit: false,
                 bom: false,
                 lossy: std::str::from_utf8(&raw).is_err(),
                 eol: decoded.eol,
@@ -341,6 +396,7 @@ fn open_document_shared_locked(
     } else {
         EncodingInfo {
             encoding: scode_workspace::Encoding::Utf8,
+            explicit: false,
             bom: false,
             lossy: false,
             eol: decoded.eol,
@@ -384,13 +440,19 @@ fn open_document_shared_locked(
     let open_seq = state.next_open_seq;
     state.next_open_seq = state.next_open_seq.saturating_add(1);
     let disk_hash = hash_bytes(&raw);
-    let mut file_state = DocFileState::from_disk_with_edges(
-        resolved.clone(),
-        disk_hash,
-        scode_workspace::edge_hashes(&raw),
-        mtime,
-    );
-    file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
+    let mut file_state = if existed {
+        DocFileState::from_disk_with_edges(
+            resolved.clone(),
+            disk_hash,
+            scode_workspace::edge_hashes(&raw),
+            mtime,
+        )
+    } else {
+        DocFileState::never_existed(resolved.clone())
+    };
+    if existed {
+        file_state.disk_len = Some(u64::try_from(raw.len()).unwrap_or(u64::MAX));
+    }
     let disk_differs = existed && {
         let disk_text = if binary {
             String::from_utf8_lossy(&raw).into_owned()
@@ -405,6 +467,7 @@ fn open_document_shared_locked(
         doc_id,
         project,
         path: resolved.clone(),
+        path_is_symlink: meta.is_some_and(|m| m.is_symlink),
         doc: DocumentRef::Shared(Box::new(shared)),
         file_state,
         encoding,
@@ -521,20 +584,39 @@ pub(crate) fn save_locked(
         )));
     }
     let path = entry.path.clone();
+    let opened_symlink = entry.path_is_symlink;
     let snapshot = entry.doc.snapshot();
     let shared_was_pending = entry.doc.is_shared() && entry.doc.pending();
     let text = snapshot.text().to_string();
     let rev = snapshot.revision();
-    // Backup the on-disk bytes before the first dirty write.
     let is_dirty = entry.doc.is_dirty();
-    let original: Option<Vec<u8>> = if is_dirty {
-        match state.fs.read(&path, MAX_DOC_BYTES) {
-            Ok(b) => Some(b.as_slice().to_vec()),
-            Err(e) if e.code == ErrorCode::NotFound => None,
-            Err(e) => return Err(e),
-        }
-    } else {
-        None
+    // Every save, dirty or not: the bytes on disk must still be the
+    // ones this document was last synced with (the watcher can miss
+    // a change), and the path must not have become a symlink after
+    // open (the write would follow it somewhere else).
+    let now_symlink = state
+        .fs
+        .metadata(&path)
+        .map(|meta| meta.is_symlink)
+        .unwrap_or(false);
+    if now_symlink != opened_symlink {
+        return Err(ScodeError::conflict(format!(
+            "save {}: the path {} a symbolic link since the document was opened; \
+             reopen it to save through the link",
+            path.display(),
+            if now_symlink {
+                "became"
+            } else {
+                "stopped being"
+            }
+        )));
+    }
+    let original: Option<scode_workspace::FileBytes> = {
+        let entry = state
+            .docs
+            .get_mut(&doc)
+            .ok_or_else(|| not_found("document"))?;
+        entry.file_state.verify_disk(state.fs.as_ref())?
     };
     let now_secs = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -542,7 +624,7 @@ pub(crate) fn save_locked(
         .unwrap_or(0);
     if is_dirty && let Some(bytes) = &original {
         let backups = BackupManager::new(state.paths.backups_dir());
-        backups.backup_before_first_write(&path, bytes, now_secs)?;
+        backups.backup_before_first_write(&path, bytes.as_slice(), now_secs)?;
     }
     let template = {
         let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
@@ -559,7 +641,10 @@ pub(crate) fn save_locked(
             .docs
             .get_mut(&doc)
             .ok_or_else(|| not_found("document"))?;
-        let report = entry.file_state.save(state.fs.as_ref(), &bytes)?;
+        let report =
+            entry
+                .file_state
+                .save_verified(state.fs.as_ref(), &bytes, original.as_ref())?;
         entry.move_prompt = crate::state::MovePrompt::None;
         let marked = entry.doc.mark_saved_current(rev);
         if allow_lossy {
@@ -1041,10 +1126,18 @@ impl App {
                     Err(_) => {
                         // why: the placeholder stays installed in the project so quick-open and search keep working when the best engine fails to open.
                         drop(placeholder);
-                        let _ = watcher_thread.join();
+                        let watcher = watcher_thread.join().unwrap_or_else(|_| {
+                            Err(scode_proto::ScodeError::new(
+                                scode_proto::ErrorCode::Io,
+                                "watcher creation thread panicked",
+                            ))
+                        });
                         let mut st = state_arc.lock();
                         if let Some(proj) = st.projects.get_mut(&handle) {
                             proj.index_is_placeholder = false;
+                            if proj.watcher.is_none() {
+                                proj.watcher = watcher.ok();
+                            }
                         }
                         st.events.push_back(crate::types::AppEvent::RescanNeeded {
                             project: handle,
@@ -1187,8 +1280,14 @@ impl App {
                     notice: notice.clone(),
                     tab_states: tab_states.clone(),
                 });
-            // Offer crash backups newer than their documents.
+            // Offer crash backups newer than their documents; drop
+            // the ones their superseding save left 24 h behind.
             let backups = BackupManager::new(state.paths.backups_dir());
+            let now_secs = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = backups.cleanup_expired(now_secs);
             if let Ok(infos) = backups.find_newer_backups() {
                 for info in infos {
                     if info.doc_path.starts_with(&root_for_session) {
@@ -1226,10 +1325,12 @@ impl App {
             let state = self.state.lock();
             project_root(&state, handle)?
         };
-        // Policy handling under the lock (saves mutate docs).
+        // Policy handling, extraction and document closes under one
+        // lock hold: an edit landing between two holds would be
+        // dropped without a dirty check.
         let mut saved: Vec<PathBuf> = Vec::new();
         let mut discarded: Vec<PathBuf> = Vec::new();
-        {
+        let (client, closed_docs) = {
             let mut state = self.state.lock();
             let dirty_docs: Vec<(DocHandle, PathBuf)> = state
                 .docs
@@ -1271,10 +1372,6 @@ impl App {
                 saved.extend(dirty_docs.iter().map(|(_, p)| p.clone()));
             }
             flush_session_locked(&mut state, handle);
-        }
-        // Extract the project, then shut servers down unlocked.
-        let (client, closed_docs) = {
-            let mut state = self.state.lock();
             let doc_handles: Vec<DocHandle> = state
                 .docs
                 .values()
@@ -1287,16 +1384,8 @@ impl App {
                 if let Some(entry) = state.docs.get(&doc) {
                     closed_paths.push(entry.reported_path());
                 }
-                client_arc = state.projects.get(&handle).and_then(|p| p.client.clone());
-                let _ = close_document_locked(&mut state, doc, false);
-                // close_document_locked persisted the session per
-                // doc (with tabs shrinking); restore the saved
-                // session once below with the pre-close tabs.
+                close_document_locked(&mut state, doc, false)?;
             }
-            // Re-persist the pre-close tab list (docs are gone now,
-            // so rebuild from closed_paths order is lost; instead
-            // the session was persisted before extraction above).
-            let _ = &client_arc;
             for stream in state
                 .searches
                 .values()
@@ -1467,13 +1556,14 @@ impl App {
     /// shut down (pre-fix only the last one was).
     pub fn revoke_trust(&self, root: &Path) -> ScodeResult<()> {
         let target = canon(root);
-        let (clients, docs) = {
+        let (clients, docs, write_error) = {
             let mut state = self.state.lock();
             state.trust.revoke(&target);
             let _ = state.fs.create_dir_all(state.paths.root());
-            state
+            let write_error = state
                 .trust
-                .save(state.fs.as_ref(), &state.paths.trust_file())?;
+                .save(state.fs.as_ref(), &state.paths.trust_file())
+                .err();
             crate::intel::reload_settings_locked(&mut state, false);
             let roots: Vec<(ProjectHandle, PathBuf)> = state
                 .projects
@@ -1509,7 +1599,7 @@ impl App {
                     entry.clear_code_actions();
                 }
             }
-            (clients, docs)
+            (clients, docs, write_error)
         };
         if !docs.is_empty() {
             self.hub.cancel_for_docs(&docs);
@@ -1518,7 +1608,10 @@ impl App {
             self.shutdown_client_blocking(client);
         }
         self.hub.notify_poll();
-        Ok(())
+        match write_error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// Capabilities for `root` (090 section 11): all false
@@ -1580,7 +1673,13 @@ impl App {
         }
         let handle = {
             let mut state = self.state.lock();
-            open_document_locked(&mut state, p, &resolved, true)?
+            match open_document_locked(&mut state, p, &resolved, true) {
+                Ok(handle) => handle,
+                Err(e) => {
+                    let _ = state.fs.remove(&resolved, false);
+                    return Err(e);
+                }
+            }
         };
         // W15 L2: didCreateFiles (best-effort to Ready servers;
         // the doc open above lazily starts the server, so a
@@ -1760,8 +1859,13 @@ impl App {
                 None => false,
             };
             notified |= doc_notified;
+            let new_is_symlink = state
+                .fs
+                .metadata(&new_path)
+                .is_ok_and(|meta| meta.is_symlink);
             if let Some(entry) = state.docs.get_mut(&doc) {
                 entry.path = new_path.clone();
+                entry.path_is_symlink = new_is_symlink;
                 entry.file_state.path = new_path.clone();
                 entry.clear_code_actions();
                 entry.backup = None;
@@ -1843,16 +1947,9 @@ impl App {
             }
         }
         let mut uris_to_notify: Vec<String> = vec![path_to_file_uri(&resolved)];
+        let client = state.live_client(p);
+        state.fs.remove(&resolved, true)?;
         for doc in affected {
-            if dirty == DirtyPolicy::Prompt && state.docs.get(&doc).is_some_and(is_dirty_entry) {
-                return Err(ScodeError::conflict(format!(
-                    "delete_file {}: document is dirty (Prompt policy)",
-                    resolved.display()
-                )));
-            }
-            if dirty == DirtyPolicy::SaveAll && state.docs.get(&doc).is_some_and(is_dirty_entry) {
-                retry_still_dirty_for_close_locked(&mut state, doc, "delete_file")?;
-            }
             if let Some(e) = state.docs.get(&doc) {
                 let uri = path_to_file_uri(&e.path);
                 if !uris_to_notify.contains(&uri) {
@@ -1861,8 +1958,6 @@ impl App {
             }
             close_document_locked(&mut state, doc, false)?;
         }
-        let client = state.live_client(p);
-        state.fs.remove(&resolved, true)?;
         persist_session_locked(&mut state, p);
         if let Some(client) = &client {
             let refs: Vec<&str> = uris_to_notify.iter().map(String::as_str).collect();
@@ -2013,6 +2108,23 @@ impl App {
         save_locked(&mut state, doc, allow_lossy)
     }
 
+    /// Saves one document as UTF-8 (no BOM, EOL style kept) after
+    /// `save_document` refused with `E_ENCODING` because the
+    /// document's encoding cannot hold some of its characters; the
+    /// document's encoding becomes UTF-8 for later saves.
+    pub fn save_document_as_utf8(&self, doc: DocHandle) -> ScodeResult<SaveReport> {
+        let mut state = self.state.lock();
+        {
+            let entry = state
+                .docs
+                .get_mut(&doc)
+                .ok_or_else(|| not_found("document"))?;
+            let template = entry.encoding.decoded_with(String::new());
+            entry.encoding = EncodingInfo::from_decoded(&scode_workspace::as_utf8(&template));
+        }
+        save_locked(&mut state, doc, false)
+    }
+
     /// Saves every dirty document in the project (W15 L3:
     /// clean documents are not rewritten); failures are
     /// collected, not fatal.
@@ -2064,23 +2176,16 @@ impl App {
         Ok(report)
     }
 
-    /// Reloads from disk by recreating the mirror (never a
-    /// setValue-style mutation of the old entry): the old handle
-    /// becomes invalid and a new one is returned.
+    /// Reloads from disk: every check runs before anything changes,
+    /// so a refusal (missing, binary, undecodable) leaves the
+    /// document, its tab and its text exactly as they were. A
+    /// headless mirror is recreated (the old handle becomes invalid
+    /// and a new one is returned); an editor-shared document is
+    /// resynced through its sink under the same handle, so the
+    /// editor buffer stays attached.
     pub fn reload_document(&self, doc: DocHandle) -> ScodeResult<DocHandle> {
-        // W15 H2: read FIRST, under one lock hold. Pre-fix this
-        // closed first and read second, so a missing/deleted
-        // file returned Err AND destroyed the doc+buffer.
-        // `Reload` on DeletedOnDisk therefore keeps the buffer
-        // (PRD 090 section 6) instead of losing it.
-        //
-        // W16-M2: the replacement is built from those first-read
-        // bytes (exactly one read). Pre-fix the bytes were
-        // discarded and `open_document_locked` re-read after the
-        // close, so a second-read failure (delete/change between
-        // the reads) still lost the buffer.
         let mut state = self.state.lock();
-        let (project, path, opts, was_read_only, detached) = {
+        let (project, path, opts, detached, shared, carried) = {
             let e = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
             let opts = OpenOpts {
                 allow_binary: e.binary,
@@ -2091,8 +2196,9 @@ impl App {
                 e.project,
                 e.path.clone(),
                 opts,
-                e.read_only,
                 e.is_detached(),
+                e.doc.is_shared(),
+                (e.tab_state.clone(), e.backup.clone(), e.read_only),
             )
         };
         if detached {
@@ -2102,22 +2208,67 @@ impl App {
             ));
         }
         let bytes = state.fs.read(&path, MAX_DOC_BYTES)?.as_slice().to_vec();
-        if crate::gaps::is_binary_bytes(&bytes) && !opts.allow_binary {
-            return Err(ScodeError::new(
-                ErrorCode::Unsupported,
-                format!("{} is a binary file", path.display()),
-            ));
-        }
-        close_document_locked(&mut state, doc, false)?;
-        if was_read_only {
-            state.readonly_paths.insert(path.clone());
+        open_gate(&path, &bytes, opts.allow_binary)?;
+        let mtime = state.fs.metadata(&path).ok().and_then(|m| m.modified);
+        let hash = hash_bytes(&bytes);
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let edges = scode_workspace::edge_hashes(&bytes);
+        if shared {
+            let entry = state
+                .docs
+                .get_mut(&doc)
+                .ok_or_else(|| not_found("document"))?;
+            let decoded = decode_for_entry(&entry.encoding, &bytes)?;
+            let pre_text = if entry.syntax.is_some() {
+                entry.doc.text()
+            } else {
+                String::new()
+            };
+            let resync_text = entry.resync_text(&decoded.text, decoded.dominant_eol);
+            let delta = entry.doc.resync_forced(
+                entry.doc_id,
+                &resync_text,
+                scode_proto::ChangeOrigin::ExternalReload,
+            )?;
+            let rev = delta.to;
+            if entry.syntax.is_some()
+                && let Ok(ies) =
+                    crate::features::input_edits_for_delta(&pre_text, delta.edits_slice())
+                && let Some(syntax) = &mut entry.syntax
+            {
+                syntax.edited(&ies);
+            }
+            entry.syntax_stale = true;
+            let explicit = entry.encoding.explicit;
+            entry.encoding = EncodingInfo::from_decoded(&decoded);
+            entry.encoding.explicit = explicit;
+            entry.binary = crate::gaps::is_binary_bytes(&bytes);
+            entry.file_state.reload();
+            entry.file_state.disk_hash = hash;
+            entry.file_state.disk_len = Some(len);
+            entry.file_state.disk_edges = edges;
+            entry.file_state.disk_mtime = mtime;
+            entry.file_state.never_existed = false;
+            entry.move_prompt = crate::state::MovePrompt::None;
+            entry.doc.mark_saved_current(rev);
+            let entry_ref = state.docs.get(&doc).ok_or_else(|| not_found("document"))?;
+            lsp_forward_delta(&state, entry_ref, &delta);
+            state
+                .events
+                .push_back(AppEvent::DocumentReloaded { doc, rev });
+            persist_session_locked(&mut state, project);
+            return Ok(doc);
         }
         let reloaded =
-            open_document_locked_inner(&mut state, project, &path, true, Some(bytes), &opts);
-        if reloaded.is_err() && was_read_only {
-            crate::state::refresh_readonly_path(&mut state, &path);
+            open_document_locked_mode(&mut state, project, &path, true, Some(bytes), &opts, true)?;
+        if let Some(new) = state.docs.get_mut(&reloaded) {
+            new.tab_state = carried.0;
+            new.backup = carried.1;
+            new.read_only = carried.2;
         }
-        reloaded
+        close_document_locked(&mut state, doc, false)?;
+        crate::state::refresh_readonly_path(&mut state, &path);
+        Ok(reloaded)
     }
 
     /// Reverts to the on-disk text (same recreation as reload).
@@ -2240,7 +2391,7 @@ mod w81_tests {
         path
     }
 
-    fn scratch_dir(label: &str) -> PathBuf {
+    pub(super) fn scratch_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -2249,7 +2400,7 @@ mod w81_tests {
         dir
     }
 
-    fn fixture(files: &[(&str, &str)]) -> (App, PathBuf, ProjectHandle) {
+    pub(super) fn fixture(files: &[(&str, &str)]) -> (App, PathBuf, ProjectHandle) {
         let dir = scratch_dir("fx");
         let root = dir.join("proj");
         std::fs::create_dir_all(&root).unwrap();
@@ -3085,7 +3236,7 @@ mod w87_tests {
         }
     }
 
-    fn scratch_dir(label: &str) -> PathBuf {
+    pub(super) fn scratch_dir(label: &str) -> PathBuf {
         let base = std::env::var_os("TMPDIR")
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
@@ -3389,5 +3540,61 @@ mod w87_tests {
             info.path == f.main && !info.dirty && f.app.document_text(f.keeper).unwrap() == LIB,
             "the control: {info:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod audit_v3_tests {
+    use super::*;
+    use crate::AppConfig;
+
+    #[test]
+    fn h2_save_as_utf8_rewrites_a_latin1_document_with_unmappable_characters() {
+        let (app, root, project) = super::w81_tests::fixture(&[("latin1.txt", "caf\u{e9}\n")]);
+        let path = root.join("latin1.txt");
+        std::fs::write(&path, b"caf\xe9\n").unwrap();
+        let doc = app.open_document(project, &path).unwrap();
+        assert_eq!(
+            app.document(doc).unwrap().encoding,
+            scode_workspace::Encoding::Latin1
+        );
+        app.document_edited(doc, "caf\u{e9} \u{1F600}\n").unwrap();
+        let refused = app.save_document(doc).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Encoding);
+        assert_eq!(std::fs::read(&path).unwrap(), b"caf\xe9\n");
+        app.save_document_as_utf8(doc).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            "caf\u{e9} \u{1F600}\n".as_bytes()
+        );
+        let info = app.document(doc).unwrap();
+        assert_eq!(info.encoding, scode_workspace::Encoding::Utf8);
+        assert!(!info.dirty);
+    }
+
+    #[test]
+    fn low_revoke_trust_stops_language_servers_even_when_the_store_write_fails() {
+        let dir = super::w81_tests::scratch_dir("revoke-write");
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let fs = scode_workspace::FaultInjectingFs::failing(
+            scode_workspace::LocalFs::with_trash_root(dir.join("trash")),
+            scode_workspace::FaultStep::BeforeWrite,
+        );
+        let mut config = AppConfig::with_storage_root(dir.join("storage"));
+        config.fs = Some(Arc::new(fs));
+        let app = App::new(config).unwrap();
+        let project = app.open_project(&root, TrustDecision::Trusted).unwrap();
+        let state = app.state.lock();
+        assert!(
+            state.projects.get(&project).unwrap().trusted,
+            "in-memory grant"
+        );
+        drop(state);
+        let err = app.revoke_trust(&root).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Io, "{err}");
+        assert!(!app.capabilities(&root).lsp);
+        let state = app.state.lock();
+        assert!(!state.projects.get(&project).unwrap().trusted);
     }
 }

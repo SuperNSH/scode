@@ -726,32 +726,41 @@ pub(crate) fn reload_settings_locked(state: &mut AppState, rescan_recipes: bool)
     events
 }
 
+/// One non-recursive watch per settings folder (plus the root, to see
+/// `.scode`/`.vscode` appear): never a second recursive watch of the
+/// whole project. The thread sleeps on the watcher channel and takes
+/// the app lock only when a settings file changed (or every two
+/// seconds to notice the project closing); without a watcher it polls
+/// the two files' mtimes twice a second, still lock-free until one
+/// changes.
 pub(crate) fn start_project_settings_watcher(app: &App, handle: ProjectHandle, root: PathBuf) {
     let state_weak: Weak<parking_lot::Mutex<AppState>> = Arc::downgrade(&app.state);
     let hub_weak: Weak<crate::types::CompletedHub> = Arc::downgrade(&app.hub);
     let compat = root.join(".vscode/settings.json");
     let workspace = root.join(".scode/settings.json");
     let _ = scode_proto::thread_names::spawn_named("scode-app-settings-ws", move || {
-        let mut watcher =
-            scode_workspace::Watcher::with_timeout(&root, Duration::from_millis(50), &[]).ok();
-        loop {
-            {
-                let Some(state_arc) = state_weak.upgrade() else {
-                    break;
-                };
-                let exists = state_arc.lock().projects.contains_key(&handle);
-                if !exists {
-                    break;
+        let folders = [root.join(".scode"), root.join(".vscode")];
+        let mut watcher = scode_workspace::Watcher::new_non_recursive(&root, &[]).ok();
+        if let Some(w) = watcher.as_mut() {
+            for folder in &folders {
+                if folder.is_dir() {
+                    let _ = w.add_path(folder);
                 }
             }
+        }
+        let mut seen: Option<(Option<std::time::SystemTime>, Option<std::time::SystemTime>)> = None;
+        loop {
+            if state_weak.upgrade().is_none() {
+                break;
+            }
             let event = match &mut watcher {
-                Some(w) => w.recv_timeout(Duration::from_millis(2)).ok().flatten(),
+                Some(w) => w.recv_timeout(Duration::from_secs(2)).ok().flatten(),
                 None => {
-                    std::thread::sleep(Duration::from_millis(20));
+                    std::thread::sleep(Duration::from_millis(500));
                     None
                 }
             };
-            let relevant = match event {
+            let relevant = match &event {
                 Some(WatchEvent::Batch(events)) => events.iter().any(|ev| {
                     ev.path == compat
                         || ev.path == workspace
@@ -759,8 +768,26 @@ pub(crate) fn start_project_settings_watcher(app: &App, handle: ProjectHandle, r
                         || ev.old_path.as_deref() == Some(workspace.as_path())
                 }),
                 Some(WatchEvent::RescanNeeded) => true,
-                None => false,
+                None => {
+                    if watcher.is_some() {
+                        false
+                    } else {
+                        let stamps = (mtime_of(&compat), mtime_of(&workspace));
+                        let changed = seen.is_some_and(|seen| seen != stamps);
+                        seen = Some(stamps);
+                        changed
+                    }
+                }
             };
+            if let Some(WatchEvent::Batch(events)) = &event
+                && let Some(w) = watcher.as_mut()
+            {
+                for folder in &folders {
+                    if events.iter().any(|ev| &ev.path == folder) && folder.is_dir() {
+                        let _ = w.add_path(folder);
+                    }
+                }
+            }
             if relevant {
                 let Some(state_arc) = state_weak.upgrade() else {
                     break;
@@ -780,6 +807,12 @@ pub(crate) fn start_project_settings_watcher(app: &App, handle: ProjectHandle, r
     });
 }
 
+fn mtime_of(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+}
+
 fn append_recipe_error_warnings(state: &AppState, report: &mut SettingsReport) {
     for status in &state.recipe_status {
         if let Some(error) = &status.error {
@@ -796,6 +829,9 @@ fn append_recipe_error_warnings(state: &AppState, report: &mut SettingsReport) {
     }
 }
 
+/// The user settings file and the LSP config folder under the storage
+/// root, watched non-recursively (the root plus `lsp/`); the thread
+/// waits on the watcher channel and locks the app only to reload.
 pub(crate) fn spawn_config_watcher(app: &App) {
     let state_weak: Weak<parking_lot::Mutex<AppState>> = Arc::downgrade(&app.state);
     let hub_weak: Weak<crate::types::CompletedHub> = Arc::downgrade(&app.hub);
@@ -808,25 +844,29 @@ pub(crate) fn spawn_config_watcher(app: &App) {
         )
     };
     let _ = scode_proto::thread_names::spawn_named("scode-app-settings-cfg", move || {
-        let mut watcher =
-            scode_workspace::Watcher::with_timeout(&root, Duration::from_millis(50), &[]).ok();
+        let mut watcher = scode_workspace::Watcher::new_non_recursive(&root, &[]).ok();
+        if let Some(w) = watcher.as_mut()
+            && lsp_dir.is_dir()
+        {
+            let _ = w.add_path(&lsp_dir);
+        }
+        let mut seen: Option<Option<std::time::SystemTime>> = None;
         loop {
-            {
-                if state_weak.upgrade().is_none() {
-                    break;
-                }
+            if state_weak.upgrade().is_none() {
+                break;
             }
             let event = match &mut watcher {
-                Some(w) => w.recv_timeout(Duration::from_millis(2)).ok().flatten(),
+                Some(w) => w.recv_timeout(Duration::from_secs(2)).ok().flatten(),
                 None => {
-                    std::thread::sleep(Duration::from_millis(20));
+                    std::thread::sleep(Duration::from_millis(500));
                     None
                 }
             };
-            let relevant = match event {
+            let relevant = match &event {
                 Some(WatchEvent::Batch(events)) => events.iter().any(|ev| {
                     ev.path == user_file
                         || ev.old_path.as_deref() == Some(user_file.as_path())
+                        || ev.path == lsp_dir
                         || ev.path.starts_with(&lsp_dir)
                         || ev
                             .old_path
@@ -834,8 +874,24 @@ pub(crate) fn spawn_config_watcher(app: &App) {
                             .is_some_and(|p| p.starts_with(&lsp_dir))
                 }),
                 Some(WatchEvent::RescanNeeded) => true,
-                None => false,
+                None => {
+                    if watcher.is_some() {
+                        false
+                    } else {
+                        let stamp = mtime_of(&user_file);
+                        let changed = seen.is_some_and(|seen| seen != stamp);
+                        seen = Some(stamp);
+                        changed
+                    }
+                }
             };
+            if let Some(WatchEvent::Batch(events)) = &event
+                && let Some(w) = watcher.as_mut()
+                && events.iter().any(|ev| ev.path == lsp_dir)
+                && lsp_dir.is_dir()
+            {
+                let _ = w.add_path(&lsp_dir);
+            }
             if relevant {
                 let Some(state_arc) = state_weak.upgrade() else {
                     break;
@@ -1057,11 +1113,11 @@ impl App {
                 SettingsLayers::from_sources(&candidate_sources).merge_with_trust(trusted);
             let _ = settings_from_effective(&candidate);
             if let Some(text) = &user_text {
-                let _ = state.fs.write_atomic(
+                state.fs.write_atomic(
                     &user_path,
                     text.as_bytes(),
                     scode_workspace::WriteOptions::default(),
-                );
+                )?;
             }
             reload_settings_locked(&mut state, false);
         }

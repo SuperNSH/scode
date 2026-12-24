@@ -3,7 +3,8 @@
 //! viewer, service or document read touches its bytes.
 //!
 //! Rules (magic first; a file extension never decides anything):
-//! 1. `%PDF-` within the first 1 KiB → [`ResourceKind::Pdf`].
+//! 1. `%PDF-` within the first 1 KiB, leading the file or in a header
+//!    that is not clean text → [`ResourceKind::Pdf`].
 //! 2. `PK\x03\x04` / `PK\x05\x06` / `PK\x07\x08` → [`ResourceKind::Archive`].
 //! 3. A header `imagesize` recognises (and that is not clean text) →
 //!    [`ResourceKind::StandardRaster`] when PNG/JPEG/WebP/GIF/ICO/BMP
@@ -328,7 +329,18 @@ pub fn classify_bytes(head: &[u8], total_len: u64) -> ResourceKind {
 
 fn is_pdf(head: &[u8]) -> bool {
     let scan = &head[..head.len().min(PDF_SCAN_BYTES)];
-    scan.len() >= 5 && scan.windows(5).any(|w| w == b"%PDF-")
+    if !scan.windows(5).any(|w| w == b"%PDF-") {
+        return false;
+    }
+    // The marker leads the file (optionally after whitespace), or the
+    // header is not clean text: a source file merely mentioning
+    // `%PDF-` is text.
+    let first = scan
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(0);
+    let leads = scan[first..].starts_with(b"%PDF-");
+    leads || std::str::from_utf8(head).is_err() || head.contains(&0)
 }
 
 fn is_zip(head: &[u8]) -> bool {
@@ -515,6 +527,31 @@ pub(crate) fn refusal(path: &Path, kind: &ResourceKind) -> ScodeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m2_pdf_marker_must_lead_or_the_header_must_be_binary() {
+        for (bytes, pdf) in [
+            (&b"%PDF-1.4\n1 0 obj\n"[..], true),
+            (&b"\n \t%PDF-1.7\n"[..], true),
+            (&b"junk before %PDF-1.4\n\x00\x01\xff"[..], true),
+            (&b"junk %PDF-1.4 but all ascii text\n"[..], false),
+            (
+                &b"// docs: see %PDF- in the spec\nfn main() {}\n"[..],
+                false,
+            ),
+            (include_bytes!("project.rs"), false),
+            (include_bytes!("classify.rs"), false),
+            (include_bytes!("poll.rs"), false),
+        ] {
+            let kind = classify_bytes(bytes, bytes.len() as u64);
+            assert_eq!(
+                matches!(kind, ResourceKind::Pdf { .. }),
+                pdf,
+                "{kind:?} for {:?}",
+                String::from_utf8_lossy(&bytes[..bytes.len().min(40)])
+            );
+        }
+    }
 
     #[test]
     fn tag_matches_serde_variant_name() {

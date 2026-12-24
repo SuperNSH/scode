@@ -2457,6 +2457,7 @@ dependencies = [
  "notify-debouncer-full",
  "parking_lot 0.13.0",
  "proptest",
+ "rustix",
  "scode-proto",
  "serde",
  "serde_json",
