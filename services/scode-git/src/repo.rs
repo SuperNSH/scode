@@ -59,10 +59,11 @@ pub struct OpenInfo {
     pub bare: bool,
     /// A shallow clone.
     pub shallow: bool,
-    /// Version of the `git` CLI (`2.47.3`).
+    /// Version of the `git` CLI (`2.47.3`); `None` when the folder is not trusted, because
+    /// then no `git` was run.
     #[serde(rename = "gitVersion")]
-    pub git_version: String,
-    /// The host trusts this repository (recorded, not enforced here).
+    pub git_version: Option<String>,
+    /// The host trusts this repository; until then the service runs no `git` on it.
     pub trusted: bool,
 }
 
@@ -85,8 +86,10 @@ fn short(name: &gix::bstr::BStr) -> String {
 }
 
 /// Opens `root` (a work tree, one of its sub-directories, or a bare repository) with the
-/// `git` runner `git` (whose invocation counter `git --version` feeds).
-pub fn open_with(root: &Path, trusted: bool, git: &Git) -> ScodeResult<(Repo, OpenInfo)> {
+/// `git` runner `git` (whose invocation counter `git --version` feeds). Without a runner the
+/// repository is described by gix alone (`trusted: false`, no `gitVersion`): the folder's
+/// config is only read, nothing it names is run.
+pub fn open_with(root: &Path, trusted: bool, git: Option<&Git>) -> ScodeResult<(Repo, OpenInfo)> {
     let gix_repo = gix::open(root)
         .or_else(|_| gix::discover(root))
         .map_err(|e| {
@@ -99,9 +102,12 @@ pub fn open_with(root: &Path, trusted: bool, git: &Git) -> ScodeResult<(Repo, Op
     describe(gix_repo, root, trusted, git)
 }
 
-/// [`open_with`] with a fresh runner (no shared counter).
+/// [`open_with`] with a fresh runner (no shared counter) for a trusted repository.
 pub fn open(root: &Path, trusted: bool) -> ScodeResult<(Repo, OpenInfo)> {
-    open_with(root, trusted, &Git::new(root))
+    match trusted {
+        true => open_with(root, true, Some(&Git::new(root))),
+        false => open_with(root, false, None),
+    }
 }
 
 /// Wraps an already-open gix repository.
@@ -109,7 +115,7 @@ pub fn describe(
     mut gix_repo: gix::Repository,
     root: &Path,
     trusted: bool,
-    git: &Git,
+    git: Option<&Git>,
 ) -> ScodeResult<(Repo, OpenInfo)> {
     gix_repo.object_cache_size_if_unset(OBJECT_CACHE);
     let workdir = gix_repo.workdir().map(Path::to_path_buf);
@@ -145,10 +151,15 @@ pub fn describe(
     };
     let bare = gix_repo.is_bare();
     let shallow = gix_repo.is_shallow().unwrap_or(false);
-    let git_version = git.text(&["--version"]).and_then(|out| {
-        parse_version(&out)
-            .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "git --version: unexpected output"))
-    })?;
+    let git_version = git
+        .map(|git| git.text(&["--version"]))
+        .transpose()?
+        .map(|out| {
+            parse_version(&out).ok_or_else(|| {
+                ScodeError::new(ErrorCode::Parse, "git --version: unexpected output")
+            })
+        })
+        .transpose()?;
     let to_string = |p: &Path| p.to_string_lossy().into_owned();
     let info = OpenInfo {
         root: to_string(&root),

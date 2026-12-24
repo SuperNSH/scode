@@ -112,8 +112,11 @@ fn run_joined(
     git.run(&all)
 }
 
-/// The patch of one file, cut at the last newline within `max_bytes`. `size` is the working
-/// tree file's size (the `BigFile` guard); `None` when it does not exist (a deletion).
+/// The patch of one file as the `patch` field of the result (UTF-8, lossy; an oversized
+/// result travels in the frame payload as JSON, see `scode-service` H3), cut at the last newline
+/// within `max_bytes`. `size` is what the `BigFile` guard measures: the working-tree file for
+/// a work-tree diff, the blob at `:path` for a staged one, the blob at `HEAD:path` for a
+/// deletion; `None` when none exists (an addition that was staged then unstaged).
 pub fn diff_text(
     git: &Git,
     staged_base: Option<&str>,
@@ -123,20 +126,22 @@ pub fn diff_text(
     size: Option<u64>,
 ) -> ScodeResult<Answer> {
     let size = size.unwrap_or(0);
+    let answer = |binary: bool, truncated: bool, patch: &str| Answer {
+        result: json!({
+            "path": path,
+            "staged": staged,
+            "binary": binary,
+            "truncated": truncated,
+            "len": patch.len(),
+            "sizeBytes": size,
+            "patch": patch,
+        }),
+        pixels: None,
+        payload: Vec::new(),
+        fds: Vec::new(),
+    };
     if plan(size) == Plan::Refuse {
-        return Ok(Answer {
-            result: json!({
-                "path": path,
-                "staged": staged,
-                "binary": true,
-                "truncated": false,
-                "len": 0,
-                "sizeBytes": size,
-            }),
-            pixels: None,
-            payload: Vec::new(),
-            fds: Vec::new(),
-        });
+        return Ok(answer(true, false, ""));
     }
     let mut args: Vec<String> = vec![
         "diff".into(),
@@ -157,28 +162,10 @@ pub fn diff_text(
         .split(|&b| b == b'\n')
         .any(|line| line.starts_with(b"Binary files "));
     if binary {
-        return Ok(Answer {
-            result: json!({ "path": path, "staged": staged, "binary": true, "truncated": false, "len": 0, "sizeBytes": size }),
-            pixels: None,
-            payload: Vec::new(),
-            fds: Vec::new(),
-        });
+        return Ok(answer(true, false, ""));
     }
     let (bytes, truncated) = cut(&out, max_bytes);
-    let len = bytes.len();
-    Ok(Answer {
-        result: json!({
-            "path": path,
-            "staged": staged,
-            "binary": false,
-            "truncated": truncated,
-            "len": len,
-            "sizeBytes": size,
-        }),
-        pixels: None,
-        payload: bytes,
-        fds: Vec::new(),
-    })
+    Ok(answer(false, truncated, &text(&bytes)))
 }
 
 /// Keeps at most `max_bytes`, ending on a line boundary when there is one.
@@ -200,6 +187,12 @@ fn cut(out: &[u8], max_bytes: u64) -> (Vec<u8>, bool) {
 pub fn worktree_size(root: &Path, path: &str) -> Option<u64> {
     let full = root.join(path);
     std::fs::symlink_metadata(&full).ok().map(|m| m.len())
+}
+
+/// Size in bytes of the blob `spec` names (`:path`, `HEAD:path`), `None` when there is none.
+pub fn blob_size(git: &Git, spec: &str) -> Option<u64> {
+    let out = git.run_tolerating(&["cat-file", "-s", spec], &[128]).ok()?;
+    String::from_utf8_lossy(&out).trim().parse().ok()
 }
 
 /// `E_PARSE` with the number in `detail`.

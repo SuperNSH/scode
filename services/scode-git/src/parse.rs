@@ -241,10 +241,16 @@ pub fn parse_numstat(out: &str) -> Vec<LineStat> {
 pub const MAX_SUBJECT: usize = 1024;
 /// Most decorations kept per commit.
 pub const MAX_REFS: usize = 64;
+/// Longest author name and email kept (bytes, on a char boundary).
+pub const MAX_IDENTITY: usize = 256;
+/// Most parent oids kept per commit (an octopus merge can name thousands).
+pub const MAX_PARENTS: usize = 128;
 
 /// Parses `git log --format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%D%x00` output (7 NUL-terminated
 /// fields per commit). A trailing partial record is dropped; the subject is cut at
-/// [`MAX_SUBJECT`] bytes and the decorations at [`MAX_REFS`], so one commit always fits a header.
+/// [`MAX_SUBJECT`] bytes, the author name and email at [`MAX_IDENTITY`], the parents at
+/// [`MAX_PARENTS`] and the decorations at [`MAX_REFS`]: every field of a commit is bounded
+/// whatever the object holds, so one commit always fits a header.
 #[must_use]
 pub fn parse_log(out: &str) -> Vec<Commit> {
     let parts: Vec<&str> = out.split('\0').collect();
@@ -257,10 +263,11 @@ pub fn parse_log(out: &str) -> Vec<Commit> {
             parents: f[1]
                 .split(' ')
                 .filter(|p| !p.is_empty())
+                .take(MAX_PARENTS)
                 .map(str::to_owned)
                 .collect(),
-            author: f[2].to_owned(),
-            email: f[3].to_owned(),
+            author: cut_utf8(f[2], MAX_IDENTITY),
+            email: cut_utf8(f[3], MAX_IDENTITY),
             time: f[4].parse().unwrap_or(0),
             subject: cut_utf8(f[5], MAX_SUBJECT),
             subject_truncated: f[5].len() > MAX_SUBJECT,
@@ -370,6 +377,25 @@ mod tests {
         assert_eq!(commits[0].refs, vec!["main"]);
         assert_eq!(commits[1].parents, vec!["a1"]);
         assert!(commits[1].refs.is_empty());
+    }
+
+    #[test]
+    fn log_bounds_every_field_of_a_hostile_commit() {
+        let wide = "é".repeat(70_000);
+        let parents: Vec<String> = (0..1_000).map(|i| format!("{i:040x}")).collect();
+        let commits = parse_log(&format!(
+            "a\0{}\0{wide}\0{wide}\0t\0s\0{}\0",
+            parents.join(" "),
+            (0..1_000)
+                .map(|i| format!("r{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        let c = &commits[0];
+        assert!(c.author.len() <= MAX_IDENTITY && c.email.len() <= MAX_IDENTITY);
+        assert_eq!(c.parents.len(), MAX_PARENTS);
+        assert_eq!(c.refs.len(), MAX_REFS);
+        assert!(serde_json::to_string(c).unwrap().len() < 8192);
     }
 
     #[test]
