@@ -38,6 +38,7 @@ pub const BIG_STRINGS: &str = include_str!("../fixtures/big_strings.wat");
 pub const START_READS: &str = include_str!("../fixtures/start_reads.wat");
 pub const EVENT_READS: &str = include_str!("../fixtures/event_reads.wat");
 pub const ACTIVATE_READS: &str = include_str!("../fixtures/activate_reads.wat");
+pub const HUGE_ERROR: &str = include_str!("../fixtures/huge_error.wat");
 
 /// A manifest requesting `capabilities`.
 pub fn manifest(name: &str, capabilities: &[&str]) -> Vec<u8> {

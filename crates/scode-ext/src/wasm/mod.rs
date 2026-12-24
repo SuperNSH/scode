@@ -44,6 +44,9 @@ pub const INSTANTIATION_FUEL: u64 = 50_000_000;
 pub const MAX_MEMORIES_PER_INSTANCE: usize = 64;
 /// The `editor.read` operation name, which gets the longer deadline.
 pub const OP_EDITOR_READ: &str = "editor.read";
+/// Guest error text a refusal keeps, in bytes: a longer string is cut here and its real length
+/// named, so a guest cannot make the host copy its whole linear memory into one error.
+pub const MAX_GUEST_ERROR_BYTES: usize = 16 * 1024;
 
 /// Limits for every instance of a host (PRD 070 §8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -423,9 +426,14 @@ impl Instance {
                 self.activated = true;
                 Ok(())
             }
-            Ok(Err(message)) => Err(self.fail_with(
-                Fault::new("protocol").with_detail(format!("activate refused: {message}")),
-            )),
+            Ok(Err(message)) => {
+                let (kept, note) = kept_guest_error(&message);
+                let mut detail = format!("activate refused: {kept}");
+                if let Some(note) = note {
+                    detail.push_str(&format!(" ({note})"));
+                }
+                Err(self.fail_with(Fault::new("protocol").with_detail(detail)))
+            }
             Err(error) => Err(error),
         }
     }
@@ -440,6 +448,7 @@ impl Instance {
 
     /// One RPC: `call(op, json) -> json`, only while activated. Fuel is refilled, the epoch
     /// deadline is set from the op (`editor.read` gets the longer one), and any trap is sticky.
+    /// A guest error string is kept up to [`MAX_GUEST_ERROR_BYTES`]; the detail names the cut.
     pub fn call(&mut self, op: &str, json: &str) -> ScodeResult<String> {
         self.enter()?;
         self.calls += 1;
@@ -455,10 +464,15 @@ impl Instance {
         self.store.set_epoch_deadline(deadline_ms / EPOCH_TICK_MS);
         match self.extension.call_call(&mut self.store, op, json) {
             Ok(Ok(reply)) => Ok(reply),
-            Ok(Err(message)) => Err(ScodeError::new(
-                ErrorCode::Parse,
-                format!("extension refused {op}: {message}"),
-            )),
+            Ok(Err(message)) => {
+                let (kept, note) = kept_guest_error(&message);
+                let error =
+                    ScodeError::new(ErrorCode::Parse, format!("extension refused {op}: {kept}"));
+                Err(match note {
+                    Some(note) => error.with_detail(note),
+                    None => error,
+                })
+            }
             Err(error) => Err(self.fail(error)),
         }
     }
@@ -554,6 +568,16 @@ impl Instance {
             None => Fault::new("protocol").with_detail(error.to_string()),
         }
     }
+}
+
+fn kept_guest_error(message: &str) -> (&str, Option<String>) {
+    let mut end = message.len().min(MAX_GUEST_ERROR_BYTES);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    let note = (end < message.len())
+        .then(|| format!("guest error string cut at {end} of {} bytes", message.len()));
+    (&message[..end], note)
 }
 
 fn internal(error: wasmtime::Error) -> ScodeError {

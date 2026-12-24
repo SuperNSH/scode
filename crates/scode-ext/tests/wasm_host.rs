@@ -18,6 +18,12 @@ const FOREIGN_IMPORT: &str = include_str!("fixtures/foreign_import.wat");
 const WASI_IMPORT: &str = include_str!("fixtures/wasi_import.wat");
 const TWO_MEMORIES: &str = include_str!("fixtures/two_memories.wat");
 const START_LOOP: &str = include_str!("fixtures/start_loop.wat");
+const HUGE_ERROR: &str =
+    include_str!("../../../services/scode-ext-host/tests/fixtures/huge_error.wat");
+const ACTIVATE_HUGE_ERROR: &str =
+    include_str!("../../../services/scode-ext-host/tests/fixtures/activate_huge_error.wat");
+const HUGE_ERROR_BYTES: usize = 102_400;
+const GUEST_ERROR_CAP: usize = 16 * 1024;
 
 /// `well_behaved.wat` (one memory of its own) plus `count` core modules, each owning one
 /// 1-page memory.
@@ -385,6 +391,72 @@ fn well_behaved_round_trip_and_refusals() {
     assert!(host.compile_bytes(b"\0asm").is_err());
     assert!(format!("{host:?}").contains("Limits"));
     assert!(format!("{instance:?}").contains("calls: 1"));
+}
+
+fn activated(host: &Host, wat: &str, grants: &[Capability]) -> Instance {
+    let component = host.compile(wat).unwrap();
+    let mut instance = Instance::new(host, &component, Box::new(NoEditor), grants).unwrap();
+    instance.activate().unwrap();
+    instance
+}
+
+#[test]
+fn followup_3_guest_error_string_is_capped_at_16_kib() {
+    let host = Host::new(Limits::default()).unwrap();
+    let mut instance = activated(&host, HUGE_ERROR, &[]);
+    let error = instance.call("boom", "{}").unwrap_err();
+    eprintln!(
+        "measured: {HUGE_ERROR_BYTES}-byte guest error → message {} bytes, detail {} bytes",
+        error.message.len(),
+        error.detail.as_ref().map_or(0, String::len)
+    );
+    assert_eq!(error.code, ErrorCode::Parse);
+    let prefix = "extension refused boom: ";
+    assert!(
+        error.message.starts_with(&format!("{prefix}bbbb")),
+        "{}",
+        &error.message[..prefix.len() + 4]
+    );
+    assert!(
+        error.message.len() <= prefix.len() + GUEST_ERROR_CAP,
+        "message {} bytes",
+        error.message.len()
+    );
+    let detail = error.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("16384") && detail.contains("102400"),
+        "the detail names the cut and the real length: {error:?}"
+    );
+    assert!(detail.len() <= 256, "{error:?}");
+    assert!(instance.fault().is_none(), "a refusal is not a fault");
+    assert_eq!(instance.call("echo", "x").unwrap(), "x");
+}
+
+#[test]
+fn followup_3_activate_refusal_string_is_capped_at_16_kib() {
+    let host = Host::new(Limits::default()).unwrap();
+    let component = host.compile(ACTIVATE_HUGE_ERROR).unwrap();
+    let mut instance = Instance::new(&host, &component, Box::new(NoEditor), &[]).unwrap();
+    let error = instance.activate().unwrap_err();
+    eprintln!(
+        "measured: {HUGE_ERROR_BYTES}-byte activate refusal → message {} bytes, detail {} bytes",
+        error.message.len(),
+        error.detail.as_ref().map_or(0, String::len)
+    );
+    assert_eq!(error.code, ErrorCode::Parse);
+    let prefix = "activate refused: ";
+    let detail = error.detail.as_deref().unwrap_or_default();
+    assert!(detail.starts_with("activate refused: bbbb"), "{error:?}");
+    assert!(
+        detail.len() <= prefix.len() + GUEST_ERROR_CAP + 64,
+        "detail {} bytes",
+        detail.len()
+    );
+    assert!(detail.contains("cut at 16384 of 102400 bytes"), "{error:?}");
+    assert_eq!(
+        instance.fault().map(|f| f.reason.as_str()),
+        Some("protocol")
+    );
 }
 
 fn vm_rss_kb() -> u64 {
