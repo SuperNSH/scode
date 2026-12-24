@@ -1899,6 +1899,9 @@ impl DocumentSink for ShadowDoc {
                 batch.base_revision, self.doc_id, self.rev
             )));
         }
+        if batch.is_noop() && batch.new_revision == batch.base_revision {
+            return Ok(());
+        }
         if Some(batch.new_revision) != self.rev.as_u64().checked_add(1) {
             return Err(ScodeError::conflict(format!(
                 "edit batch new revision {} must advance {} by one",
@@ -2207,6 +2210,36 @@ mod tests {
             };
             proptest::prop_assert_eq!(&applied, &expected, "net edits must reproduce the batch");
         }
+    }
+
+    #[test]
+    fn noop_batch_at_same_revision_is_accepted_without_bump() {
+        let mut doc = ShadowDoc::new(DocId(12), "hello");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let _sub = DocumentSource::subscribe(
+            &doc,
+            Box::new(move |batch: &EditBatch| sink.lock().unwrap().push(batch.clone())),
+        );
+        let base = u64::from(doc.id());
+        let batch = EditBatch::new(
+            base,
+            0,
+            0,
+            vec![ByteChange {
+                start_byte: 2,
+                end_byte_exclusive: 2,
+                inserted: "".into(),
+            }]
+            .into(),
+        )
+        .expect("validate accepts a no-op batch at the same revision");
+        DocumentSink::edit(&mut doc, batch).expect("sink must agree with validate");
+        assert_eq!(doc.rev, Revision::ZERO);
+        assert_eq!(doc.text(), "hello");
+        let seen = seen.lock().unwrap();
+        assert!(seen.is_empty(), "nothing to publish: {seen:?}");
+        doc.assert_invariants();
     }
 
     #[test]
