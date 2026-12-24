@@ -118,7 +118,8 @@ fn catalog_probe_mock(bencher: Bencher) {
         env: Vec::new(),
     };
     bencher.bench(|| {
-        let catalog = catalog::probe(&spec, &root, &[], catalog::CATALOG_DEADLINE).expect("probe");
+        let catalog =
+            catalog::probe(&spec, &root, &[], catalog::CATALOG_DEADLINE, &|_| {}).expect("probe");
         assert_eq!(catalog.name.as_deref(), Some("acp-mock-agent"));
     });
 }

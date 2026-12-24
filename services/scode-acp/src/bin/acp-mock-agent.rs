@@ -13,7 +13,10 @@
 //! exits on stdin EOF), `--malformed` (writes garbage instead of the reply), `--crash` (exit 3
 //! mid-turn), `--chatty` (with `--ask`: a usage update, an unknown request and an unknown
 //! notification while the permission request is pending; logs `unknown-answered:<id>` when the
-//! unknown request gets its -32601), `--slow N` (sleep N ms before the updates), `--flood N`
+//! unknown request gets its -32601), `--drip N` (N chunks 300 ms apart), `--bigtitle`
+//! (a 70 KiB permission title), `--bigusage` (a 70 KiB usage update), `--noisy-stderr` (a
+//! 100 KiB stderr line), `--numeric` (numeric request ids), `--mute` (never answers, exits
+//! on stdin EOF), `--slow N` (sleep N ms before the updates), `--flood N`
 //! (N extra message chunks, for paging). The pid is written to `$ACP_MOCK_PIDFILE`; every method received is appended to
 //! `$ACP_MOCK_LOG`.
 
@@ -32,6 +35,12 @@ struct Mock {
     malformed: bool,
     crash: bool,
     chatty: bool,
+    big_title: bool,
+    big_usage: bool,
+    noisy_stderr: bool,
+    numeric: bool,
+    mute: bool,
+    drip: usize,
     slow_ms: u64,
     flood: usize,
     target: String,
@@ -54,6 +63,12 @@ fn main() -> ! {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    let drip = args
+        .iter()
+        .position(|a| a == "--drip")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let target = args
         .iter()
         .position(|a| a == "--target")
@@ -71,6 +86,12 @@ fn main() -> ! {
         malformed: flag("--malformed"),
         crash: flag("--crash"),
         chatty: flag("--chatty"),
+        big_title: flag("--bigtitle"),
+        big_usage: flag("--bigusage"),
+        noisy_stderr: flag("--noisy-stderr"),
+        numeric: flag("--numeric"),
+        mute: flag("--mute"),
+        drip,
         slow_ms,
         flood,
         target,
@@ -85,6 +106,9 @@ fn main() -> ! {
         let Ok(frame) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if mock.mute {
+            continue;
+        }
         let id = frame.get("id").cloned().unwrap_or(Value::Null);
         let method = frame["method"].as_str().unwrap_or_default().to_owned();
         let params = frame["params"].clone();
@@ -189,6 +213,12 @@ impl Mock {
         if self.hang {
             return true;
         }
+        if self.noisy_stderr {
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "{}", "x".repeat(100 * 1024));
+            let _ = stderr.flush();
+            std::thread::sleep(Duration::from_millis(200));
+        }
         if self.malformed {
             let mut stdout = std::io::stdout().lock();
             let _ = writeln!(stdout, "this is not json {{{{");
@@ -204,6 +234,10 @@ impl Mock {
         update(&chunk("mock"));
         for i in 0..self.flood {
             update(&chunk(&format!("chunk {i} ")));
+        }
+        for i in 0..self.drip {
+            std::thread::sleep(Duration::from_millis(300));
+            update(&chunk(&format!("drip {i} ")));
         }
         if self.evil {
             update(&json!({
@@ -229,16 +263,26 @@ impl Mock {
         }
         if self.ask {
             let target = &self.target;
+            let title = if self.big_title {
+                format!("Write {target} {}", "t".repeat(70 * 1024))
+            } else {
+                format!("Write {target}")
+            };
             let request = json!({
                 "sessionId": session,
-                "toolCall": { "toolCallId": "write-1", "title": format!("Write {target}"), "kind": "edit", "status": "pending", "locations": [{ "path": target }] },
+                "toolCall": { "toolCallId": "write-1", "title": title, "kind": "edit", "status": "pending", "locations": [{ "path": target }] },
                 "options": [
                     { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
                     { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
                 ]
             });
+            let id = if self.numeric {
+                json!(7)
+            } else {
+                json!("write-perm")
+            };
             out(
-                &json!({ "jsonrpc": "2.0", "id": "write-perm", "method": "session/request_permission", "params": request }),
+                &json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": request }),
             );
             if self.chatty {
                 update(&json!({ "sessionUpdate": "usage_update", "used": 999, "size": 200_000 }));
@@ -247,7 +291,11 @@ impl Mock {
                 );
                 update(&json!({ "sessionUpdate": "quota_update", "used": 3 }));
             }
-            let answer = self.await_reply(reader, "write-perm");
+            let answer = if self.numeric {
+                self.await_reply(reader, "7")
+            } else {
+                self.await_reply(reader, "write-perm")
+            };
             let allowed = answer["result"]["outcome"]["optionId"] == "allow";
             if allowed {
                 let _ = std::fs::write(target, "written by mock\n");
@@ -276,7 +324,13 @@ impl Mock {
             );
             update(&chunk(&format!("answered: {}", answer["result"])));
         }
-        update(&json!({ "sessionUpdate": "usage_update", "used": 120, "size": 200_000 }));
+        if self.big_usage {
+            update(
+                &json!({ "sessionUpdate": "usage_update", "used": 120, "size": 200_000, "note": "u".repeat(70 * 1024) }),
+            );
+        } else {
+            update(&json!({ "sessionUpdate": "usage_update", "used": 120, "size": 200_000 }));
+        }
         out(&json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }));
         true
     }
@@ -291,7 +345,11 @@ impl Mock {
             let Ok(frame) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if frame["id"] == id {
+            let same_id = frame["id"] == id
+                || frame["id"]
+                    .as_i64()
+                    .is_some_and(|n| id.parse::<i64>() == Ok(n));
+            if same_id {
                 return frame;
             }
             if frame["error"]["code"] == -32601

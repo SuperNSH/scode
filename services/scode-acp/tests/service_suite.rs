@@ -1,5 +1,6 @@
 //! The ops of `scode-acp` through the real `ProcessSupervisor` and the real binary, with the
 //! mock agent CLI. Every test ends with **0 agent processes** (asserted by [`Agents`]).
+//! `prompt` returns at once (`running`); a turn is followed with `events` ([`settled`]).
 
 mod common;
 
@@ -19,17 +20,12 @@ struct Agents {
 
 impl Drop for Agents {
     fn drop(&mut self) {
-        if std::thread::panicking() {
+        let survived = wait_until(Duration::from_secs(3), || self.tag.alive().is_empty());
+        let left = kill_survivors(&self.tag);
+        if std::thread::panicking() || survived {
             return;
         }
-        if wait_until(Duration::from_secs(3), || self.tag.alive().is_empty()) {
-            return;
-        }
-        panic!(
-            "{}: mock agents still alive: {:?}",
-            self.name,
-            self.tag.alive()
-        );
+        panic!("{}: mock agents were still alive: {:?}", self.name, left);
     }
 }
 
@@ -221,6 +217,7 @@ fn clean_turn_is_done_with_three_messages_and_the_agent_is_dead_at_turn_end() {
     assert_eq!(receipt["receipt"]["command"], json!(mock_exe(&dir)));
     assert!(receipt["receipt"]["atMs"].as_u64().unwrap() > 1_600_000_000_000);
     assert!(mock_log(&dir).is_empty(), "open spawns nothing");
+    let started = Instant::now();
     let reply = ok(&req(
         &supervisor,
         &handle,
@@ -228,29 +225,34 @@ fn clean_turn_is_done_with_three_messages_and_the_agent_is_dead_at_turn_end() {
         json!({ "text": "hello" }),
     )
     .unwrap());
+    assert!(
+        started.elapsed() < Duration::from_millis(1_500),
+        "prompt answers at once: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(reply["status"], "running", "{reply}");
+    assert_eq!(reply["turn"], 1);
+    let (reply, events) = settled(&supervisor, &handle);
     assert_eq!(reply["status"], "done");
     assert_eq!(reply["turn"], 1);
     assert_eq!(reply["stopReason"], "end_turn");
     assert_eq!(reply["usage"]["used"], 120);
     assert!(reply["next"].is_null(), "{}", reply);
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap_or(""))
+        .collect();
     assert_eq!(
-        kinds(&reply),
+        kinds,
         vec!["agent_message", "agent_message", "agent_message", "usage"]
     );
-    let texts: Vec<&str> = reply["events"]
-        .as_array()
-        .unwrap()
+    let texts: Vec<&str> = events
         .iter()
         .filter(|e| e["kind"] == "agent_message")
         .map(|e| e["text"].as_str().unwrap_or(""))
         .collect();
     assert_eq!(texts, vec!["Hello ", "from ", "mock"]);
-    let seqs: Vec<u64> = reply["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["seq"].as_u64().unwrap())
-        .collect();
+    let seqs: Vec<u64> = events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert_eq!(seqs, vec![1, 2, 3, 4]);
     let pid = mock_pid(&dir).expect("pidfile");
     assert!(!proc_exists(pid), "the agent was killed at turn end");
@@ -271,11 +273,12 @@ fn clean_turn_is_done_with_three_messages_and_the_agent_is_dead_at_turn_end() {
         json!({ "text": "again" }),
     )
     .unwrap());
-    assert_eq!(second["status"], "done");
+    assert_eq!(second["status"], "running");
     assert_eq!(second["turn"], 2);
+    let (second, events) = settled(&supervisor, &handle);
+    assert_eq!(second["status"], "done");
     assert_eq!(
-        second["events"].as_array().unwrap()[0]["seq"],
-        5,
+        events[0]["seq"], 5,
         "sequence numbers are monotonic across turns"
     );
     assert_eq!(
@@ -302,7 +305,7 @@ fn permission_ask_carries_the_agent_option_ids_and_the_choice_decides_the_write(
     let _guard = agents(&dir, "ask");
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
-    let reply = prompt(&supervisor, &handle, &dir, &["--ask"], "write it");
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &["--ask"], "write it");
     assert_eq!(reply["status"], "awaiting_permission");
     assert_eq!(reply["request"]["requestId"], "write-perm");
     assert_eq!(reply["request"]["tool"], Value::Null);
@@ -342,18 +345,25 @@ fn permission_ask_carries_the_agent_option_ids_and_the_choice_decides_the_write(
         json!({ "turn": 1, "requestId": "write-perm", "optionId": "reject" }),
     )
     .unwrap());
+    assert_ne!(resumed["status"], "error", "{resumed}");
+    let (resumed, events) = settled_after(&supervisor, &handle, &json!("write-perm"));
     assert_eq!(resumed["status"], "done");
     assert!(
         !root(&dir).join("notes.txt").exists(),
         "rejected write did not happen"
     );
-    assert_eq!(
-        kinds(&resumed),
-        vec!["permission", "tool_call_update", "usage"],
-        "events already delivered are not repeated"
-    );
-    assert_eq!(resumed["events"][0]["data"]["decision"], "deny");
-    assert_eq!(resumed["events"][1]["data"]["status"], "failed");
+    let decisions: Vec<Value> = events
+        .iter()
+        .filter(|e| e["kind"] == "permission")
+        .map(|e| e["data"]["decision"].clone())
+        .collect();
+    assert_eq!(decisions, vec![json!("ask"), json!("deny")]);
+    let failed: Vec<&str> = events
+        .iter()
+        .filter(|e| e["kind"] == "tool_call_update")
+        .map(|e| e["data"]["status"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(failed, vec!["failed"]);
     let pid = mock_pid(&dir).unwrap();
     assert!(
         wait_until(Duration::from_secs(2), || !proc_exists(pid)),
@@ -363,7 +373,7 @@ fn permission_ask_carries_the_agent_option_ids_and_the_choice_decides_the_write(
     close(&supervisor, &handle);
 
     let handle = spawn(&supervisor).unwrap();
-    let reply = prompt(&supervisor, &handle, &dir, &["--ask"], "write it");
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &["--ask"], "write it");
     assert_eq!(reply["status"], "awaiting_permission");
     let resumed = ok(&req(
         &supervisor,
@@ -372,6 +382,8 @@ fn permission_ask_carries_the_agent_option_ids_and_the_choice_decides_the_write(
         json!({ "turn": 1, "requestId": "write-perm", "optionId": "allow" }),
     )
     .unwrap());
+    assert_ne!(resumed["status"], "error", "{resumed}");
+    let (resumed, _) = settled_after(&supervisor, &handle, &json!("write-perm"));
     assert_eq!(resumed["status"], "done");
     assert!(
         wait_until(Duration::from_secs(1), || root(&dir)
@@ -396,13 +408,14 @@ fn auto_approve_only_short_circuits_the_ask() {
     )
     .unwrap();
     assert_eq!(ok(&opened)["receipt"]["command"], json!(mock_exe(&dir)));
-    let reply = ok(&req(
+    ok(&req(
         &supervisor,
         &handle,
         custom("prompt"),
         json!({ "text": "write it" }),
     )
     .unwrap());
+    let (reply, _) = settled(&supervisor, &handle);
     assert_eq!(
         reply["status"], "done",
         "auto-allowed write did not interrupt: {reply}"
@@ -414,25 +427,9 @@ fn auto_approve_only_short_circuits_the_ask() {
     close(&supervisor, &handle);
 
     let handle = spawn(&supervisor).unwrap();
-    let opened = req(
-        &supervisor,
-        &handle,
-        Op::Open,
-        open_params_trusted(&dir, &["--evil"], true, true),
-    )
-    .unwrap();
-    ok(&opened);
-    let reply = ok(&req(
-        &supervisor,
-        &handle,
-        custom("prompt"),
-        json!({ "text": "x" }),
-    )
-    .unwrap());
+    let (reply, events) = prompt_settled(&supervisor, &handle, &dir, &["--evil"], "x");
     assert_eq!(reply["status"], "done");
-    let decisions: Vec<Value> = reply["events"]
-        .as_array()
-        .unwrap()
+    let decisions: Vec<Value> = events
         .iter()
         .filter(|e| e["kind"] == "permission")
         .map(|e| e["data"]["decision"].clone())
@@ -450,12 +447,10 @@ fn outside_root_targets_are_denied_without_asking() {
     let _guard = agents(&dir, "evil");
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
-    let reply = prompt(&supervisor, &handle, &dir, &["--evil"], "do it");
+    let (reply, events) = prompt_settled(&supervisor, &handle, &dir, &["--evil"], "do it");
     assert_eq!(reply["status"], "done", "{reply}");
     assert!(reply["request"].is_null(), "the host was never asked");
-    let permission_events: Vec<Value> = reply["events"]
-        .as_array()
-        .unwrap()
+    let permission_events: Vec<Value> = events
         .iter()
         .filter(|e| e["kind"] == "permission")
         .cloned()
@@ -477,7 +472,7 @@ fn elicitation_forms_are_typed_and_wrong_answers_are_parse_errors() {
     let _guard = agents(&dir, "form");
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
-    let reply = prompt(&supervisor, &handle, &dir, &["--form"], "ask me");
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &["--form"], "ask me");
     assert_eq!(reply["status"], "awaiting_input");
     assert_eq!(reply["request"]["requestId"], "form-1");
     assert_eq!(reply["request"]["title"], "Which file?");
@@ -527,10 +522,10 @@ fn elicitation_forms_are_typed_and_wrong_answers_are_parse_errors() {
         json!({ "turn": 1, "requestId": "form-1", "value": { "name": "notes.txt", "count": 2 } }),
     )
     .unwrap());
+    assert_ne!(resumed["status"], "error", "{resumed}");
+    let (resumed, events) = settled_after(&supervisor, &handle, &json!("form-1"));
     assert_eq!(resumed["status"], "done");
-    let texts: Vec<String> = resumed["events"]
-        .as_array()
-        .unwrap()
+    let texts: Vec<String> = events
         .iter()
         .map(|e| e["text"].as_str().unwrap_or("").to_owned())
         .collect();
@@ -543,13 +538,14 @@ fn elicitation_forms_are_typed_and_wrong_answers_are_parse_errors() {
 }
 
 #[test]
-fn hang_past_the_host_deadline_is_cancelled_agent_killed_and_service_quarantined_until_release() {
+fn a_deadline_on_a_busy_worker_kills_and_quarantines_the_service_until_release() {
     let dir = scratch("hang");
     let _guard = agents(&dir, "hang");
     let doc = doc_fd();
     let supervisor = std::sync::Arc::new(Supervisor::new(config(&dir)));
     let handle = spawn_with(&supervisor, dup_doc(&doc)).unwrap();
-    open(&supervisor, &handle, &dir, &["--hang"]);
+    let root = root(&dir);
+    let agent = json!({ "command": mock_exe(&dir), "args": ["--mute"], "env": { "ACP_MOCK_PIDFILE": pidfile(&dir) } });
     let started = Instant::now();
     let waiter = {
         let supervisor = std::sync::Arc::clone(&supervisor);
@@ -558,8 +554,8 @@ fn hang_past_the_host_deadline_is_cancelled_agent_killed_and_service_quarantined
             req_timeout(
                 &supervisor,
                 &handle,
-                custom("prompt"),
-                json!({ "text": "hang" }),
+                custom("catalog"),
+                json!({ "agent": agent, "trusted": true, "root": root }),
                 Duration::from_millis(500),
             )
         })
@@ -567,9 +563,8 @@ fn hang_past_the_host_deadline_is_cancelled_agent_killed_and_service_quarantined
     assert!(
         wait_until(Duration::from_millis(450), || mock_pid(&dir)
             .is_some_and(proc_exists)),
-        "the agent is alive and hanging: pidfile={:?} alive={:?}",
-        mock_pid(&dir),
-        mock_agents_alive(&dir)
+        "the probed agent is alive and silent: pidfile={:?}",
+        mock_pid(&dir)
     );
     let error = match waiter.join().unwrap() {
         Ok(delivered) => panic!("unexpected reply {:?}", delivered.reply),
@@ -589,6 +584,11 @@ fn hang_past_the_host_deadline_is_cancelled_agent_killed_and_service_quarantined
     );
     assert_no_agents(&dir, "hang deadline");
     assert!(
+        wait_until(Duration::from_secs(2), || !mock_pid(&dir)
+            .is_some_and(proc_exists)),
+        "the probe's agent died with the service (stdin EOF)"
+    );
+    assert!(
         matches!(handle.state(), ServiceState::Quarantined { .. }),
         "{:?}",
         handle.state()
@@ -600,7 +600,7 @@ fn hang_past_the_host_deadline_is_cancelled_agent_killed_and_service_quarantined
     assert!(again.message.contains("quarantin"), "{again}");
     assert!(supervisor.release_quarantine(handle.key()));
     let handle = spawn_with(&supervisor, dup_doc(&doc)).unwrap();
-    let reply = prompt(&supervisor, &handle, &dir, &[], "after release");
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &[], "after release");
     assert_eq!(reply["status"], "done");
 }
 
@@ -611,37 +611,45 @@ fn malformed_agent_output_is_a_parse_error_and_the_turn_errors() {
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
     open(&supervisor, &handle, &dir, &["--malformed"]);
-    let delivered = req(
-        &supervisor,
-        &handle,
-        custom("prompt"),
-        json!({ "text": "x" }),
-    )
-    .unwrap();
-    let error = err(&delivered);
-    assert_eq!(error.code, ErrorCode::Parse);
-    assert!(error.message.contains("ACP frame"), "{error}");
+    let (reply, _) = settled_after_prompt(&supervisor, &handle, "x");
+    let (code, message) = turn_error(&reply);
+    assert_eq!(code, ErrorCode::Parse);
+    assert!(message.contains("ACP frame"), "{message}");
     assert_no_agents(&dir, "malformed");
-    let again = err(&req(
-        &supervisor,
-        &handle,
+    let (reply, _) = settled_after_prompt(&supervisor, &handle, "y");
+    let (code, _) = turn_error(&reply);
+    assert_eq!(code, ErrorCode::Parse, "the mock keeps writing garbage");
+    let (reply, _) = turn_events(&supervisor, &handle);
+    assert_eq!(reply["turn"], 2);
+}
+
+/// `prompt` then [`settled`]: the final reply and the turn's events.
+fn settled_after_prompt(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+    text: &str,
+) -> (Value, Vec<Value>) {
+    let reply = ok(&req(
+        supervisor,
+        handle,
         custom("prompt"),
-        json!({ "text": "y" }),
+        json!({ "text": text }),
     )
     .unwrap());
-    assert_eq!(
-        again.code,
-        ErrorCode::Parse,
-        "the mock keeps writing garbage: {again}"
-    );
-    let events = ok(&req(
-        &supervisor,
-        &handle,
-        custom("events"),
-        json!({ "cursor": 0 }),
+    assert_eq!(reply["status"], "running", "{reply}");
+    settled(supervisor, handle)
+}
+
+/// `(code, message)` of the `error` field of an `error` reply.
+fn turn_error(reply: &Value) -> (ErrorCode, String) {
+    assert_eq!(reply["status"], "error", "{reply}");
+    (
+        serde_json::from_value(reply["error"]["code"].clone()).expect("error code"),
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
     )
-    .unwrap());
-    assert_eq!(events["turn"], 2);
 }
 
 #[test]
@@ -651,23 +659,12 @@ fn agent_crash_is_cancelled_with_the_exit_code() {
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
     open(&supervisor, &handle, &dir, &["--crash"]);
-    let delivered = req(
-        &supervisor,
-        &handle,
-        custom("prompt"),
-        json!({ "text": "x" }),
-    )
-    .unwrap();
-    let error = err(&delivered);
-    assert_eq!(error.code, ErrorCode::Cancelled);
-    assert_eq!(error.message, "agent exited 3");
+    let (reply, events) = settled_after_prompt(&supervisor, &handle, "x");
+    let (code, message) = turn_error(&reply);
+    assert_eq!(code, ErrorCode::Cancelled);
+    assert_eq!(message, "agent exited 3");
     assert_no_agents(&dir, "crash");
-    let events = ok(&req(&supervisor, &handle, custom("events"), json!({})).unwrap());
-    assert_eq!(
-        events["events"].as_array().unwrap().len(),
-        1,
-        "the chunk before the crash was delivered"
-    );
+    assert_eq!(events.len(), 1, "the chunk before the crash was delivered");
 }
 
 #[test]
@@ -676,17 +673,36 @@ fn cancel_mid_turn_kills_the_agent_within_2_5_s() {
     let _guard = agents(&dir, "cancel");
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
-    let reply = prompt(&supervisor, &handle, &dir, &["--ask"], "write it");
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &["--ask"], "write it");
     assert_eq!(reply["status"], "awaiting_permission");
     let pid = mock_pid(&dir).unwrap();
     assert!(proc_exists(pid));
     let started = Instant::now();
-    let cancelled = ok(&req(&supervisor, &handle, Op::Cancel, json!({ "gen": 1 })).unwrap());
+    assert_eq!(handle.bump_gen(), 1, "cancel is a generation bump");
+    assert_eq!(handle.generation(), 1);
+    assert!(
+        wait_until(Duration::from_millis(2_500), || !proc_exists(pid)),
+        "SIGINT → SIGKILL to the agent's pgid"
+    );
     let elapsed = started.elapsed();
     assert!(elapsed < Duration::from_millis(2_500), "{elapsed:?}");
-    assert_eq!(cancelled["status"], "cancelled");
-    assert_eq!(cancelled["turn"], 1);
-    assert!(!proc_exists(pid), "SIGINT → SIGKILL to the agent's pgid");
+    let (reply, events) = follow(&supervisor, &handle, Duration::from_secs(2), |r, _| {
+        r["status"] == "cancelled"
+    });
+    assert_eq!(reply["turn"], 1);
+    let event_kinds: Vec<&str> = events
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        event_kinds,
+        vec![
+            "agent_message",
+            "agent_message",
+            "agent_message",
+            "permission"
+        ]
+    );
     let late = err(&req(
         &supervisor,
         &handle,
@@ -695,21 +711,15 @@ fn cancel_mid_turn_kills_the_agent_within_2_5_s() {
     )
     .unwrap());
     assert_eq!(late.code, ErrorCode::Parse);
-    let events = ok(&req(&supervisor, &handle, custom("events"), json!({})).unwrap());
     assert_eq!(
-        kinds(&events),
-        vec![
-            "agent_message",
-            "agent_message",
-            "agent_message",
-            "permission"
-        ]
+        handle.bump_gen(),
+        2,
+        "cancelling a settled turn is harmless"
     );
-    let idle = ok(&req(&supervisor, &handle, Op::Cancel, json!({})).unwrap());
-    assert_eq!(
-        idle["status"], "cancelled",
-        "cancelling a settled turn reports its state"
-    );
+    let (reply, _) = follow(&supervisor, &handle, Duration::from_secs(2), |r, _| {
+        r["status"] == "cancelled"
+    });
+    assert_eq!(reply["turn"], 1, "{reply}");
     let next = ok(&req(
         &supervisor,
         &handle,
@@ -717,13 +727,16 @@ fn cancel_mid_turn_kills_the_agent_within_2_5_s() {
         json!({ "text": "again" }),
     )
     .unwrap());
-    assert_eq!(
-        next["status"], "awaiting_permission",
-        "a fresh turn asks again"
-    );
+    assert_eq!(next["status"], "running", "a fresh turn asks again");
     assert_eq!(next["turn"], 2);
+    let (next, events) = settled(&supervisor, &handle);
+    assert_eq!(next["status"], "awaiting_permission");
+    let event_kinds: Vec<&str> = events
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap_or(""))
+        .collect();
     assert_eq!(
-        kinds(&next),
+        event_kinds,
         vec![
             "agent_message",
             "agent_message",
@@ -740,14 +753,21 @@ fn events_are_paged_by_next_cursors() {
     let _guard = agents(&dir, "paging");
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
-    let reply = prompt(&supervisor, &handle, &dir, &["--flood", "450"], "x");
+    let (reply, events) = prompt_settled(&supervisor, &handle, &dir, &["--flood", "450"], "x");
     assert_eq!(reply["status"], "done");
-    let first = reply["events"].as_array().unwrap();
-    assert_eq!(first.len(), 200, "≤ 200 per reply");
-    assert_eq!(first[0]["seq"], 1);
-    let next = reply["next"].as_u64().expect("next cursor");
-    let mut cursor = next;
-    let mut total = first.len();
+    assert_eq!(events.len(), 3 + 450 + 1, "3 chunks + flood + usage");
+    let first = ok(&req(
+        &supervisor,
+        &handle,
+        custom("events"),
+        json!({ "cursor": 0 }),
+    )
+    .unwrap());
+    let first_events = first["events"].as_array().unwrap();
+    assert_eq!(first_events.len(), 200, "≤ 200 per reply");
+    assert_eq!(first_events[0]["seq"], 1);
+    let mut cursor = first["next"].as_u64().expect("next cursor");
+    let mut total = first_events.len();
     let mut pages = 1;
     loop {
         let page = ok(&req(
@@ -769,6 +789,30 @@ fn events_are_paged_by_next_cursors() {
     }
     assert_eq!(total, 3 + 450 + 1, "3 chunks + flood + usage");
     assert!(pages >= 3, "{pages}");
+    let mut streamed = 0usize;
+    let mut first = None;
+    loop {
+        let page = ok(&req(&supervisor, &handle, custom("events"), json!({})).unwrap());
+        let events = page["events"].as_array().unwrap();
+        if first.is_none() {
+            first = events.first().map(|e| e["seq"].as_u64().unwrap());
+        }
+        streamed += events.len();
+        if page["next"].is_null() {
+            break;
+        }
+    }
+    assert_eq!(
+        first,
+        Some(1),
+        "events without a cursor start after the last auto-delivered event (none here)"
+    );
+    assert_eq!(streamed, 3 + 450 + 1, "and page through the whole turn");
+    let again = ok(&req(&supervisor, &handle, custom("events"), json!({})).unwrap());
+    assert!(
+        again["events"].as_array().unwrap().is_empty(),
+        "then continue from there: {again}"
+    );
     let from_ten = ok(&req(
         &supervisor,
         &handle,
@@ -802,7 +846,7 @@ fn close_kills_the_agent_clears_receipts_and_reopens() {
     let _guard = agents(&dir, "close");
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
-    let reply = prompt(&supervisor, &handle, &dir, &["--ask"], "write it");
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &["--ask"], "write it");
     assert_eq!(reply["status"], "awaiting_permission");
     let pid = mock_pid(&dir).unwrap();
     assert!(proc_exists(pid));
@@ -820,7 +864,7 @@ fn close_kills_the_agent_clears_receipts_and_reopens() {
     )
     .unwrap());
     assert_eq!(closed.code, ErrorCode::Parse);
-    let reply = prompt(&supervisor, &handle, &dir, &[], "reopened");
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &[], "reopened");
     assert_eq!(reply["status"], "done");
     assert_eq!(
         status(&supervisor, &handle)["receipts"]
@@ -863,7 +907,7 @@ fn unknown_ops_and_bad_params_are_parse_errors_and_the_service_keeps_serving() {
     assert_eq!(bad_cursor.code, ErrorCode::Parse);
     let still = ok(&req(&supervisor, &handle, Op::Status, json!({})).unwrap());
     assert_eq!(still["open"], true);
-    assert!(still["threads"].as_u64().unwrap() >= 2);
+    assert!(still["threads"].as_u64().unwrap() >= 3);
 }
 
 #[test]

@@ -1,12 +1,15 @@
 //! Lifecycle of the real binary: zero CPU / zero voluntary context switches while a panel is
 //! open with no turn, zero agent processes at idle, PSS slope over 20 open → prompt → close
-//! cycles, and exit 0 within 250 ms of socket EOF (after killing the agent).
+//! cycles, and exit 0 within 250 ms of socket EOF (after killing the agent). A panel open
+//! with no turn has three threads: the service loop, the loop's worker (blocked on its
+//! channel) and the parked turn worker.
 
 mod common;
 
 use std::time::{Duration, Instant};
 
 use common::*;
+use scode_proto::ScodeResult;
 use scode_service::supervisor::{ServiceState, Supervisor};
 use serde_json::json;
 
@@ -17,17 +20,12 @@ struct Agents {
 
 impl Drop for Agents {
     fn drop(&mut self) {
-        if std::thread::panicking() {
+        let survived = wait_until(Duration::from_secs(3), || self.tag.alive().is_empty());
+        let left = kill_survivors(&self.tag);
+        if std::thread::panicking() || survived {
             return;
         }
-        if wait_until(Duration::from_secs(3), || self.tag.alive().is_empty()) {
-            return;
-        }
-        panic!(
-            "{}: mock agents still alive: {:?}",
-            self.name,
-            self.tag.alive()
-        );
+        panic!("{}: mock agents were still alive: {:?}", self.name, left);
     }
 }
 
@@ -76,16 +74,13 @@ fn idle_for(idle: Duration) {
         threads,
         "no thread churn while idle"
     );
-    assert_eq!(threads, 2, "main loop + one parked worker");
+    assert_eq!(
+        threads, 3,
+        "main loop + the loop's worker + one parked turn worker"
+    );
     assert!(mock_agents_alive(&dir).is_empty());
     assert_eq!(status(&supervisor, &handle)["agentsAlive"], json!(0));
-    let reply = ok(&req(
-        &supervisor,
-        &handle,
-        custom("prompt"),
-        json!({ "text": "still alive" }),
-    )
-    .unwrap());
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &[], "still alive");
     assert_eq!(
         reply["status"], "done",
         "the panel still works after idling"
@@ -113,14 +108,7 @@ fn twenty_open_prompt_close_cycles_have_pss_slope_under_64_kib() {
     let mut threads = Vec::new();
     for cycle in 0..20 {
         let handle = spawn(&supervisor).unwrap();
-        open(&supervisor, &handle, &dir, &[]);
-        let reply = ok(&req(
-            &supervisor,
-            &handle,
-            custom("prompt"),
-            json!({ "text": format!("cycle {cycle}") }),
-        )
-        .unwrap());
+        let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &[], &format!("cycle {cycle}"));
         assert_eq!(reply["status"], "done");
         assert_no_agents(&dir, "cycle");
         service_pss.push(pss_kib(handle.pid()));
@@ -147,8 +135,8 @@ fn twenty_open_prompt_close_cycles_have_pss_slope_under_64_kib() {
         "host PSS slope {host_slope:.1} KiB/cycle"
     );
     assert!(
-        threads.iter().all(|t| *t == 2),
-        "2 threads after every turn (stderr drainer exited): {threads:?}"
+        threads.iter().all(|t| *t == 3),
+        "3 threads after every turn (stderr drainer exited): {threads:?}"
     );
 }
 
@@ -183,16 +171,29 @@ fn eof_during_a_turn_exits_0_and_kills_the_agent() {
     let supervisor = std::sync::Arc::new(Supervisor::new(config(&dir)));
     let handle = spawn(&supervisor).unwrap();
     open(&supervisor, &handle, &dir, &["--slow", "8000"]);
+    let started = ok(&req(
+        &supervisor,
+        &handle,
+        custom("prompt"),
+        json!({ "text": "slow" }),
+    )
+    .unwrap());
+    assert_eq!(started["status"], "running", "{started}");
     let waiter = {
         let supervisor = std::sync::Arc::clone(&supervisor);
         let handle = handle.clone();
-        std::thread::spawn(move || {
-            req(
-                &supervisor,
-                &handle,
-                custom("prompt"),
-                json!({ "text": "slow" }),
-            )
+        std::thread::spawn(move || -> ScodeResult<scode_service::ipc::Delivered> {
+            loop {
+                match req(
+                    &supervisor,
+                    &handle,
+                    custom("events"),
+                    json!({ "cursor": 0 }),
+                ) {
+                    Ok(_) => std::thread::sleep(Duration::from_millis(20)),
+                    Err(error) => return Err(error),
+                }
+            }
         })
     };
     assert!(
@@ -214,7 +215,7 @@ fn eof_during_a_turn_exits_0_and_kills_the_agent() {
     );
     assert!(
         waiter.join().unwrap().is_err(),
-        "the pending prompt got an error, not a reply"
+        "the streaming host got an error, not a reply"
     );
     assert!(
         mock_agents_alive(&dir).is_empty(),

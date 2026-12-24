@@ -464,45 +464,27 @@ fn f10_f15_oversized_event_is_delivered_truncated_and_paging_advances() {
     )
     .unwrap();
     assert!(ok(&opened)["receipt"].is_object());
-    let reply = ok(&req(
+    ok(&req(
         &supervisor,
         &handle,
         custom("prompt"),
         json!({"text": "go"}),
     )
     .unwrap());
+    let (reply, all) = settled(&supervisor, &handle);
     eprintln!(
-        "f10: prompt reply status={} events={} next={:?} dropped={}",
+        "f10: turn status={} events={} dropped={}",
         reply["status"],
-        reply["events"].as_array().map(Vec::len).unwrap_or(0),
-        reply["next"],
+        all.len(),
         reply["dropped"]
     );
-    let mut seen = 0;
-    let mut cursor = reply["next"].as_u64();
-    for _ in 0..5 {
-        let Some(at) = cursor else { break };
-        let page = ok(&req(
-            &supervisor,
-            &handle,
-            custom("events"),
-            json!({"cursor": at}),
-        )
-        .unwrap());
-        eprintln!(
-            "f10: events cursor={at} → {} events, next={:?}",
-            page["events"].as_array().map(Vec::len).unwrap_or(0),
-            page["next"]
-        );
-        seen += page["events"].as_array().map(Vec::len).unwrap_or(0);
-        cursor = page["next"].as_u64();
-    }
+    let seen = all.len();
     let events = ok(&req(&supervisor, &handle, custom("events"), json!({"cursor": 0})).unwrap());
     let kinds: Vec<&str> = events["events"]
         .as_array()
         .map(|a| a.iter().map(|e| e["kind"].as_str().unwrap_or("")).collect())
         .unwrap_or_default();
-    eprintln!("f10: cursor 0 page kinds {kinds:?}; total events seen over 5 pages {seen}");
+    eprintln!("f10: cursor 0 page kinds {kinds:?}; total events seen {seen}");
     let _ = req(&supervisor, &handle, Op::Close, json!({}));
     assert!(
         kinds.contains(&"tool_call") && kinds.contains(&"agent_message"),
@@ -525,32 +507,14 @@ fn f11_agent_message_text_is_capped_at_16_kib() {
         }),
     )
     .unwrap();
-    let reply = ok(&req(
+    ok(&req(
         &supervisor,
         &handle,
         custom("prompt"),
         json!({"text": "go"}),
     )
     .unwrap());
-    let mut all = Vec::new();
-    all.extend(reply["events"].as_array().cloned().unwrap_or_default());
-    let mut cursor = reply["next"].as_u64();
-    while let Some(at) = cursor {
-        let page = ok(&req(
-            &supervisor,
-            &handle,
-            custom("events"),
-            json!({"cursor": at}),
-        )
-        .unwrap());
-        all.extend(page["events"].as_array().cloned().unwrap_or_default());
-        let next = page["next"].as_u64();
-        if next == Some(at) {
-            eprintln!("f11: cursor {at} does not advance (oversized event, see F15); stopping");
-            break;
-        }
-        cursor = next;
-    }
+    let (_, all) = settled(&supervisor, &handle);
     let texts: Vec<usize> = all
         .iter()
         .filter(|e| e["kind"] == "agent_message")

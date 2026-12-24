@@ -5,7 +5,8 @@
 //! execs a user-chosen agent CLI that needs the network, the home dir and the workspace, and
 //! seccomp/Landlock filters survive `exec`. It exits 0 on socket EOF after killing the
 //! agent's process group (`SIGKILL`, no grace, so the exit stays under 250 ms). Exits 2 on
-//! `--sandbox` (launch with `Launch::new_unsandboxed`).
+//! `--sandbox` (launch with `Launch::new_unsandboxed`). The loop is `child::run_concurrent`:
+//! every op answers at once, so `events` and `cancel` are read while a turn runs.
 
 #![forbid(unsafe_code)]
 
@@ -22,7 +23,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let service = AcpService::new();
-    let code = child::run(service.clone());
+    let code = child::run_concurrent(service.clone());
     service.shutdown();
     code
 }

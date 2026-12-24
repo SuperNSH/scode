@@ -4,41 +4,44 @@
 //! |---|---|---|
 //! | `open` | `{ root, agent: { command, args, env? }, trusted, autoApprove? }` | `{ receipt }` |
 //! | `catalog` | `{ agent: { command, args, env? }, trusted, root? }` (`{"custom":"catalog"}`; `trusted` must be `true`, else `E_PERMISSION` before any spawn) | `{ name?, protocolVersion, agentCapabilities, configOptions, models, agents?, commands?, ms }` |
-//! | `prompt` | `{ text }` (`{"custom":"prompt"}`) | `{ status, turn, events, next?, request?, stopReason?, usage? }` |
-//! | `permission` | `{ turn, requestId, optionId }` (`{"custom":"permission"}`) | same shape as `prompt` |
-//! | `answer` | `{ turn, requestId, value }` (`{"custom":"answer"}`) | same shape as `prompt` |
-//! | `events` | `{ cursor }` (`{"custom":"events"}`) | `{ turn, events, next? }` |
-//! | `cancel` | `{}` | `{ status, turn, events, next? }` |
+//! | `prompt` | `{ text }` (`{"custom":"prompt"}`) | a turn reply (below), `status: "running"` |
+//! | `permission` | `{ turn, requestId, optionId }` (`{"custom":"permission"}`) | a turn reply |
+//! | `answer` | `{ turn, requestId, value }` (`{"custom":"answer"}`) | a turn reply |
+//! | `events` | `{ cursor? }` (`{"custom":"events"}`) | a turn reply |
+//! | `cancel` | `{ gen? }` | `{ cancelled }`, answered by the service loop |
 //! | `status` | `{}` | `{ open, root, agent, turns, receipts, agentsAlive, threads }` |
 //! | `close` | `{}` | `{ ok: true }` |
 //!
-//! `status` is one of `awaiting_permission`, `awaiting_input`, `done`, `cancelled`, `error`.
-//! Events are paged: ≤ [`EVENTS_PER_REPLY`] per reply, ≤ [`REPLY_BUDGET`] bytes, each text
-//! ≤ [`MAX_EVENT_TEXT`] and each `data` ≤ [`crate::turn::MAX_EVENT_DATA`]; `next` is the cursor to pass to
-//! `events`. An event that alone exceeds the budget is delivered truncated (`truncated: true`)
-//! so the cursor always advances.
+//! A turn reply is `{ status, turn, events, dropped, next?, request?, reason?, stopReason?,
+//! usage?, error? }` with `status` one of `idle`, `running`, `awaiting_permission`,
+//! `awaiting_input`, `done`, `cancelled`, `error`; `request` is the agent's open request,
+//! `error` the `ScodeError` of an `error` turn. Events are paged: ≤ [`EVENTS_PER_REPLY`] per
+//! reply and ≤ [`REPLY_BUDGET`] bytes, each text ≤ [`crate::turn::MAX_EVENT_TEXT`] and each `data` ≤
+//! [`crate::turn::MAX_EVENT_DATA`]; `next` is the cursor of the first event not delivered.
 //!
-//! Concurrency: the host crate on this branch exposes only the synchronous `child::run`
-//! loop, so ops are serialised on the loop thread and every blocking wait happens on the
-//! **one worker thread spawned at `open`** (joined at `close`): `prompt`/`permission`/`answer`
-//! park on a condvar until the turn's next interruption or its end, with no deadline of their
-//! own (the host supervisor's per-request deadline is the bound). When `child::run_concurrent`
-//! lands, `cancel` already wakes a pending waiter with `E_CANCELLED`.
+//! Every op answers at once. `prompt` starts the turn on the panel's worker thread and returns
+//! `running` with the turn id; the host follows the turn with `events` (without `cursor`: the
+//! events after the last delivered one; with `cursor: 0`: from the start of the turn).
+//! `permission`/`answer` queue the host's decision and return before the worker applied it.
+//! No op holds the service's worker thread, so `events` and `cancel` are always read while a
+//! turn runs; `cancel` is answered by `child::run_concurrent` and fires the turn's canceller
+//! (registered through the `CancelHook` for the generation of the `prompt` request): the
+//! agent's process group gets `SIGINT`, the worker ends the turn (`SIGKILL` after
+//! [`crate::turn::KILL_GRACE`]) and `events` reports `cancelled`. A turn runs until the agent answers, the
+//! host cancels or the panel closes.
 
-use rustix::event::{PollFlags, poll};
 use std::collections::VecDeque;
-use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::process::Pid;
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
-use scode_service::child::{Answer, Dispatch};
+use scode_service::child::{Answer, CancelHook, Dispatch, Tracked};
 use scode_service::ipc::{Op, Request};
 use serde_json::{Value, json};
 
@@ -52,13 +55,12 @@ use crate::turn::{
 
 /// Events per reply.
 pub const EVENTS_PER_REPLY: usize = 200;
-/// Serialized result budget per reply (the frame header caps at 64 KiB).
-pub const REPLY_BUDGET: usize = 56 * 1024;
+/// Serialized result budget per reply (the result travels in the frame payload, so this only
+/// bounds what the host parses at once).
+pub const REPLY_BUDGET: usize = 1024 * 1024;
 /// Longest prompt.
 pub const MAX_PROMPT: usize = 256 * 1024;
-/// How often a blocked op re-checks whether the host closed the socket.
-pub const PEER_TICK: Duration = Duration::from_millis(50);
-/// Bound on waiting for the worker to settle after `cancel` / `close`.
+/// Bound on waiting for the worker to settle after `close`.
 pub const SETTLE: Duration = Duration::from_millis(3_000);
 
 /// Status of the current turn as reported to the host.
@@ -101,13 +103,9 @@ impl TurnStatus {
             Self::Running | Self::AwaitingPermission | Self::AwaitingInput
         )
     }
-
-    const fn settled(self) -> bool {
-        matches!(self, Self::Done | Self::Cancelled | Self::Error)
-    }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 struct TurnState {
     turn: u64,
     status: Option<TurnStatus>,
@@ -120,11 +118,12 @@ struct TurnState {
     dropped: u64,
     stop_reason: Option<String>,
     usage: Option<Value>,
-    epoch: u64,
     delivered: u64,
+    epoch: u64,
+    tracked: Option<Tracked>,
 }
 
-/// State shared between the service loop and the worker thread of one open panel.
+/// State shared between the service's worker thread and the turn worker of one open panel.
 pub struct TurnLog {
     /// Cancel/shutdown flags.
     pub flags: TurnFlags,
@@ -160,24 +159,13 @@ impl TurnLog {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Waits for `predicate`, re-checking `abort` every [`PEER_TICK`]; `None` when aborted.
-    fn wait_until(
-        &self,
-        abort: &dyn Fn() -> bool,
-        predicate: impl Fn(&TurnState) -> bool,
-    ) -> Option<TurnState> {
-        let mut state = self.lock();
-        while !predicate(&state) {
-            if abort() {
-                return None;
-            }
-            let (guard, _) = self
-                .cv
-                .wait_timeout(state, PEER_TICK)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state = guard;
+    fn wake_worker(&self) {
+        if let Ok(writer) = self.wake_writer.lock()
+            && let Some(writer) = writer.as_ref()
+        {
+            wake(writer);
         }
-        Some(state.clone())
+        self.cv.notify_all();
     }
 }
 
@@ -274,9 +262,7 @@ impl TurnSink for WorkerSink {
             .pgid
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pgid);
-        self.log
-            .alive
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.log.alive.store(true, Ordering::Release);
     }
 
     fn take_wake(&mut self) -> Option<UnixStream> {
@@ -309,32 +295,22 @@ struct Shared {
     session: Option<Session>,
     receipts: Receipts,
     base_env: Vec<(String, String)>,
+    hook: Option<CancelHook>,
+    /// Process groups of the catalog probes in flight (killed on EOF).
+    probes: Arc<Mutex<Vec<Pid>>>,
 }
 
 /// The agents panel service (`Dispatch`); cloneable so `main` can shut it down on EOF.
 #[derive(Clone)]
 pub struct AcpService {
     shared: Arc<Mutex<Shared>>,
-    peer: Arc<Option<UnixStream>>,
 }
 
 impl AcpService {
     /// Service with nothing open; the agent base environment is read from the service's own
-    /// environment (`PATH`, `HOME`, `TMPDIR`, `LANG`, `USER`). A dup of fd 1 is kept to
-    /// notice a host disconnect while an op is blocked on a turn.
+    /// environment (`PATH`, `HOME`, `TMPDIR`, `LANG`, `USER`).
     #[must_use]
     pub fn new() -> Self {
-        let peer = std::io::stdout()
-            .as_fd()
-            .try_clone_to_owned()
-            .ok()
-            .map(UnixStream::from);
-        Self::with_peer(peer)
-    }
-
-    /// [`Self::new`] with an explicit peer socket (`None` never aborts).
-    #[must_use]
-    pub fn with_peer(peer: Option<UnixStream>) -> Self {
         let base_env = ["PATH", "HOME", "TMPDIR", "LANG", "USER"]
             .iter()
             .filter_map(|key| {
@@ -348,47 +324,28 @@ impl AcpService {
                 session: None,
                 receipts: Receipts::new(),
                 base_env,
+                hook: None,
+                probes: Arc::new(Mutex::new(Vec::new())),
             })),
-            peer: Arc::new(peer),
         }
     }
 
-    /// Whether the host closed its side of the socket (EOF pending on fd 1).
-    #[must_use]
-    pub fn peer_closed(&self) -> bool {
-        let Some(peer) = self.peer.as_ref() else {
-            return false;
-        };
-        let mut fds = [rustix::event::PollFd::new(
-            peer,
-            PollFlags::IN | PollFlags::RDHUP | PollFlags::HUP,
-        )];
-        let timeout: rustix::time::Timespec = Duration::ZERO.try_into().unwrap();
-        match poll(&mut fds, Some(&timeout)) {
-            Ok(0) => false,
-            Ok(_) => {
-                let revents = fds[0].revents();
-                revents.contains(PollFlags::RDHUP) || revents.contains(PollFlags::HUP)
-            }
-            Err(_) => true,
-        }
-    }
-
-    /// Kills any agent (`SIGKILL`, no grace), stops the worker and forgets the panel. Called
-    /// by `main` after the socket reached EOF so the process exits within milliseconds.
+    /// Kills any agent (`SIGKILL`, no grace), stops the turn worker and forgets the panel.
+    /// Called by `main` after the socket reached EOF so the process exits within milliseconds.
     pub fn shutdown(&self) {
         let mut shared = self.lock();
+        for pid in std::mem::take(
+            &mut *shared
+                .probes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ) {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
         if let Some(mut session) = shared.session.take() {
-            session
-                .log
-                .flags
-                .shutdown
-                .store(true, std::sync::atomic::Ordering::Release);
-            session
-                .log
-                .flags
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Release);
+            session.log.flags.shutdown.store(true, Ordering::Release);
+            session.log.flags.cancelled.store(true, Ordering::Release);
+            session.log.lock().tracked = None;
             if let Some(pgid) = *session
                 .log
                 .pgid
@@ -399,7 +356,6 @@ impl AcpService {
             }
             session.jobs = None;
             session.log.wake_worker();
-            session.log.cv.notify_all();
             drop(session.worker.take());
         }
         shared.receipts.clear();
@@ -444,10 +400,11 @@ impl AcpService {
             Some(Value::Bool(value)) => *value,
             Some(_) => return Err(parse("autoApprove must be a boolean")),
         };
-        let mut shared = self.lock();
-        if let Some(mut old) = shared.session.take() {
+        let old = self.lock().session.take();
+        if let Some(mut old) = old {
             stop_session(&mut old);
         }
+        let mut shared = self.lock();
         let log = Arc::new(TurnLog::new());
         let (reader, writer) = wake_pair().map_err(io_error)?;
         reader.set_nonblocking(true).map_err(io_error)?;
@@ -509,11 +466,19 @@ impl AcpService {
         if !trusted {
             return Err(permission_error("workspace not trusted"));
         }
-        let (root, base_env) = {
+        let (root, base_env, probes) = {
             let shared = self.lock();
             match &shared.session {
-                Some(session) => (session.root.clone(), session.base_env.clone()),
-                None => (PathBuf::from("/"), shared.base_env.clone()),
+                Some(session) => (
+                    session.root.clone(),
+                    session.base_env.clone(),
+                    Arc::clone(&shared.probes),
+                ),
+                None => (
+                    PathBuf::from("/"),
+                    shared.base_env.clone(),
+                    Arc::clone(&shared.probes),
+                ),
             }
         };
         let root = match params.get("root") {
@@ -525,17 +490,35 @@ impl AcpService {
                     .map_err(|error| parse(format!("root {text}: {error}")))?
             }
         };
-        let catalog = catalog::probe(&spec, &root, &base_env, catalog::CATALOG_DEADLINE)?;
-        serde_json::to_value(catalog).map_err(internal)
+        let probed = catalog::probe(
+            &spec,
+            &root,
+            &base_env,
+            catalog::CATALOG_DEADLINE,
+            &|pgid| {
+                probes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(pgid);
+            },
+        );
+        // why: a group left in the list after a failed probe would be killed on EOF, by then
+        // maybe as a recycled pid
+        probes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        serde_json::to_value(probed?).map_err(internal)
     }
 
-    fn prompt(&self, params: &Value) -> ScodeResult<Value> {
-        let text = string(params.get("text"), "text")?;
+    fn prompt(&self, request: &Request) -> ScodeResult<Value> {
+        let text = string(request.params.get("text"), "text")?;
         if text.len() > MAX_PROMPT {
             return Err(parse(format!("prompt longer than {MAX_PROMPT} bytes")));
         }
         let (log, sender) = {
             let mut shared = self.lock();
+            let hook = shared.hook.clone();
             let session = shared
                 .session
                 .as_mut()
@@ -546,11 +529,7 @@ impl AcpService {
                 return Err(ScodeError::conflict("a turn is already running"));
             }
             state.turn += 1;
-            session
-                .log
-                .flags
-                .cancelled
-                .store(false, std::sync::atomic::Ordering::Release);
+            session.log.flags.cancelled.store(false, Ordering::Release);
             state.status = Some(TurnStatus::Running);
             state.interrupt = None;
             state.decision = None;
@@ -562,6 +541,10 @@ impl AcpService {
             state.usage = None;
             state.delivered = 0;
             state.epoch += 1;
+            state.tracked = hook.map(|hook| {
+                let log = Arc::clone(&session.log);
+                hook.track(request.generation, move || cancel_turn(&log))
+            });
             let sender = session
                 .jobs
                 .clone()
@@ -571,22 +554,18 @@ impl AcpService {
         sender
             .send(Job::Prompt { text })
             .map_err(|_| parse("worker is gone"))?;
-        log.cv.notify_all();
-        let Some(_) = log.wait_until(&|| self.peer_closed(), |state| {
-            state
-                .status
-                .is_some_and(|s| !matches!(s, TurnStatus::Running))
-        }) else {
-            return self.aborted(&log);
-        };
-        self.reply(&log, None)
+        log.wake_worker();
+        Ok(snapshot(&mut log.lock(), None))
     }
 
     fn permission(&self, params: &Value) -> ScodeResult<Value> {
         let turn = u64_param(params, "turn")?;
         let request_id = string(params.get("requestId"), "requestId")?;
         let option_id = string(params.get("optionId"), "optionId")?;
-        let (log, epoch) = self.handshake(turn, |state| {
+        let log = self.handshake(turn, |state| {
+            if state.decision.is_some() {
+                return Err(ScodeError::conflict("a decision is already pending"));
+            }
             let interrupt = state
                 .interrupt
                 .as_ref()
@@ -610,11 +589,9 @@ impl AcpService {
             }
             Ok(())
         })?;
-        {
-            let mut state = log.lock();
-            state.decision = Some((request_id.clone(), option_id));
-        }
-        self.resume(log, epoch, &request_id)
+        log.lock().decision = Some((request_id, option_id));
+        log.wake_worker();
+        Ok(snapshot(&mut log.lock(), None))
     }
 
     fn answer(&self, params: &Value) -> ScodeResult<Value> {
@@ -624,7 +601,10 @@ impl AcpService {
             .get("value")
             .cloned()
             .ok_or_else(|| parse("answer needs a value"))?;
-        let (log, epoch) = self.handshake(turn, |state| {
+        let log = self.handshake(turn, |state| {
+            if state.answer.is_some() {
+                return Err(ScodeError::conflict("an answer is already pending"));
+            }
             let interrupt = state
                 .interrupt
                 .as_ref()
@@ -657,18 +637,17 @@ impl AcpService {
                 })),
             }
         })?;
-        {
-            let mut state = log.lock();
-            state.answer = Some((request_id.clone(), value));
-        }
-        self.resume(log, epoch, &request_id)
+        log.lock().answer = Some((request_id, value));
+        log.wake_worker();
+        Ok(snapshot(&mut log.lock(), None))
     }
 
+    /// The log of the current turn, after `check` passed on its state.
     fn handshake(
         &self,
         turn: u64,
         check: impl FnOnce(&TurnState) -> ScodeResult<()>,
-    ) -> ScodeResult<(Arc<TurnLog>, u64)> {
+    ) -> ScodeResult<Arc<TurnLog>> {
         let shared = self.lock();
         let session = shared
             .session
@@ -676,59 +655,28 @@ impl AcpService {
             .ok_or_else(|| parse("no workspace is open"))?;
         let log = Arc::clone(&session.log);
         drop(shared);
-        let state = log.lock();
-        if state.turn != turn {
-            return Err(parse(format!(
-                "turn {turn} is not the current turn {}",
-                state.turn
-            )));
-        }
-        check(&state)?;
-        let epoch = state.epoch;
-        drop(state);
-        Ok((log, epoch))
-    }
-
-    fn resume(&self, log: Arc<TurnLog>, epoch: u64, request_id: &str) -> ScodeResult<Value> {
-        log.wake_worker();
-        let Some(_) = log.wait_until(&|| self.peer_closed(), |state| {
-            state.epoch > epoch
-                && !matches!(state.status, Some(TurnStatus::Running) | None)
-                && !state
-                    .interrupt
-                    .as_ref()
-                    .is_some_and(|i| i.request_id().matches_param(request_id))
-        }) else {
-            return self.aborted(&log);
+        let checked = {
+            let state = log.lock();
+            if state.turn != turn {
+                return Err(parse(format!(
+                    "turn {turn} is not the current turn {}",
+                    state.turn
+                )));
+            }
+            check(&state)
         };
-        self.reply(&log, None)
-    }
-
-    /// The host went away mid-turn: cancel, kill, and answer so the loop reaches EOF.
-    fn aborted(&self, log: &TurnLog) -> ScodeResult<Value> {
-        log.flags
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Release);
-        if let Some(pgid) = *log
-            .pgid
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            turn::interrupt_group(pgid);
-            kill_group(pgid);
-        }
-        log.wake_worker();
-        Ok(
-            json!({ "status": "cancelled", "reason": "host disconnected", "turn": log.lock().turn, "events": [] }),
-        )
+        checked?;
+        Ok(log)
     }
 
     fn events(&self, params: &Value) -> ScodeResult<Value> {
         let cursor = match params.get("cursor") {
-            None | Some(Value::Null) => 0,
-            Some(value) => value
-                .as_u64()
-                .ok_or_else(|| parse("cursor must be a non-negative integer"))?,
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .ok_or_else(|| parse("cursor must be a non-negative integer"))?,
+            ),
         };
         let log = {
             let shared = self.lock();
@@ -738,54 +686,26 @@ impl AcpService {
                 .ok_or_else(|| parse("no workspace is open"))?;
             Arc::clone(&session.log)
         };
-        let state = log.lock().clone();
-        let (events, next) = page(&state, Some(cursor));
-        Ok(json!({ "turn": state.turn, "events": events, "next": next, "dropped": state.dropped }))
+        Ok(snapshot(&mut log.lock(), cursor))
     }
 
+    /// `cancel` as the serial loop delivers it (`child::run_concurrent` answers it itself and
+    /// fires the cancellers): stops the running turn, if any; how many were fired.
     fn cancel(&self) -> ScodeResult<Value> {
-        let (log, pgid) = {
+        let log = {
             let shared = self.lock();
-            let session = shared
-                .session
-                .as_ref()
-                .ok_or_else(|| parse("no workspace is open"))?;
-            let pgid = *session
-                .log
-                .pgid
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (Arc::clone(&session.log), pgid)
-        };
-        let started = Instant::now();
-        let in_progress = {
-            let state = log.lock();
-            state.status.is_some_and(|s| s.in_progress())
-        };
-        if in_progress {
-            log.flags
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Release);
-            if let Some(pgid) = pgid {
-                turn::interrupt_group(pgid);
+            match &shared.session {
+                Some(session) if session.log.lock().status.is_some_and(|s| s.in_progress()) => {
+                    Some(Arc::clone(&session.log))
+                }
+                _ => None,
             }
-            log.cv.notify_all();
-            let _ = log.wait_until(&|| false, |state| {
-                state.status.is_some_and(|s| s.settled()) || started.elapsed() >= SETTLE
-            });
+        };
+        let fired = usize::from(log.is_some());
+        if let Some(log) = log {
+            cancel_turn(&log);
         }
-        let state = log.lock().clone();
-        let (events, next) = page(&state, None);
-        let mut reply = json!({
-            "status": state.status.map(TurnStatus::as_str).unwrap_or("idle"),
-            "turn": state.turn,
-            "events": events,
-            "ms": started.elapsed().as_millis(),
-        });
-        if let Some(next) = next {
-            reply["next"] = json!(next);
-        }
-        Ok(reply)
+        Ok(json!({ "cancelled": fired }))
     }
 
     fn status(&self) -> ScodeResult<Value> {
@@ -802,54 +722,19 @@ impl AcpService {
                 "agent": { "command": session.spec.command, "args": session.spec.args, "autoApprove": session.auto_approve },
                 "turns": session.turns,
                 "receipts": receipts,
-                "agentsAlive": usize::from(session.log.alive.load(std::sync::atomic::Ordering::Acquire)),
+                "agentsAlive": usize::from(session.log.alive.load(Ordering::Acquire)),
                 "threads": threads(),
             })),
         }
     }
 
     fn close(&self) -> ScodeResult<Value> {
-        let mut shared = self.lock();
-        if let Some(mut session) = shared.session.take() {
+        let session = self.lock().session.take();
+        if let Some(mut session) = session {
             stop_session(&mut session);
         }
-        shared.receipts.clear();
+        self.lock().receipts.clear();
         Ok(json!({ "ok": true }))
-    }
-
-    fn reply(&self, log: &TurnLog, cursor: Option<u64>) -> ScodeResult<Value> {
-        let mut state = log.lock();
-        let status = state.status.unwrap_or(TurnStatus::Idle);
-        if status == TurnStatus::Error
-            && let Some(Err(error)) = &state.outcome
-        {
-            return Err(error.clone());
-        }
-        let from = cursor.unwrap_or(state.delivered);
-        let (events, next) = page(&state, Some(from));
-        if cursor.is_none() {
-            state.delivered = events.last().map_or(from, |e| e.seq + 1);
-        }
-        let mut reply = json!({
-            "status": status.as_str(),
-            "turn": state.turn,
-            "events": events,
-            "dropped": state.dropped,
-        });
-        if let Some(next) = next {
-            reply["next"] = json!(next);
-        }
-        if let Some(interrupt) = &state.interrupt {
-            reply["request"] = interrupt.to_json();
-            reply["reason"] = json!(interrupt_title(interrupt));
-        }
-        if let Some(stop_reason) = &state.stop_reason {
-            reply["stopReason"] = json!(stop_reason);
-        }
-        if let Some(usage) = &state.usage {
-            reply["usage"] = usage.clone();
-        }
-        Ok(reply)
     }
 }
 
@@ -869,7 +754,7 @@ impl Dispatch for AcpService {
             Op::Status => self.status(),
             Op::Custom(name) => match name.as_str() {
                 "catalog" => self.catalog(params),
-                "prompt" => self.prompt(params),
+                "prompt" => self.prompt(request),
                 "permission" => self.permission(params),
                 "answer" => self.answer(params),
                 "events" => self.events(params),
@@ -879,17 +764,66 @@ impl Dispatch for AcpService {
         };
         Ok(Answer::from(result?))
     }
+
+    fn set_cancel_hook(&mut self, hook: CancelHook) {
+        self.lock().hook = Some(hook);
+    }
 }
 
-impl TurnLog {
-    fn wake_worker(&self) {
-        if let Ok(writer) = self.wake_writer.lock()
-            && let Some(writer) = writer.as_ref()
-        {
-            wake(writer);
-        }
-        self.cv.notify_all();
+/// Stops the running turn of `log`: the worker sees the flag within [`crate::turn::TICK`], interrupts
+/// the agent and ends the turn `cancelled`.
+fn cancel_turn(log: &TurnLog) {
+    log.flags.cancelled.store(true, Ordering::Release);
+    if let Some(pgid) = *log
+        .pgid
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        turn::interrupt_group(pgid);
     }
+    log.wake_worker();
+}
+
+/// The turn reply: status, a page of events from `cursor` (or from the last delivered event),
+/// the open request, the stop reason, the usage and the error.
+fn snapshot(state: &mut TurnState, cursor: Option<u64>) -> Value {
+    let status = state.status.unwrap_or(TurnStatus::Idle);
+    let from = cursor.unwrap_or(state.delivered);
+    let (events, next) = page(state, from);
+    if cursor.is_none() {
+        state.delivered = next.unwrap_or_else(|| {
+            events
+                .last()
+                .and_then(|e| e["seq"].as_u64())
+                .map_or(from, |seq| seq + 1)
+        });
+    }
+    let mut reply = json!({
+        "status": status.as_str(),
+        "turn": state.turn,
+        "events": events,
+        "dropped": state.dropped,
+    });
+    if let Some(next) = next {
+        reply["next"] = json!(next);
+    }
+    if let Some(interrupt) = &state.interrupt {
+        reply["request"] = interrupt.to_json();
+        reply["reason"] = json!(interrupt_title(interrupt));
+    }
+    if let Some(stop_reason) = &state.stop_reason {
+        reply["stopReason"] = json!(stop_reason);
+    }
+    if let Some(usage) = &state.usage {
+        reply["usage"] = usage.clone();
+    }
+    if status == TurnStatus::Error
+        && let Some(Err(error)) = &state.outcome
+    {
+        reply["error"] =
+            json!({ "code": error.code, "message": error.message, "detail": error.detail });
+    }
+    reply
 }
 
 fn worker_main(
@@ -902,11 +836,7 @@ fn worker_main(
     done: Sender<()>,
 ) {
     while let Ok(job) = jobs.recv() {
-        if log
-            .flags
-            .shutdown
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if log.flags.shutdown.load(Ordering::Acquire) {
             break;
         }
         let Job::Prompt { text } = job;
@@ -917,18 +847,17 @@ fn worker_main(
             took_wake: false,
         };
         let outcome = run_turn(&spec, &root, &base_env, &mut driver, &mut sink);
-        log.alive.store(false, std::sync::atomic::Ordering::Release);
+        log.alive.store(false, Ordering::Release);
         if let Ok(mut pgid) = log.pgid.lock() {
             *pgid = None;
         }
-        let cancelled = log
-            .flags
-            .cancelled
-            .load(std::sync::atomic::Ordering::Acquire);
+        let cancelled = log.flags.cancelled.load(Ordering::Acquire)
+            || log.flags.shutdown.load(Ordering::Acquire);
         let mut state = log.lock();
         state.interrupt = None;
         state.decision = None;
         state.answer = None;
+        state.tracked = None;
         match outcome {
             TurnOutcome::Done(summary) => {
                 state.status = Some(TurnStatus::Done);
@@ -938,10 +867,10 @@ fn worker_main(
                 };
                 state.usage = summary.usage.clone();
                 state.outcome = Some(Ok(summary.clone()));
-                if let Some(session) = &summary.session_id {
-                    *log.prev_session
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session.clone());
+                if let Some(session) = &summary.session_id
+                    && let Ok(mut prev) = log.prev_session.lock()
+                {
+                    *prev = Some(session.clone());
                 }
             }
             TurnOutcome::Cancelled(error) => {
@@ -958,22 +887,16 @@ fn worker_main(
             }
         }
         state.epoch += 1;
+        drop(state);
         log.cv.notify_all();
     }
     let _ = done.send(());
 }
 
 fn stop_session(session: &mut Session) {
-    session
-        .log
-        .flags
-        .shutdown
-        .store(true, std::sync::atomic::Ordering::Release);
-    session
-        .log
-        .flags
-        .cancelled
-        .store(true, std::sync::atomic::Ordering::Release);
+    session.log.flags.shutdown.store(true, Ordering::Release);
+    session.log.flags.cancelled.store(true, Ordering::Release);
+    session.log.lock().tracked = None;
     if let Some(pgid) = *session
         .log
         .pgid
@@ -984,7 +907,6 @@ fn stop_session(session: &mut Session) {
     }
     session.jobs = None;
     session.log.wake_worker();
-    session.log.cv.notify_all();
     let _ = session.done.recv_timeout(SETTLE);
     if let Some(worker) = session.worker.take() {
         let _ = worker.join();
@@ -999,52 +921,52 @@ fn stop_session(session: &mut Session) {
     }
 }
 
-fn page(state: &TurnState, cursor: Option<u64>) -> (Vec<Event>, Option<u64>) {
-    let from = cursor.unwrap_or(0);
-    let mut events = Vec::new();
+/// Events from `from`, ≤ [`EVENTS_PER_REPLY`] and ≤ [`REPLY_BUDGET`] bytes; `next` is the
+/// sequence number of the first event not delivered. Every event is bounded by construction
+/// (text ≤ [`crate::turn::MAX_EVENT_TEXT`], data ≤ [`crate::turn::MAX_EVENT_DATA`]), so one always fits.
+fn page(state: &TurnState, from: u64) -> (Vec<Value>, Option<u64>) {
+    let mut events: Vec<Value> = Vec::new();
     let mut bytes = 0usize;
     let mut next = None;
     for event in state.events.iter().filter(|e| e.seq >= from) {
-        let mut event = event.clone();
-        let mut size = event.text.len() + event.data.to_string().len() + 64;
+        let size = event_size(event);
         if events.len() >= EVENTS_PER_REPLY || bytes + size > REPLY_BUDGET {
-            if !events.is_empty() {
-                next = Some(event.seq);
-                break;
-            }
-            event = fit_to_budget(&event);
-            size = event.text.len() + event.data.to_string().len() + 64;
+            next = Some(event.seq);
+            break;
         }
         bytes += size;
-        events.push(event);
+        events.push(serde_json::to_value(event).unwrap_or(Value::Null));
     }
     (events, next)
 }
 
-/// Delivers an event that alone exceeds [`REPLY_BUDGET`] truncated to it: the text at the
-/// char-boundary floor of what fits, the payload replaced by its size when still too large.
-fn fit_to_budget(event: &Event) -> Event {
-    let data_len = event.data.to_string().len();
-    let room = REPLY_BUDGET.saturating_sub(data_len + 128);
-    let (text, text_cut) = turn::cut_text(&event.text, room);
-    let mut fitted = Event {
-        text,
-        data: event.data.clone(),
-        ..event.clone()
-    };
-    let mut data_cut = false;
-    if fitted.text.len() + event.data.to_string().len() + 64 > REPLY_BUDGET {
-        fitted.data = json!({ "truncated": true, "bytes": data_len });
-        data_cut = true;
-    }
-    if text_cut || data_cut {
-        if let Value::Object(map) = &mut fitted.data {
-            map.insert("truncated".into(), Value::Bool(true));
-        } else {
-            fitted.data = json!({ "truncated": true, "value": fitted.data });
+/// Serialized size of an event without serializing it twice.
+fn event_size(event: &Event) -> usize {
+    event.text.len() + value_size(&event.data) + 96
+}
+
+fn value_size(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(_) => 5,
+        Value::Number(n) => n.to_string().len(),
+        Value::String(text) => {
+            text.len()
+                + 2
+                + text
+                    .bytes()
+                    .filter(|b| b.is_ascii_control() || *b == b'"' || *b == b'\\')
+                    .count()
+                    * 5
+        }
+        Value::Array(items) => 2 + items.iter().map(value_size).sum::<usize>(),
+        Value::Object(map) => {
+            2 + map
+                .iter()
+                .map(|(k, v)| k.len() + 3 + value_size(v))
+                .sum::<usize>()
         }
     }
-    fitted
 }
 
 fn interrupt_title(interrupt: &Interrupt) -> String {

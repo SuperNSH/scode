@@ -4,6 +4,7 @@
 //! Adapted from Lane `ext/core/src/acp_catalog.rs` (probe only; the cache, the TTL, the
 //! failure cooldown and the in-flight dedupe were cut), Apache-2.0.
 
+use rustix::process::Pid;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -45,18 +46,21 @@ pub struct Catalog {
     pub ms: u128,
 }
 
-/// Probes the agent in `cwd`. Never leaves a process behind.
+/// Probes the agent in `cwd`. Never leaves a process behind; `spawned` gets the agent's
+/// process group first, so a service that exits mid-probe can still kill it.
 pub fn probe(
     spec: &AgentSpec,
     cwd: &Path,
     base_env: &[(String, String)],
     deadline: Duration,
+    spawned: &dyn Fn(Pid),
 ) -> ScodeResult<Catalog> {
     let started = Instant::now();
     let (mut process, stdout, stderr) =
         AgentProcess::spawn(spec, cwd, base_env).map_err(|error| {
             ScodeError::new(ErrorCode::Io, format!("spawn {}: {error}", spec.command))
         })?;
+    spawned(process.pgid());
     let stop = Arc::new(AtomicBool::new(false));
     let tail = spawn_stderr_drainer(stderr, Arc::clone(&stop));
     let (wake, _writer) = wake_pair().map_err(ScodeError::from)?;

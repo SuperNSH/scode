@@ -1,16 +1,20 @@
 //! Audit v3 fix pass (`research/notes/audit-v3-fix-acp.md`): red-first tests of H8 (the
-//! workspace permission boundary) and H4 + M18 (`session/load`).
+//! workspace permission boundary), H4 + M18 (`session/load`), H6 (streaming and cancel), H7
+//! (traffic while a permission request is open), the acp side of H3, M17, M19, M20 and the acp
+//! LOWs.
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::*;
 use scode_acp::turn::{Interrupt, Progress, TurnDriver, TurnError};
-use scode_acp::wire::{Id, Incoming};
+use scode_acp::wire::{Id, Incoming, SessionUpdate};
+use scode_proto::ErrorCode;
 use scode_service::ipc::Op;
-use scode_service::supervisor::{ServiceHandle, Supervisor};
+use scode_service::supervisor::{ServiceHandle, ServiceState, Supervisor};
 use serde_json::{Value, json};
 
 struct Agents {
@@ -20,17 +24,12 @@ struct Agents {
 
 impl Drop for Agents {
     fn drop(&mut self) {
-        if std::thread::panicking() {
+        let survived = wait_until(Duration::from_secs(3), || self.tag.alive().is_empty());
+        let left = kill_survivors(&self.tag);
+        if std::thread::panicking() || survived {
             return;
         }
-        if wait_until(Duration::from_secs(3), || self.tag.alive().is_empty()) {
-            return;
-        }
-        panic!(
-            "{}: mock agents still alive: {:?}",
-            self.name,
-            self.tag.alive()
-        );
+        panic!("{}: mock agents were still alive: {:?}", self.name, left);
     }
 }
 
@@ -69,7 +68,7 @@ impl Workspace {
 
 /// Follows a turn from the reply of `prompt` / `permission` / `answer` until it is not
 /// `running` any more and returns that reply, its `events` replaced by every event seen.
-fn settled(supervisor: &Supervisor, handle: &ServiceHandle, reply: Value) -> Value {
+fn settled_from(supervisor: &Supervisor, handle: &ServiceHandle, reply: Value) -> Value {
     let mut reply = reply;
     let mut events: Vec<Value> = reply["events"].as_array().cloned().unwrap_or_default();
     let started = Instant::now();
@@ -91,6 +90,19 @@ fn settled(supervisor: &Supervisor, handle: &ServiceHandle, reply: Value) -> Val
         *list = events;
     }
     reply
+}
+
+/// `(code, message)` of the `error` field of an `error` reply.
+fn error_of(reply: &Value) -> (ErrorCode, String) {
+    assert_eq!(reply["status"], "error", "{reply}");
+    let code = serde_json::from_value(reply["error"]["code"].clone()).expect("error code");
+    (
+        code,
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    )
 }
 
 fn next_cursor(events: &[Value]) -> u64 {
@@ -434,7 +446,7 @@ fn h8_service_asks_before_editing_through_a_symlink_even_under_auto_approve() {
     )
     .unwrap();
     ok(&opened);
-    let reply = settled(
+    let reply = settled_from(
         &supervisor,
         &handle,
         ok(&req(
@@ -481,7 +493,7 @@ fn h4_m18_the_second_turn_resumes_when_the_agent_omits_the_session_id_and_replay
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
     open(&supervisor, &handle, &dir, &[]);
-    let first = settled(
+    let first = settled_from(
         &supervisor,
         &handle,
         ok(&req(
@@ -493,7 +505,7 @@ fn h4_m18_the_second_turn_resumes_when_the_agent_omits_the_session_id_and_replay
         .unwrap()),
     );
     assert_eq!(first["status"], "done", "{first}");
-    let second = settled(
+    let second = settled_from(
         &supervisor,
         &handle,
         ok(&req(
@@ -869,7 +881,7 @@ fn h7_service_a_usage_update_during_a_pending_permission_request_does_not_end_th
     let supervisor = Supervisor::new(config(&dir));
     let handle = spawn(&supervisor).unwrap();
     open(&supervisor, &handle, &dir, &["--ask", "--chatty"]);
-    let reply = settled(
+    let reply = settled_from(
         &supervisor,
         &handle,
         ok(&req(
@@ -891,7 +903,8 @@ fn h7_service_a_usage_update_during_a_pending_permission_request_does_not_end_th
         json!({ "turn": 1, "requestId": "write-perm", "optionId": "allow" }),
     )
     .unwrap());
-    let done = settled(&supervisor, &handle, resumed);
+    assert_ne!(resumed["status"], "error", "{resumed}");
+    let done = settled_after(&supervisor, &handle, &json!("write-perm")).0;
     assert_eq!(done["status"], "done", "{done}");
     let (_, events) = turn_events(&supervisor, &handle);
     let usage: Vec<u64> = events
@@ -914,4 +927,161 @@ fn h7_service_a_usage_update_during_a_pending_permission_request_does_not_end_th
     assert!(wait_until(Duration::from_secs(2), || root(&dir)
         .join("notes.txt")
         .exists()));
+}
+
+// ---------------------------------------------------------------------------------------------
+// H6 — streaming and cancel: every op answers at once, `cancel` stops the running turn
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn h6_prompt_returns_at_once_and_events_stream_while_the_turn_runs() {
+    let dir = scratch("h6-stream");
+    let _guard = agents(&dir, "h6-stream");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    open(&supervisor, &handle, &dir, &["--drip", "6"]);
+    let started = Instant::now();
+    let reply = match req_timeout(
+        &supervisor,
+        &handle,
+        custom("prompt"),
+        json!({ "text": "go" }),
+        Duration::from_secs(3),
+    ) {
+        Ok(delivered) => ok(&delivered),
+        Err(error) => panic!("prompt must return at once with the turn id: {error}"),
+    };
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(1_500),
+        "prompt blocked for {elapsed:?}: {reply}"
+    );
+    assert_eq!(reply["status"], "running", "{reply}");
+    assert_eq!(reply["turn"], 1);
+    let (reply, _) = follow(&supervisor, &handle, Duration::from_secs(5), |r, ev| {
+        r["status"] == "running" && ev.iter().filter(|e| e["kind"] == "agent_message").count() >= 4
+    });
+    assert_eq!(reply["status"], "running", "the turn is still running");
+    assert!(
+        mock_pid(&dir).is_some_and(proc_exists),
+        "the agent is alive while its events stream"
+    );
+    let pid = mock_pid(&dir).unwrap();
+    assert_eq!(handle.bump_gen(), 1, "cancel is a generation bump");
+    assert!(
+        wait_until(Duration::from_millis(2_500), || !proc_exists(pid)),
+        "the agent was not interrupted"
+    );
+    let (reply, _) = follow(&supervisor, &handle, Duration::from_secs(2), |r, _| {
+        r["status"] == "cancelled"
+    });
+    assert_eq!(reply["turn"], 1);
+    assert!(
+        matches!(handle.state(), ServiceState::Active),
+        "the service stayed healthy: {:?}",
+        handle.state()
+    );
+    let again = ok(&req(
+        &supervisor,
+        &handle,
+        custom("prompt"),
+        json!({ "text": "again" }),
+    )
+    .unwrap());
+    assert_eq!(again["status"], "running");
+    assert_eq!(again["turn"], 2);
+    let (done, _) = settled(&supervisor, &handle);
+    assert_eq!(done["status"], "done", "{done}");
+}
+
+#[test]
+fn h6_a_hanging_agent_is_cancelled_without_a_request_deadline() {
+    let dir = scratch("h6-hang");
+    let _guard = agents(&dir, "h6-hang");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    open(&supervisor, &handle, &dir, &["--hang"]);
+    let reply = match req_timeout(
+        &supervisor,
+        &handle,
+        custom("prompt"),
+        json!({ "text": "hang" }),
+        Duration::from_secs(3),
+    ) {
+        Ok(delivered) => ok(&delivered),
+        Err(error) => panic!("prompt must return at once, not block until the deadline: {error}"),
+    };
+    assert_eq!(reply["status"], "running", "{reply}");
+    assert!(wait_until(Duration::from_secs(2), || mock_pid(&dir)
+        .is_some_and(proc_exists)));
+    let pid = mock_pid(&dir).unwrap();
+    let st = ok(&req(&supervisor, &handle, Op::Status, json!({})).unwrap());
+    assert_eq!(st["agentsAlive"], 1, "{st}");
+    let (reply, _) = follow(&supervisor, &handle, Duration::from_secs(1), |r, _| {
+        r["status"] == "running"
+    });
+    assert!(reply["request"].is_null(), "{reply}");
+    assert_eq!(handle.bump_gen(), 1);
+    assert!(
+        wait_until(Duration::from_millis(2_500), || !proc_exists(pid)),
+        "the hanging agent was not interrupted"
+    );
+    let (reply, _) = follow(&supervisor, &handle, Duration::from_secs(2), |r, _| {
+        r["status"] == "cancelled"
+    });
+    assert_eq!(reply["status"], "cancelled");
+    assert!(
+        matches!(handle.state(), ServiceState::Active),
+        "no request deadline was hit: {:?}",
+        handle.state()
+    );
+    assert_eq!(status(&supervisor, &handle)["agentsAlive"], 0);
+    let (done, _) = prompt_settled(&supervisor, &handle, &dir, &["--drip", "2"], "after cancel");
+    assert_eq!(done["status"], "done", "the panel still works: {done}");
+}
+
+#[test]
+fn h6_permission_and_answer_return_at_once() {
+    let dir = scratch("h6-decide");
+    let _guard = agents(&dir, "h6-decide");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &["--ask"], "write it");
+    assert_eq!(reply["status"], "awaiting_permission");
+    let started = Instant::now();
+    let resumed = ok(&req(
+        &supervisor,
+        &handle,
+        custom("permission"),
+        json!({ "turn": 1, "requestId": "write-perm", "optionId": "allow" }),
+    )
+    .unwrap());
+    assert!(
+        started.elapsed() < Duration::from_millis(1_500),
+        "permission answers at once"
+    );
+    assert_ne!(resumed["status"], "error", "{resumed}");
+    let (done, _) = settled(&supervisor, &handle);
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(wait_until(Duration::from_secs(1), || root(&dir)
+        .join("notes.txt")
+        .exists()));
+
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &["--form"], "ask");
+    assert_eq!(reply["status"], "awaiting_input");
+    let started = Instant::now();
+    let resumed = ok(&req(
+        &supervisor,
+        &handle,
+        custom("answer"),
+        json!({ "turn": 1, "requestId": "form-1", "value": { "name": "x", "count": 1 } }),
+    )
+    .unwrap());
+    assert!(
+        started.elapsed() < Duration::from_millis(1_500),
+        "answer answers at once"
+    );
+    assert_ne!(resumed["status"], "error", "{resumed}");
+    let (done, _) = settled_after(&supervisor, &handle, &json!("form-1"));
+    assert_eq!(done["status"], "done", "{done}");
 }
