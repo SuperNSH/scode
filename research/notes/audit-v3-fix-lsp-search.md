@@ -4,7 +4,7 @@
 |---|---|
 | Status | DONE. 8 commits on `fix/lsp-search` (cut from `master` @ `daaa30d`). `cargo fmt --check` clean; `cargo clippy -p scode-doc -p scode-index -p scode-search -p scode-lsp -p scode-app --all-targets -- -D warnings` clean; `cargo test` for the same five crates: 782 passed, 0 failed, 8 ignored (pre-existing ignores). |
 | Owner | subagent fix-lsp-search (glm-5.4) |
-| Last updated | 2026-12-15 |
+| Last updated | 2026-12-24 |
 | Depends on | `/home/thragg/cache/audit-opus.md` (v3), `/home/thragg/cache/audit-fix-orch-prompt.md` §0, §2 |
 
 Owned files only: `crates/scode-lsp/**`, `crates/scode-search/**`, `crates/scode-doc/**`, `crates/scode-index/**`, `crates/scode-app/src/{features.rs,search.rs}` (+ `crates/scode-app/tests/w67_structural.rs`, which exercises them). No edits to `docs/`, `references/`, `specs/tla/`, NSH, or files owned by fix-app-save.

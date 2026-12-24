@@ -4,7 +4,7 @@
 |---|---|
 | Status | done: H15, M35–M47 and the Vim LOWs fixed on `fix/vim` (16 commits from `daaa30d`); M44 not reproduced |
 | Owner | fix-vim subagent |
-| Last updated | 2026-12-23 |
+| Last updated | 2026-12-24 |
 | Depends on | `research/notes/audit-opus` findings (`/home/thragg/cache/audit-opus.md`, Vim section) |
 
 Vim reference: **VIM 9.1 (2024 Jan 02), patches 1-948, 950-1230, 1242, 1244** (`vim.tiny` 9.1.1230-2, Debian), driven with `vim.tiny --clean -N -n -s <keyscript>` and `:wq`; `vim.tiny` has no `+eval`, so each comparison ran as a raw key script. Every "Vim:" expectation in `crates/scode-vim/tests/vim_audit3.rs` was taken from that Vim first.

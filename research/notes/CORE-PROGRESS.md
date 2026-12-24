@@ -28,3 +28,20 @@ Scope: pure-Rust core crates (`crates/`), separate-workspace services (`services
 | 6b | `services/scode-ext-host` lazy C4 host process (FD-only `.scx`, epoch ticker, exits when 0 active) | merged `5496fe4` | **merged** | 26/0/1 (service ws, kache-free); clippy 0; fmt clean; cold 2.6 ms; RPC p95 162 µs; idle 0 ticks | `research/notes/core-ext-host.md` |
 
 Merged results and measured numbers: `research/notes/ROOT-CORE-SUMMARY.md` §14 onward.
+
+## Audit v3 fix pass (2026-12-24, orchestrator `t1fs`; `/home/thragg/cache/audit-opus.md` @ `master` `daaa30d` → HEAD `f9af1d0`)
+
+| ID | Workstream (owned files) | Merge | Findings | Tests (passed/failed/ignored) | Note |
+|---|---|---|---|---|---|
+| 1 | `fix-app-save` (`scode-workspace`, `scode-app` save/open/reload/settings) | `bc88794` | H1+M5, H2, M1–M4, M6, M7, M48, 9 LOWs | ws+app 551/0/5 | `audit-v3-fix-app-save.md` |
+| 2 | `fix-lsp-search` (`scode-lsp/-search/-doc/-index`, `app/{features,search}.rs`) | `657824f` | H16 (+H2 closed-file guard), H17, M49, M50, M33, M34, LOWs; 1 LOW disproved | 5 crates 782/0/8 | `audit-v3-fix-lsp-search.md` |
+| 3 | `fix-service` (`scode-service`) | `b33cab9` + `e1f086b` | H3, M8–M15, 4 LOWs; hide-timer LOW not reproduced; M16 deferred | 102/0/1 | `audit-v3-fix-service.md`, `core-audit-v3-BLOCKER.md` |
+| 4 | `fix-vim` (`scode-vim`) | `6a81094` | H15, M35–M43, M45–M47, LOWs; M44 not reproduced | 191/0/1 + `vim_properties` green | `audit-v3-fix-vim.md` |
+| 5 | `fix-git` (`services/scode-git`) | `987df59` | C1, H3 git side, H5, Imp #3, 4 LOWs | 72/0/1 | `audit-v3-fix-git.md` |
+| 6 | `fix-acp` (`services/scode-acp`) | `9bb2283` | H8, H4+M18, H7, H6 (protocol change), H3 caps, M17 (half), M19, M20, LOWs | 103/0/1 | `audit-v3-fix-acp.md` |
+| 7 | `fix-pdf` (`services/scode-pdf`) | `8befc9e` | H12, H13 (reproduced with crafted PDFs), H14+Imp #5, H3, M26–M30, 4 LOWs | 141/0/1 | `audit-v3-fix-pdf.md` |
+| 8 | `fix-ext` (`scode-ext`, `services/scode-ext-host`) | `8a3838c` | M31, M32, Imp #4, 3 LOWs; `scope` deferred | ext 41/0/0 + wasm 54/0/0; ext-host 36/0/1 | `audit-v3-fix-ext.md` |
+| 9 | `fix-img-archive` (`services/scode-img`, `-archive`) | `f9af1d0` | archive H10, M21–M23, H3, Imp #6, 2 LOWs; img **H11 + H3 only** — M24, M25, 6 LOWs open | archive 41/0/1; img 35/0/1 | `audit-v3-fix-img-archive.md` |
+
+Closing gate at `f9af1d0`: `ROOT-CORE-SUMMARY.md` §16.1 (root 1 494 / 0 / 12 + wasm 54 / 0 / 0; services 428 / 0 / 6;
+**1 935 unique passed, 0 failed**; clippy `-D warnings` 0 and fmt clean in every workspace; TLC 8/8).

@@ -1016,3 +1016,68 @@ attacker-triggerable panics L-4/L-5/L-8 fixed, red-first where practical; worker
   "MIT/Apache-2.0 only" — permissive exceptions: `notify` CC0-1.0 (D9), wasmtime/cranelift `Apache-2.0 WITH LLVM-exception`,
   Zlib/BSD-2/BSD-3/Unicode-3.0 crates, Unlicense shader file, Foxit BSD-3 fonts, CC0 ICC profiles; no copyleft beyond
   file-level MPL-2.0 where present. A `deny.toml` must list these explicitly (owner, F-6).
+
+## 16. Audit v3 fix pass (2026-12-24, orchestrator `t1fs`) — `/home/thragg/cache/audit-opus.md` implemented
+
+Base `master` `daaa30d` (1 CRITICAL, 16 HIGH, 50 MEDIUM, LOWs, IMPROVEMENTS) → **HEAD `f9af1d0`**: 9 `--no-ff` merges of 9
+workstreams (10 planned; `fix/img-archive`'s img half was finished by the orchestrator, see §16.3), one orchestrator fix
+(`e1f086b`), this summary. Ten interactive `pi` subagents (`zai/glm-5.4`, thinking low; `medium` for service, acp, pdf) in
+isolated worktrees, red-first for every CRITICAL/HIGH and verified-red before any MEDIUM/LOW code change. Worker notes:
+`research/notes/audit-v3-fix-{app-save,lsp-search,service,vim,git,acp,pdf,ext,img-archive}.md`, constraint note
+`research/notes/core-audit-v3-BLOCKER.md`. No UI/NSH file, no `docs/`, no `specs/tla/` edit; `#![forbid(unsafe_code)]` and
+`#![deny(missing_docs)]` intact everywhere (the only new `unsafe` is an `rt_sigaction` stub in `scode-service`'s EINTR test).
+
+### 16.1 Closing gate (kache-free, `~/cache/verify-target`, `CARGO_BUILD_JOBS=3`, one workspace at a time)
+| Workspace | Tests (passed/failed/ignored) | clippy `-D warnings` | fmt | Note |
+|---|---:|---|---|---|
+| root `cargo test --workspace` @ `6a81094` (root files identical at `f9af1d0`) | **1 494 / 0 / 12** (109 binaries) | 0 (`--workspace` and `scode-ext --features wasm`) | clean | was 1 403 / 0 / 12 |
+| root `scode-ext --features wasm` | 54 / 0 / 0 | 0 | clean | +13 wasm-only |
+| `vim_properties` (proptest, fresh seeds ×3) | 3 / 3 green | — | — | |
+| `specs/tla/run.sh` | **8 / 8** specs (`ServiceLifecycle` 11 912 / 2 337) | — | — | spec unchanged; now behind the implementation (§16.4) |
+| `services/scode-archive` | 41 / 0 / 1 | 0 | clean | was 32 |
+| `services/scode-img` | 35 / 0 / 1 | 0 (`-p scode-img`) | clean (`-p scode-img`; verbatim `vendor/memtag.rs` excluded) | was 33 |
+| `services/scode-pdf` | 141 / 0 / 1 | 0 (first-party; vendored `reader-core`/`reader-export` excluded per `core-pdf.md`) | clean (first-party `rustfmt --check`) | was 125 |
+| `services/scode-git` | 72 / 0 / 1 | 0 | clean | was 59 |
+| `services/scode-acp` | 103 / 0 / 1 | 0 | clean | was 74 |
+| `services/scode-ext-host` | 36 / 0 / 1 | 0 | clean | was 28 |
+| **Unique tests** | **1 935 passed, 0 failed, 18 ignored** (1 494 + 13 + 428; was 1 761) | | | the 18 ignored are the pre-existing release/real-server probes and the 60 s idle variants, each green separately |
+
+### 16.2 Findings → merges (every row red → green unless marked)
+| Finding | Merge | What landed (evidence in the worker note) |
+|---|---|---|
+| **C1** git RCE | `987df59` | no `git` before `trusted` (spy `git` on PATH: zero runs); `-c log.showSignature=false` + every `filter.*` command blanked; bare repos kept |
+| **H1+M5, H2, M1–M4, M6, M7, M48** + 9 app/ws LOWs | `bc88794` | disk hash on every save + never-existed docs; `E_ENCODING` on unmappable chars + `save_document_as_utf8`, UTF‑16 BOM branch deleted; `O_NONBLOCK`+`fstat` in `LocalFs::read`, one open gate; `%PDF-` must lead; check-before-swap reload; gated auto-reload; rolling backups; finished trash copies kept; non-recursive settings watches, no 500 Hz lock loop; `rustix` as a direct dep of `scode-workspace` |
+| **H16, H17, M49, M50, M33, M34** + doc/index LOWs | `657824f` | server `PositionEncoding` carried on unmirrored edit plans (closed non-ASCII files exact); stale structural rewrites `E_CONFLICT`, shared drain + pending guard, closed-file backups, disk I/O outside `AppState` lock, safe rollback; `OversizedFrame` restarts; `allowed_roots` read-only; history cleared on resync; linear ascending batch path 52.8 s → 0.36 s + property test; `.expect("spawn")` → `E_IO`; `BlockHashIndex` kept (a `research/probes` caller exists); the `coords.rs` batch LOW **not reproduced** (6 000-case proptest) |
+| **H3, M8–M15** + 4 svc LOWs | `b33cab9` (+ `e1f086b`) | payload JSON both ways, `E_UNSUPPORTED "reply too large"` fallback in both branches, capped error replies, no `fault` on encode; `started` notice → deadline from job start; EINTR retried; spawn-failure deadlock gone; `CMSG_CLOEXEC` (pre-exec fd close → BLOCKER note); sandbox denies `setpgid`/signals/metadata/`truncate`, self-only `prlimit64`/`tgkill`, Landlock scopes (ABI 6); non-blocking `bump_gen`; `systemd-run --user --scope` memory limit (honest `MemtagOnly` fallback); explicit quarantine identity; hide-timer race **not reproduced** (300 rounds); M16 deferred (needs a protocol addition). **Orchestrator fix `e1f086b`** (found by `fix-git`): `send_answer` dropped the raw payload of `pixels: None` replies — archive `extract` returned empty bytes; red → green in `tests/child_loop.rs`; mock-only `AtomicU8` import gated |
+| **H15, M35–M43, M45–M47** + Vim LOWs | `6a81094` | `:g` tracks marked lines through edits (Vim 9.1.1230 as reference, key scripts); regex step/depth limits → `E363`; counts clamped, 10 GiB puts gone; `:normal @:` guard; counted macros stop on failure; non-ASCII ignore-case; `gg=G` nests; register = macro; `:w !cmd`/`:w\|q`/ranged `:w` no longer save; tag objects byte-exact far into non-ASCII files; linear word motions; `U` after `dd`; block `A` pads; `\zs`/`\ze`; `:0put`; Ctrl-d; Ctrl-a octal/hex. **M44 not reproduced** (37–46 ms / 4 000 params) |
+| **H4+M18, H6, H7, H8, H3 acp, M17, M19, M20** + acp LOWs | `9bb2283` | all four permission bypasses closed (targetless read/edit, first-location-only, symlinks) + `rawInput`/`execute` never auto-allowed; `session/load` without `sessionId`; **protocol change**: `prompt` returns at once, `events` carries status/request/error, `cancel` = `bump_gen` (host must follow `events`); updates/queued requests/`-32601` while a permission request is open; kill-first bounded `close`; `plan`; full targets + bounded diff in the approval prompt. H3 *fatality* not reproducible on the merged base (caps fixed red-first); M17 "service SIGKILLed" half deferred (needs `unsafe`/`pre_exec` or a supervisor API) |
+| **H12, H13, H14, H3 pdf, M26–M30, Imp #5** + 4 pdf LOWs | `8befc9e` | H12/H13 **reproduced with real crafted PDFs** (peaks +531/+736/+578 MiB) then capped (glyphs/run/page, path elements, 256 MiB decoded cap, 1 GiB allocator hard cap, neighbour-only joins); `resolve_matches` caret ranges + rects; encrypted → `E_PERMISSION` + `passwordRejected`; exact sizes to 20 000 pages; cancel honoured (1 591 ms → 2 ms); caches freed at the cap; 128 MiB render refusal before rendering; one guard per page; `VENDOR.md` records the vendored changes; `flate2` dev-dep |
+| **H10, H11, H3 archive/img, M21–M23, Imp #6** + 2 archive LOWs | `f9af1d0` | flat sorted index bounded while building (200 001 nodes ≤ 32 MiB, asserted on `Listing::heap_bytes()`); 63-deep nesting answers; inflate position kept; zeros-leading files read; skip/take pages; img: tile plan capped at 16 384 and cut to the viewport, dimensions > 2^31‑1 `E_PARSE` (2.8 ms), 13 924-tile plan in one frame. **Not done: img M24, M25, six img LOWs** (§16.3) |
+| **M31, M32, Imp #4** + 3 ext LOWs | `8a3838c` | store-wide memory cap, 64 memories/instance, instantiation under the activation budget (5.19 s hang → 559 ms `E_TIMEOUT`); cancelled broadcast keeps unvisited extensions; 1 MiB document in one frame; receipts bound to the package digest (`sha2`); re-install validates before removing; idle exit waits `REPLY_GRACE` (3/3 → 0/3 lost replies). H3 ext side not reproducible on the merged base; `scope` enforcement reproduced, deferred (needs a semantics decision) |
+
+### 16.3 Deviations, disproved, deferred
+- **`fix-img-archive` img half.** The subagent ran 5.5 h, never committed the img side, and terminated itself (its process-kill
+  pattern matched its own command line). Its archive commits were gated and kept; its uncommitted `decode.rs`/`header.rs`/
+  `memory.rs` work broke three existing tests and was discarded; the orchestrator kept the self-contained H11 `tiles.rs` change,
+  added the 2^31‑1 refusal, repaired `lifecycle.rs` (a raw-socket reader the `fix-service` note had missed), and wrote the note.
+  **Open: img M24 (~1.5 GiB peak), M25, six img LOWs — red tests exist in `~/cache/tmp/img-red4.log`.** Needs a new workstream.
+- Disproved with evidence: M44 (vim), the doc batch-conversion LOW (lsp-search), the hide-timer race (service). Not reproducible on
+  the merged base (fixed upstream by `fix-service`): H3 ext side, H3 acp fatality. Deferred by design: M16, M17 second half,
+  `scope` enforcement, pre-exec fd close (BLOCKER note).
+- Orchestrator-added regression tests/fixes beyond the brief: `e1f086b` (raw payload), `heap_bytes()` H10 assertion, img
+  `lifecycle.rs` `started` skip, notices row (45 rows), two worker-note dates.
+
+### 16.4 Owner follow-ups (nothing below blocks; all recorded in the worker notes)
+1. **Docs/spec behind the code:** `docs/ARCHITECTURE-EXTENSIONS.md` §5.2 (`payload_json`, `started` notice + deadline, `E_UNSUPPORTED
+   "reply too large"`, `systemd-run --scope`), §2 C3 (git trust is enforced; `diff_text` returns `result.patch`), §5.3 (pdf `find`
+   reply, `encrypted`/`passwordRejected`, `truncated`), §5 (archive flat index, img `tiles.truncated`/`MAX_TILES`), §6.3 (acp
+   protocol change, receipts carry `digest`); `specs/tla/ServiceLifecycle.tla` (deadline from `started`, no spawn-failure path),
+   `AcpApproval.tla` (updates/queued requests while a request is open; no target → Ask). TLC 8/8 on the unchanged specs.
+2. **New workstream:** img M24, M25, LOWs (§16.3); M16 cancel per kind; M17 agent process group under a SIGKILLed service;
+   `scope` semantics for extensions (D13); `BlockHashIndex` + `research/probes/w29-perf-doc-probe` retirement; `delta_history_cap`
+   setting; `verify_disk` mtime+len fast path (measure first).
+3. **Host wiring notes:** `scode-app` must follow acp turns with `events` and cancel with `bump_gen`; `VimAction::Save` is a struct
+   variant; hosts spawning pdf/img must pass `SandboxPolicy::with_font_dirs(default_font_dirs())` (default policy is now empty).
+4. **Process lessons (`audit-v3-fix-{pdf,img-archive}.md`):** `git stash` is shared across worktrees; never kill by a pattern that
+   matches your own command line; test fixtures must not inherit the build-slot fd (`flock -o`); a raw-frame test helper must use
+   `Channel::recv_reply()` after every protocol change; process-wide counters (RSS, `rchar`) are not per-test measurements.
