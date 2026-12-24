@@ -30,6 +30,9 @@ use std::sync::mpsc::Receiver;
 #[derive(Clone, Debug)]
 pub(crate) struct EncodingInfo {
     pub encoding: Encoding,
+    /// Chosen by the user (`reopen_with_encoding`), not detected:
+    /// external reloads keep decoding with it.
+    pub explicit: bool,
     pub bom: bool,
     pub lossy: bool,
     pub eol: Eol,
@@ -41,6 +44,7 @@ impl EncodingInfo {
     pub(crate) fn from_decoded(d: &Decoded) -> Self {
         Self {
             encoding: d.encoding,
+            explicit: false,
             bom: d.bom,
             lossy: d.lossy,
             eol: d.eol,
@@ -459,6 +463,28 @@ impl DocumentRef {
         value: &str,
         origin: scode_proto::ChangeOrigin,
     ) -> ScodeResult<DocDelta> {
+        self.resync_inner(doc_id, value, origin, false)
+    }
+
+    /// [`Self::resync`] on a shared document even when its source is
+    /// dirty: the user asked for the disk content (Reload), so the
+    /// editor's unsaved edits are replaced through the sink.
+    pub(crate) fn resync_forced(
+        &mut self,
+        doc_id: DocId,
+        value: &str,
+        origin: scode_proto::ChangeOrigin,
+    ) -> ScodeResult<DocDelta> {
+        self.resync_inner(doc_id, value, origin, true)
+    }
+
+    fn resync_inner(
+        &mut self,
+        doc_id: DocId,
+        value: &str,
+        origin: scode_proto::ChangeOrigin,
+        allow_dirty: bool,
+    ) -> ScodeResult<DocDelta> {
         match self {
             Self::Headless(shadow) => Ok(shadow.resync(value, origin)),
             Self::Shared(shared) => {
@@ -474,7 +500,7 @@ impl DocumentRef {
                         snapshot.len_utf16(),
                     ));
                 }
-                if shared.source.is_dirty() {
+                if shared.source.is_dirty() && !allow_dirty {
                     return Err(ScodeError::conflict(
                         "shared resync refused: document is dirty",
                     ));
@@ -540,6 +566,9 @@ pub(crate) struct DocEntry {
     pub doc_id: DocId,
     pub project: ProjectHandle,
     pub path: PathBuf,
+    /// Whether `path` was a symbolic link when opened (a save refuses
+    /// a path that became or stopped being one since).
+    pub path_is_symlink: bool,
     pub doc: DocumentRef,
     pub file_state: DocFileState,
     pub encoding: EncodingInfo,

@@ -11,8 +11,7 @@ use crate::{App, canon, lsp_forward_delta};
 use scode_index::IndexEventKind;
 use scode_proto::{ChangeOrigin, ScodeError, ScodeResult};
 use scode_workspace::{
-    ConflictView, FileSystem, FsEvent, FsEventKind, IgnoreSet, WatchEvent, decode, edge_hashes,
-    hash_bytes,
+    ConflictView, FileSystem, FsEvent, FsEventKind, IgnoreSet, WatchEvent, edge_hashes, hash_bytes,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
@@ -880,8 +879,27 @@ fn observe_disk_bytes(
         });
         return;
     }
-    let decoded = decode(&bytes);
+    // Same gate as open (M4): a clean file replaced by a binary or
+    // something the router refuses is a conflict, never a reload.
+    // An explicit encoding choice keeps decoding the new bytes.
+    let gated = crate::project::open_gate(path, &bytes, entry.binary)
+        .and_then(|()| crate::project::decode_for_entry(&entry.encoding, &bytes));
+    let decoded = match gated {
+        Ok(decoded) => decoded,
+        Err(_) => {
+            external_write_without_reload(entry, hash, Some(len), edges, mtime);
+            entry.file_state.deleted = false;
+            entry.move_prompt = MovePrompt::None;
+            out.push(AppEvent::Conflict {
+                doc,
+                view: ConflictView::ChangedOnDisk,
+            });
+            return;
+        }
+    };
+    let explicit = entry.encoding.explicit;
     entry.encoding = EncodingInfo::from_decoded(&decoded);
+    entry.encoding.explicit = explicit;
     let pre_text = if entry.syntax.is_some() {
         entry.doc.text()
     } else {
@@ -973,6 +991,10 @@ fn repath_doc_state(
 ) {
     if let Some(e) = state.docs.get_mut(&doc) {
         e.path = new_doc_path.to_path_buf();
+        e.path_is_symlink = state
+            .fs
+            .metadata(new_doc_path)
+            .is_ok_and(|meta| meta.is_symlink);
         e.file_state.path = new_doc_path.to_path_buf();
         e.clear_code_actions();
         e.backup = None;
@@ -2115,6 +2137,7 @@ impl FsBatch {
                 .filter(|entry| {
                     entry.project == batch.project
                         && !entry.file_state.deleted
+                        && !entry.file_state.never_existed
                         && !entry.is_detached()
                         && !batch.touched_set.contains(&entry.handle)
                         && state.fs.metadata(&entry.path).is_err()
@@ -2391,6 +2414,7 @@ pub(crate) fn surface_missing_docs(
         .filter(|entry| {
             entry.project == project
                 && !entry.file_state.deleted
+                && !entry.file_state.never_existed
                 && !entry.is_detached()
                 && state.fs.metadata(&entry.path).is_err()
                 && !batch.is_some_and(|batch| batch.touches(entry.handle))
@@ -2406,6 +2430,45 @@ pub(crate) fn surface_missing_docs(
         FsBatchWork::plan(state, project, &touched, &[], Vec::new(), Vec::new(), false)
     {
         work.resolve().apply(state, out);
+    }
+}
+
+/// A `RescanNeeded` from the project watcher means events may have
+/// been lost (overflow, ignored folder): re-observe every open
+/// document of the project, so an unseen external write surfaces as
+/// a conflict or a gated reload instead of waiting for the save.
+pub(crate) fn recheck_open_docs(
+    state: &mut AppState,
+    project: ProjectHandle,
+    out: &mut Vec<AppEvent>,
+) {
+    let docs: Vec<DocHandle> = state
+        .docs
+        .values()
+        .filter(|entry| {
+            entry.project == project
+                && !entry.is_detached()
+                && !entry.file_state.never_existed
+                && !matches!(entry.file_state.conflict(), ConflictView::ChangedOnDisk)
+        })
+        .map(|entry| entry.handle)
+        .collect();
+    let paths: Vec<(DocHandle, PathBuf)> = docs
+        .iter()
+        .filter_map(|doc| state.docs.get(doc).map(|entry| (*doc, entry.path.clone())))
+        .collect();
+    let in_flight: Vec<DocHandle> = paths
+        .iter()
+        .filter(|(doc, _)| {
+            FsBatch::in_progress(state, project).is_some_and(|batch| batch.touches(*doc))
+        })
+        .map(|(doc, _)| *doc)
+        .collect();
+    for (doc, path) in paths {
+        if in_flight.contains(&doc) {
+            continue;
+        }
+        doc_content_observed(state, project, doc, &path, out);
     }
 }
 
@@ -2663,6 +2726,7 @@ impl App {
                                 root,
                             });
                             reobserve_single_file_watch(&mut state, handle, &mut out);
+                            recheck_open_docs(&mut state, handle, &mut out);
                         }
                         None => {}
                     }
@@ -3025,7 +3089,9 @@ impl App {
                             } else if live_offer(entry) {
                                 offered.push(entry.handle);
                             }
-                        } else if state.fs.metadata(&entry.path).is_err() {
+                        } else if !entry.file_state.never_existed
+                            && state.fs.metadata(&entry.path).is_err()
+                        {
                             missing.push(entry.handle);
                         }
                     }
@@ -6168,9 +6234,16 @@ mod w75_tests {
         saves: std::sync::Arc<StdMutex<Vec<QueuedSave>>>,
     }
 
+    thread_local! {
+        static IN_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     impl FileSystem for SaveOnReadFs {
         fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes> {
             let result = self.inner.read(path, max);
+            if IN_SAVE.with(|flag| flag.get()) {
+                return result;
+            }
             let doc = {
                 let mut queue = self.saves.lock().unwrap_or_else(|p| p.into_inner());
                 queue
@@ -6183,8 +6256,22 @@ mod w75_tests {
                     .state
                     .try_lock()
                     .expect("the batch content read runs outside the state lock");
-                crate::project::save_locked(&mut state, doc, false)
-                    .expect("save inside the window");
+                IN_SAVE.with(|flag| flag.set(true));
+                // The external write was not observed yet, so the save
+                // is refused until the user consents (audit H1); the
+                // consented save is the one that must win over the
+                // stale batch read.
+                let saved = match crate::project::save_locked(&mut state, doc, false) {
+                    Err(e) if e.code == scode_proto::ErrorCode::Conflict => {
+                        if let Some(entry) = state.docs.get_mut(&doc) {
+                            entry.file_state.keep_mine();
+                        }
+                        crate::project::save_locked(&mut state, doc, false)
+                    }
+                    other => other,
+                };
+                IN_SAVE.with(|flag| flag.set(false));
+                saved.expect("save inside the window");
             }
             result
         }
@@ -11307,5 +11394,58 @@ mod w87_tests {
             violations(&app, project, &[s.f1, s.g1, s.f2, s.g2]).is_empty(),
             "{second:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod audit_v3_tests {
+    use super::*;
+    use crate::ConflictResolution;
+
+    #[test]
+    fn h1_rescan_needed_rechecks_open_documents_and_surfaces_an_unseen_write() {
+        let (app, root, project) = super::w26_tests::w26_fixture();
+        let path = root.join("doc.txt");
+        std::fs::write(&path, "v1").unwrap();
+        let doc = app.open_document(project, &path).unwrap();
+        app.document_edited(doc, "mine").unwrap();
+        let clean_path = root.join("clean.txt");
+        std::fs::write(&clean_path, "c1").unwrap();
+        let clean = app.open_document(project, &clean_path).unwrap();
+        app.state
+            .lock()
+            .projects
+            .get_mut(&project)
+            .unwrap()
+            .watcher
+            .take();
+        std::fs::write(&path, "v2-external").unwrap();
+        std::fs::write(&clean_path, "c2").unwrap();
+        let mut state = app.state.lock();
+        let mut out = Vec::new();
+        recheck_open_docs(&mut state, project, &mut out);
+        let entry = state.docs.get(&doc).unwrap();
+        assert_eq!(entry.file_state.conflict(), ConflictView::ChangedOnDisk);
+        assert_eq!(entry.doc.text(), "mine");
+        assert!(out
+            .iter()
+            .any(|e| matches!(e, AppEvent::Conflict { doc: d, view: ConflictView::ChangedOnDisk } if *d == doc)));
+        let entry = state.docs.get(&clean).unwrap();
+        assert_eq!(
+            entry.doc.text(),
+            "c2",
+            "the clean document was not reloaded"
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, AppEvent::DocumentReloaded { doc: d, .. } if *d == clean))
+        );
+        drop(state);
+        let refused = app.save_document(doc).unwrap_err();
+        assert_eq!(refused.code, ScodeError::conflict("").code);
+        app.resolve_conflict(doc, ConflictResolution::KeepMine)
+            .unwrap();
+        app.save_document(doc).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
     }
 }

@@ -455,6 +455,7 @@ impl App {
                 .ok_or_else(|| not_found("document"))?;
             let old_path = entry.path.clone();
             entry.path = target.clone();
+            entry.path_is_symlink = target_meta.is_some_and(|meta| meta.is_symlink);
             let mut file_state = DocFileState::from_disk_with_edges(
                 target.clone(),
                 report.hash,
@@ -597,6 +598,7 @@ impl App {
             entry.encoding.eol = eol;
             entry.encoding.dominant_eol = dominant_eol;
             entry.encoding.guessed_label = guessed_label;
+            entry.encoding.explicit = true;
             entry.binary = binary;
             entry.file_state.external_write_observed_with_identity(
                 hash,
