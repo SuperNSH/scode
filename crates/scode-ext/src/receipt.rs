@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capability::{Capability, check_distinct};
 use crate::manifest::{self, Manifest};
+use crate::scope::{MAX_SCOPE_BYTES, Scope};
 
 /// Maximum receipts kept in memory.
 pub const MAX_RECEIPTS: usize = 1024;
@@ -24,8 +25,6 @@ pub const MAX_LOG_BYTES: usize = 1024 * 1024;
 pub const MAX_LINE_BYTES: usize = 4096;
 /// Maximum extension name length.
 pub const MAX_NAME_BYTES: usize = 64;
-/// Maximum scope string length.
-pub const MAX_SCOPE_BYTES: usize = 1024;
 /// Maximum package digest length (`<algorithm>:<hex>`).
 pub const MAX_DIGEST_BYTES: usize = 192;
 /// The `.scx` magic (4 bytes).
@@ -62,7 +61,8 @@ pub struct ConsentReceipt {
     pub digest: String,
     /// The capability granted.
     pub capability: Capability,
-    /// Scope: `workspace:<id>`, `global`, or `roots:<glob>,…` for `fs.read`.
+    /// Scope of the grant: `workspace:<id>`, `global`, or `roots:<pattern>,…`; a receipt names
+    /// it explicitly (an empty scope is invalid here even though [`Scope::parse`] allows one).
     pub scope: String,
     /// Unix epoch milliseconds when granted (supplied by the caller; no clock here).
     pub granted_at_ms: u64,
@@ -99,6 +99,10 @@ impl ConsentReceipt {
                 ErrorCode::Parse,
                 "receipt scope has control characters",
             ));
+        }
+        if let Err(error) = Scope::parse(&self.scope) {
+            return Err(ScodeError::new(ErrorCode::Parse, "receipt scope invalid")
+                .with_detail(error.detail.unwrap_or_default()));
         }
         Ok(())
     }
@@ -497,6 +501,26 @@ mod tests {
             .validate()
             .is_err()
         );
+        for scope in ["bogus", "Global", "roots:", "workspace:"] {
+            let error = ConsentReceipt {
+                scope: scope.into(),
+                ..receipt(Capability::EditorRead)
+            }
+            .validate()
+            .unwrap_err();
+            assert_eq!(error.message, "receipt scope invalid", "{scope}");
+        }
+        for scope in ["global", "roots:/proj/**,/elsewhere", "workspace:w1"] {
+            assert!(
+                ConsentReceipt {
+                    scope: scope.into(),
+                    ..receipt(Capability::EditorRead)
+                }
+                .validate()
+                .is_ok(),
+                "{scope}"
+            );
+        }
     }
 
     #[test]

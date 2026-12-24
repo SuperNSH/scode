@@ -284,6 +284,11 @@ fn m32_cancelling_a_broadcast_keeps_the_extensions_not_visited() {
     assert_eq!(failed[0]["id"], "b");
     assert_eq!(failed[0]["error"]["code"], "E_CANCELLED");
     assert_eq!(result["skipped"], serde_json::json!(["c"]), "{result}");
+    assert_eq!(
+        result["skippedReasons"],
+        serde_json::json!({"c": "not_visited"}),
+        "{result}"
+    );
     let status = service
         .call(&Request::new(4, 0, Op::Status, serde_json::json!({})))
         .unwrap();
