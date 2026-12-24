@@ -1,5 +1,7 @@
 //! Review B: `SCM_RIGHTS` receive paths — truncated control buffer, fds closed on drop,
-//! non-memfd fds, the per-frame fd count cap, zero-length fd messages.
+//! non-memfd fds, the per-frame fd count cap, zero-length fd messages, close-on-exec of
+//! received fds. Every test holds the file's serial lock: the fd-count probes need the
+//! process's fd table to be quiet.
 
 use std::io::Write;
 use std::mem::MaybeUninit;
@@ -136,6 +138,7 @@ fn b2b_sixteen_fds_in_one_message_extras_closed_by_kernel() {
 
 #[test]
 fn b2_f04_max_fds_per_frame_is_not_the_receive_cap() {
+    let _serial = serial();
     let (host, mut service) = Channel::pair(Limits::default()).unwrap();
     let fds = memfd(16);
     let prefix = prefix(HEADER.len() as u32, 0);
@@ -283,6 +286,7 @@ fn b6_truncated_frame_after_fds_is_parse_and_fds_closed() {
 
 #[test]
 fn b7_eof_inside_frame_is_parse_even_with_fds_in_flight() {
+    let _serial = serial();
     let (host, mut service) = Channel::pair(Limits::default()).unwrap();
     let fds = memfd(1);
     let writer = std::thread::spawn(move || {
@@ -299,6 +303,7 @@ fn b7_eof_inside_frame_is_parse_even_with_fds_in_flight() {
 
 #[test]
 fn b8_split_prefix_without_fds_reassembles() {
+    let _serial = serial();
     let (host, mut service) = Channel::pair(Limits::default()).unwrap();
     let prefix = prefix(HEADER.len() as u32, 0);
     let writer = std::thread::spawn(move || {

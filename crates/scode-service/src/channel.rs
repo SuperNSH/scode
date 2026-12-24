@@ -220,7 +220,8 @@ impl Channel {
                 self.stream.as_fd(),
                 &mut [std::io::IoSliceMut::new(buf)],
                 &mut control,
-                RecvFlags::empty(),
+                // why: fds a service hands over must not outlive the host's exec boundary.
+                RecvFlags::CMSG_CLOEXEC,
             )
         })
         .map_err(std::io::Error::from)?;
