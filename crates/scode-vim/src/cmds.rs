@@ -115,13 +115,13 @@ pub(crate) fn incr(
     buf: &mut Buf,
     edits: &mut Vec<crate::state::Edit>,
     delta: i64,
-) -> bool {
+) -> Option<()> {
     let cur = vm.cursor;
     let line: Vec<char> = buf.line(cur.line).chars().collect();
     let len = line.len();
     let mut i = cur.col;
     if i >= len {
-        return false;
+        return None;
     }
     if line[i].is_ascii_digit() {
         while i > 0 && line[i - 1].is_ascii_digit() {
@@ -132,7 +132,7 @@ pub(crate) fn incr(
             i += 1;
         }
         if i >= len {
-            return false;
+            return None;
         }
     }
     let mut s = i;
@@ -140,19 +140,59 @@ pub(crate) fn incr(
     while e < len && line[e].is_ascii_digit() {
         e += 1;
     }
+    if line[s] == '0'
+        && e == s + 1
+        && matches!(line.get(s + 1), Some('x' | 'X'))
+        && line.get(s + 2).is_some_and(|c| c.is_ascii_hexdigit())
+    {
+        e = s + 2;
+        while e < len && line[e].is_ascii_hexdigit() {
+            e += 1;
+        }
+    }
     if s > 0 && line[s - 1] == '-' {
         s -= 1;
     }
     let text: String = line[s..e].iter().collect();
-    let Ok(num) = text.parse::<i64>() else {
-        return false;
-    };
-    let new = num.saturating_add(delta).to_string();
+    let new = incr_text(&text, delta)?;
     let a = buf.idx(Pos::new(cur.line, s));
     let b = buf.idx(Pos::new(cur.line, e));
     replace(edits, a, b, &new);
     set_cur(vm, buf, Pos::new(cur.line, s + new.chars().count() - 1));
-    true
+    Some(())
+}
+
+/// `text` (a signed integer) plus `delta`, in Vim's formats: `0x` hex, a leading `0` of
+/// octal digits octal, else decimal (leading zeros dropped). `None` when it overflows.
+fn incr_text(text: &str, delta: i64) -> Option<String> {
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    if digits.len() > 2
+        && (digits.starts_with("0x") || digits.starts_with("0X"))
+        && digits[2..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        let n = i64::from_str_radix(&digits[2..], 16).ok()?;
+        return Some(format!(
+            "{sign}{}{:x}",
+            &digits[..2],
+            n.saturating_add(delta).unsigned_abs()
+        ));
+    }
+    if digits.len() > 1
+        && digits.starts_with('0')
+        && digits.chars().all(|c| ('0'..='7').contains(&c))
+    {
+        let n = i64::from_str_radix(digits, 8).ok()?;
+        let body = format!("{:o}", n.saturating_add(delta).unsigned_abs());
+        return Some(format!(
+            "{sign}{body:0>width$}",
+            width = digits.len().max(body.len())
+        ));
+    }
+    let n = text.parse::<i64>().ok()?;
+    Some(n.saturating_add(delta).to_string())
 }
 
 pub(crate) fn scroll(vm: &mut VimKeymap, ctx: &mut Ctx, s: Scroll, count: Option<usize>) {

@@ -626,7 +626,7 @@ pub(crate) fn exec(vm: &mut VimKeymap, ctx: &mut Ctx, cmd: Cmd) {
         }
         Act::Incr(d) => {
             let (mut buf, edits, _, _) = ctx.parts();
-            if cmds::incr(vm, &mut buf, edits, d * n as i64) {
+            if cmds::incr(vm, &mut buf, edits, d * n as i64).is_some() {
                 let p = vm.cursor;
                 set_mark(vm, &mut buf, '.', p);
             }
