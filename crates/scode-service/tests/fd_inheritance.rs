@@ -22,6 +22,14 @@ use scode_service::supervisor::{MemoryLimitStatus, ServiceState, Supervisor, Sup
 
 type FdTable = serde_json::Map<String, serde_json::Value>;
 
+/// The control keeps a descriptor without `CLOEXEC` in this process; every spawn of the
+/// other tests would inherit it, so they never overlap.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|guard| guard.into_inner())
+}
+
 /// Spawns `fd-list` for `doc` and returns what the service saw in `/proc/self/fd`.
 fn listing(supervisor: &Supervisor, doc: OwnedFd) -> FdTable {
     let handle = spawn(supervisor, doc, args("fd-list")).unwrap();
@@ -101,6 +109,7 @@ fn received_fd() -> OwnedFd {
 
 #[test]
 fn m10_a_service_sees_only_its_document_the_socket_and_dev_null() {
+    let _serial = serial();
     let dir = scratch("m10-fds");
     let supervisor = Supervisor::new(config(&dir));
     let (_path, live_doc) = write_doc(&dir, "live.pdf", b"doc");
@@ -136,6 +145,7 @@ fn m10_a_service_sees_only_its_document_the_socket_and_dev_null() {
 
 #[test]
 fn m10_a_file_document_too_shows_nothing_else() {
+    let _serial = serial();
     let dir = scratch("m10-file");
     let supervisor = Supervisor::new(config(&dir));
     let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
@@ -147,6 +157,7 @@ fn m10_a_file_document_too_shows_nothing_else() {
 
 #[test]
 fn m10_the_systemd_run_wrapper_of_a_memory_limit_passes_no_descriptor_either() {
+    let _serial = serial();
     let dir = scratch("m10-scope");
     let supervisor = Supervisor::new(SupervisorConfig {
         memory_limit: Some(64 * 1024 * 1024),
@@ -169,6 +180,7 @@ fn m10_the_systemd_run_wrapper_of_a_memory_limit_passes_no_descriptor_either() {
 /// is the host keeping it without `CLOEXEC` (the limitation Option 1 accepts).
 #[test]
 fn m10_the_probe_sees_a_descriptor_the_host_keeps_without_cloexec() {
+    let _serial = serial();
     let dir = scratch("m10-control");
     let supervisor = Supervisor::new(config(&dir));
     let (leak_path, _doc) = write_doc(&dir, "leak.txt", b"secret");
