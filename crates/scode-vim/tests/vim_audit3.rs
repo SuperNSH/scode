@@ -294,3 +294,44 @@ fn normal_last_ex_command_does_not_recurse_until_the_process_aborts() {
         recursing_normal_bodies,
     );
 }
+
+#[test]
+fn a_counted_macro_stops_when_a_command_fails() {
+    let mut h = ed("a\nb\na\nb\n");
+    feed(&mut h, "jqa:s/b/X/<cr>jq2@a");
+    assert_eq!(
+        text(&h),
+        "a\nX\na\nb\n",
+        "the second run fails its :s and aborts (Vim: a, X, a, b)"
+    );
+    assert_eq!(cur(&h), (2, 0));
+}
+
+#[test]
+fn a_macro_register_is_the_register() {
+    let mut h = ed("ab\n");
+    feed(&mut h, "qaxq");
+    assert_eq!(text(&h), "b\n");
+    assert_eq!(reg(&h, Some('a')).as_deref(), Some("x"));
+    feed(&mut h, "\"ayl");
+    assert_eq!(reg(&h, Some('a')).as_deref(), Some("b"));
+    feed(&mut h, "@a");
+    assert_eq!(
+        text(&h),
+        "b\n",
+        "@a plays the yanked register, not the old recording (Vim: b)"
+    );
+    feed(&mut h, "\"bx");
+    feed(&mut h, "@b");
+    assert_eq!(text(&h), "\n");
+}
+
+#[test]
+fn u_after_dd_leaves_the_next_line_alone() {
+    let mut h = ed("a\nb\nc\nd\n");
+    feed(&mut h, "jddU");
+    assert_eq!(text(&h), "a\nc\nd\n", "Vim: dd then U changes nothing");
+    let mut h = ed("a\nb\nc\nd\n");
+    feed(&mut h, "jddkddU");
+    assert_eq!(text(&h), "c\nd\n", "Vim: c, d");
+}

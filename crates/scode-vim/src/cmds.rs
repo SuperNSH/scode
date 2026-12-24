@@ -20,16 +20,15 @@ pub(crate) fn stop_record(vm: &mut VimKeymap) {
     };
     let mut keys = std::mem::take(&mut vm.eng.rec_keys);
     keys.pop();
-    let text: String = keys
-        .iter()
-        .filter_map(|k| ch(k).or((k.code == KeyCode::Enter).then_some('\n')))
-        .collect();
     let lower = reg.to_ascii_lowercase();
-    if reg.is_ascii_uppercase() {
-        vm.eng.macros.entry(lower).or_default().extend(keys);
+    let entry = vm.eng.macros.entry(lower).or_default();
+    let text = if reg.is_ascii_uppercase() {
+        entry.extend(keys);
+        macro_text(entry)
     } else {
-        vm.eng.macros.insert(lower, keys);
-    }
+        *entry = keys;
+        macro_text(entry)
+    };
     vm.regs.named.insert(
         lower,
         Reg {
@@ -40,6 +39,18 @@ pub(crate) fn stop_record(vm: &mut VimKeymap) {
     vm.msg = None;
 }
 
+/// The chars a recorded macro types, as a register's text.
+fn macro_text(keys: &[KeyInput]) -> String {
+    keys.iter()
+        .filter_map(|k| ch(k).or((k.code == KeyCode::Enter).then_some('\n')))
+        .collect()
+}
+
+/// Whether a command failed: a new error message since `before`.
+fn failed(vm: &VimKeymap, before: &Option<crate::state::Msg>) -> bool {
+    vm.msg != *before && vm.msg.as_ref().is_some_and(|m| m.error)
+}
+
 pub(crate) fn play(vm: &mut VimKeymap, ctx: &mut Ctx, reg: char, n: usize) {
     let n = n.clamp(1, crate::state::MAX_REPEAT);
     if vm.eng.replaying > 20 {
@@ -48,7 +59,11 @@ pub(crate) fn play(vm: &mut VimKeymap, ctx: &mut Ctx, reg: char, n: usize) {
     if reg == ':' {
         if let Some(line) = vm.eng.last_ex.clone() {
             for _ in 0..n {
+                let before = vm.msg.clone();
                 super::ex::run_ex(vm, ctx, &line);
+                if failed(vm, &before) {
+                    break;
+                }
             }
         }
         return;
@@ -62,8 +77,9 @@ pub(crate) fn play(vm: &mut VimKeymap, ctx: &mut Ctx, reg: char, n: usize) {
         reg.to_ascii_lowercase()
     };
     let keys = match vm.eng.macros.get(&reg) {
-        Some(k) => k.clone(),
-        None => match vm.reg(Some(reg)) {
+        // why: a register is its macro in Vim; a yank into it replaces the recording.
+        Some(k) if vm.reg(Some(reg)).is_none_or(|r| r.text == macro_text(k)) => k.clone(),
+        _ => match vm.reg(Some(reg)) {
             Some(r) => r
                 .text
                 .chars()
@@ -80,10 +96,14 @@ pub(crate) fn play(vm: &mut VimKeymap, ctx: &mut Ctx, reg: char, n: usize) {
     };
     vm.eng.last_macro = Some(reg);
     vm.eng.replaying += 1;
-    for _ in 0..n {
+    'outer: for _ in 0..n {
         for k in &keys {
+            let before = vm.msg.clone();
             super::engine::dispatch(vm, ctx, *k);
             ctx.flush(vm);
+            if failed(vm, &before) {
+                break 'outer;
+            }
         }
     }
     vm.eng.replaying -= 1;
