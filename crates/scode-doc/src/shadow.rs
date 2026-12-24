@@ -2186,8 +2186,8 @@ mod tests {
             let mut changes: Vec<ByteChange> = Vec::new();
             for (start, end, inserted) in raw {
                 let candidate = ByteChange { start_byte: start, end_byte_exclusive: end, inserted: inserted.into() };
-                let with = |list: &mut Vec<ByteChange>| { let mut c = list.clone(); c.push(candidate.clone()); c };
-                let mut next = with(&mut changes);
+                let with = |list: &Vec<ByteChange>| { let mut c = list.clone(); c.push(candidate.clone()); c };
+                let next = with(&changes);
                 if reference_apply(&text, &next).is_some() {
                     changes = next;
                 }
@@ -2221,7 +2221,7 @@ mod tests {
             &doc,
             Box::new(move |batch: &EditBatch| sink.lock().unwrap().push(batch.clone())),
         );
-        let base = u64::from(doc.id());
+        let base = doc.id();
         let batch = EditBatch::new(
             base,
             0,
