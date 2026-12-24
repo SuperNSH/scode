@@ -154,7 +154,7 @@ fn eof_exits_0_within_250_ms() {
     let request = Request::new(1, 0, Op::Open, serde_json::json!({}));
     host.send_frame(&Frame::json(serde_json::to_value(&request).unwrap()))
         .unwrap();
-    let received = host.recv().unwrap().expect("reply");
+    let received = host.recv_reply().unwrap().expect("reply");
     let reply = Reply::from_header(&received.frame.header).unwrap();
     assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
     let started = Instant::now();

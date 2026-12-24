@@ -14,8 +14,6 @@ pub const MAX_ARCHIVE: u64 = 16 << 30;
 pub const MAX_ENTRY_SIZE: u64 = 256 << 20;
 /// Maximum bytes produced by inflation for one `open` (across all `read`s).
 pub const MAX_TOTAL_DECOMPRESSED: u64 = 1 << 30;
-/// Output : input ratio above which an entry is a zip bomb.
-pub const MAX_RATIO: u64 = 1_000;
 /// Maximum archive comment length.
 pub const MAX_COMMENT: usize = 64 * 1024;
 /// Default bytes per `read`.
@@ -24,16 +22,19 @@ pub const DEFAULT_READ_LEN: u64 = 64 * 1024;
 pub const MAX_READ_LEN: u64 = 16 << 20;
 /// Default entries per `list` page.
 pub const DEFAULT_LIST_LIMIT: usize = 500;
-/// Maximum requested entries per `list` page (the header budget cuts it further).
+/// Maximum requested entries per `list` page (the reply budget cuts it further).
 pub const MAX_LIST_LIMIT: usize = 5_000;
-/// Maximum directory nodes in one `tree` reply.
+/// Maximum directories in one `tree` reply.
 pub const MAX_TREE_NODES: usize = 100_000;
+/// Maximum directories (explicit and synthesised) in one archive, refused at `open`.
+pub const MAX_FOLDERS: usize = 2_000_000;
 /// Bytes of the tail searched for the End of Central Directory record (66 KiB + the record).
 pub const EOCD_WINDOW: u64 = 66 * 1024 + EOCD_LEN;
 /// Length of the EOCD record without its comment.
 pub const EOCD_LEN: u64 = 22;
-/// Serialized-result budget kept under the 64 KiB protocol header cap.
-pub const HEADER_BUDGET: usize = 60 * 1024;
+/// Serialized-result budget of one `list` page or `tree` reply. The result travels in the
+/// frame payload, so this only keeps a reply proportional to what a host can show.
+pub const REPLY_BUDGET: usize = 8 << 20;
 /// Chunk size for streamed reads of compressed data and for inflater output.
 pub const CHUNK: usize = 64 * 1024;
 

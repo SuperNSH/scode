@@ -218,12 +218,21 @@ fn unsandboxed_status_reports_a_measured_thread_count() {
     frame.extend_from_slice(&0u32.to_le_bytes());
     frame.extend_from_slice(request);
     parent.write_all(&frame).unwrap();
-    let mut prefix = [0u8; 8];
-    parent.read_exact(&mut prefix).unwrap();
-    let header_len = u32::from_le_bytes(prefix[..4].try_into().unwrap());
-    let mut header = vec![0u8; header_len as usize];
-    parent.read_exact(&mut header).unwrap();
-    let status = String::from_utf8(header).unwrap();
+    // why: the service announces `started` before every reply; the status reply follows it.
+    let status = loop {
+        let mut prefix = [0u8; 8];
+        parent.read_exact(&mut prefix).unwrap();
+        let header_len = u32::from_le_bytes(prefix[..4].try_into().unwrap()) as usize;
+        let payload_len = u32::from_le_bytes(prefix[4..].try_into().unwrap()) as usize;
+        let mut header = vec![0u8; header_len];
+        parent.read_exact(&mut header).unwrap();
+        let mut payload = vec![0u8; payload_len];
+        parent.read_exact(&mut payload).unwrap();
+        let text = String::from_utf8(header).unwrap();
+        if !text.contains("\"started\":true") {
+            break text;
+        }
+    };
     assert!(status.contains("\"threads\":1"), "{status}");
     assert!(status.contains("\"threadsMeasured\":true"), "{status}");
     drop(parent);

@@ -2,12 +2,15 @@
 //!
 //! | op | params | result |
 //! |---|---|---|
-//! | `open` | `{}` | `{ entries, comment?, truncated: false, open_bytes_read }` |
+//! | `open` | `{}` | `{ entries, comment?, commentTruncated: false, truncated: false, open_bytes_read }` |
 //! | `list` | `{ path?: "/", offset?: 0, limit?: 500 (≤ 5 000) }` | `{ path, total, offset, len, eof, entries: [{ path, isDir, size, compressed, method, mtime?, crc32 }] }` |
-//! | `tree` | `{}` (wire form `{"custom":"tree"}`) | `{ path, name, nodes, truncated, children: [{ path, name, children }] }` |
+//! | `tree` | `{ path?: "/" }` (wire form `{"custom":"tree"}`) | `{ path, name, nodes, truncated, directories: [path] }` (depth-first, flat) |
 //! | `read` | `{ path, offset?: 0, len?: 64 KiB (≤ 16 MiB) }` (`{"custom":"read"}`) | `{ path, total, offset, len, eof }`, bytes in the frame payload (no `pixels`) |
 //! | `status` | `{}` | `{ entries, open_bytes_read, threads }` |
 //! | `close` | `{}` | `{}` |
+//!
+//! `list` pages and `tree` replies are bounded by `caps::REPLY_BUDGET` and travel in the frame
+//! payload; the archive comment (≤ 64 KiB) is returned whole.
 //!
 //! Every fault is a structured error reply (`E_PARSE`, `E_UNSUPPORTED`, `E_PERMISSION`) with the
 //! measured number in `detail`; the process keeps serving and exits 0 on socket EOF.
@@ -21,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::caps;
 use crate::listing::Listing;
-use crate::zip::{Archive, Budget, read_directory};
+use crate::zip::{Archive, Budget, Cache, read_directory};
 
 /// One opened archive: the fd 0 handle, the parsed directory and the per-open budget.
 pub struct Opened {
@@ -33,6 +36,8 @@ pub struct Opened {
     pub listing: Listing,
     /// Inflation budget since this open.
     pub budget: Budget,
+    /// Inflate position of the entry read last.
+    pub cache: Cache,
 }
 
 /// State of the service: at most one archive open at a time.
@@ -56,27 +61,18 @@ impl ArchiveService {
         let comment = archive.comment.clone();
         let open_bytes_read = archive.open_bytes_read;
         let entries = archive.entries.len();
-        let listing = Listing::build(&archive.entries);
+        let listing = Listing::build(&archive.entries)?;
         self.opened = Some(Opened {
             file,
             archive,
             listing,
             budget: Budget::default(),
+            cache: Cache::default(),
         });
-        let (comment, comment_truncated) = match comment {
-            Some(text) if text.len() > caps::HEADER_BUDGET / 2 => {
-                let mut cut = caps::HEADER_BUDGET / 2;
-                while !text.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                (Some(text[..cut].to_owned()), true)
-            }
-            other => (other, false),
-        };
         Ok(json!({
             "entries": entries,
             "comment": comment,
-            "commentTruncated": comment_truncated,
+            "commentTruncated": false,
             "truncated": false,
             "open_bytes_read": open_bytes_read,
         }))
@@ -132,6 +128,7 @@ impl ArchiveService {
             offset,
             len,
             &mut opened.budget,
+            &mut opened.cache,
         )?;
         let bytes = read.bytes.len() as u64;
         Ok(Answer {

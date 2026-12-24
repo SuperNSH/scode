@@ -8,7 +8,8 @@
 //! `pread`-style accessor over the fd, never a whole-file read), every field is range-checked
 //! against typed caps ([`crate::caps`]), ZIP64 / encryption / other methods are typed
 //! `E_UNSUPPORTED`, names honour the UTF-8 flag (CP437 otherwise), the data descriptor case
-//! is explicit, deflate goes through `miniz_oxide` with input/output accounting, and the
+//! is explicit, deflate goes through `miniz_oxide` with output accounting against a per-open
+//! budget, an entry's inflate position is kept across sequential reads ([`Cache`]), and the
 //! declared size and CRC-32 are verified against what was produced.
 
 use std::fs::File;
@@ -87,7 +88,8 @@ impl ReadAt for [u8] {
 /// One central-directory entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    /// Decoded name with backslashes turned into `/` (no other normalisation).
+    /// Canonical path: decoded, backslashes turned into `/`, empty and `.` segments dropped,
+    /// no trailing `/` (see [`crate::listing::canonical`]).
     pub name: String,
     /// Raw name bytes as stored (compared against the local header).
     pub raw_name: Vec<u8>,
@@ -319,6 +321,7 @@ pub fn read_directory(io: &(impl ReadAt + ?Sized)) -> ScodeResult<Archive> {
         scan_extra(&cd[pos + CD_FIXED + nlen..pos + CD_FIXED + nlen + elen])?;
         let name = decode_name(&raw_name, flags & FLAG_UTF8 != 0).replace('\\', "/");
         let is_dir = name.ends_with('/');
+        let name = crate::listing::canonical(&name);
         entries.push(Entry {
             name,
             raw_name,
@@ -442,11 +445,8 @@ impl Budget {
 /// Range-reads one entry: decompresses (method 8) or copies (method 0) the bytes
 /// `[offset, min(offset + len, size))` of the entry.
 ///
-/// Refuses (typed): unsupported method, encrypted entries, declared sizes past the caps,
-/// a declared ratio past [`caps::MAX_RATIO`], a measured ratio past it during inflation,
-/// a local header that disagrees with the central directory, and data that runs past the end
-/// of the file. Verifies declared size (exactly) and CRC-32 whenever the whole entry was
-/// inflated.
+/// The same with a private cache: every call starts inflating from the first byte of the
+/// entry. Sequential callers keep their position with [`read_entry_with`] instead.
 pub fn read_entry(
     io: &(impl ReadAt + ?Sized),
     archive_len: u64,
@@ -454,6 +454,49 @@ pub fn read_entry(
     offset: u64,
     len: u64,
     budget: &mut Budget,
+) -> ScodeResult<EntryRead> {
+    read_entry_with(
+        io,
+        archive_len,
+        entry,
+        offset,
+        len,
+        budget,
+        &mut Cache::default(),
+    )
+}
+
+/// Inflater of the entry read last, kept across sequential reads of one `open`.
+#[derive(Default)]
+pub struct Cache {
+    inflater: Option<Inflater>,
+}
+
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cache")
+            .field("kept", &self.inflater.is_some())
+            .finish()
+    }
+}
+
+/// Refuses (typed): unsupported method, encrypted entries, declared sizes past the caps, a
+/// local header that disagrees with the central directory, data that runs past the end of the
+/// file and a deflate stream that ends before the declared size. Output is bounded by the
+/// declared size and by the per-open budget, never by a compression ratio: a file of zeros is
+/// legitimate. Verifies declared size (exactly) and CRC-32 whenever the whole entry was
+/// inflated.
+///
+/// A read that continues where the previous read of the same entry stopped (or skips forward
+/// from there) resumes the kept inflate position; any other read starts over.
+pub fn read_entry_with(
+    io: &(impl ReadAt + ?Sized),
+    archive_len: u64,
+    entry: &Entry,
+    offset: u64,
+    len: u64,
+    budget: &mut Budget,
+    cache: &mut Cache,
 ) -> ScodeResult<EntryRead> {
     let total = entry.size;
     if !entry.readable_method() {
@@ -472,17 +515,6 @@ pub fn read_entry(
         return Err(unsupported(
             "entry too large",
             format!("{total} > {} bytes declared", caps::MAX_ENTRY_SIZE),
-        ));
-    }
-    if entry.compressed > 0 && total > entry.compressed * caps::MAX_RATIO {
-        return Err(unsupported(
-            "zip bomb refused",
-            format!(
-                "declared {total} bytes from {} compressed ({}:1 > {}:1)",
-                entry.compressed,
-                total / entry.compressed,
-                caps::MAX_RATIO
-            ),
         ));
     }
     let data_start = local_data_start(io, archive_len, entry)?;
@@ -532,7 +564,27 @@ pub fn read_entry(
             }
             (bytes, end >= total)
         }
-        _ => inflate_range(io, data_start, data_end, entry, offset, want, budget)?,
+        _ => {
+            let result = match &mut cache.inflater {
+                Some(inflater) if inflater.continues(entry, offset) => {
+                    inflater.read(io, data_start, data_end, entry, offset, want, budget)
+                }
+                _ => {
+                    let mut inflater = Inflater::new(entry);
+                    let result =
+                        inflater.read(io, data_start, data_end, entry, offset, want, budget);
+                    cache.inflater = Some(inflater);
+                    result
+                }
+            };
+            match result {
+                Ok((bytes, eof)) => (bytes, eof),
+                Err(error) => {
+                    cache.inflater = None;
+                    return Err(error);
+                }
+            }
+        }
     };
     let bytes_len = bytes.len() as u64;
     Ok(EntryRead {
@@ -595,106 +647,176 @@ fn local_data_start(
     Ok(data_start)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn inflate_range(
-    io: &(impl ReadAt + ?Sized),
-    data_start: u64,
-    data_end: u64,
-    entry: &Entry,
-    offset: u64,
-    want: u64,
-    budget: &mut Budget,
-) -> ScodeResult<(Vec<u8>, bool)> {
-    let mut state = InflateState::new_boxed(DataFormat::Raw);
-    let mut input = vec![0u8; caps::CHUNK];
-    let mut chunk = vec![0u8; caps::CHUNK];
-    let mut out: Vec<u8> = Vec::with_capacity(want as usize);
-    let mut crc = Crc32::new();
-    let mut consumed = 0u64;
-    let mut produced = 0u64;
-    let mut in_pos = 0usize;
-    let mut in_len = 0usize;
-    let mut ended = false;
-    while produced < offset + want && !ended {
-        if in_pos == in_len {
-            if data_start + consumed >= data_end {
+/// One deflate stream in progress: the inflater, the input buffered from the document, the
+/// bytes produced but not yet handed out, and the running CRC-32 over everything produced.
+struct Inflater {
+    identity: (u64, u64, u32),
+    state: Box<InflateState>,
+    input: Vec<u8>,
+    in_pos: usize,
+    in_len: usize,
+    consumed: u64,
+    produced: u64,
+    returned: u64,
+    spare: Vec<u8>,
+    crc: Crc32,
+    ended: bool,
+}
+
+impl Inflater {
+    fn new(entry: &Entry) -> Self {
+        Self {
+            identity: (entry.local_offset, entry.size, entry.crc32),
+            state: InflateState::new_boxed(DataFormat::Raw),
+            input: vec![0u8; caps::CHUNK],
+            in_pos: 0,
+            in_len: 0,
+            consumed: 0,
+            produced: 0,
+            returned: 0,
+            spare: Vec::new(),
+            crc: Crc32::new(),
+            ended: false,
+        }
+    }
+
+    /// Whether `offset` is at or after the end of the last range handed out for this entry.
+    fn continues(&self, entry: &Entry, offset: u64) -> bool {
+        self.identity == (entry.local_offset, entry.size, entry.crc32) && offset >= self.returned
+    }
+
+    /// The bytes `[offset, offset + want)` of the entry, skipping forward over what was not
+    /// asked for; the second value is whether the stream ended.
+    #[allow(clippy::too_many_arguments)]
+    fn read(
+        &mut self,
+        io: &(impl ReadAt + ?Sized),
+        data_start: u64,
+        data_end: u64,
+        entry: &Entry,
+        offset: u64,
+        want: u64,
+        budget: &mut Budget,
+    ) -> ScodeResult<(Vec<u8>, bool)> {
+        let mut out: Vec<u8> = Vec::with_capacity(want.min(caps::CHUNK as u64) as usize);
+        loop {
+            if (out.len() as u64) >= want {
                 break;
             }
-            let n = (data_end - data_start - consumed).min(caps::CHUNK as u64) as usize;
-            io.read_exact_at(&mut input[..n], data_start + consumed)
-                .map_err(io_error)?;
-            in_len = n;
-            in_pos = 0;
+            if self.returned < offset {
+                if self.spare.is_empty() {
+                    if !self.step(io, data_start, data_end, entry, offset + want, budget)? {
+                        break;
+                    }
+                    continue;
+                }
+                let skip = (offset - self.returned).min(self.spare.len() as u64) as usize;
+                self.spare.drain(..skip);
+                self.returned += skip as u64;
+                continue;
+            }
+            if self.spare.is_empty()
+                && !self.step(io, data_start, data_end, entry, offset + want, budget)?
+            {
+                break;
+            }
+            let take = (want - out.len() as u64).min(self.spare.len() as u64) as usize;
+            out.extend_from_slice(&self.spare[..take]);
+            self.spare.drain(..take);
+            self.returned += take as u64;
         }
-        let room = offset + want - produced;
-        let out_cap = room.min(caps::CHUNK as u64) as usize;
+        if !self.ended && (out.len() as u64) < want {
+            return Err(caps::parse(
+                "deflate stream ends before the declared size",
+                format!(
+                    "{} bytes in, {} of {} produced, {} of {} requested for {}",
+                    self.consumed,
+                    self.produced,
+                    entry.size,
+                    out.len(),
+                    want,
+                    entry.name
+                ),
+            ));
+        }
+        Ok((out, self.ended))
+    }
+
+    /// Inflates up to one chunk, and never past `limit`, into `spare`; `false` when the
+    /// input ran out without progress.
+    fn step(
+        &mut self,
+        io: &(impl ReadAt + ?Sized),
+        data_start: u64,
+        data_end: u64,
+        entry: &Entry,
+        limit: u64,
+        budget: &mut Budget,
+    ) -> ScodeResult<bool> {
+        if self.in_pos == self.in_len {
+            let left = data_end - data_start - self.consumed;
+            if left == 0 {
+                return Ok(false);
+            }
+            let n = left.min(caps::CHUNK as u64) as usize;
+            io.read_exact_at(&mut self.input[..n], data_start + self.consumed)
+                .map_err(io_error)?;
+            self.in_len = n;
+            self.in_pos = 0;
+        }
+        let mut chunk = [0u8; caps::CHUNK];
+        let out_cap = limit.saturating_sub(self.produced).min(caps::CHUNK as u64) as usize;
         let result = inflate(
-            &mut state,
-            &input[in_pos..in_len],
+            &mut self.state,
+            &self.input[self.in_pos..self.in_len],
             &mut chunk[..out_cap],
             MZFlush::None,
         );
         match result.status {
-            Ok(MZStatus::StreamEnd) => ended = true,
+            Ok(MZStatus::StreamEnd) => self.ended = true,
             Ok(MZStatus::Ok) => {}
             status => {
                 return Err(caps::parse(
                     "deflate stream error",
-                    format!("{status:?} after {produced} bytes of {}", entry.name),
+                    format!("{status:?} after {} bytes of {}", self.produced, entry.name),
                 ));
             }
         }
         if result.bytes_consumed == 0 && result.bytes_written == 0 {
-            break;
+            return Ok(false);
         }
-        in_pos += result.bytes_consumed;
-        consumed += result.bytes_consumed as u64;
+        self.in_pos += result.bytes_consumed;
+        self.consumed += result.bytes_consumed as u64;
         budget.charge(result.bytes_written as u64)?;
-        produced += result.bytes_written as u64;
-        if produced > entry.size {
+        self.produced += result.bytes_written as u64;
+        if self.produced > entry.size {
             return Err(caps::parse(
                 "entry larger than declared",
-                format!("inflated {produced} > {} bytes declared", entry.size),
+                format!("inflated {} > {} bytes declared", self.produced, entry.size),
             ));
         }
-        if produced > consumed * caps::MAX_RATIO {
-            return Err(unsupported(
-                "zip bomb refused",
-                format!(
-                    "{produced} bytes from {consumed} consumed ({}:1 > {}:1)",
-                    produced / consumed.max(1),
-                    caps::MAX_RATIO
-                ),
-            ));
+        self.crc.update(&chunk[..result.bytes_written]);
+        self.spare.extend_from_slice(&chunk[..result.bytes_written]);
+        if self.ended {
+            if self.produced != entry.size {
+                return Err(caps::parse(
+                    "entry size mismatch",
+                    format!("inflated {}, {} declared", self.produced, entry.size),
+                ));
+            }
+            if self.crc.value() != entry.crc32 {
+                return Err(caps::parse(
+                    "entry CRC-32 mismatch",
+                    format!(
+                        "{:#010x} computed, {:#010x} declared",
+                        self.crc.value(),
+                        entry.crc32
+                    ),
+                ));
+            }
         }
-        let lo = produced - result.bytes_written as u64;
-        let skip = offset.saturating_sub(lo).min(result.bytes_written as u64) as usize;
-        let stop = (offset + want)
-            .saturating_sub(lo)
-            .min(result.bytes_written as u64) as usize;
-        crc.update(&chunk[..result.bytes_written]);
-        out.extend_from_slice(&chunk[skip..stop]);
+        Ok(true)
     }
-    if ended {
-        if produced != entry.size {
-            return Err(caps::parse(
-                "entry size mismatch",
-                format!("inflated {produced}, {} declared", entry.size),
-            ));
-        }
-        if crc.value() != entry.crc32 {
-            return Err(caps::parse(
-                "entry CRC-32 mismatch",
-                format!(
-                    "{:#010x} computed, {:#010x} declared",
-                    crc.value(),
-                    entry.crc32
-                ),
-            ));
-        }
-    }
-    let eof = ended || produced >= entry.size;
-    Ok((out, eof))
 }
 
 /// CRC-32 (IEEE 802.3, reflected), table-driven, for verifying inflated entries.
