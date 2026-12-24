@@ -34,6 +34,7 @@ pub const FOREIGN_IMPORT: &str =
 pub const WASI_IMPORT: &str =
     include_str!("../../../../crates/scode-ext/tests/fixtures/wasi_import.wat");
 pub const EDITOR_READ: &str = include_str!("../fixtures/editor_read.wat");
+pub const BIG_STRINGS: &str = include_str!("../fixtures/big_strings.wat");
 
 /// A manifest requesting `capabilities`.
 pub fn manifest(name: &str, capabilities: &[&str]) -> Vec<u8> {
@@ -335,6 +336,6 @@ pub fn send(channel: &Channel, request: &Request) {
 }
 
 pub fn recv(channel: &mut Channel) -> Reply {
-    let received = channel.recv().unwrap().expect("reply");
+    let received = channel.recv_reply().unwrap().expect("reply");
     Reply::from_header(&received.frame.header).unwrap()
 }
