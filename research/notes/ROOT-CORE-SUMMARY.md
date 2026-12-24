@@ -1081,3 +1081,23 @@ isolated worktrees, red-first for every CRITICAL/HIGH and verified-red before an
 4. **Process lessons (`audit-v3-fix-{pdf,img-archive}.md`):** `git stash` is shared across worktrees; never kill by a pattern that
    matches your own command line; test fixtures must not inherit the build-slot fd (`flock -o`); a raw-frame test helper must use
    `Channel::recv_reply()` after every protocol change; process-wide counters (RSS, `rchar`) are not per-test measurements.
+
+### 16.5 Follow-up pass — paused state (2026-12-24, orchestrator `t1fs`; full detail and runbook in `research/notes/HANDOFF-STATE.md`)
+Directive `/home/thragg/cache/audit-fix-followup-prompt.md` (zero deferrals; owner decisions final). Four workstreams in fresh worktrees from `2dca108`:
+
+| WS | Branch / merge | Done | Own gate | State |
+|---|---|---|---|---|
+| F3 ext-scope | merged **`d3b17c4`** | consent `scope` enforced (pure linear matcher: `global` / `workspace:<id>` via `workspaceId` on install/call/event/document / `roots:<glob>` at `editor.read`, push never refused); invalid scopes refused at install; guest `err` capped at 16 KiB; `skippedReasons` | ext 51/0/0 · wasm 66/0/0 · ext-host 44/0/1 | on `master` |
+| F2 svc-m10-m16-m17 | merged **`534b1f7`** | M10 Option 1 (CLOEXEC invariant pinned, BLOCKER resolved) · M16 per-scope cancel (`Request.scope`, `cancel_scope`, `request_scoped`, per-request `CancelToken` registry; unscoped cancel unchanged) · M17 second half (`pgid`/`pgid_clear` notices; Supervisor SIGKILLs descendant groups on close/fault/deadline/Drop; `recv_reply` skips every notice; scode-acp wired, 0 survivors) | service 122/0/1 · acp 107/0/1 | on `master`, **but see the open bug below** |
+| F1 img-rem | `fix/img-rem` @ `2b5bb45`, pushed to the fork | M24 (16-bit PNG 8 B/px, row-streamed, peak 12 → ≤ 8 B/px), M25 (JPEG trailing data), LOWs a–e red→green, LOW f already `E_PARSE`; `vendor/memtag.rs` verbatim; no deps | **57 / 0 / 1**, `fmt -p scode-img` + clippy clean | **ready to merge, gate alone** |
+| F4 docs-tla-sync | `fix/docs-tla-sync` @ `aaf1f8b` (`db9b9fb`, `f2139d7`, `aaf1f8b`), pushed | `docs/ARCHITECTURE-EXTENSIONS.md` §2/§5/§5.2/§5.3/§6.3 synced incl. F2 `scope`/`pgid` and F3 scope grammar; `ServiceLifecycle.tla` (+5 inv), `AcpApproval.tla` (+3 inv); `core-ext-host.md`, `core-acp.md`; `OWNER-DECISIONS.md` §E row 72 | **TLC 8/8** (1 734 249 / 205 240 and 12 604 / 4 040), 21/21 mutations killed | **ready to merge** |
+
+**Open on `master` `534b1f7`** (first combined gate, kache-free): `services/scode-git` `tests/watch.rs:245` `cancel_interrupts_a_pending_watch` and
+`services/scode-ext-host` `tests/host_suite.rs:597`/`:747` `cancel_mid_{call,activate}_answers_e_cancelled` answer `cancelled: 2` where 1 is expected —
+F2's per-request `CancelToken` registration in `child::run_concurrent` fires next to the dispatch's own `CancelHook::track` registration
+(`crates/scode-service/src/child.rs:552` reports `fired` from `fire_where` `:231`). Fix: one entry per request id (`track` replaces the per-request
+registration) or count distinct ids; the three tests are the red. `crates/scode-app` `w87_an_lsp_restart…` failed once under load and passes alone
+(0.69 s) — re-run alone. Everything else in that gate was green (root fmt/clippy, wasm clippy, `vim_properties`, pdf 141/0/1, archive 41/0/1).
+Publishing: fork `hmziqagent/scode` branches `audit-v3-fixes` (= `master`), `fix/img-rem`, `fix/docs-tla-sync`; Draft PR
+https://github.com/SuperNSH/scode/pull/2 (base `SuperNSH:master`; `origin` is not writable from this box). Resume: `HANDOFF-STATE.md` §6.
+Deferred by design after this pass: NSH 0.11.0 UI wiring, Gate #9 (`nsh-base/tests/base/editor.rs` rebase), `deny.toml` allowlist — §16.4 and the worker notes.

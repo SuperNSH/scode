@@ -45,3 +45,16 @@ Merged results and measured numbers: `research/notes/ROOT-CORE-SUMMARY.md` §14 
 
 Closing gate at `f9af1d0`: `ROOT-CORE-SUMMARY.md` §16.1 (root 1 494 / 0 / 12 + wasm 54 / 0 / 0; services 428 / 0 / 6;
 **1 935 unique passed, 0 failed**; clippy `-D warnings` 0 and fmt clean in every workspace; TLC 8/8).
+
+## Audit v3 follow-up pass — paused (2026-12-24, orchestrator `t1fs`; handoff in `research/notes/HANDOFF-STATE.md`)
+
+| WS | Branch / merge | Done | Tests (own gate) | State |
+|---|---|---|---|---|
+| F3 ext-scope | merged `d3b17c4` | consent scope enforced (linear matcher), 16 KiB guest err cap, `skippedReasons` | ext 51/0/0 + wasm 66/0/0; ext-host 44/0/1 | on `master` |
+| F2 svc-m10-m16-m17 | merged `534b1f7` | M10 Option 1 (BLOCKER resolved), M16 `cancel_scope`, M17 `pgid`/`pgid_clear` notices + group kill, acp wired | service 122/0/1; acp 107/0/1 | on `master`; **open bug**: `child.rs:552` `cancelled: 2` double count (git `watch.rs:245`, ext-host `host_suite.rs:597`/`:747` red) |
+| F1 img-rem | `fix/img-rem` @ `2b5bb45` | M24, M25, LOWs a–e (f already `E_PARSE`) | 57/0/1 | ready to merge (gate alone) |
+| F4 docs-tla-sync | `fix/docs-tla-sync` @ `aaf1f8b` | docs + `ServiceLifecycle.tla`/`AcpApproval.tla` synced (+8 inv), owner decision row 72 | TLC 8/8, 21/21 mutations | ready to merge |
+
+Fork `hmziqagent/scode`: `audit-v3-fixes` = `master`, `fix/img-rem`, `fix/docs-tla-sync`; Draft PR https://github.com/SuperNSH/scode/pull/2.
+Remaining before "0 deferred": fix the `cancelled` double count → re-gate git + ext-host → merge `fix/img-rem` (alone) → merge `fix/docs-tla-sync` →
+full gate + TLC 8/8 → §16.5 closing numbers → mark PR ready → report. Last fully green `master`: `f9af1d0` (1 935 unique passed / 0 failed / 18 ignored, TLC 8/8).
