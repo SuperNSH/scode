@@ -129,11 +129,11 @@ pub struct DiffFile {
 pub struct Commit {
     /// Full oid.
     pub oid: String,
-    /// Parent oids.
+    /// Parent oids, at most [`crate::parse::MAX_PARENTS`].
     pub parents: Vec<String>,
-    /// Author name.
+    /// Author name, cut at [`crate::parse::MAX_IDENTITY`] bytes.
     pub author: String,
-    /// Author email.
+    /// Author email, cut at [`crate::parse::MAX_IDENTITY`] bytes.
     pub email: String,
     /// Author time, seconds since the epoch.
     pub time: i64,
