@@ -586,7 +586,7 @@ pub(crate) fn exec(vm: &mut VimKeymap, ctx: &mut Ctx, cmd: Cmd) {
             } else {
                 VimAction::Redo
             };
-            for _ in 0..n {
+            for _ in 0..n.min(crate::state::MAX_REPEAT) {
                 ctx.push(action.clone());
             }
         }
@@ -626,7 +626,7 @@ pub(crate) fn exec(vm: &mut VimKeymap, ctx: &mut Ctx, cmd: Cmd) {
         }
         Act::Incr(d) => {
             let (mut buf, edits, _, _) = ctx.parts();
-            if cmds::incr(vm, &mut buf, edits, d * n as i64) {
+            if cmds::incr(vm, &mut buf, edits, d * n as i64).is_some() {
                 let p = vm.cursor;
                 set_mark(vm, &mut buf, '.', p);
             }
@@ -634,7 +634,10 @@ pub(crate) fn exec(vm: &mut VimKeymap, ctx: &mut Ctx, cmd: Cmd) {
         Act::Scroll(s) => cmds::scroll(vm, ctx, s, cmd.count),
         Act::App(keys) => ctx.push(VimAction::Ex { cmd: keys }),
         Act::SaveQuit => {
-            ctx.push(VimAction::Save(None));
+            ctx.push(VimAction::Save {
+                path: None,
+                force: false,
+            });
             ctx.push(VimAction::Quit { force: false });
         }
         Act::JumpOlder => cmds::jump(vm, ctx, -(n as isize)),

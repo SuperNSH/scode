@@ -16,11 +16,32 @@ const CHUNK: usize = 8 * 1024;
 pub(crate) struct Buf<'a> {
     doc: &'a dyn VimDoc,
     line: Option<(usize, String)>,
+    /// The byte where each char of the cached line starts, then its end: built once per
+    /// line, so char lookups and lengths do not walk the line again.
+    offsets: Vec<u32>,
 }
 
 impl<'a> Buf<'a> {
     pub fn new(doc: &'a dyn VimDoc) -> Buf<'a> {
-        Buf { doc, line: None }
+        Buf {
+            doc,
+            line: None,
+            offsets: Vec::new(),
+        }
+    }
+
+    /// The char start offsets of the cached line, built on demand.
+    fn starts(&mut self) -> &[u32] {
+        if self.offsets.is_empty() {
+            let line = self.line.as_ref().map_or("", |(_, t)| t.as_str());
+            self.offsets.clear();
+            self.offsets.extend(
+                line.char_indices()
+                    .chain(std::iter::once((line.len(), ' ')))
+                    .map(|(b, _)| b as u32),
+            );
+        }
+        &self.offsets
     }
 
     pub fn len_bytes(&self) -> usize {
@@ -52,6 +73,7 @@ impl<'a> Buf<'a> {
                 String::new()
             };
             self.line = Some((l, text));
+            self.offsets.clear();
         }
         self.line.as_ref().map_or("", |(_, t)| t.as_str())
     }
@@ -66,7 +88,11 @@ impl<'a> Buf<'a> {
     }
 
     pub fn line_len(&mut self, l: usize) -> usize {
-        self.line(l).chars().count()
+        self.line(l);
+        if self.offsets.is_empty() {
+            return self.line(l).chars().count();
+        }
+        self.offsets.len() - 1
     }
 
     pub fn line_len_bytes(&mut self, l: usize) -> usize {
@@ -87,11 +113,9 @@ impl<'a> Buf<'a> {
     }
 
     pub fn char_at(&mut self, p: Pos) -> Option<char> {
-        let line = self.line(p.line);
-        if p.col >= line.chars().count() {
-            return None;
-        }
-        line.chars().nth(p.col)
+        self.line(p.line);
+        let at = *self.starts().get(p.col)? as usize;
+        self.line(p.line).get(at..).and_then(|t| t.chars().next())
     }
 
     pub fn char_idx(&self, byte: usize) -> Option<char> {
@@ -146,6 +170,15 @@ impl<'a> Buf<'a> {
 
     pub fn slice(&self, a: usize, b: usize) -> String {
         self.doc.slice_bytes(a, b)
+    }
+
+    /// The latest byte at or before `byte` that starts a char (or ends the text).
+    pub fn floor(&self, byte: usize) -> usize {
+        let mut b = byte.min(self.len_bytes());
+        while b > 0 && !self.doc.is_char_boundary(b) {
+            b -= 1;
+        }
+        b
     }
 
     pub fn clamp(&mut self, p: Pos, past_end: bool) -> Pos {
@@ -224,6 +257,9 @@ pub(crate) struct Ctx<'a> {
     pub syntax: Option<&'a scode_syntax::Document>,
     pub out: Vec<VimAction>,
     pub edits: Vec<Edit>,
+    /// Set while a `:g` runs its commands on a private copy: every change is bookkept
+    /// before it lands there.
+    pub track: Option<crate::global::Tracker>,
 }
 
 /// What a function works on: the document to read, the edits to append, the actions to
@@ -242,6 +278,7 @@ impl<'a> Ctx<'a> {
             syntax,
             out: Vec::new(),
             edits: Vec::new(),
+            track: None,
         }
     }
 
@@ -255,6 +292,7 @@ impl<'a> Ctx<'a> {
             syntax,
             out,
             edits,
+            ..
         } = self;
         (Buf::new(&**doc), edits, out, *syntax)
     }
@@ -263,10 +301,12 @@ impl<'a> Ctx<'a> {
         self.out.push(a);
     }
 
-    /// Sends the buffered edits to the document as one undo unit and moves the marks.
-    pub fn flush(&mut self, vm: &mut VimKeymap) {
+    /// Sends the buffered edits to the document as one undo unit and moves the marks. A
+    /// tracked context (`:g`) lands its changes one by one and returns them; otherwise the
+    /// return value is empty.
+    pub fn flush(&mut self, vm: &mut VimKeymap) -> Vec<ByteChange> {
         if self.edits.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut edits = std::mem::take(&mut self.edits);
         edits.sort_by_key(|e| e.start);
@@ -308,6 +348,20 @@ impl<'a> Ctx<'a> {
                 same_start_delta += d;
             }
         }
+        if self.track.is_some() {
+            let mut landed = Vec::with_capacity(changes.len());
+            for change in changes {
+                if let Some(t) = &mut self.track {
+                    t.apply(&*self.doc, &change);
+                }
+                if let Err(err) = self.doc.edit(vec![change.clone()]) {
+                    self.out.push(VimAction::Message(err.to_string()));
+                    break;
+                }
+                landed.push(change);
+            }
+            return landed;
+        }
         for change in &changes {
             let start = change.start_byte as usize;
             let end = change.end_byte_exclusive as usize;
@@ -324,6 +378,7 @@ impl<'a> Ctx<'a> {
         if let Err(err) = self.doc.edit(changes) {
             self.out.push(VimAction::Message(err.to_string()));
         }
+        Vec::new()
     }
 
     pub fn settle(&mut self, vm: &mut VimKeymap) {

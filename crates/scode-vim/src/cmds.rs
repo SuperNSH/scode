@@ -20,16 +20,15 @@ pub(crate) fn stop_record(vm: &mut VimKeymap) {
     };
     let mut keys = std::mem::take(&mut vm.eng.rec_keys);
     keys.pop();
-    let text: String = keys
-        .iter()
-        .filter_map(|k| ch(k).or((k.code == KeyCode::Enter).then_some('\n')))
-        .collect();
     let lower = reg.to_ascii_lowercase();
-    if reg.is_ascii_uppercase() {
-        vm.eng.macros.entry(lower).or_default().extend(keys);
+    let entry = vm.eng.macros.entry(lower).or_default();
+    let text = if reg.is_ascii_uppercase() {
+        entry.extend(keys);
+        macro_text(entry)
     } else {
-        vm.eng.macros.insert(lower, keys);
-    }
+        *entry = keys;
+        macro_text(entry)
+    };
     vm.regs.named.insert(
         lower,
         Reg {
@@ -40,11 +39,31 @@ pub(crate) fn stop_record(vm: &mut VimKeymap) {
     vm.msg = None;
 }
 
+/// The chars a recorded macro types, as a register's text.
+fn macro_text(keys: &[KeyInput]) -> String {
+    keys.iter()
+        .filter_map(|k| ch(k).or((k.code == KeyCode::Enter).then_some('\n')))
+        .collect()
+}
+
+/// Whether a command failed: a new error message since `before`.
+fn failed(vm: &VimKeymap, before: &Option<crate::state::Msg>) -> bool {
+    vm.msg != *before && vm.msg.as_ref().is_some_and(|m| m.error)
+}
+
 pub(crate) fn play(vm: &mut VimKeymap, ctx: &mut Ctx, reg: char, n: usize) {
+    let n = n.clamp(1, crate::state::MAX_REPEAT);
+    if vm.eng.replaying > 20 {
+        return;
+    }
     if reg == ':' {
         if let Some(line) = vm.eng.last_ex.clone() {
             for _ in 0..n {
+                let before = vm.msg.clone();
                 super::ex::run_ex(vm, ctx, &line);
+                if failed(vm, &before) {
+                    break;
+                }
             }
         }
         return;
@@ -58,8 +77,9 @@ pub(crate) fn play(vm: &mut VimKeymap, ctx: &mut Ctx, reg: char, n: usize) {
         reg.to_ascii_lowercase()
     };
     let keys = match vm.eng.macros.get(&reg) {
-        Some(k) => k.clone(),
-        None => match vm.reg(Some(reg)) {
+        // why: a register is its macro in Vim; a yank into it replaces the recording.
+        Some(k) if vm.reg(Some(reg)).is_none_or(|r| r.text == macro_text(k)) => k.clone(),
+        _ => match vm.reg(Some(reg)) {
             Some(r) => r
                 .text
                 .chars()
@@ -74,15 +94,16 @@ pub(crate) fn play(vm: &mut VimKeymap, ctx: &mut Ctx, reg: char, n: usize) {
             None => return,
         },
     };
-    if vm.eng.replaying > 20 {
-        return;
-    }
     vm.eng.last_macro = Some(reg);
     vm.eng.replaying += 1;
-    for _ in 0..n {
+    'outer: for _ in 0..n {
         for k in &keys {
+            let before = vm.msg.clone();
             super::engine::dispatch(vm, ctx, *k);
             ctx.flush(vm);
+            if failed(vm, &before) {
+                break 'outer;
+            }
         }
     }
     vm.eng.replaying -= 1;
@@ -94,13 +115,13 @@ pub(crate) fn incr(
     buf: &mut Buf,
     edits: &mut Vec<crate::state::Edit>,
     delta: i64,
-) -> bool {
+) -> Option<()> {
     let cur = vm.cursor;
     let line: Vec<char> = buf.line(cur.line).chars().collect();
     let len = line.len();
     let mut i = cur.col;
     if i >= len {
-        return false;
+        return None;
     }
     if line[i].is_ascii_digit() {
         while i > 0 && line[i - 1].is_ascii_digit() {
@@ -111,7 +132,7 @@ pub(crate) fn incr(
             i += 1;
         }
         if i >= len {
-            return false;
+            return None;
         }
     }
     let mut s = i;
@@ -119,19 +140,59 @@ pub(crate) fn incr(
     while e < len && line[e].is_ascii_digit() {
         e += 1;
     }
+    if line[s] == '0'
+        && e == s + 1
+        && matches!(line.get(s + 1), Some('x' | 'X'))
+        && line.get(s + 2).is_some_and(|c| c.is_ascii_hexdigit())
+    {
+        e = s + 2;
+        while e < len && line[e].is_ascii_hexdigit() {
+            e += 1;
+        }
+    }
     if s > 0 && line[s - 1] == '-' {
         s -= 1;
     }
     let text: String = line[s..e].iter().collect();
-    let Ok(num) = text.parse::<i64>() else {
-        return false;
-    };
-    let new = num.saturating_add(delta).to_string();
+    let new = incr_text(&text, delta)?;
     let a = buf.idx(Pos::new(cur.line, s));
     let b = buf.idx(Pos::new(cur.line, e));
     replace(edits, a, b, &new);
     set_cur(vm, buf, Pos::new(cur.line, s + new.chars().count() - 1));
-    true
+    Some(())
+}
+
+/// `text` (a signed integer) plus `delta`, in Vim's formats: `0x` hex, a leading `0` of
+/// octal digits octal, else decimal (leading zeros dropped). `None` when it overflows.
+fn incr_text(text: &str, delta: i64) -> Option<String> {
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    if digits.len() > 2
+        && (digits.starts_with("0x") || digits.starts_with("0X"))
+        && digits[2..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        let n = i64::from_str_radix(&digits[2..], 16).ok()?;
+        return Some(format!(
+            "{sign}{}{:x}",
+            &digits[..2],
+            n.saturating_add(delta).unsigned_abs()
+        ));
+    }
+    if digits.len() > 1
+        && digits.starts_with('0')
+        && digits.chars().all(|c| ('0'..='7').contains(&c))
+    {
+        let n = i64::from_str_radix(digits, 8).ok()?;
+        let body = format!("{:o}", n.saturating_add(delta).unsigned_abs());
+        return Some(format!(
+            "{sign}{body:0>width$}",
+            width = digits.len().max(body.len())
+        ));
+    }
+    let n = text.parse::<i64>().ok()?;
+    Some(n.saturating_add(delta).to_string())
 }
 
 pub(crate) fn scroll(vm: &mut VimKeymap, ctx: &mut Ctx, s: Scroll, count: Option<usize>) {

@@ -244,6 +244,9 @@ fn delete(
         Range::Lines(a, b) => {
             let count = buf.line_count();
             delete_lines(buf, edits, a, b);
+            // why: a deleted line is gone for `U` too, as in Vim; `U` must not rewrite the
+            // line that took its place.
+            vm.eng.uline = None;
             let l = a.min(count.saturating_sub(b - a + 1).saturating_sub(1));
             let orig = if l >= a { b + 1 + (l - a) } else { l };
             let col = buf.first_non_blank(orig.min(buf.last_line()));
@@ -344,6 +347,7 @@ pub(crate) fn shift_lines(
 ) {
     let unit = vm.indent_unit();
     let tw = vm.opts.tab_width.max(1);
+    let times = times.clamp(1, crate::state::MAX_SHIFT);
     for l in a..=b.min(buf.last_line()) {
         let line = buf.line_to_string(l);
         if line.is_empty() {
@@ -369,33 +373,38 @@ pub(crate) fn shift_lines(
     }
 }
 
-/// `=`: gives each line the indent of the line above it, one level more after an opening
-/// bracket and one less before a closing one.
+/// `=`: each line gets the indent the line above it ended with, one level more after an
+/// opening bracket and one less before a closing one. The indents are followed down the
+/// range as they are computed, so a whole block nests.
 fn reindent(vm: &mut VimKeymap, buf: &mut Buf, edits: &mut Vec<Edit>, a: usize, b: usize) {
     let unit = vm.indent_unit();
+    let opens = |s: &str| s.trim_end().ends_with(['{', '(', '[']);
+    let mut indent = String::new();
+    let mut prev_opens = false;
+    for p in (0..a).rev() {
+        let t = buf.line_to_string(p);
+        if !t.trim().is_empty() {
+            indent = t.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            prev_opens = opens(&t);
+            break;
+        }
+    }
     for l in a..=b.min(buf.last_line()) {
         let line = buf.line_to_string(l);
         let body = line.trim_start();
         if body.is_empty() {
             continue;
         }
-        let mut prev_text = String::new();
-        let mut prev = None;
-        for p in (0..l).rev() {
-            let t = buf.line_to_string(p);
-            if !t.trim().is_empty() {
-                prev = Some(p);
-                prev_text = t;
-                break;
-            }
-        }
-        let mut indent = prev.map(|p| buf.indent_of(p)).unwrap_or_default();
-        if prev.is_some() && prev_text.trim_end().ends_with(['{', '(', '[']) {
+        indent = indent
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        if prev_opens {
             indent.push_str(&unit);
         }
         if body.starts_with(['}', ')', ']']) {
             for _ in 0..unit.chars().count() {
-                if indent.ends_with(' ') || indent.ends_with('\t') {
+                if indent.ends_with([' ', '\t']) {
                     indent.pop();
                 }
             }
@@ -404,6 +413,7 @@ fn reindent(vm: &mut VimKeymap, buf: &mut Buf, edits: &mut Vec<Edit>, a: usize, 
         if new != line {
             replace_lines(buf, edits, l, l, &[new]);
         }
+        prev_opens = opens(body);
     }
 }
 
@@ -559,8 +569,9 @@ pub(crate) fn move_lines(
     }
 }
 
-/// `:m`: moves lines `a..=b` to below line `dest` (1-based, 0 for the top). Returns false when
-/// `dest` is inside the range.
+/// `:m`: moves lines `a..=b` to below line `dest` (1-based, 0 for the top), as a deletion
+/// and an insertion, so the lines between keep their identity. Returns false when `dest` is
+/// inside the range.
 pub(crate) fn move_range(
     buf: &mut Buf,
     edits: &mut Vec<Edit>,
@@ -574,19 +585,23 @@ pub(crate) fn move_range(
     if dest > a && dest <= b {
         return false;
     }
-    let get = |buf: &mut Buf, r: std::ops::RangeInclusive<usize>| -> Vec<String> {
-        r.map(|l| buf.line_to_string(l)).collect()
+    let moved = lines_text(buf, a, b);
+    let (s, e) = line_span(buf, a, b);
+    replace(edits, s, e, "");
+    let below = dest.checked_sub(1);
+    let at = match below {
+        None => Some(0),
+        Some(l) if l + 1 < buf.line_count() || buf.ends_with_nl() => Some(buf.line_start(l + 1)),
+        Some(_) => None,
     };
-    let moved = get(buf, a..=b);
-    if dest > b {
-        let hi = (dest - 1).min(buf.last_line());
-        let mut lines = get(buf, b + 1..=hi);
-        lines.extend(moved);
-        replace_lines(buf, edits, a, hi, &lines);
-    } else {
-        let mut lines = moved;
-        lines.extend(get(buf, dest..=a - 1));
-        replace_lines(buf, edits, dest, b, &lines);
+    match at {
+        Some(at) => replace(edits, at, at, &moved),
+        None => replace(
+            edits,
+            buf.len_bytes(),
+            buf.len_bytes(),
+            &format!("\n{}", moved.trim_end_matches('\n')),
+        ),
     }
     true
 }

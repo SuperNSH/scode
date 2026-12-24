@@ -5,7 +5,7 @@
 //!
 //! SPDX-License-Identifier: MIT
 
-use crate::buf::{Buf, Ctx};
+use crate::buf::{Buf, Ctx, replace};
 use crate::key::{KeyCode, KeyInput};
 use crate::operator as ops;
 use crate::regex::Regex;
@@ -121,6 +121,7 @@ fn run(vm: &mut VimKeymap, ctx: &mut Ctx, line: &str) -> Res {
     }
     let (range, rest) = parse_range(vm, ctx, s)?;
     let (name, bang, args) = split_cmd(rest.trim_start());
+    let (args, after) = split_bar(name, args);
     let cur_line = vm.cursor.line;
     let r = range.unwrap_or((cur_line, cur_line));
     let last = ctx.doc.line_count().saturating_sub(1);
@@ -149,10 +150,29 @@ fn run(vm: &mut VimKeymap, ctx: &mut Ctx, line: &str) -> Res {
                 set_cur(vm, &mut buf, Pos::new(b, col));
             }
         }
-        "w" | "write" | "sav" | "saveas" => ctx.push(VimAction::Save(path(args))),
+        "w" | "write" | "sav" | "saveas" => {
+            let args = args.trim_start();
+            if let Some(cmd) = args.strip_prefix('!') {
+                return Err(format!("E: :w !{} cannot pipe the buffer yet", cmd.trim()));
+            }
+            if range.is_some() {
+                return Err(if bang {
+                    "E: partial writes are not supported".into()
+                } else {
+                    "E140: Use ! to write partial buffer".into()
+                });
+            }
+            ctx.push(VimAction::Save {
+                path: path(args),
+                force: bang,
+            });
+        }
         "wa" | "wall" => ctx.push(VimAction::SaveAll),
         "wq" | "x" | "xit" | "exi" | "exit" => {
-            ctx.push(VimAction::Save(path(args)));
+            ctx.push(VimAction::Save {
+                path: path(args),
+                force: bang,
+            });
             ctx.push(VimAction::Quit { force: bang });
         }
         "q" | "quit" | "clo" | "close" => ctx.push(VimAction::Quit { force: bang }),
@@ -222,7 +242,8 @@ fn run(vm: &mut VimKeymap, ctx: &mut Ctx, line: &str) -> Res {
                 return Err("E353: Nothing in register".into());
             };
             let (mut buf, edits, out, _) = ctx.parts();
-            let (first, col) = put_lines_at(&mut buf, edits, r.1, &text, bang);
+            let above = bang || (s.starts_with('0') && !s.starts_with("0,"));
+            let (first, col) = put_lines_at(&mut buf, edits, r.1, &text, above);
             drop((buf, edits, out));
             let mut buf = ctx.buf();
             set_cur(vm, &mut buf, Pos::new(first, col));
@@ -300,7 +321,32 @@ fn run(vm: &mut VimKeymap, ctx: &mut Ctx, line: &str) -> Res {
             }
         }
     }
+    if let Some(after) = after {
+        return run(vm, ctx, after);
+    }
     Ok(())
+}
+
+/// The commands whose argument is a file name, so an unescaped `|` in it starts the next
+/// command (`:w|q`). Elsewhere the bar belongs to the command.
+const FILE_ARGS: &[&str] = &[
+    "w", "write", "sav", "saveas", "wq", "x", "xit", "exi", "exit", "e", "edit",
+];
+
+/// Splits `args` at its first unescaped `|` when `name` takes a file name; `\|` is a bar.
+fn split_bar<'a>(name: &str, args: &'a str) -> (&'a str, Option<&'a str>) {
+    if !FILE_ARGS.contains(&name) {
+        return (args, None);
+    }
+    let mut esc = false;
+    for (i, c) in args.char_indices() {
+        match c {
+            '\\' => esc = true,
+            '|' if !esc => return (&args[..i], Some(&args[i + 1..])),
+            _ => esc = false,
+        }
+    }
+    (args, None)
 }
 
 /// The first non-blank column of line `k` of `text` (whole lines ending in `\n`).
@@ -454,7 +500,7 @@ fn parse_addr<'a>(
                 } else {
                     (cur - k).rem_euclid(n)
                 } as usize;
-                if re.is_match_line(buf.line(l)) {
+                if re.try_is_match_line(buf.line(l))? {
                     hit = Some(l);
                     break;
                 }
@@ -614,9 +660,9 @@ fn substitute(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str) 
             continue;
         }
         let ms: Vec<crate::regex::Match> = if global {
-            re.find_all(&text)
+            re.find_all(&text)?
         } else {
-            re.find_at(&text, 0).into_iter().collect()
+            re.find_at(&text, 0)?.into_iter().collect()
         };
         if ms.is_empty() {
             continue;
@@ -626,16 +672,15 @@ fn substitute(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str) 
         if count_only {
             continue;
         }
-        let mut new = String::new();
-        let mut at = 0;
+        let start = buf.line_start(l);
+        let mut added = 0usize;
         for m in &ms {
-            new.push_str(&text[at..m.start].iter().collect::<String>());
-            new.push_str(&expand(&rep, &text, m));
-            at = m.end;
+            let rep = expand(&rep, &text, m);
+            added += rep.matches('\n').count();
+            let a = start + crate::buf::byte_at_col(&line, m.start);
+            let b = start + crate::buf::byte_at_col(&line, m.end);
+            replace(edits, a, b, &rep);
         }
-        new.extend(&text[at..]);
-        let added = new.matches('\n').count();
-        ops::replace_line_text(&mut buf, edits, l, l, &[new]);
         added_total += added;
         last_line = Some(l + added_total);
     }
@@ -741,9 +786,22 @@ fn global(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str, inve
     let re = Regex::with_case(&pat, vm.case(), vm.opts.magic)?;
     let lines: Vec<usize> = {
         let mut buf = ctx.buf();
-        (r.0..=r.1.min(buf.last_line()))
-            .filter(|&l| re.is_match_line(buf.line(l)) != invert)
-            .collect()
+        let mut lines = Vec::new();
+        let mut overran = false;
+        for l in r.0..=r.1.min(buf.last_line()) {
+            match re.try_is_match_line(buf.line(l)) {
+                Ok(hit) => {
+                    if hit != invert {
+                        lines.push(l);
+                    }
+                }
+                Err(_) => overran = true,
+            }
+        }
+        if lines.is_empty() && overran {
+            return Err(crate::regex::E363.to_owned());
+        }
+        lines
     };
     vm.search.pattern = pat.clone();
     vm.opts.hlsearch = true;
@@ -758,28 +816,21 @@ fn global(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str, inve
         vm.message(format!("{} matching lines", lines.len()));
         return Ok(());
     }
-    let word: String = cmd
-        .chars()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .collect();
-    let top_down = matches!(word.as_str(), "m" | "mo" | "move" | "t" | "co" | "copy");
     let before = ctx.doc.line_count();
-    let order: Vec<usize> = if top_down {
-        lines
-    } else {
-        lines.into_iter().rev().collect()
+    let syntax = ctx.syntax;
+    let text = {
+        let buf = ctx.buf();
+        let len = buf.len_bytes();
+        buf.slice(0, len)
     };
-    for l in order {
-        if l > ctx.doc.line_count().saturating_sub(1) {
-            continue;
-        }
-        vm.cursor = Pos::new(l, 0);
-        vm.want_col = 0;
-        if top_down {
-            ctx.flush(vm);
-        }
-        let _ = run(vm, ctx, &cmd);
-    }
+    let mut shadow = crate::global::Shadow::new(text);
+    let marks = std::mem::take(&mut vm.eng.marks);
+    let pending: Vec<usize> = {
+        let mut buf = ctx.buf();
+        lines.iter().map(|&l| buf.idx(Pos::new(l, 0))).collect()
+    };
+    run_tracked(vm, ctx, &mut shadow, syntax, pending, &cmd);
+    vm.eng.marks = marks;
     ctx.flush(vm);
     let after = ctx.doc.line_count();
     if before > after + 2 {
@@ -788,6 +839,36 @@ fn global(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str, inve
         vm.message(format!("{} more lines", after - before));
     }
     Ok(())
+}
+
+/// `:g`'s second pass: `cmd` runs on each marked line of `shadow`, a private copy of the
+/// text, from the top down; the copy's changed regions then go into `ctx` as one undo unit.
+fn run_tracked(
+    vm: &mut VimKeymap,
+    ctx: &mut Ctx,
+    shadow: &mut crate::global::Shadow,
+    syntax: Option<&scode_syntax::Document>,
+    pending: Vec<usize>,
+    cmd: &str,
+) {
+    let mut sctx = Ctx::new(shadow, syntax);
+    sctx.track = Some(crate::global::Tracker::new(pending));
+    while let Some(p) = sctx.track.as_mut().and_then(|t| t.next()) {
+        let pos = {
+            let mut buf = sctx.buf();
+            buf.pos(p)
+        };
+        vm.cursor = pos;
+        vm.want_col = 0;
+        let _ = run(vm, &mut sctx, cmd);
+        sctx.flush(vm);
+        ctx.out.append(&mut sctx.out);
+    }
+    let edits = match sctx.track.take() {
+        Some(t) => t.finish(&*sctx.doc),
+        None => Vec::new(),
+    };
+    ctx.edits.extend(edits);
 }
 
 fn sort(vm: &mut VimKeymap, ctx: &mut Ctx, a: usize, b: usize, reverse: bool, args: &str) {
@@ -876,6 +957,9 @@ fn del_marks(vm: &mut VimKeymap, args: &str, bang: bool) -> Res {
 
 /// `:normal`: types `keys` in Normal mode, then ends any insert or selection they left open.
 fn normal(vm: &mut VimKeymap, ctx: &mut Ctx, keys: &str) {
+    if vm.eng.replaying > 20 {
+        return;
+    }
     vm.eng.mode = Mode::Normal;
     vm.eng.replaying += 1;
     for c in keys.chars() {

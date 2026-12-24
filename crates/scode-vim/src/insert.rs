@@ -34,7 +34,7 @@ use super::operator::shift_lines;
 pub(crate) fn start_session(vm: &mut VimKeymap, kind: InsKind, count: usize, dot: Option<Cmd>) {
     vm.eng.insert = Some(InsertSession {
         kind,
-        count: count.max(1),
+        count: count.clamp(1, crate::state::MAX_REPEAT),
         keys: Vec::new(),
         dot,
     });
@@ -138,14 +138,22 @@ pub(crate) fn act(vm: &mut VimKeymap, buf: &mut Buf, edits: &mut Vec<Edit>, k: K
             'r' => vm.eng.pending.push(k),
             't' | 'd' => {
                 let before = buf.line_len(cur.line);
+                let n = edits.len();
                 shift_lines(vm, buf, edits, cur.line, cur.line, c == 't', 1);
-                let after = before
-                    + if c == 't' {
-                        vm.indent_unit().chars().count()
-                    } else {
-                        0
-                    };
-                let col = (cur.col + after).saturating_sub(before);
+                let col = match edits.get(n) {
+                    None => cur.col,
+                    Some(e) if c == 'd' => {
+                        let ind = e
+                            .text
+                            .chars()
+                            .take_while(|ch| *ch == ' ' || *ch == '\t')
+                            .count();
+                        cur.col
+                            .saturating_sub(before - e.text.chars().count())
+                            .max(ind)
+                    }
+                    Some(e) => cur.col + e.text.chars().count() - before,
+                };
                 put(vm, Pos::new(cur.line, col));
             }
             _ => {}

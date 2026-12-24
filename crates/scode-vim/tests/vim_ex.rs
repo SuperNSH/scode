@@ -94,10 +94,22 @@ fn global_delete_and_vglobal() {
 #[test]
 fn write_quit_and_open_return_actions() {
     let mut h = ed("x");
-    assert_eq!(ex(&mut h, "w"), vec![VimAction::Save(None)]);
+    assert_eq!(
+        ex(&mut h, "w"),
+        vec![VimAction::Save {
+            path: None,
+            force: false,
+        }]
+    );
     assert_eq!(
         ex(&mut h, "wq"),
-        vec![VimAction::Save(None), VimAction::Quit { force: false }]
+        vec![
+            VimAction::Save {
+                path: None,
+                force: false,
+            },
+            VimAction::Quit { force: false }
+        ]
     );
     assert_eq!(ex(&mut h, "q!"), vec![VimAction::Quit { force: true }]);
     assert_eq!(ex(&mut h, "qa"), vec![VimAction::QuitAll { force: false }]);
@@ -109,7 +121,10 @@ fn write_quit_and_open_return_actions() {
     assert_eq!(ex(&mut h, "e!"), vec![VimAction::Reload]);
     assert_eq!(
         ex(&mut h, "w /abs/f.rs"),
-        vec![VimAction::Save(Some("/abs/f.rs".into()))]
+        vec![VimAction::Save {
+            path: Some("/abs/f.rs".into()),
+            force: false,
+        }]
     );
     assert_eq!(
         ex(&mut h, "wqa"),

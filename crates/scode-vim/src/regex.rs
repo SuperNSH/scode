@@ -4,7 +4,9 @@
 //! `\(...\)` `\%(...\)` `\|` `\<` `\>`, and the classes `\s \S \d \D \w \W \a \l \u \x \h`.
 //! `\c` makes a pattern ignore case and `\C` makes it match case. Without either, a pattern
 //! with an uppercase letter matches case and others ignore it (smartcase). A match never
-//! crosses a line end: callers match one line at a time.
+//! crosses a line end: callers match one line at a time. The engine backtracks within
+//! limits: a search that takes more than its step budget, or nests deeper than
+//! [`MAX_DEPTH`], fails with `E363` instead of running for minutes or overflowing the stack.
 //!
 //! Ported from nsvim `crates/editor-core/src/vim/regex.rs` (MIT).
 //!
@@ -45,6 +47,9 @@ enum Node {
     Eol,
     WordStart,
     WordEnd,
+    /// `\zs` and `\ze`: where the reported match starts or ends.
+    MatchStart,
+    MatchEnd,
     /// A group: its capture slot (`None` for `\%(`) and its alternatives.
     Group(Option<usize>, Vec<Vec<Node>>),
     Repeat {
@@ -144,6 +149,20 @@ impl Parser {
                 let Some(e) = self.peek() else {
                     return Ok(Node::Char('\\'));
                 };
+                if e == 'z' {
+                    self.i += 1;
+                    return Ok(match self.peek() {
+                        Some('s') => {
+                            self.i += 1;
+                            Node::MatchStart
+                        }
+                        Some('e') => {
+                            self.i += 1;
+                            Node::MatchEnd
+                        }
+                        _ => return Err("E71: Invalid character after \\z".into()),
+                    });
+                }
                 self.i += 1;
                 match e {
                     '(' => {
@@ -161,6 +180,18 @@ impl Parser {
                     }
                     '<' => Node::WordStart,
                     '>' => Node::WordEnd,
+                    '1'..='9' => return Err("E65: Illegal back reference".into()),
+                    'v' | 'm' | 'V' | 'M' => {
+                        return Err(format!(
+                            "E: \\{e} ({}) patterns are not supported",
+                            match e {
+                                'v' => "very magic",
+                                'm' => "magic",
+                                'V' => "very nomagic",
+                                _ => "nomagic",
+                            }
+                        ));
+                    }
                     '.' if !self.magic => Node::Any,
                     't' => Node::Char('\t'),
                     'e' => Node::Char('\x1b'),
@@ -365,6 +396,22 @@ fn has_upper(p: &str) -> bool {
     false
 }
 
+/// The other case of `c` when it is one char, beyond ASCII too.
+fn fold(c: char) -> Vec<char> {
+    let one = |v: String| {
+        let mut v = v.chars();
+        let f = v.next()?;
+        (v.next().is_none() && f != c).then_some(f)
+    };
+    [
+        one(c.to_lowercase().collect::<String>()),
+        one(c.to_uppercase().collect::<String>()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// The first char of every alternative, when each starts with a plain char.
 fn first_chars(alts: &[Vec<Node>]) -> Option<Vec<char>> {
     let mut out: Vec<char> = Vec::new();
@@ -472,53 +519,13 @@ impl Regex {
                 .any(|&b| (b as usize) < 128 && table[b as usize]);
         }
         first.iter().any(|&c| {
-            line.contains(c)
-                || (self.icase
-                    && (line.contains(c.to_ascii_lowercase())
-                        || line.contains(c.to_ascii_uppercase())))
+            line.contains(c) || (self.icase && fold(c).into_iter().any(|v| line.contains(v)))
         })
     }
 
-    /// Whether `line` holds a match anywhere, through the `str` search for a literal pattern.
-    pub fn is_match_line(&self, line: &str) -> bool {
-        if !self.may_start(line) {
-            return false;
-        }
-        if let (Some(lit), true) = (
-            &self.literal,
-            self.literal.as_ref().is_some_and(|l| l.is_ascii()),
-        ) {
-            if !self.icase {
-                return line.contains(lit.as_str());
-            }
-            let needle = lit.as_bytes();
-            // why: an empty literal (e.g. `/` + Enter) matches at every position.
-            if needle.is_empty() {
-                return true;
-            }
-            let first = needle[0].to_ascii_lowercase();
-            let bytes = line.as_bytes();
-            let mut at = 0;
-            while let Some(pos) = bytes[at..]
-                .iter()
-                .position(|&b| b.to_ascii_lowercase() == first)
-            {
-                let hit = at + pos;
-                if bytes[hit..].len() >= needle.len()
-                    && bytes[hit..hit + needle.len()].eq_ignore_ascii_case(needle)
-                {
-                    return true;
-                }
-                at = hit + 1;
-            }
-            return false;
-        }
-        let chars: Vec<char> = line.chars().collect();
-        self.find_at(&chars, 0).is_some()
-    }
-
-    /// The first match in `text` that starts at or after `from`.
-    pub fn find_at(&self, text: &[char], from: usize) -> Option<Match> {
+    /// The first match in `text` that starts at or after `from`, or `Err` when the search
+    /// overran its step or depth budget.
+    pub fn find_at(&self, text: &[char], from: usize) -> Result<Option<Match>, String> {
         let anchored = self
             .alts
             .iter()
@@ -527,7 +534,13 @@ impl Regex {
             text,
             icase: self.icase,
             caps: vec![None; self.groups],
+            steps: step_budget(text.len()),
+            depth: 0,
+            aborted: false,
+            zs: None,
+            ze: None,
         };
+        let mut hit = None;
         for start in from..=text.len() {
             if anchored && start > 0 {
                 break;
@@ -540,40 +553,109 @@ impl Regex {
                 continue;
             }
             m.caps.iter_mut().for_each(|c| *c = None);
+            m.zs = None;
+            m.ze = None;
             let mut end = None;
             if m.alts(&self.alts, start, &mut |_, j| {
                 end = Some(j);
                 true
             }) {
-                return Some(Match {
-                    start,
-                    end: end.unwrap_or(start),
+                hit = Some(Match {
+                    start: m.zs.unwrap_or(start).min(end.unwrap_or(start)),
+                    end: m
+                        .ze
+                        .filter(|&e| e >= m.zs.unwrap_or(start))
+                        .unwrap_or(end.unwrap_or(start)),
                     groups: m.caps.clone(),
                 });
+                break;
+            }
+            if m.aborted {
+                return Err(E363.to_owned());
             }
         }
-        None
+        Ok(hit)
     }
 
-    /// Every match in `text`, left to right, without overlaps. An empty match moves on by one.
-    pub fn find_all(&self, text: &[char]) -> Vec<Match> {
+    /// Every match in `text`, left to right, without overlaps. An empty match moves on by
+    /// one, and an empty match where the last one ended is skipped, as `:s` does.
+    pub fn find_all(&self, text: &[char]) -> Result<Vec<Match>, String> {
         let mut out = Vec::new();
         let mut from = 0;
+        let mut last_end = None;
         while from <= text.len() {
-            let Some(m) = self.find_at(text, from) else {
+            let Some(m) = self.find_at(text, from)? else {
                 break;
             };
             from = if m.end > m.start { m.end } else { m.start + 1 };
+            if m.end == m.start && last_end == Some(m.start) {
+                continue;
+            }
+            last_end = Some(m.end);
             out.push(m);
         }
-        out
+        Ok(out)
     }
 
     /// Whether `text` holds a match anywhere.
-    pub fn is_match(&self, text: &[char]) -> bool {
-        self.find_at(text, 0).is_some()
+    pub fn is_match(&self, text: &[char]) -> Result<bool, String> {
+        Ok(self.find_at(text, 0)?.is_some())
+    }
+
+    /// Whether `line` holds a match anywhere, or `Err` when the search overran its budget.
+    pub fn try_is_match_line(&self, line: &str) -> Result<bool, String> {
+        if !self.may_start(line) {
+            return Ok(false);
+        }
+        if let (Some(lit), true) = (
+            &self.literal,
+            self.literal.as_ref().is_some_and(|l| l.is_ascii()),
+        ) {
+            if !self.icase {
+                return Ok(line.contains(lit.as_str()));
+            }
+            let needle = lit.as_bytes();
+            // why: an empty literal (e.g. `/` + Enter) matches at every position.
+            if needle.is_empty() {
+                return Ok(true);
+            }
+            let first = needle[0].to_ascii_lowercase();
+            let bytes = line.as_bytes();
+            let mut at = 0;
+            while let Some(pos) = bytes[at..]
+                .iter()
+                .position(|&b| b.to_ascii_lowercase() == first)
+            {
+                let hit = at + pos;
+                if bytes[hit..].len() >= needle.len()
+                    && bytes[hit..hit + needle.len()].eq_ignore_ascii_case(needle)
+                {
+                    return Ok(true);
+                }
+                at = hit + 1;
+            }
+            return Ok(false);
+        }
+        let chars: Vec<char> = line.chars().collect();
+        self.find_at(&chars, 0).map(|m| m.is_some())
+    }
+
+    /// [`Regex::try_is_match_line`] for callers that cannot show an error: an overran
+    /// search matches nothing.
+    pub fn is_match_line(&self, line: &str) -> bool {
+        self.try_is_match_line(line).unwrap_or(false)
     }
 }
+
+/// Nesting a match may reach: one level per repeated group iteration and sequence.
+const MAX_DEPTH: u32 = 1_000;
+/// The steps a match may take over a line of `len` chars, at most [`MAX_STEPS`].
+const MAX_STEPS: u32 = 2_000_000;
+fn step_budget(len: usize) -> u32 {
+    (len as u64 * 64 + 10_000).min(MAX_STEPS as u64) as u32
+}
+/// The error of a pattern that overran its step or depth budget.
+pub(crate) const E363: &str = "E363: Pattern took more steps than the search allows";
 
 type Cont<'k, 'a> = dyn FnMut(&mut Matcher<'a>, usize) -> bool + 'k;
 
@@ -581,6 +663,11 @@ struct Matcher<'a> {
     text: &'a [char],
     icase: bool,
     caps: Vec<Option<(usize, usize)>>,
+    steps: u32,
+    depth: u32,
+    aborted: bool,
+    zs: Option<usize>,
+    ze: Option<usize>,
 }
 
 impl<'a> Matcher<'a> {
@@ -599,17 +686,12 @@ impl<'a> Matcher<'a> {
     }
 
     fn alts(&mut self, alts: &[Vec<Node>], i: usize, k: &mut Cont<'_, 'a>) -> bool {
-        for alt in alts {
-            if self.seq(alt, i, k) {
-                return true;
-            }
-        }
-        false
+        !self.aborted && alts.iter().any(|alt| self.seq(alt, i, k))
     }
 
     fn seq(&mut self, seq: &[Node], i: usize, k: &mut Cont<'_, 'a>) -> bool {
         match seq.split_first() {
-            None => k(self, i),
+            None => !self.aborted && k(self, i),
             Some((node, rest)) => self.node(node, i, &mut |m, j| m.seq(rest, j, k)),
         }
     }
@@ -639,14 +721,49 @@ impl<'a> Matcher<'a> {
         test(c) || (self.icase && (test(lc) || test(uc)))
     }
 
+    /// Counts one step; false when the budget is spent.
+    fn step(&mut self) -> bool {
+        if self.steps == 0 {
+            self.aborted = true;
+            return false;
+        }
+        self.steps -= 1;
+        true
+    }
+
+    /// Counts one nesting level; false at [`MAX_DEPTH`].
+    fn enter(&mut self) -> bool {
+        if self.depth >= MAX_DEPTH {
+            self.aborted = true;
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
     fn node(&mut self, node: &Node, i: usize, k: &mut Cont<'_, 'a>) -> bool {
+        if self.aborted || !self.step() {
+            return false;
+        }
         if let Some(hit) = self.one(node, i) {
             return hit && k(self, i + 1);
         }
         let t = self.text;
-        match node {
+        if !self.enter() {
+            return false;
+        }
+        let (zs, ze) = (self.zs, self.ze);
+        let hit = match node {
             Node::Bol => i == 0 && k(self, i),
             Node::Eol => i == t.len() && k(self, i),
+            Node::MatchStart => {
+                self.zs = Some(i);
+                k(self, i)
+            }
+            Node::MatchEnd => {
+                self.ze = Some(i);
+                k(self, i)
+            }
             Node::WordStart => {
                 i < t.len() && is_word(t[i]) && (i == 0 || !is_word(t[i - 1])) && k(self, i)
             }
@@ -656,7 +773,9 @@ impl<'a> Matcher<'a> {
             Node::Group(slot, alts) => {
                 let slot = *slot;
                 self.alts(alts, i, &mut |m, j| {
-                    let Some(s) = slot else { return k(m, j) };
+                    let Some(s) = slot else {
+                        return k(m, j);
+                    };
                     let old = m.caps[s];
                     m.caps[s] = Some((i, j));
                     if k(m, j) {
@@ -679,9 +798,8 @@ impl<'a> Matcher<'a> {
                         n += 1;
                     }
                     if n < *min {
-                        return false;
-                    }
-                    if *greedy {
+                        false
+                    } else if *greedy {
                         (*min..=n).rev().any(|len| k(self, i + len))
                     } else {
                         (*min..=n).any(|len| k(self, i + len))
@@ -691,7 +809,13 @@ impl<'a> Matcher<'a> {
                 }
             }
             _ => false,
+        };
+        self.depth -= 1;
+        if !hit {
+            self.zs = zs;
+            self.ze = ze;
         }
+        hit
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -705,12 +829,17 @@ impl<'a> Matcher<'a> {
         i: usize,
         k: &mut Cont<'_, 'a>,
     ) -> bool {
+        // why: a repeated group may match empty once (Vim's `\(a*\)\+` matches ""), but
+        // never loops on it.
+        let again = |m: &mut Self, k: &mut Cont<'_, 'a>, j: usize| {
+            if j == i {
+                n + 1 >= min && k(m, j)
+            } else {
+                m.rep(node, min, max, greedy, n + 1, j, k)
+            }
+        };
         if greedy {
-            if n < max
-                && self.node(node, i, &mut |m, j| {
-                    j != i && m.rep(node, min, max, greedy, n + 1, j, k)
-                })
-            {
+            if n < max && self.node(node, i, &mut |m, j| again(m, k, j)) {
                 return true;
             }
             n >= min && k(self, i)
@@ -718,10 +847,7 @@ impl<'a> Matcher<'a> {
             if n >= min && k(self, i) {
                 return true;
             }
-            n < max
-                && self.node(node, i, &mut |m, j| {
-                    j != i && m.rep(node, min, max, greedy, n + 1, j, k)
-                })
+            n < max && self.node(node, i, &mut |m, j| again(m, k, j))
         }
     }
 }
@@ -736,6 +862,7 @@ mod tests {
         Regex::new(p)
             .unwrap()
             .find_at(&chars, 0)
+            .unwrap()
             .map(|m| (m.start, m.end))
     }
 
@@ -800,6 +927,7 @@ mod tests {
         let m = Regex::new("\\(\\w\\+\\) = \\(\\w\\+\\)")
             .unwrap()
             .find_at(&chars, 0)
+            .unwrap()
             .unwrap();
         assert_eq!(m.groups, vec![Some((0, 3)), Some((6, 11))]);
         assert_eq!(find("cat\\|dog", "hotdog"), Some((3, 6)));
@@ -808,6 +936,6 @@ mod tests {
     #[test]
     fn find_all_moves_past_empty_matches() {
         let chars: Vec<char> = "abc".chars().collect();
-        assert_eq!(Regex::new("x*").unwrap().find_all(&chars).len(), 4);
+        assert_eq!(Regex::new("x*").unwrap().find_all(&chars).unwrap().len(), 4);
     }
 }

@@ -89,8 +89,13 @@ impl VimMode {
 /// keymap only asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VimAction {
-    /// Write the document (`:w`), optionally to a new path (`:w path`).
-    Save(Option<String>),
+    /// Write the document (`:w`), optionally to a new path (`:w path`); `force` is `:w!`.
+    Save {
+        /// The path to write to, or the document's own.
+        path: Option<String>,
+        /// `:w!`: overwrite a read-only file or one that changed on disk.
+        force: bool,
+    },
     /// Write every modified document (`:wa`).
     SaveAll,
     /// Close the document (`:q`, `:q!`).
@@ -319,6 +324,24 @@ pub struct VimSymbol {
     pub pos: Pos,
     /// How many symbols it sits in: 0 at the top level, 1 for a method in a class.
     pub depth: usize,
+}
+
+/// The most times a count repeats a command that edits (a macro, an undo, a search step, an
+/// insert session): a line motion's count is a line number and stays unbounded.
+pub(crate) const MAX_REPEAT: usize = 10_000;
+/// The most one put repeats a register, in bytes.
+pub(crate) const MAX_PUT_BYTES: usize = 16 * 1024 * 1024;
+/// The most indent levels one `>` or `<` adds or removes.
+pub(crate) const MAX_SHIFT: usize = 100;
+
+/// `text` repeated `count` times, at most [`MAX_PUT_BYTES`].
+pub(crate) fn repeat_capped(text: &str, count: usize) -> String {
+    let max = if text.is_empty() {
+        count.max(1)
+    } else {
+        (MAX_PUT_BYTES / text.len()).max(1)
+    };
+    text.repeat(count.max(1).min(max))
 }
 
 /// A change buffered until the command ends: replace `[start, end)` with `inserted`, in the
