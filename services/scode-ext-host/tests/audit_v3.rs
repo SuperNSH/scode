@@ -308,14 +308,24 @@ fn m32_cancelling_a_broadcast_keeps_the_extensions_not_visited() {
 fn low_reinstall_failing_late_keeps_the_working_version() {
     let dir = scratch("low-reinstall");
     let supervisor = Supervisor::new(config(&dir));
-    let packages = vec![scx(EDITOR_READ, &["editor.read"]), scx(EDITOR_READ, &["editor.read"])];
+    let packages = vec![
+        scx(EDITOR_READ, &["editor.read"]),
+        scx(EDITOR_READ, &["editor.read"]),
+    ];
     let handle = spawn(&supervisor, packages_fd(&packages), true).unwrap();
     ok(&install_with(&supervisor, &handle, "r", &["editor.read"], "policy").unwrap());
     ok(&activate(&supervisor, &handle, "r").unwrap());
     let document = serde_json::json!({"doc": {"uri": "file:///a.rs", "language-id": "rust", "revision": 1}, "text": "first\nx"});
     ok(&req(&supervisor, &handle, custom("document"), document.clone()).unwrap());
     assert_eq!(
-        ok(&call(&supervisor, &handle, "r", "editor.read", serde_json::json!({})).unwrap())["result"],
+        ok(&call(
+            &supervisor,
+            &handle,
+            "r",
+            "editor.read",
+            serde_json::json!({})
+        )
+        .unwrap())["result"],
         "{\"text\":\"first\n\"}"
     );
     let long_scope = "x".repeat(1025);
@@ -334,11 +344,21 @@ fn low_reinstall_failing_late_keeps_the_working_version() {
     assert_eq!(status["installed"], 1, "{status}");
     assert_eq!(status["extensions"][0]["id"], "r", "{status}");
     assert_eq!(status["active"], 1, "{status}");
-    let served = ok(&call(&supervisor, &handle, "r", "editor.read", serde_json::json!({})).unwrap())["result"]
+    let served = ok(&call(
+        &supervisor,
+        &handle,
+        "r",
+        "editor.read",
+        serde_json::json!({}),
+    )
+    .unwrap())["result"]
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(served.contains("first\n"), "the working version still serves: {served:?}");
+    assert!(
+        served.contains("first\n"),
+        "the working version still serves: {served:?}"
+    );
     supervisor.close(&handle).unwrap();
 }
 
@@ -366,17 +386,22 @@ fn low_receipts_are_bound_to_the_package_digest() {
         serde_json::json!({"id": "two", "grants": ["editor.read"], "scope": "global", "source": "user"}),
     )
     .unwrap());
-    let receipts = ok(&req(&supervisor, &handle, custom("receipts"), serde_json::json!({})).unwrap());
-    eprintln!("receipt one: {}", first["receipt"]);
-    eprintln!("receipt two: {}", same["receipt"]);
     let digest_of = |reply: &serde_json::Value| -> String {
-        let line: serde_json::Value = serde_json::from_str(reply["receipt"].as_str().unwrap()).unwrap();
+        let line: serde_json::Value =
+            serde_json::from_str(reply["receipt"].as_str().unwrap()).unwrap();
         line["digest"].as_str().unwrap().to_owned()
     };
     let digest = digest_of(&first);
     eprintln!("digest one: {digest}");
-    assert!(digest.starts_with("sha256:") && digest.len() == 7 + 64, "{digest}");
-    assert_eq!(digest_of(&same), digest, "the same package bytes, the same digest");
+    assert!(
+        digest.starts_with("sha256:") && digest.len() == 7 + 64,
+        "{digest}"
+    );
+    assert_eq!(
+        digest_of(&same),
+        digest,
+        "the same package bytes, the same digest"
+    );
     assert_eq!(first["digest"], digest);
     let other = ok(&req(
         &supervisor,
@@ -388,7 +413,13 @@ fn low_receipts_are_bound_to_the_package_digest() {
     let other_digest = digest_of(&other);
     eprintln!("digest three (other bytes, same name and version): {other_digest}");
     assert_ne!(other_digest, digest, "other package bytes, another digest");
-    let receipts = ok(&req(&supervisor, &handle, custom("receipts"), serde_json::json!({})).unwrap());
+    let receipts = ok(&req(
+        &supervisor,
+        &handle,
+        custom("receipts"),
+        serde_json::json!({}),
+    )
+    .unwrap());
     let stored: Vec<&str> = receipts["receipts"]
         .as_array()
         .unwrap()
@@ -408,10 +439,10 @@ fn low_receipts_are_bound_to_the_package_digest() {
 /// 2.6 s, so an `activate` that reads the document blocks inside the host call past the idle
 /// deadline and the 2 s kill mark.
 fn idle_race_child() {
-    let packages: Vec<u8> = scode_service::child::document()
+    let mut packages = Vec::new();
+    scode_service::child::document()
         .unwrap()
-        .bytes()
-        .collect::<std::io::Result<_>>()
+        .read_to_end(&mut packages)
         .unwrap();
     let document = scode_ext_host::document::new_handle();
     let holder = {
@@ -455,7 +486,11 @@ fn low_idle_exit_waits_for_the_reply() {
         let packages = vec![scx(FUEL_LOOP, &[]), scx(ACTIVATE_READS, &["editor.read"])];
         let (parent, child_end) = UnixStream::pair().unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "low_idle_exit_waits_for_the_reply", "--nocapture"])
+            .args([
+                "--exact",
+                "low_idle_exit_waits_for_the_reply",
+                "--nocapture",
+            ])
             .env(CHILD, "1")
             .stdin(Stdio::from(packages_fd(&packages)))
             .stdout(Stdio::null())
@@ -472,21 +507,48 @@ fn low_idle_exit_waits_for_the_reply() {
         };
         let mut channel = Channel::new(parent, Limits::default());
         assert!(matches!(
-            step(&mut channel, 1, "install", serde_json::json!({"id": "g", "grants": serde_json::json!([]), "scope": "global", "source": "policy"})),
+            step(
+                &mut channel,
+                1,
+                "install",
+                serde_json::json!({"id": "g", "grants": serde_json::json!([]), "scope": "global", "source": "policy"})
+            ),
             Reply::Ok(_)
         ));
         assert!(matches!(
-            step(&mut channel, 2, "install", serde_json::json!({"id": "a", "grants": serde_json::json!(["editor.read"]), "scope": "global", "source": "policy"})),
+            step(
+                &mut channel,
+                2,
+                "install",
+                serde_json::json!({"id": "a", "grants": serde_json::json!(["editor.read"]), "scope": "global", "source": "policy"})
+            ),
             Reply::Ok(_)
         ));
-        assert!(matches!(step(&mut channel, 3, "activate", serde_json::json!({"id": "g"})), Reply::Ok(_)));
-        send(&mut channel, &Request::new(4, 0, custom("call"), serde_json::json!({"id": "g", "op": "spin", "params": {}})));
+        assert!(matches!(
+            step(&mut channel, 3, "activate", serde_json::json!({"id": "g"})),
+            Reply::Ok(_)
+        ));
+        send(
+            &channel,
+            &Request::new(
+                4,
+                0,
+                custom("call"),
+                serde_json::json!({"id": "g", "op": "spin", "params": {}}),
+            ),
+        );
         std::thread::sleep(Duration::from_millis(30));
         let writer = UnixStream::try_clone(channel.stream()).unwrap();
         let cancel_channel = Channel::new(writer, Limits::default());
-        send(&cancel_channel, &Request::new(5, 0, Op::Cancel, serde_json::json!({"gen": 0})));
-        let first = Reply::from_header(&channel.recv_reply().unwrap().expect("reply").frame.header).unwrap();
-        let second = Reply::from_header(&channel.recv_reply().unwrap().expect("reply").frame.header).unwrap();
+        send(
+            &cancel_channel,
+            &Request::new(5, 0, Op::Cancel, serde_json::json!({"gen": 0})),
+        );
+        let first = Reply::from_header(&channel.recv_reply().unwrap().expect("reply").frame.header)
+            .unwrap();
+        let second =
+            Reply::from_header(&channel.recv_reply().unwrap().expect("reply").frame.header)
+                .unwrap();
         let pair = match &first {
             Reply::Ok(frame) if frame.id == 5 => (&second, &first),
             other => (other, &second),
@@ -497,7 +559,10 @@ fn low_idle_exit_waits_for_the_reply() {
             "{first:?} {second:?}"
         );
         let started = Instant::now();
-        send(&mut channel, &Request::new(6, 1, custom("activate"), serde_json::json!({"id": "a"})));
+        send(
+            &channel,
+            &Request::new(6, 1, custom("activate"), serde_json::json!({"id": "a"})),
+        );
         let reply = channel.recv_reply().unwrap();
         let wall = started.elapsed();
         let _ = channel.shutdown_write();
