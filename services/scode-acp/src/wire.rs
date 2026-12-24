@@ -361,7 +361,7 @@ impl InitializeResult {
     }
 }
 
-/// `session/new` / `session/load` result.
+/// `session/new` result.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Opened {
@@ -371,6 +371,25 @@ pub struct Opened {
     #[serde(default)]
     pub config_options: Option<Value>,
     /// Legacy model list some agents still return.
+    #[serde(default)]
+    pub models: Option<Value>,
+    /// Legacy agent list.
+    #[serde(default)]
+    pub agents: Option<Value>,
+}
+
+/// `session/load` result (`v1::LoadResponse`): every field is optional. Codex and Gemini
+/// answer without a `sessionId`, so the requested id stays the session's.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Loaded {
+    /// Session id, when the agent names one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Session configuration options (`v1::SessionConfigOption[]`).
+    #[serde(default)]
+    pub config_options: Option<Value>,
+    /// Legacy model list.
     #[serde(default)]
     pub models: Option<Value>,
     /// Legacy agent list.

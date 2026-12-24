@@ -556,6 +556,8 @@ pub struct TurnDriver {
     prev_session: Option<String>,
     can_load: bool,
     retried_without_load: bool,
+    loading: bool,
+    load_fallback: Option<String>,
     auto_approve: bool,
     out: VecDeque<String>,
     interrupt: Option<Interrupt>,
@@ -587,6 +589,8 @@ impl TurnDriver {
             prev_session,
             can_load: false,
             retried_without_load: false,
+            loading: false,
+            load_fallback: None,
             auto_approve,
             out: VecDeque::new(),
             interrupt: None,
@@ -644,6 +648,12 @@ impl TurnDriver {
         self.end.as_ref()
     }
 
+    /// Why a refused or malformed `session/load` was followed by a `session/new`, once it was.
+    #[must_use]
+    pub fn load_fallback(&self) -> Option<&str> {
+        self.load_fallback.as_deref()
+    }
+
     /// Whether a session was opened (handshake complete).
     #[must_use]
     pub const fn has_session(&self) -> bool {
@@ -694,40 +704,11 @@ impl TurnDriver {
             (Phase::OpeningSession, Incoming::Reply(id, result))
                 if id == Id::Number(OPEN_SESSION as i64) =>
             {
-                match result {
-                    Ok(value) => {
-                        let opened: wire::Opened =
-                            wire::parse_type(&value, "session result").map_err(TurnError::Parse)?;
-                        if opened.session_id.is_empty() {
-                            return Err(TurnError::Parse(
-                                "agent returned an empty session id".into(),
-                            ));
-                        }
-                        self.session_id = Some(opened.session_id);
-                        self.config_options = opened.config_options;
-                        self.models = opened.models;
-                        self.phase = Phase::Prompting;
-                        let request = ClientRequest::prompt(
-                            self.session_id.as_deref().unwrap_or_default(),
-                            &self.prompt_text,
-                        );
-                        self.out.push_back(request.to_line(wire::FIRST_PROMPT));
-                        Ok(Progress::Running)
-                    }
-                    Err(_) if self.can_load && !self.retried_without_load => {
-                        self.retried_without_load = true;
-                        self.open_session();
-                        Ok(Progress::Running)
-                    }
-                    Err(error) => Err(TurnError::Parse(format!(
-                        "agent refused the session: {}",
-                        redacted_error(&error)
-                    ))),
-                }
+                self.on_session(result)
             }
             (Phase::Prompting, frame) => self.on_prompting(frame),
             (Phase::OpeningSession, Incoming::Update(update)) => {
-                self.on_update(update);
+                self.absorb(update);
                 Ok(Progress::Running)
             }
             (Phase::Finished, _) => Err(TurnError::Parse("frame after the turn ended".into())),
@@ -741,11 +722,86 @@ impl TurnDriver {
     fn open_session(&mut self) {
         let request = match &self.prev_session {
             Some(session) if self.can_load && !self.retried_without_load => {
+                self.loading = true;
                 ClientRequest::load(session, &self.root)
             }
             _ => ClientRequest::open(&self.root),
         };
         self.out.push_back(request.to_line(OPEN_SESSION));
+    }
+
+    /// The reply to `session/new` or `session/load`. A load that the agent refuses or answers
+    /// in a shape that does not parse is retried once as `session/new`.
+    fn on_session(&mut self, result: Result<Value, Value>) -> Result<Progress, TurnError> {
+        let retry = self.loading && self.can_load && !self.retried_without_load;
+        let session = match result {
+            Ok(value) => match self.parse_session(&value) {
+                Ok(session) => Some(session),
+                Err(message) if retry => {
+                    self.retry_without_load(&message);
+                    None
+                }
+                Err(message) => return Err(TurnError::Parse(message)),
+            },
+            Err(error) if retry => {
+                self.retry_without_load(&redacted_error(&error));
+                None
+            }
+            Err(error) => {
+                return Err(TurnError::Parse(format!(
+                    "agent refused the session: {}",
+                    redacted_error(&error)
+                )));
+            }
+        };
+        let Some((session_id, config_options, models)) = session else {
+            return Ok(Progress::Running);
+        };
+        self.session_id = Some(session_id);
+        self.config_options = config_options;
+        self.models = models;
+        self.phase = Phase::Prompting;
+        let request = ClientRequest::prompt(
+            self.session_id.as_deref().unwrap_or_default(),
+            &self.prompt_text,
+        );
+        self.out.push_back(request.to_line(wire::FIRST_PROMPT));
+        Ok(Progress::Running)
+    }
+
+    /// `(session_id, config_options, models)` of a session reply; a load without a session id
+    /// keeps the requested one.
+    fn parse_session(
+        &self,
+        value: &Value,
+    ) -> Result<(String, Option<Value>, Option<Value>), String> {
+        if self.loading {
+            let loaded: wire::Loaded = wire::parse_type(value, "session/load result")?;
+            let session_id = loaded
+                .session_id
+                .filter(|id| !id.is_empty())
+                .or_else(|| self.prev_session.clone())
+                .ok_or_else(|| "agent returned no session id".to_owned())?;
+            return Ok((session_id, loaded.config_options, loaded.models));
+        }
+        let opened: wire::Opened = wire::parse_type(value, "session result")?;
+        if opened.session_id.is_empty() {
+            return Err("agent returned an empty session id".to_owned());
+        }
+        Ok((opened.session_id, opened.config_options, opened.models))
+    }
+
+    fn retry_without_load(&mut self, reason: &str) {
+        self.loading = false;
+        self.retried_without_load = true;
+        self.load_fallback = Some(reason.to_owned());
+        self.open_session();
+    }
+
+    fn absorb(&mut self, update: SessionUpdate) {
+        if let SessionUpdate::AvailableCommandsUpdate(value) = update {
+            self.commands = Some(value);
+        }
     }
 
     fn on_prompting(&mut self, frame: Incoming) -> Result<Progress, TurnError> {

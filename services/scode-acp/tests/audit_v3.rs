@@ -1,5 +1,5 @@
 //! Audit v3 fix pass (`research/notes/audit-v3-fix-acp.md`): red-first tests of H8 (the
-//! workspace permission boundary).
+//! workspace permission boundary) and H4 + M18 (`session/load`).
 
 mod common;
 
@@ -467,5 +467,218 @@ fn h8_service_asks_before_editing_through_a_symlink_even_under_auto_approve() {
         std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
         "secret\n",
         "the outside file was not written"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// H4 + M18 — session/load without a session id, history replayed while loading
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn h4_m18_the_second_turn_resumes_when_the_agent_omits_the_session_id_and_replays_no_history() {
+    let dir = scratch("h4-load");
+    let _guard = agents(&dir, "h4-load");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    open(&supervisor, &handle, &dir, &[]);
+    let first = settled(
+        &supervisor,
+        &handle,
+        ok(&req(
+            &supervisor,
+            &handle,
+            custom("prompt"),
+            json!({ "text": "one" }),
+        )
+        .unwrap()),
+    );
+    assert_eq!(first["status"], "done", "{first}");
+    let second = settled(
+        &supervisor,
+        &handle,
+        ok(&req(
+            &supervisor,
+            &handle,
+            custom("prompt"),
+            json!({ "text": "two" }),
+        )
+        .unwrap()),
+    );
+    assert_eq!(
+        second["status"], "done",
+        "the second turn must resume the session the agent loaded: {second}"
+    );
+    assert_eq!(
+        mock_log(&dir),
+        vec![
+            "initialize",
+            "session/new",
+            "session/prompt",
+            "initialize",
+            "session/load",
+            "session/prompt"
+        ]
+    );
+    let texts: Vec<&str> = second["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "agent_message")
+        .map(|e| e["text"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["Hello ", "from ", "mock"],
+        "history replayed during session/load was emitted as new"
+    );
+}
+
+fn resuming(root: &Path) -> TurnDriver {
+    let mut driver = TurnDriver::new(root, Some("old-session".into()), false, "hi");
+    driver.start();
+    driver.take_out();
+    driver.take_out();
+    driver
+        .on_frame(Incoming::Reply(
+            Id::Number(1),
+            Ok(json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } })),
+        ))
+        .unwrap();
+    assert!(
+        driver.take_out()[0].contains("session/load"),
+        "the previous session is resumed when advertised"
+    );
+    driver
+}
+
+#[test]
+fn h4_a_load_result_without_a_session_id_keeps_the_requested_id() {
+    let mut driver = resuming(Path::new("/ws/proj"));
+    let progress = driver
+        .on_frame(Incoming::Reply(Id::Number(2), Ok(json!({}))))
+        .expect("Codex and Gemini answer session/load without a sessionId");
+    assert_eq!(progress, Progress::Running);
+    assert_eq!(driver.session_id(), Some("old-session"));
+    assert!(driver.take_out()[0].contains("\"sessionId\":\"old-session\""));
+
+    let mut driver = resuming(Path::new("/ws/proj"));
+    driver
+        .on_frame(Incoming::Reply(
+            Id::Number(2),
+            Ok(json!({ "sessionId": "", "configOptions": { "mode": {} }, "models": {} })),
+        ))
+        .unwrap();
+    assert_eq!(
+        driver.session_id(),
+        Some("old-session"),
+        "an empty id is no id"
+    );
+    assert!(driver.config_options().is_some());
+    assert!(driver.models().is_some());
+
+    let mut driver = resuming(Path::new("/ws/proj"));
+    driver
+        .on_frame(Incoming::Reply(
+            Id::Number(2),
+            Ok(json!({ "sessionId": "renamed" })),
+        ))
+        .unwrap();
+    assert_eq!(
+        driver.session_id(),
+        Some("renamed"),
+        "an id the agent returns wins"
+    );
+}
+
+#[test]
+fn h4_a_refused_or_malformed_load_falls_back_to_session_new_once() {
+    let mut driver = resuming(Path::new("/ws/proj"));
+    driver
+        .on_frame(Incoming::Reply(
+            Id::Number(2),
+            Err(json!({ "code": -32000, "message": "unknown session" })),
+        ))
+        .unwrap();
+    assert!(
+        driver.take_out()[0].contains("session/new"),
+        "retry without load"
+    );
+    driver
+        .on_frame(Incoming::Reply(
+            Id::Number(2),
+            Ok(json!({ "sessionId": "fresh" })),
+        ))
+        .unwrap();
+    assert!(driver.take_out()[0].contains("session/prompt"));
+    assert_eq!(driver.session_id(), Some("fresh"));
+
+    let mut driver = resuming(Path::new("/ws/proj"));
+    driver
+        .on_frame(Incoming::Reply(
+            Id::Number(2),
+            Ok(json!({ "sessionId": 5 })),
+        ))
+        .unwrap();
+    assert!(
+        driver.take_out()[0].contains("session/new"),
+        "a load result of the wrong shape is retried as session/new"
+    );
+    driver
+        .on_frame(Incoming::Reply(
+            Id::Number(2),
+            Err(json!({ "code": -32000, "message": "no" })),
+        ))
+        .unwrap_err();
+}
+
+#[test]
+fn m18_updates_sent_while_the_session_opens_are_not_emitted() {
+    let mut driver = resuming(Path::new("/ws/proj"));
+    let chunk = Incoming::parse(
+        &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "old-session", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "replayed: what you asked last time" } } } })
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        driver.on_frame(chunk).unwrap(),
+        Progress::Running,
+        "traffic while loading is not a violation"
+    );
+    assert!(
+        driver.take_events().is_empty(),
+        "history replayed by session/load was emitted as new"
+    );
+    let mut driver = TurnDriver::new(Path::new("/ws/proj"), None, false, "hi");
+    driver.start();
+    driver
+        .on_frame(Incoming::Reply(
+            Id::Number(1),
+            Ok(json!({ "protocolVersion": 1 })),
+        ))
+        .unwrap();
+    driver
+        .on_frame(Incoming::parse(
+            &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "early" } } } })
+                .to_string(),
+        )
+        .unwrap())
+        .unwrap();
+    assert!(driver.take_events().is_empty(), "during session/new too");
+}
+
+#[test]
+fn h4_the_fallback_reason_is_kept() {
+    let mut driver = resuming(Path::new("/ws/proj"));
+    assert_eq!(driver.load_fallback(), None);
+    driver
+        .on_frame(Incoming::Reply(
+            Id::Number(2),
+            Err(json!({ "code": -32000, "message": "unknown session" })),
+        ))
+        .unwrap();
+    assert_eq!(
+        driver.load_fallback(),
+        Some("unknown session"),
+        "the host can tell why the context was lost"
     );
 }

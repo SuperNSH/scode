@@ -1,7 +1,8 @@
 //! `acp-mock-agent`: a tiny ACP CLI for the `scode-acp` tests.
 //!
 //! Newline-delimited JSON-RPC 2.0 on stdio. `initialize` advertises `loadSession` +
-//! `sessionCapabilities.load`; `session/new` / `session/load` return config options; a
+//! `sessionCapabilities.load`; `session/new` returns config options; `session/load` replays
+//! one history chunk and, like Codex and Gemini, answers without a `sessionId`; a
 //! `session/prompt` emits three `agent_message_chunk` updates, a usage update and then
 //! `stopReason: "end_turn"`; like a real CLI it keeps reading stdin until EOF, so a turn that
 //! ends with the mock dead *at once* proves the service killed its process group.
@@ -152,9 +153,14 @@ impl Mock {
             }
             "session/load" => {
                 self.session = params["sessionId"].as_str().map(str::to_owned);
-                out(
-                    &json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": self.session } }),
-                );
+                out(&json!({
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": { "sessionId": self.session, "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "replayed history" }
+                    } }
+                }));
+                out(&json!({ "jsonrpc": "2.0", "id": id, "result": { "configOptions": {} } }));
                 true
             }
             "session/prompt" => self.prompt(reader, id),
