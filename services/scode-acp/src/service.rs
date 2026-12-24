@@ -29,6 +29,11 @@
 //! agent's process group gets `SIGINT`, the worker ends the turn (`SIGKILL` after
 //! [`crate::turn::KILL_GRACE`]) and `events` reports `cancelled`. A turn runs until the agent answers, the
 //! host cancels or the panel closes.
+//!
+//! Every agent process group (a turn's, a catalog probe's) is reported to the host the moment
+//! it is spawned (`{"notice":"pgid","pgid":N}` through `child::Notices`) and retired once it
+//! is gone (`pgid_clear`), so the host kills it wherever it kills the service — a `SIGKILL` of
+//! the service included — and never a recycled pid after the `pgid_clear`.
 
 use std::collections::VecDeque;
 use std::os::unix::net::UnixStream;
@@ -41,7 +46,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::process::Pid;
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
-use scode_service::child::{Answer, CancelHook, Dispatch, Tracked};
+use scode_service::child::{Answer, CancelHook, Dispatch, Notices, Tracked};
 use scode_service::ipc::{Op, Request};
 use serde_json::{Value, json};
 
@@ -135,6 +140,9 @@ pub struct TurnLog {
     pgid: Mutex<Option<Pid>>,
     /// Set while an agent process group is alive.
     pub alive: AtomicBool,
+    /// Where the agent's process group is reported to the host (`pgid` while it lives,
+    /// `pgid_clear` once it is gone), so the host kills it with the service.
+    notices: Option<Notices>,
 }
 
 impl TurnLog {
@@ -150,6 +158,7 @@ impl TurnLog {
             prev_session: Mutex::new(None),
             pgid: Mutex::new(None),
             alive: AtomicBool::new(false),
+            notices: None,
         }
     }
 
@@ -263,6 +272,9 @@ impl TurnSink for WorkerSink {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pgid);
         self.log.alive.store(true, Ordering::Release);
+        if let Some(notices) = &self.log.notices {
+            notices.pgid(pgid.as_raw_pid() as u32);
+        }
     }
 
     fn take_wake(&mut self) -> Option<UnixStream> {
@@ -283,7 +295,6 @@ struct Session {
     root_text: String,
     spec: AgentSpec,
     auto_approve: bool,
-    base_env: Vec<(String, String)>,
     turns: u64,
     log: Arc<TurnLog>,
     jobs: Option<Sender<Job>>,
@@ -298,6 +309,8 @@ struct Shared {
     hook: Option<CancelHook>,
     /// Process groups of the catalog probes in flight (killed on EOF).
     probes: Arc<Mutex<Vec<Pid>>>,
+    /// Where the agents' process groups are reported to the host.
+    notices: Option<Notices>,
 }
 
 /// The agents panel service (`Dispatch`); cloneable so `main` can shut it down on EOF.
@@ -326,6 +339,7 @@ impl AcpService {
                 base_env,
                 hook: None,
                 probes: Arc::new(Mutex::new(Vec::new())),
+                notices: None,
             })),
         }
     }
@@ -405,7 +419,9 @@ impl AcpService {
             stop_session(&mut old);
         }
         let mut shared = self.lock();
-        let log = Arc::new(TurnLog::new());
+        let mut log = TurnLog::new();
+        log.notices = shared.notices.clone();
+        let log = Arc::new(log);
         let (reader, writer) = wake_pair().map_err(io_error)?;
         reader.set_nonblocking(true).map_err(io_error)?;
         *log.wake_reader
@@ -439,7 +455,6 @@ impl AcpService {
             root,
             spec,
             auto_approve,
-            base_env: shared.base_env.clone(),
             turns: 0,
             log,
             jobs: Some(sender),
@@ -466,20 +481,18 @@ impl AcpService {
         if !trusted {
             return Err(permission_error("workspace not trusted"));
         }
-        let (root, base_env, probes) = {
+        let (root, base_env, probes, notices) = {
             let shared = self.lock();
-            match &shared.session {
-                Some(session) => (
-                    session.root.clone(),
-                    session.base_env.clone(),
-                    Arc::clone(&shared.probes),
-                ),
-                None => (
-                    PathBuf::from("/"),
-                    shared.base_env.clone(),
-                    Arc::clone(&shared.probes),
-                ),
-            }
+            let root = match &shared.session {
+                Some(session) => session.root.clone(),
+                None => PathBuf::from("/"),
+            };
+            (
+                root,
+                shared.base_env.clone(),
+                Arc::clone(&shared.probes),
+                shared.notices.clone(),
+            )
         };
         let root = match params.get("root") {
             None | Some(Value::Null) => root,
@@ -500,14 +513,22 @@ impl AcpService {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(pgid);
+                if let Some(notices) = &notices {
+                    notices.pgid(pgid.as_raw_pid() as u32);
+                }
             },
         );
         // why: a group left in the list after a failed probe would be killed on EOF, by then
-        // maybe as a recycled pid
-        probes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        // maybe as a recycled pid; the host drops it with the pgid_clear for the same reason
+        for pgid in std::mem::take(
+            &mut *probes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ) {
+            if let Some(notices) = &notices {
+                notices.pgid_clear(pgid.as_raw_pid() as u32);
+            }
+        }
         serde_json::to_value(probed?).map_err(internal)
     }
 
@@ -768,6 +789,10 @@ impl Dispatch for AcpService {
     fn set_cancel_hook(&mut self, hook: CancelHook) {
         self.lock().hook = Some(hook);
     }
+
+    fn set_notices(&mut self, notices: Notices) {
+        self.lock().notices = Some(notices);
+    }
 }
 
 /// Stops the running turn of `log`: the worker sees the flag within [`crate::turn::TICK`], interrupts
@@ -849,6 +874,9 @@ fn worker_main(
         let outcome = run_turn(&spec, &root, &base_env, &mut driver, &mut sink);
         log.alive.store(false, Ordering::Release);
         if let Ok(mut pgid) = log.pgid.lock() {
+            if let (Some(pgid), Some(notices)) = (*pgid, log.notices.as_ref()) {
+                notices.pgid_clear(pgid.as_raw_pid() as u32);
+            }
             *pgid = None;
         }
         let cancelled = log.flags.cancelled.load(Ordering::Acquire)

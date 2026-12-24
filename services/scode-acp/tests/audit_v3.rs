@@ -1396,7 +1396,7 @@ fn low_numeric_request_ids_can_be_answered() {
         json!({ "turn": 1, "requestId": 7, "optionId": "allow" }),
     )
     .unwrap());
-    let (done, _) = settled(&supervisor, &handle);
+    let (done, _) = settled_after(&supervisor, &handle, &json!(7));
     assert_eq!(done["status"], "done", "{resumed} {done}");
     assert!(wait_until(Duration::from_secs(1), || root(&dir)
         .join("notes.txt")

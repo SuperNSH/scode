@@ -49,16 +49,36 @@ pub struct Request {
     pub op: Op,
     /// Operation parameters.
     pub params: serde_json::Value,
+    /// Cancellation scope, if any: a `cancel` carrying the same `scope` cancels this request
+    /// while it is queued or running without a generation bump (`child::CancelHook::cancel_scope`);
+    /// absent, only a generation bump cancels it. Absent from the wire when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl Request {
-    /// Builds a request.
+    /// Builds a request without a scope.
     pub fn new(id: u64, generation: u32, op: Op, params: serde_json::Value) -> Self {
         Self {
             id,
             generation,
             op,
             params,
+            scope: None,
+        }
+    }
+
+    /// Builds a request under the cancellation `scope`.
+    pub fn scoped(
+        id: u64,
+        generation: u32,
+        op: Op,
+        params: serde_json::Value,
+        scope: impl Into<String>,
+    ) -> Self {
+        Self {
+            scope: Some(scope.into()),
+            ..Self::new(id, generation, op, params)
         }
     }
 }
@@ -359,6 +379,53 @@ pub fn as_started_notice(header: &serde_json::Value) -> Option<(u64, u32)> {
     Some((id, generation as u32))
 }
 
+/// A frame of the reply stream that is not a reply to any request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The service started the request `id` of `generation` ([`started_notice`]).
+    Started {
+        /// Request about to be dispatched.
+        id: u64,
+        /// Generation it was issued under.
+        generation: u32,
+    },
+    /// The service spawned the process group `pgid` (its leader's pid): the host kills it
+    /// wherever it kills the service ([`pgid_notice`]).
+    Pgid(u32),
+    /// The process group `pgid` is gone; the host forgets it ([`pgid_clear_notice`]).
+    PgidClear(u32),
+}
+
+/// Header of the notice that hands process group `pgid` to the host:
+/// `{"notice":"pgid","pgid":<u32>}`.
+#[must_use]
+pub fn pgid_notice(pgid: u32) -> serde_json::Value {
+    serde_json::json!({ "notice": "pgid", "pgid": pgid })
+}
+
+/// Header of the notice that retires process group `pgid`:
+/// `{"notice":"pgid_clear","pgid":<u32>}`.
+#[must_use]
+pub fn pgid_clear_notice(pgid: u32) -> serde_json::Value {
+    serde_json::json!({ "notice": "pgid_clear", "pgid": pgid })
+}
+
+/// Classifies a frame of the reply stream that is a [`Notice`] rather than a reply: a
+/// `started` notice, or a `pgid`/`pgid_clear` notice whose `pgid` is a `u32`. Anything else
+/// is left to the reply parser.
+#[must_use]
+pub fn as_notice(header: &serde_json::Value) -> Option<Notice> {
+    if let Some((id, generation)) = as_started_notice(header) {
+        return Some(Notice::Started { id, generation });
+    }
+    let pgid = u32::try_from(header.get("pgid").and_then(serde_json::Value::as_u64)?).ok()?;
+    match header.get("notice").and_then(serde_json::Value::as_str)? {
+        "pgid" => Some(Notice::Pgid(pgid)),
+        "pgid_clear" => Some(Notice::PgidClear(pgid)),
+        _ => None,
+    }
+}
+
 /// Checks the pixel contract of a header against the payload length.
 ///
 /// For any header whose `pixels` is `inline`: `w > 0 && h > 0 && (w as u64) * (h as u64) * 4 ==
@@ -427,6 +494,28 @@ mod tests {
     }
 
     #[test]
+    fn scoped_request_carries_its_scope_and_the_plain_one_stays_as_before() {
+        let plain = Request::new(3, 1, Op::Render, serde_json::json!({"page": 2}));
+        assert_eq!(plain.scope, None);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("scope"));
+        let scoped = Request::scoped(4, 1, Op::Find, serde_json::json!({"q": "x"}), "search");
+        let scoped_json =
+            serde_json::json!({"id":4,"gen":1,"op":"find","params":{"q":"x"},"scope":"search"});
+        assert_eq!(serde_json::to_value(&scoped).unwrap(), scoped_json);
+        assert_eq!(
+            serde_json::from_value::<Request>(scoped_json).unwrap(),
+            scoped
+        );
+        assert!(
+            serde_json::from_value::<Request>(
+                serde_json::json!({"id":4,"gen":1,"op":"find","params":{},"scope":7})
+            )
+            .is_err(),
+            "a non-string scope must be refused"
+        );
+    }
+
+    #[test]
     fn reply_shapes() {
         let ok = Reply::ok(1, 0, serde_json::json!({"pageCount": 3}), None);
         assert_eq!(
@@ -486,6 +575,41 @@ mod tests {
         assert_eq!(error.detail.as_deref().map(str::len), Some(16 * 1024));
         let short = WireError::new(ErrorCode::Io, "m", None);
         assert_eq!(short.clone().capped(), short);
+    }
+
+    #[test]
+    fn notices_are_classified_and_other_frames_are_not() {
+        assert_eq!(
+            as_notice(&started_notice(7, 2)),
+            Some(Notice::Started {
+                id: 7,
+                generation: 2
+            })
+        );
+        assert_eq!(
+            pgid_notice(4242),
+            serde_json::json!({"notice":"pgid","pgid":4242})
+        );
+        assert_eq!(as_notice(&pgid_notice(4242)), Some(Notice::Pgid(4242)));
+        assert_eq!(
+            pgid_clear_notice(4242),
+            serde_json::json!({"notice":"pgid_clear","pgid":4242})
+        );
+        assert_eq!(
+            as_notice(&pgid_clear_notice(4242)),
+            Some(Notice::PgidClear(4242))
+        );
+        for other in [
+            serde_json::json!({"notice":"pgid"}),
+            serde_json::json!({"notice":"pgid","pgid":"4"}),
+            serde_json::json!({"notice":"pgid","pgid":-1}),
+            serde_json::json!({"notice":"pgid","pgid":u64::from(u32::MAX) + 1}),
+            serde_json::json!({"notice":"other","pgid":4}),
+            serde_json::json!({"pgid":4}),
+            Reply::ok(1, 0, serde_json::json!({}), None).to_header(),
+        ] {
+            assert_eq!(as_notice(&other), None, "{other}");
+        }
     }
 
     #[test]

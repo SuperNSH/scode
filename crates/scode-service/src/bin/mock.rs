@@ -9,16 +9,21 @@
 //! The `big-*` modes answer with a `blob` of `params.n` (default 70 000) bytes: in the result
 //! (`big-reply`), next to inline pixels (`big-pixel-reply`), in a plain error message and
 //! detail (`big-error`) or in an error made of control characters, which JSON escapes 6×
-//! (`big-error-hostile`).
+//! (`big-error-hostile`), `fd-list` (answers `/proc/self/fd` as `{ fd: target }`, read before
+//! anything else is opened), `cancellable --slow-ms N` (concurrent; every request polls its
+//! cancellation for N ms and answers `E_CANCELLED` when it is fired), `pgid` (concurrent;
+//! `spawn` starts a `/bin/sleep` in its own process group and hands it to the host with a
+//! `pgid` notice, `claim { pgid }` and `clear { pgid }` send notices for any group, `hang`
+//! never answers).
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use scode_service::PlatformSandbox;
-use scode_service::child::{self, Answer, Dispatch};
+use scode_service::child::{self, Answer, CancelHook, Dispatch, Notices};
 use scode_service::ipc::{Limits, Op, PixelHeader, PixelSource, Request};
 use serde_json::Value;
 
@@ -144,6 +149,20 @@ fn run(
         }
         "flood-header" | "lie-payload" => raw_mode(mode),
         "wedge" => wedge(),
+        "fd-list" => {
+            let report = serde_json::json!({ "fds": fd_table() });
+            child::run(move |_request: &Request| Ok(Answer::from(report.clone())))
+        }
+        "cancellable" => child::run_concurrent(Mock {
+            slow,
+            panic_op,
+            cancellable: true,
+            hook: None,
+        }),
+        "pgid" => child::run_concurrent(Pgid {
+            notices: None,
+            groups: Vec::new(),
+        }),
         "sandbox-selftest" => {
             let report = match &policy {
                 None => serde_json::json!({"error": "no --sandbox flag"}),
@@ -211,7 +230,12 @@ fn run(
                 let _ = sleep.spawn();
             }
             let channel = child::stdout_channel(Limits::default()).expect("fd 1 socket");
-            let dispatch = Mock { slow, panic_op };
+            let dispatch = Mock {
+                slow,
+                panic_op,
+                cancellable: false,
+                hook: None,
+            };
             let code = child::run_on(channel, dispatch);
             if mode == "ignore-eof" {
                 loop {
@@ -230,9 +254,15 @@ fn run(
 struct Mock {
     slow: Option<u64>,
     panic_op: Option<String>,
+    cancellable: bool,
+    hook: Option<CancelHook>,
 }
 
 impl Dispatch for Mock {
+    fn set_cancel_hook(&mut self, hook: CancelHook) {
+        self.hook = Some(hook);
+    }
+
     fn call(&mut self, request: &Request) -> ScodeResult<Answer> {
         log_request(request.id);
         if request.op == Op::Cancel
@@ -253,7 +283,24 @@ impl Dispatch for Mock {
             );
         }
         if let Some(ms) = self.slow {
-            std::thread::sleep(Duration::from_millis(ms));
+            if self.cancellable {
+                let hook = self
+                    .hook
+                    .as_ref()
+                    .expect("run_concurrent installs the hook");
+                let token = hook
+                    .request_token(request.id)
+                    .expect("run_concurrent registers every request");
+                let started = Instant::now();
+                while started.elapsed() < Duration::from_millis(ms) {
+                    if token.is_cancelled() {
+                        return Err(ScodeError::new(ErrorCode::Cancelled, "cancelled"));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
         }
         if let Some(op) = &self.panic_op
             && format!("{:?}", request.op)
@@ -306,6 +353,95 @@ fn wedge() -> std::process::ExitCode {
     }
     std::mem::forget(child);
     std::process::ExitCode::SUCCESS
+}
+
+/// Argument of the `pgid` mode's fixture sleeper: unique on the box, so a test can count it.
+const SLEEP: &str = "600.4171";
+
+/// `pgid` mode: hands process groups to the host, its own (`spawn`) or any (`claim`), and
+/// retires them (`clear`); `hang` never answers so a host deadline fires.
+struct Pgid {
+    notices: Option<Notices>,
+    groups: Vec<std::process::Child>,
+}
+
+impl Dispatch for Pgid {
+    fn set_notices(&mut self, notices: Notices) {
+        self.notices = Some(notices);
+    }
+
+    fn call(&mut self, request: &Request) -> ScodeResult<Answer> {
+        let notices = self
+            .notices
+            .as_ref()
+            .ok_or_else(|| ScodeError::internal("no notices: run under run_concurrent"))?;
+        let named = || {
+            request
+                .params
+                .get("pgid")
+                .and_then(Value::as_u64)
+                .and_then(|pgid| u32::try_from(pgid).ok())
+                .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "pgid must be a u32"))
+        };
+        match &request.op {
+            Op::Custom(name) if name == "spawn" => {
+                let sleep = std::process::Command::new("/bin/sleep")
+                    .arg(SLEEP)
+                    .process_group(0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(ScodeError::from)?;
+                let pgid = sleep.id();
+                self.groups.push(sleep);
+                notices.pgid(pgid);
+                Ok(Answer::from(serde_json::json!({ "pgid": pgid })))
+            }
+            Op::Custom(name) if name == "claim" => {
+                let pgid = named()?;
+                notices.pgid(pgid);
+                Ok(Answer::from(serde_json::json!({ "pgid": pgid })))
+            }
+            Op::Custom(name) if name == "clear" => {
+                let pgid = named()?;
+                notices.pgid_clear(pgid);
+                Ok(Answer::from(serde_json::json!({ "pgid": pgid })))
+            }
+            Op::Custom(name) if name == "hang" => loop {
+                std::thread::park();
+            },
+            other => Ok(Answer::from(serde_json::json!({ "op": other }))),
+        }
+    }
+}
+
+/// `/proc/self/fd` as `{ fd: target }`; the listing's own directory handle (a target under
+/// `/proc/`) is left out.
+#[cfg(target_os = "linux")]
+fn fd_table() -> Value {
+    let mut fds = serde_json::Map::new();
+    if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
+        for entry in entries.flatten() {
+            let Ok(target) = std::fs::read_link(entry.path()) else {
+                continue;
+            };
+            let target = target.to_string_lossy().into_owned();
+            if target.starts_with("/proc/") {
+                continue;
+            }
+            fds.insert(
+                entry.file_name().to_string_lossy().into_owned(),
+                Value::String(target),
+            );
+        }
+    }
+    Value::Object(fds)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fd_table() -> Value {
+    Value::Null
 }
 
 fn log_request(id: u64) {
