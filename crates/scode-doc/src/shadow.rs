@@ -1486,10 +1486,13 @@ impl ShadowDoc {
     /// wholesale, bumps the revision, clears `pending` and any
     /// queued echoes, and returns a full-replace delta.
     /// `resync_count` increments only for `ChangeOrigin::Resync`.
+    /// The delta history is dropped: every earlier delta is
+    /// superseded by the full replace.
     pub fn resync(&mut self, value: &str, origin: ChangeOrigin) -> DocDelta {
         if origin == ChangeOrigin::Resync {
             self.metrics.resync_count += 1;
         }
+        self.delta_history.clear();
         let from = self.rev;
         let old_len_utf16 = self.mirror_len_utf16();
         let old_len_bytes = self.rope.len_bytes();
@@ -1999,6 +2002,25 @@ mod tests {
         assert_eq!(doc.delta_since(d0), None);
         assert_eq!(doc.delta_since(doc.rev), Some(Vec::new()));
         assert_eq!(doc.delta_since(Revision(999)), None);
+        doc.assert_invariants();
+    }
+
+    #[test]
+    fn resync_clears_stale_history() {
+        let mut doc = ShadowDoc::new(DocId(9), &"x".repeat(1_000));
+        let d0 = doc.rev;
+        let mut from = d0;
+        for _ in 0..80 {
+            let delta = doc.resync(&"y".repeat(1_000), ChangeOrigin::ExternalReload);
+            from = delta.from;
+        }
+        assert_eq!(
+            doc.delta_history.len(),
+            1,
+            "M33: a full-replace resync must not keep earlier deltas"
+        );
+        assert_eq!(doc.delta_since(d0), None);
+        assert_eq!(doc.delta_since(from).map(|d| d.len()), Some(1));
         doc.assert_invariants();
     }
 
