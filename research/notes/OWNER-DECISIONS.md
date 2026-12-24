@@ -88,5 +88,7 @@ Method: every "For the owner" section of the dependency notes read in full; each
 - `SaveWatch.tla` `Deleted` action (ROOT-CORE-SUMMARY §7.9): applied in spec + code, TLC green (§9/§12).
 - Watch-error surfacing (w29-xcut X3): already at HEAD `project.rs:490` (w31b 4). W33-01..04 and W35-01..03 closed by W34/W36 (verified in w35/w37 closure sections).
 
+Extension & on-demand viewer decisions 54–71 are **finalized** in `docs/ARCHITECTURE-EXTENSIONS.md` §9 (`research/notes/ext-survey/DECISIONS.md` was superseded and removed).
+
 Totals: 53 decisions in 4 groups (A 14, B 9, C 28, D 2); 106 quote fragments checked, 0 unverified.
 hc send t5g 'w42-owner-decisions: DONE 53 4'

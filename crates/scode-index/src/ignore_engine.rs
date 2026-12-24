@@ -365,7 +365,7 @@ impl FileIndex for IgnoreIndex {
     }
 
     fn watch(&self) -> ScodeResult<WatchHandle> {
-        let (raw_tx, mut handle, alive) = watch_channel();
+        let (raw_tx, mut handle, alive) = watch_channel()?;
         let root = self.root.clone();
         let (event_tx, event_rx) = mpsc::channel::<DebounceEventResult>();
         let wake_tx = event_tx.clone();
@@ -482,7 +482,7 @@ impl FileIndex for IgnoreIndex {
                 }
             }
         })
-        .expect("spawn ignore watch thread");
+        .map_err(|e| ScodeError::new(ErrorCode::Io, format!("spawn ignore watch thread: {e}")))?;
         Ok(handle)
     }
 

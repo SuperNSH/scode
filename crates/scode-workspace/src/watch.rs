@@ -233,6 +233,7 @@ fn glob_match_bytes(pattern: &[u8], text: &[u8]) -> bool {
 pub struct IgnoreSet {
     names: HashSet<String>,
     patterns: Vec<String>,
+    root: Option<PathBuf>,
 }
 
 impl IgnoreSet {
@@ -252,7 +253,11 @@ impl IgnoreSet {
                 names.insert(exclude.to_string());
             }
         }
-        Self { names, patterns }
+        Self {
+            names,
+            patterns,
+            root: None,
+        }
     }
 
     /// Empty ignore set (no defaults) — for tests/callers managing
@@ -262,12 +267,30 @@ impl IgnoreSet {
         Self {
             names: HashSet::new(),
             patterns: Vec::new(),
+            root: None,
         }
+    }
+
+    /// Matches names relative to `root`: components of `root` itself
+    /// (a project living under a folder called `target` or
+    /// `node_modules`) no longer make every file inside it ignored.
+    #[must_use]
+    pub fn relative_to(mut self, root: impl AsRef<Path>) -> Self {
+        self.root = Some(root.as_ref().to_path_buf());
+        self
+    }
+
+    fn relative<'a>(&self, path: &'a Path) -> &'a Path {
+        self.root
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path)
     }
 
     /// Whether `path` is ignored.
     #[must_use]
     pub fn is_ignored(&self, path: &Path) -> bool {
+        let path = self.relative(path);
         for component in path.components() {
             let bytes = component.as_os_str().as_encoded_bytes();
             let Ok(text) = std::str::from_utf8(bytes) else {
@@ -1005,6 +1028,20 @@ impl Watcher {
         Ok(watcher)
     }
 
+    /// Watches `root` non-recursively (one directory level) with the
+    /// standard debounce; see [`Watcher::add_path`] for more folders.
+    pub fn new_non_recursive(
+        root: impl AsRef<Path>,
+        user_excludes: &[String],
+    ) -> ScodeResult<Self> {
+        Self::build(
+            root.as_ref(),
+            RecursiveMode::NonRecursive,
+            DEFAULT_DEBOUNCE,
+            user_excludes,
+        )
+    }
+
     /// Watches `root` recursively with an explicit debounce window.
     pub fn with_timeout(
         root: impl AsRef<Path>,
@@ -1039,7 +1076,7 @@ impl Watcher {
         Ok(Self {
             debouncer,
             receiver,
-            ignore: IgnoreSet::new(user_excludes),
+            ignore: IgnoreSet::new(user_excludes).relative_to(&root_buf),
             root: root_buf,
             pending_rescan: false,
             only: None,
@@ -1816,6 +1853,20 @@ mod tests {
         assert!(!ignore.is_ignored(Path::new("/ws/src/main.rs")));
         assert!(!ignore.is_ignored(Path::new("/ws/.gitignore")));
         assert!(!IgnoreSet::empty().is_ignored(Path::new("/ws/.git/x")));
+        // Audit H1: ignore names are relative to the project root.
+        let rooted = IgnoreSet::new(&[]).relative_to("/home/me/target/proj");
+        assert!(
+            !rooted.is_ignored(Path::new("/home/me/target/proj/src/main.rs")),
+            "a project under a folder named `target` must not ignore all of its files"
+        );
+        assert!(
+            rooted.is_ignored(Path::new("/home/me/target/proj/target/debug/app")),
+            "an ignored folder inside the project stays ignored"
+        );
+        assert!(
+            rooted.is_ignored(Path::new("/home/me/target/proj/node_modules/x/index.js")),
+            "an ignored folder inside the project stays ignored"
+        );
     }
 
     fn oracle_is_ignored(ignore: &IgnoreSet, path: &Path) -> bool {

@@ -402,13 +402,15 @@ pub struct ApplyPlan {
 /// `source`: replacements (`fix_preview` over each match's
 /// range) are spliced in ascending order (overlaps are
 /// `E_CONFLICT`), then the plan's edits are exactly
-/// `diff_strs(source, fixed_text)` from `scode-doc`.
+/// `diff_strs(source, fixed_text)` from `scode-doc`. Every
+/// match's range must still hold `matched_text` in `source`;
+/// a file changed since the search is `E_CONFLICT`.
 pub fn build_apply_plan(
     path: &Path,
     source: &str,
     matches: &[StructuralMatch],
 ) -> ScodeResult<ApplyPlan> {
-    let mut spans: Vec<(u32, u32, &str)> = Vec::with_capacity(matches.len());
+    let mut spans: Vec<(u32, u32, &str, &str)> = Vec::with_capacity(matches.len());
     for m in matches {
         if m.path != path {
             return Err(parse_err(format!(
@@ -423,13 +425,18 @@ pub fn build_apply_plan(
                 "match has no fix preview; nothing to apply".to_string(),
             ));
         };
-        spans.push((m.range.start, m.range.end, fix.as_ref()));
+        spans.push((
+            m.range.start,
+            m.range.end,
+            fix.as_ref(),
+            m.matched_text.as_ref(),
+        ));
     }
-    spans.sort_by_key(|(s, _, _)| *s);
+    spans.sort_by_key(|(s, _, _, _)| *s);
     let mut fixed = String::with_capacity(source.len());
     let mut cursor_byte = 0usize;
     let mut prev_end_utf16: Option<u32> = None;
-    for (start_u16, end_u16, replacement) in &spans {
+    for (start_u16, end_u16, replacement, matched) in &spans {
         if prev_end_utf16.is_some_and(|e| *start_u16 < e) {
             return Err(ScodeError::conflict(
                 "overlapping structural matches cannot form an apply plan".to_string(),
@@ -442,6 +449,12 @@ pub fn build_apply_plan(
             return Err(ScodeError::conflict(
                 "structural matches are not in ascending order".to_string(),
             ));
+        }
+        if &source[start_byte..end_byte] != *matched {
+            return Err(ScodeError::conflict(format!(
+                "{} changed since the structural search; search again",
+                path.display()
+            )));
         }
         fixed.push_str(&source[cursor_byte..start_byte]);
         fixed.push_str(replacement);
@@ -1460,6 +1473,20 @@ mod tests {
         let diff = scode_doc::diff_strs(source, &plan.fixed_text, &config, &mut scratch);
         assert_eq!(plan.utf16_edits, diff.utf16_edits);
         assert_eq!(plan.byte_edits, diff.byte_edits);
+    }
+
+    #[test]
+    fn stale_match_text_conflicts() {
+        let path = Path::new("a.rs");
+        let m = StructuralMatch {
+            path: path.to_path_buf(),
+            range: TextRange { start: 0, end: 10 },
+            matched_text: "let x = 1;".into(),
+            captures: Vec::new(),
+            fix_preview: Some("let x = 2;".into()),
+        };
+        let err = build_apply_plan(path, "let q = 1;\n", &[m]).expect_err("stale match");
+        assert_eq!(err.code, ErrorCode::Conflict, "{err}");
     }
 
     #[test]

@@ -139,9 +139,11 @@ impl BackupManager {
     }
 
     /// Writes the rolling backup for `doc_path` from its current
-    /// on-disk `original_bytes` unless one already exists (the
-    /// pre-first-write snapshot is kept). Returns the backup path.
-    /// Call BEFORE the first write of a dirty document (090 §6).
+    /// on-disk `original_bytes`. An existing backup that a later save
+    /// superseded (its sidecar records `saved_secs`) is replaced, so
+    /// each save cycle keeps the bytes that were on disk right before
+    /// it; a backup not yet superseded is kept as is. Returns the
+    /// backup path. Call BEFORE the write of a dirty document (090 §6).
     pub fn backup_before_first_write(
         &self,
         doc_path: &Path,
@@ -149,7 +151,14 @@ impl BackupManager {
         now_secs: u64,
     ) -> ScodeResult<PathBuf> {
         if let Some(existing) = self.existing_backup(doc_path)? {
-            return Ok(existing);
+            let superseded =
+                Self::read_meta(&existing).is_some_and(|meta| meta.saved_secs.is_some());
+            if !superseded {
+                return Ok(existing);
+            }
+            let stale_meta = Self::meta_path_for(&existing);
+            let _ = self.fs.remove(&existing, false);
+            let _ = self.fs.remove(&stale_meta, false);
         }
         self.fs.create_dir_all(&self.backups_dir)?;
         let backup = self.backup_path_for(doc_path, now_secs);

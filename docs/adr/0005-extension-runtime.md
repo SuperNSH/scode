@@ -1,6 +1,6 @@
 # ADR-0005 — Extension runtime: WASM first, no VS Code API in v1
 
-- Status: Proposed
+- Status: Amended by [ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) (2026-12-22; scoped to Class C4 third-party WASM extensions)
 - Date: 2026-12-14
 
 ## Context
@@ -17,7 +17,7 @@ the cost of a second product (RPC, API surface, ~78 MiB host, full-trust risk).
   the API at spike; `extism`-the-crate is not adopted (core-module PDK ABI, HTTP/file defaults).
   Guests import only `scode:*` host interfaces; empty WASI context, no preopens/env/network.
 - No VS Code API compatibility before M5; a spike report only.
-- UI extensions (nshpkg TSX) are P2, sandboxed, host-granted, non-blocking.
+- First-party viewers, native services, and `.nshpkg` rules are governed by [ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) (`.nshpkg` runs in the app VM with full host trust and is strictly first-party, never a third-party sandbox).
 - Manifest `scode.json`, signed `.scx` packages, capability consent, revocations.
 
 ## Consequences

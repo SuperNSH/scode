@@ -159,9 +159,9 @@ Invariants (full list in [030-architecture.md](prd/030-architecture.md)):
 - **LSP is the first extension mechanism.** The client is a pure Rust crate; servers are child processes. The TSX side wires NSH Editor events (completion request, definition request, hover, code action) to the Rust client and feeds results back through `EditorRef.presentCompletions`, `presentDefinitionLink`, `edit()`, diagnostics and decorations.
 - **WASM is the first third-party runtime.** wasmtime + WASI preview 2, capability manifests, fuel/epoch limits, no ambient filesystem or network by default.
 - **VS Code compatibility is not a v1 goal.** RSCode proves it is possible; it costs a second product's surface. The host API is designed so a compatibility adapter can exist later.
-- **UI extensions are TSX nshpkg panels, sandboxed, optional, and cannot block the editor.**
+- **On-demand viewers, native services, and extensions follow the five-class architecture (C0–C4) in [ARCHITECTURE-EXTENSIONS.md](ARCHITECTURE-EXTENSIONS.md)** — built-in viewers + `<RasterView>` (`ImageSrc::rgba`), disposable FD-sandboxed C3 services, and M4 C4 WASM. `.nshpkg` is strictly an optional first-party delivery channel (full VM trust), never a third-party sandbox.
 
-Details: [060-lsp.md](prd/060-lsp.md), [070-extensions.md](prd/070-extensions.md).
+Details: [ARCHITECTURE-EXTENSIONS.md](ARCHITECTURE-EXTENSIONS.md), [060-lsp.md](prd/060-lsp.md), [070-extensions.md](prd/070-extensions.md).
 
 ## 10. NSH implementation stance
 
@@ -233,12 +233,14 @@ Roadmap detail, demos and staffing: [130-roadmap.md](prd/130-roadmap.md).
 | [0011](adr/0011-rust-core-crates.md) | ropey + imara-diff mirror, static tree-sitter 0.28, grep-searcher; nucleo-matcher M2 | Proposed |
 | [0012](adr/0012-ecosystem-dependencies.md) | Pin NSH, depend rust-i18n, gpui-fast indirect; longbridge reference; skia/webgpu deferred | Proposed |
 | [0013](adr/0013-shared-editor-document.md) | One document: shared `EditorDocument` in a pinned nsh-base fork, native `EditBatch` deltas, snapshots not copies; CPU over RAM | Accepted (owner, 2026-12-16) |
+| [ARCH-EXT](ARCHITECTURE-EXTENSIONS.md) | Canonical five-class (C0–C4) on-demand viewers, binary RGBA `<RasterView>`, disposable FD-sandboxed services, and extension architecture (closes items 54–71) | Accepted (owner, 2026-12-22) |
 
 ## 15. Documentation map
 
 | Doc | Purpose | Status |
 |---|---|---|
 | [START-HERE.md](START-HERE.md) | Agent onboarding, approval gate, read order, environment | Ready |
+| [ARCHITECTURE-EXTENSIONS.md](ARCHITECTURE-EXTENSIONS.md) | **Canonical** architecture for on-demand viewers, services, pixel transport, budgets & W89+ roadmap | Accepted |
 | [../tasks/M1.md](../tasks/M1.md) | M1 tasks with scope, acceptance, dependencies | Draft |
 | [010-product-scope.md](prd/010-product-scope.md) | Personas, P0/P1/P2 features, acceptance criteria, exclusions | Draft |
 | [020-ux-spec.md](prd/020-ux-spec.md) | Layout, flows, keymap, palette, focus, errors, performance-feel rules | Draft |

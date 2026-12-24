@@ -1,0 +1,21 @@
+[package]
+name = "reader-export"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "PDF to plain text and Markdown: a deterministic pipeline from the text layer to headings, paragraphs, lists, code, tables, figures and footnotes."
+
+[lib]
+# No unit tests or doctests (rustdoc costs a second a crate in cargo test).
+test = false
+doctest = false
+
+[features]
+default = ["threads"]
+# Pages read on all cores (reader-core's threads).
+threads = ["reader-core/threads"]
+
+[dependencies]
+reader-core = { path = "../reader-core", default-features = false }
+

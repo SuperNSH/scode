@@ -14,6 +14,7 @@ use scode_lsp::features::{
     CodeActionOut, CompletionOut, DiagnosticOut, HoverOut, IncomingTextEdit, LocationOut,
     PlannedOp, uri_to_path,
 };
+use scode_lsp::positions::encoded_range_to_line_col_range;
 use scode_proto::{
     ByteRange, ErrorCode, LineCol, LineColRange, RequestId, Revision, ScodeError, ScodeResult,
     TextEdit,
@@ -310,6 +311,7 @@ pub(crate) fn apply_plan_locked(
                 uri,
                 version,
                 edits_desc,
+                position_encoding,
             } => {
                 let path = uri_to_path(uri)?;
                 let path_c = crate::resolve_inside(&project_root, &path)?;
@@ -348,8 +350,16 @@ pub(crate) fn apply_plan_locked(
                         .map(|e| (e.range, e.new_text.clone()))
                         .collect();
                     pairs.sort_by_key(|(r, _)| r.start);
+                    let open_coords = (*position_encoding == scode_lsp::PositionEncoding::Utf8)
+                        .then(|| scode_doc::DocCoords::new(&entry.doc.text()));
                     let mut prev_end = 0u32;
                     for (range, new_text) in &pairs {
+                        let range = match &open_coords {
+                            Some(c) => {
+                                encoded_range_to_line_col_range(*range, c, *position_encoding)?
+                            }
+                            None => *range,
+                        };
                         let s = entry.doc.line_col_to_utf16(range.start)?;
                         let en = entry.doc.line_col_to_utf16(range.end)?;
                         if s < prev_end {
@@ -383,8 +393,10 @@ pub(crate) fn apply_plan_locked(
                     let mut desc: Vec<&IncomingTextEdit> = edits_desc.iter().collect();
                     desc.sort_by_key(|a| std::cmp::Reverse(a.range.start));
                     for e in desc {
-                        let s = coords.line_col_to_byte(e.range.start)? as usize;
-                        let en = coords.line_col_to_byte(e.range.end)? as usize;
+                        let range =
+                            encoded_range_to_line_col_range(e.range, &coords, *position_encoding)?;
+                        let s = coords.line_col_to_byte(range.start)? as usize;
+                        let en = coords.line_col_to_byte(range.end)? as usize;
                         if s > en
                             || en > result.len()
                             || !result.is_char_boundary(s)
@@ -405,6 +417,15 @@ pub(crate) fn apply_plan_locked(
                         templ.dominant_eol
                     };
                     let new_bytes = scode_workspace::encode_checked(&templ, eol, false)?;
+                    if scode_workspace::decode(&new_bytes).text != templ.text {
+                        return Err(ScodeError::new(
+                            ErrorCode::Encoding,
+                            format!(
+                                "plan edit for {} contains characters its encoding cannot store",
+                                path.display()
+                            ),
+                        ));
+                    }
                     prepared.push(PreparedAction::EditClosed {
                         path: path_c,
                         new_bytes,
@@ -2453,6 +2474,7 @@ mod w18_tests {
             &[IncomingEditOp::Text {
                 uri: uri(&outside),
                 version: None,
+                position_encoding: scode_lsp::PositionEncoding::Utf16,
                 edits: vec![IncomingTextEdit {
                     range: edit_range,
                     new_text: "X".into(),
@@ -2857,5 +2879,110 @@ mod w31b_tests {
             delta <= 20,
             "w31b X12 regression: voluntary context switches on cancel_wait thread over 2s idle window: {delta} (bound 20; pre-fix 2ms poll ~1000)"
         );
+    }
+}
+
+#[cfg(test)]
+mod h16_tests {
+    use super::*;
+    use crate::types::TrustDecision;
+    use scode_lsp::features::{
+        ApplyPlan, IncomingEditOp, MemoryFileOps, PathPolicy, convert_workspace_edit,
+        path_to_file_uri,
+    };
+    use scode_lsp::lsp_types::{Position, Range, TextEdit, Url, WorkspaceEdit};
+    use std::collections::HashMap;
+
+    #[test]
+    fn closed_file_plan_from_utf8_server_edits_exact_bytes() {
+        let dir = std::env::temp_dir().join(format!("h16-app-{}", std::process::id()));
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&storage).expect("storage");
+        let file = root.join("closed.rs");
+        std::fs::write(&file, "let —x = 1;\n").expect("fixture");
+        let app = crate::App::new(crate::AppConfig::with_storage_root(storage)).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open");
+        let uri = path_to_file_uri(&file);
+        let edit = WorkspaceEdit {
+            changes: Some(HashMap::from([(
+                Url::parse(&uri).expect("uri"),
+                vec![TextEdit {
+                    range: Range::new(Position::new(0, 7), Position::new(0, 8)),
+                    new_text: "y".into(),
+                }],
+            )])),
+            document_changes: None,
+            change_annotations: None,
+        };
+        let ops = convert_workspace_edit(&edit, &|_| None, scode_lsp::PositionEncoding::Utf8)
+            .expect("convert");
+        let plan = ApplyPlan::validated(
+            &ops,
+            &MemoryFileOps::new(),
+            &PathPolicy::new(vec![root.clone()], vec![]),
+        )
+        .expect("plan");
+        {
+            let mut state = app.state.lock();
+            apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp).expect("apply");
+        }
+        assert_eq!(
+            std::fs::read(&file).expect("after"),
+            "let —y = 1;\n".as_bytes(),
+            "H16: closed non-ASCII file must be edited at the server's UTF-8 byte column"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closed_file_edit_that_cannot_be_reencoded_is_refused() {
+        let dir = std::env::temp_dir().join(format!("h16-app-enc-{}", std::process::id()));
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&storage).expect("storage");
+        let file = root.join("latin1.txt");
+        let original: &[u8] = b"caf\xE9 bar\n";
+        std::fs::write(&file, original).expect("fixture");
+        assert_eq!(
+            scode_workspace::decode(original).encoding,
+            scode_workspace::Encoding::Latin1,
+            "fixture must decode as Latin-1"
+        );
+        let app = crate::App::new(crate::AppConfig::with_storage_root(storage)).expect("app");
+        let project = app
+            .open_project(&root, TrustDecision::Untrusted)
+            .expect("open");
+        let plan = ApplyPlan::validated(
+            &[IncomingEditOp::Text {
+                uri: path_to_file_uri(&file).into_boxed_str(),
+                version: None,
+                position_encoding: scode_lsp::PositionEncoding::Utf16,
+                edits: vec![IncomingTextEdit {
+                    range: LineColRange::new_unchecked_ordered(
+                        LineCol::new(0, 5),
+                        LineCol::new(0, 8),
+                    ),
+                    new_text: "\u{1F600}".into(),
+                }],
+            }],
+            &MemoryFileOps::new(),
+            &PathPolicy::new(vec![root.clone()], vec![]),
+        )
+        .expect("plan");
+        let err = {
+            let mut state = app.state.lock();
+            apply_plan_locked(&mut state, project, &plan, EditOrigin::Lsp)
+                .expect_err("unmappable edit must be refused")
+        };
+        assert_eq!(err.code, ErrorCode::Encoding, "{err}");
+        assert_eq!(std::fs::read(&file).expect("after"), original);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

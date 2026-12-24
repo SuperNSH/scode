@@ -2625,12 +2625,12 @@ impl FileOps for ClientFileOps {
                 "open documents are written through the editor, not FileOps",
             ));
         }
-        let path = self.inner.policy.canonical_inside_uri(uri)?;
+        let path = self.inner.policy.canonical_inside_uri_for_write(uri)?;
         std::fs::write(&path, text).map_err(ScodeError::from)
     }
 
     fn create_file(&self, uri: &str) -> ScodeResult<()> {
-        let path = self.inner.policy.canonical_inside_uri(uri)?;
+        let path = self.inner.policy.canonical_inside_uri_for_write(uri)?;
         // F2: create_new closes the exists-check/write race.
         match std::fs::OpenOptions::new()
             .write(true)
@@ -2646,8 +2646,8 @@ impl FileOps for ClientFileOps {
     }
 
     fn rename_file(&self, old_uri: &str, new_uri: &str) -> ScodeResult<()> {
-        let old = self.inner.policy.canonical_inside_uri(old_uri)?;
-        let new = self.inner.policy.canonical_inside_uri(new_uri)?;
+        let old = self.inner.policy.canonical_inside_uri_for_write(old_uri)?;
+        let new = self.inner.policy.canonical_inside_uri_for_write(new_uri)?;
         // F2: fs::rename would silently overwrite an existing
         // target on unix; refuse first (symlink_metadata sees
         // dangling links too).
@@ -2660,7 +2660,7 @@ impl FileOps for ClientFileOps {
     }
 
     fn delete_file(&self, uri: &str) -> ScodeResult<()> {
-        let path = self.inner.policy.canonical_inside_uri(uri)?;
+        let path = self.inner.policy.canonical_inside_uri_for_write(uri)?;
         std::fs::remove_file(&path).map_err(ScodeError::from)
     }
 }
