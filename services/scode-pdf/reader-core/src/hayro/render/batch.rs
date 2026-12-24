@@ -382,7 +382,7 @@ impl Batch {
         let Some(color) = solid(props) else { return false };
         let guard = &r.global.guard;
         self.restore(guard);
-        guard.stream(run.glyphs().len() * 8);
+        guard.stream(run.glyphs().len() * super::GLYPH_UNITS as usize);
         let mut cache = r.global.glyph_cache.borrow_mut();
         // As on replay, many scale/offset combinations can share a single
         // page. A changing matrix must not leave millions of cache entries.

@@ -18,7 +18,7 @@ use scode_service::child::CancelHook;
 static ALLOC: memtag::Counting = memtag::Counting;
 
 fn guard() -> Guard {
-    Guard::new(CancelHook::default(), 0)
+    Guard::new(CancelHook::default(), 0, None)
 }
 
 fn document(pages: usize, paragraphs: usize) -> reader_core::Document {

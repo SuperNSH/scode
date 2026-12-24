@@ -8,6 +8,10 @@ use hayro_syntax::object;
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, BezPath};
 
+/// Patched (ours): the most glyphs one run is accumulated for before it is shown, so a `Tj` with
+/// millions of characters never holds them all at once and the device hears of it long before it ends.
+pub(crate) const MAX_GLYPHS_PER_RUN: usize = 16_384;
+
 pub(crate) fn show_text_string<'a>(
     ctx: &mut Context<'a>,
     device: &mut impl Device<'a>,
@@ -15,7 +19,7 @@ pub(crate) fn show_text_string<'a>(
     text: &object::String<'_>,
 ) {
     begin_glyph_run(ctx);
-    append_text_string(ctx, resources, text);
+    append_text_string(ctx, device, resources, text);
     show_glyph_run(ctx, device);
 }
 
@@ -25,6 +29,7 @@ pub(crate) fn begin_glyph_run(ctx: &mut Context<'_>) {
 
 pub(crate) fn append_text_string<'a>(
     ctx: &mut Context<'a>,
+    device: &mut impl Device<'a>,
     resources: &Resources<'a>,
     text: &object::String<'_>,
 ) {
@@ -55,6 +60,9 @@ pub(crate) fn append_text_string<'a>(
             let glyph = get_glyph(&font, glyph_id, code, ctx, resources);
 
             ctx.glyph_scratch.push(PositionedGlyph { glyph, transform });
+            if ctx.glyph_scratch.len() >= MAX_GLYPHS_PER_RUN {
+                show_glyph_run(ctx, device);
+            }
         }
 
         ctx.text_state_mut().apply_code_advance(code, adv);

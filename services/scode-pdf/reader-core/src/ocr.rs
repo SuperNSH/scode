@@ -143,6 +143,19 @@ fn readable_word(chars: &[TextChar]) -> bool {
 /// Born-digital pages, with a text layer, are never recognised automatically, figures and
 /// screenshots on them included; `OcrParams::force` recognises a whole page on request.
 /// `invisible`: the boxes and text of glyphs drawn in render mode 3.
+static PLANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether [`plan`] runs for each page read (on by default). A host with no recogniser turns it
+/// off: the plan is never used, and a page of many images walks them all against each other.
+pub fn set_planning(enabled: bool) {
+    PLANNING.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`plan`] runs for each page read ([`set_planning`]).
+pub fn planning() -> bool {
+    PLANNING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn plan(size: Size, text: &TextPage, images: &[Rect], invisible: &[(Rect, &str)]) -> Vec<OcrRegion> {
     let page = Rect::new(0.0, 0.0, size.w, size.h);
     // Merge overlapping image placements (a picture drawn as strips, a mask under an image).
@@ -262,6 +275,7 @@ impl TextPage {
             }
         }
         tp.source = if self.chars.is_empty() { TextSource::Ocr } else { TextSource::Mixed };
+        tp.truncated = self.truncated;
         tp
     }
 

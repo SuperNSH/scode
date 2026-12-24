@@ -588,9 +588,12 @@ impl Document {
         let content = self.inner.backend.content(page)?;
         let mut analysis = analyze(size, &content);
         let mut tp = TextPage::from_glyphs(page, size, &content.glyphs);
+        tp.truncated = content.truncated;
         let images: Vec<Rect> = content.images.iter().map(|q| q.bbox()).collect();
         let invisible: Vec<(Rect, &str)> = content.glyphs.iter().filter(|g| g.invisible && !g.text.trim().is_empty()).map(|g| (g.quad.bbox(), g.text.as_str())).collect();
-        self.inner.regions.lock().unwrap().insert(page, crate::ocr::plan(size, &tp, &images, &invisible));
+        if crate::ocr::planning() {
+            self.inner.regions.lock().unwrap().insert(page, crate::ocr::plan(size, &tp, &images, &invisible));
+        }
         if let Some(ocr) = self.inner.ocr.lock().unwrap().get(&page).cloned() {
             tp = tp.with_ocr(&ocr);
             analysis.ocr = ocr.word_count() > 0;
@@ -606,6 +609,7 @@ impl Document {
         let size = self.page_size(page)?;
         let content = self.inner.backend.content_styled(page)?;
         let mut tp = TextPage::from_content(page, size, &content);
+        tp.truncated = content.truncated;
         if let Some(ocr) = self.inner.ocr.lock().unwrap().get(&page).cloned() {
             tp = tp.with_ocr(&ocr);
         }

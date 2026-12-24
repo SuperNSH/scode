@@ -80,7 +80,7 @@ impl Dispatch for PdfService {
         self.generation = request.generation;
         let _tag = reader_core::memtag::scope(Tag::Other);
         let params = &request.params;
-        let guard = Guard::new(self.hook.clone(), request.generation);
+        let guard = Guard::new(self.hook.clone(), request.generation, self.doc.clone());
         match &request.op {
             Op::Open => self.open(parse("open", params)?, guard),
             Op::Close => self.close(),
@@ -136,7 +136,8 @@ fn parse<T: DeserializeOwned>(op: &str, params: &Value) -> ScodeResult<T> {
 }
 
 /// Maps a reader-core error onto the wire: `Cancelled` stays `E_CANCELLED`, I/O is `E_IO`,
-/// everything else is `E_PARSE` carrying the engine's code and message.
+/// `Encrypted` (a password missing or wrong) is `E_PERMISSION`, everything else is `E_PARSE`
+/// carrying the engine's code and message.
 pub fn reader_error(error: reader_core::Error) -> ScodeError {
     let detail = format!("{}: {}", error.code(), error.message);
     match error.kind {
@@ -148,6 +149,9 @@ pub fn reader_error(error: reader_core::Error) -> ScodeError {
         }
         reader_core::ErrorKind::Unsupported => {
             ScodeError::new(ErrorCode::Unsupported, error.message).with_detail(detail)
+        }
+        reader_core::ErrorKind::Encrypted => {
+            ScodeError::new(ErrorCode::Permission, error.message).with_detail(detail)
         }
         _ => ScodeError::new(ErrorCode::Parse, error.message).with_detail(detail),
     }

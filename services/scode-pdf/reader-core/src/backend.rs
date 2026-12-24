@@ -166,6 +166,9 @@ pub struct PageContent {
     /// under headers): straight horizontal and vertical strokes, and filled bars at most 3 pt
     /// thick, each at least 4 pt long.
     pub rules: Vec<crate::geom::Rect>,
+    /// Reading stopped at the glyph or call cap (a hostile or absurdly dense page): `glyphs`
+    /// holds what was read until then.
+    pub truncated: bool,
 }
 
 /// Objects that replace or add to a document's own: an edit, shown without writing the file.
