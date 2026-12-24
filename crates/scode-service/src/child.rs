@@ -462,7 +462,9 @@ fn send_answer(
     answer: Answer,
 ) -> Result<(), (ScodeError, String)> {
     let reply = Reply::ok(id, generation, answer.result, answer.pixels);
-    let frame = if answer.pixels.is_some() {
+    // why: a raw payload is opaque bytes, never the result JSON, so only a reply whose
+    // payload is free may move its result into the payload.
+    let frame = if answer.pixels.is_some() || !answer.payload.is_empty() {
         Frame {
             header: reply.to_header(),
             payload: answer.payload,
