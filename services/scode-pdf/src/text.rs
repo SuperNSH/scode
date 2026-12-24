@@ -1,7 +1,8 @@
 //! `text` (per-page text geometry) and `select` (reading-order text inside a rectangle).
 //!
-//! The reply header is capped at 64 KiB by `scode-ipc/v1`, so geometry comes in pages of
-//! [`CHARS_PER_REPLY`] characters; `next` is the offset of the following page or `null`.
+//! Geometry comes in pages of [`CHARS_PER_REPLY`] characters (a reply of a few hundred KiB travels
+//! in the frame's payload); `next` is the offset of the following page or `null`. A page whose
+//! text the engine cut at its glyph cap says so (`truncated`).
 
 use reader_core::text::TextPage;
 use reader_core::{Document, Rect, Size};
@@ -12,10 +13,10 @@ use serde_json::{Value, json};
 use crate::memory::Guard;
 use crate::open::page_param;
 
-/// Characters of geometry in one `text` reply (≈ 55 KiB of JSON).
-pub const CHARS_PER_REPLY: usize = 480;
+/// Characters of geometry in one `text` reply (≈ 230 KiB of JSON).
+pub const CHARS_PER_REPLY: usize = 2_000;
 /// Most text a `select` reply carries.
-pub const SELECT_MAX_BYTES: usize = 48 * 1024;
+pub const SELECT_MAX_BYTES: usize = 512 * 1024;
 
 /// `text { page, offset? }` params.
 #[derive(Deserialize, Debug)]
@@ -30,8 +31,8 @@ pub struct TextParams {
     pub layout: bool,
 }
 
-/// Most words / lines one `layout` reply carries.
-pub const LAYOUT_MAX_ITEMS: usize = 1_200;
+/// Most words / lines one `layout` reply carries (≈ 1.5 MiB of JSON).
+pub const LAYOUT_MAX_ITEMS: usize = 20_000;
 
 /// `select { page, rect: [x0, y0, x1, y1] }` params (page space, points).
 #[derive(Deserialize, Debug)]
@@ -69,6 +70,7 @@ pub fn text_page_reply(page: &TextPage, offset: usize) -> Value {
         "chars": chars,
         "total": total,
         "next": if end < total { json!(end) } else { Value::Null },
+        "truncated": page.truncated,
     })
 }
 
@@ -92,6 +94,7 @@ pub fn text_layout_reply(page: &TextPage) -> Value {
         "lines": lines,
         "total": { "words": page.words.len(), "lines": page.lines.len() },
         "truncated": page.words.len() > LAYOUT_MAX_ITEMS || page.lines.len() > LAYOUT_MAX_ITEMS,
+        "textTruncated": page.truncated,
     })
 }
 
@@ -149,6 +152,7 @@ pub fn select(doc: &Document, params: SelectParams, guard: Guard) -> ScodeResult
         "chars": b - a,
         "range": if b > a { json!([a, b]) } else { Value::Null },
         "truncated": truncated,
+        "textTruncated": tp.truncated,
     }))
 }
 
@@ -163,6 +167,6 @@ fn rect_json(r: Rect) -> Value {
 }
 
 /// Two decimals: a hundredth of a point is far below a pixel.
-fn round2(v: f32) -> f64 {
+pub(crate) fn round2(v: f32) -> f64 {
     (f64::from(v) * 100.0).round() / 100.0
 }
