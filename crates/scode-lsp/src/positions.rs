@@ -136,6 +136,31 @@ pub fn lsp_range_to_line_col_range(
     LineColRange::new(start, end)
 }
 
+/// Converts a range whose columns are expressed in `enc` (raw
+/// server units, as carried by an unmirrored edit) into editor
+/// (utf-16) coordinates against `coords`. The utf-16 reading is
+/// bounds-checked only.
+pub fn encoded_range_to_line_col_range(
+    range: LineColRange,
+    coords: &DocCoords,
+    enc: PositionEncoding,
+) -> ScodeResult<LineColRange> {
+    let convert = |pos: LineCol| match enc {
+        PositionEncoding::Utf16 => {
+            coords.line_col_to_utf16(pos)?;
+            Ok(pos)
+        }
+        PositionEncoding::Utf8 => {
+            let byte = coords.line_col_byte_to_byte(LineColByte {
+                line: pos.line,
+                column_byte: pos.column_utf16,
+            })?;
+            coords.byte_to_line_col(byte)
+        }
+    };
+    LineColRange::new(convert(range.start)?, convert(range.end)?)
+}
+
 /// Converts a utf-16 offset to an LSP position in the encoding.
 pub fn utf16_offset_to_lsp(
     offset_utf16: u32,

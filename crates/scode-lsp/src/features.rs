@@ -8,7 +8,9 @@
 //! apply_response enforces
 //! responded_at == client_rev && !cancelled, else E_CANCELLED.
 
-use crate::positions::{PositionEncoding, lsp_range_to_line_col_range};
+use crate::positions::{
+    PositionEncoding, encoded_range_to_line_col_range, lsp_range_to_line_col_range,
+};
 use parking_lot::Mutex;
 use scode_doc::DocCoords;
 use scode_proto::{
@@ -440,8 +442,13 @@ pub enum IncomingEditOp {
         uri: Box<str>,
         /// Expected server-side version, when the edit carries one.
         version: Option<i32>,
-        /// Edits in any order (planned descending).
+        /// Edits in any order (planned descending). Ranges are
+        /// editor (utf-16) coordinates when `position_encoding`
+        /// is Utf16, otherwise raw server columns in that
+        /// encoding, resolved against the file at apply time.
         edits: Vec<IncomingTextEdit>,
+        /// Encoding of `edits` ranges.
+        position_encoding: PositionEncoding,
     },
     /// Create a new file.
     Create {
@@ -778,6 +785,10 @@ pub enum PlannedOp {
         version: Option<i32>,
         /// Edits, descending document order.
         edits_desc: Vec<IncomingTextEdit>,
+        /// Encoding of `edits_desc` ranges: Utf16 for editor
+        /// coordinates, else raw server columns for a file that
+        /// was not mirrored when the plan was built.
+        position_encoding: PositionEncoding,
     },
     /// Create an empty file.
     Create {
@@ -886,6 +897,7 @@ pub fn plan_workspace_edit(
                 uri,
                 version,
                 edits,
+                position_encoding,
             } => {
                 let canon = policy.canonical_inside_uri(uri)?;
                 claim_plan_path(&mut touched_paths, &canon)?;
@@ -936,6 +948,7 @@ pub fn plan_workspace_edit(
                     uri: uri.clone(),
                     version: *version,
                     edits_desc: desc,
+                    position_encoding: *position_encoding,
                 });
             }
             IncomingEditOp::Create { uri } => {
@@ -1052,6 +1065,7 @@ fn execute_plan_inner(
                 uri,
                 version,
                 edits_desc,
+                position_encoding,
             } => {
                 if let Some(policy) = policy {
                     policy.canonical_inside_uri(uri)?;
@@ -1084,8 +1098,10 @@ fn execute_plan_inner(
                 });
                 for edit in &desc {
                     edit.range.validate()?;
-                    let start_byte = coords.line_col_to_byte(edit.range.start)?;
-                    let end_byte = coords.line_col_to_byte(edit.range.end)?;
+                    let range =
+                        encoded_range_to_line_col_range(edit.range, &coords, *position_encoding)?;
+                    let start_byte = coords.line_col_to_byte(range.start)?;
+                    let end_byte = coords.line_col_to_byte(range.end)?;
                     let (s, e) = (start_byte as usize, end_byte as usize);
                     if s > e
                         || e > result.len()
@@ -1199,9 +1215,22 @@ pub fn execute_plan_with_policy(
     execute_plan_inner(plan, ops, Some(policy))
 }
 
+/// Encoding of the converted ranges for one file: Utf16 once
+/// they are editor coordinates; the server's own encoding when
+/// no mirror existed and the raw columns are carried instead.
+fn range_encoding(resolved: Option<&Arc<DocCoords>>, enc: PositionEncoding) -> PositionEncoding {
+    if resolved.is_some() {
+        PositionEncoding::Utf16
+    } else {
+        enc
+    }
+}
+
 /// Converts an lsp-types WorkspaceEdit to IncomingEditOps.
-/// Ranges convert through the resolver (uri ->
-/// (coords, encoding)); unmirrored files take the utf-16 reading.
+/// Ranges of mirrored files convert through the resolver to
+/// editor coordinates; ranges of unmirrored files are carried
+/// raw and tagged with the server encoding, to be resolved
+/// against the file's own contents at apply time.
 pub fn convert_workspace_edit(
     edit: &lsp_types::WorkspaceEdit,
     resolver: &dyn Fn(&str) -> Option<Arc<DocCoords>>,
@@ -1230,6 +1259,7 @@ pub fn convert_workspace_edit(
                 uri: uri_str.into_boxed_str(),
                 version: None,
                 edits: converted,
+                position_encoding: range_encoding(coords.as_ref(), enc),
             });
         }
     }
@@ -1263,6 +1293,7 @@ pub fn convert_workspace_edit(
                 uri: uri_str.into_boxed_str(),
                 version: tde.text_document.version,
                 edits: converted,
+                position_encoding: range_encoding(coords.as_ref(), enc),
             });
             Ok(())
         };
@@ -1351,6 +1382,7 @@ mod tests {
         let ops = vec![IncomingEditOp::Text {
             uri: uri.clone().into_boxed_str(),
             version: Some(2),
+            position_encoding: PositionEncoding::Utf16,
             edits: vec![edit(0, 5, "HELLO"), edit(6, 11, "WORLD")],
         }];
         let plan = plan_workspace_edit(&ops, &store, &policy).unwrap();
@@ -1360,6 +1392,7 @@ mod tests {
         let bad = vec![IncomingEditOp::Text {
             uri: uri.clone().into_boxed_str(),
             version: Some(1),
+            position_encoding: PositionEncoding::Utf16,
             edits: vec![edit(0, 5, "xxxxx")],
         }];
         assert_eq!(
@@ -1405,6 +1438,7 @@ mod tests {
         let ops = vec![IncomingEditOp::Text {
             uri: uri_a.clone().into_boxed_str(),
             version: Some(1),
+            position_encoding: PositionEncoding::Utf16,
             edits: vec![edit(0, 5, "HELLO")],
         }];
         let plan = plan_workspace_edit(&ops, &store, &policy).unwrap();
@@ -1424,6 +1458,7 @@ mod tests {
             IncomingEditOp::Text {
                 uri: uri_a.clone().into_boxed_str(),
                 version: Some(1),
+                position_encoding: PositionEncoding::Utf16,
                 edits: vec![edit(0, 5, "HELLO")],
             },
             IncomingEditOp::Create {
@@ -1571,11 +1606,13 @@ mod tests {
             IncomingEditOp::Text {
                 uri: uri.clone().into_boxed_str(),
                 version: Some(1),
+                position_encoding: PositionEncoding::Utf16,
                 edits: vec![edit(0, 5, "HELLO")],
             },
             IncomingEditOp::Text {
                 uri: uri.clone().into_boxed_str(),
                 version: Some(1),
+                position_encoding: PositionEncoding::Utf16,
                 edits: vec![edit(6, 11, "WORLD")],
             },
         ];
@@ -1588,6 +1625,7 @@ mod tests {
         let overlap = vec![IncomingEditOp::Text {
             uri: uri.clone().into_boxed_str(),
             version: Some(1),
+            position_encoding: PositionEncoding::Utf16,
             edits: vec![edit(0, 5, "X"), edit(3, 8, "Y")],
         }];
         let r2 = plan_workspace_edit(&overlap, &store, &policy);
@@ -1614,6 +1652,7 @@ mod tests {
         let text_a = || IncomingEditOp::Text {
             uri: uri_a.clone().into_boxed_str(),
             version: Some(1),
+            position_encoding: PositionEncoding::Utf16,
             edits: vec![IncomingTextEdit {
                 range: LineColRange::new_unchecked_ordered(LineCol::new(0, 0), LineCol::new(0, 5)),
                 new_text: "HELLO".into(),
@@ -1712,6 +1751,7 @@ mod tests {
         let edit_on = |uri: &str| IncomingEditOp::Text {
             uri: uri.to_string().into_boxed_str(),
             version: None,
+            position_encoding: PositionEncoding::Utf16,
             edits: vec![IncomingTextEdit {
                 range: LineColRange::new_unchecked_ordered(LineCol::new(0, 0), LineCol::new(0, 5)),
                 new_text: "HELLO".into(),
@@ -1983,5 +2023,50 @@ mod tests {
             "no mirror, no fabricated edit: {:?}",
             unmirrored.items[0]
         );
+    }
+}
+
+#[cfg(test)]
+mod h16_tests {
+    use super::*;
+    use crate::positions::PositionEncoding;
+    use lsp_types::{Position, Range, TextEdit, Url, WorkspaceEdit};
+    use std::collections::HashMap;
+
+    fn utf8_rename_edit(uri: &str) -> WorkspaceEdit {
+        WorkspaceEdit {
+            changes: Some(HashMap::from([(
+                Url::parse(uri).expect("uri"),
+                vec![TextEdit {
+                    range: Range::new(Position::new(0, 7), Position::new(0, 8)),
+                    new_text: "y".into(),
+                }],
+            )])),
+            document_changes: None,
+            change_annotations: None,
+        }
+    }
+
+    #[test]
+    fn utf8_server_edit_on_closed_non_ascii_file_replaces_exact_bytes() {
+        let dir = std::env::temp_dir().join(format!("h16-lsp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("closed.rs");
+        std::fs::write(&path, "let —x = 1;\n").expect("fixture");
+        let uri = path_to_file_uri(&path);
+        let ops =
+            convert_workspace_edit(&utf8_rename_edit(&uri), &|_| None, PositionEncoding::Utf8)
+                .expect("convert");
+        let store = MemoryFileOps::new();
+        store.insert(&uri, 1, "let —x = 1;\n");
+        let policy = PathPolicy::new(vec![dir.clone()], vec![]);
+        let plan = plan_workspace_edit(&ops, &store, &policy).expect("plan");
+        execute_plan(&plan, &store).expect("execute");
+        assert_eq!(
+            store.get(&uri).map(|(_, t)| t),
+            Some("let —y = 1;\n".to_string()),
+            "H16: UTF-8 byte column must be resolved against the closed file's own coords"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -42,6 +42,10 @@ pub mod sync;
 /// Capped framing transport and the bounded ReqQueue.
 pub mod transport;
 
+/// Wire types of the LSP specification, re-exported for callers
+/// that feed server payloads to this crate's converters.
+pub use lsp_types;
+
 pub use client::{Client, ClientConfig, FeatureTimeouts, RESTRICTED_MODE_STATUS, WorkspaceTrust};
 pub use features::{
     ApplyPlan, CodeActionOut, CommandOut, CompletionItemOut, CompletionOut, DiagnosticOut, FileOps,
