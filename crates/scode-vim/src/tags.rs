@@ -41,7 +41,7 @@ fn scan(text: &str, base: usize) -> Vec<Tag> {
             continue;
         }
         let rest = &chars[i + 1..];
-        if rest.starts_with(&[(0, '!'), (0, '-'), (0, '-')]) {
+        if matches!(rest.first(), Some((_, '!'))) && rest[1..].starts_with(&[(0, '-'), (0, '-')]) {
             let mut j = i + 4;
             while j + 2 < chars.len()
                 && !(chars[j].1 == '-' && chars[j + 1].1 == '-' && chars[j + 2].1 == '>')
@@ -119,8 +119,10 @@ fn pairs(tags: &[Tag]) -> Vec<(Tag, Tag)> {
 /// `it` and `at` around `cur`; `count` 2 takes the pair around that one.
 pub(crate) fn object(buf: &mut Buf, cur: Pos, inner: bool, count: usize) -> Option<ObjRange> {
     let at = buf.idx(cur);
-    let a = at.saturating_sub(WINDOW);
-    let b = (at + WINDOW).min(buf.len_bytes());
+    // why: the window's ends must sit on char starts, or every tag offset is off by the
+    // bytes the slice dropped.
+    let a = buf.floor(at.saturating_sub(WINDOW));
+    let b = buf.floor(at + WINDOW);
     let text = buf.slice(a, b);
     let mut around: Vec<(Tag, Tag)> = pairs(&scan(&text, a))
         .into_iter()

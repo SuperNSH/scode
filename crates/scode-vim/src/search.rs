@@ -25,12 +25,22 @@ pub(crate) fn search_matches(
         let Ok(ms) = line_matches(buf, re, l, &mut chars) else {
             continue;
         };
-        for (a, b) in ms {
-            out.push((
-                start + crate::buf::byte_at_col(&line, a),
-                start + crate::buf::byte_at_col(&line, b),
-            ));
-        }
+        let mut bytes = line.char_indices().peekable();
+        let mut col = 0usize;
+        let mut byte_of = |target: usize| {
+            while col < target {
+                if bytes.next().is_some() {
+                    col += 1;
+                } else {
+                    break;
+                }
+            }
+            bytes.peek().map_or(line.len(), |&(b, _)| b)
+        };
+        out.extend(
+            ms.into_iter()
+                .map(|(a, b)| (start + byte_of(a), start + byte_of(b))),
+        );
     }
     out
 }

@@ -16,11 +16,32 @@ const CHUNK: usize = 8 * 1024;
 pub(crate) struct Buf<'a> {
     doc: &'a dyn VimDoc,
     line: Option<(usize, String)>,
+    /// The byte where each char of the cached line starts, then its end: built once per
+    /// line, so char lookups and lengths do not walk the line again.
+    offsets: Vec<u32>,
 }
 
 impl<'a> Buf<'a> {
     pub fn new(doc: &'a dyn VimDoc) -> Buf<'a> {
-        Buf { doc, line: None }
+        Buf {
+            doc,
+            line: None,
+            offsets: Vec::new(),
+        }
+    }
+
+    /// The char start offsets of the cached line, built on demand.
+    fn starts(&mut self) -> &[u32] {
+        if self.offsets.is_empty() {
+            let line = self.line.as_ref().map_or("", |(_, t)| t.as_str());
+            self.offsets.clear();
+            self.offsets.extend(
+                line.char_indices()
+                    .chain(std::iter::once((line.len(), ' ')))
+                    .map(|(b, _)| b as u32),
+            );
+        }
+        &self.offsets
     }
 
     pub fn len_bytes(&self) -> usize {
@@ -52,6 +73,7 @@ impl<'a> Buf<'a> {
                 String::new()
             };
             self.line = Some((l, text));
+            self.offsets.clear();
         }
         self.line.as_ref().map_or("", |(_, t)| t.as_str())
     }
@@ -66,7 +88,11 @@ impl<'a> Buf<'a> {
     }
 
     pub fn line_len(&mut self, l: usize) -> usize {
-        self.line(l).chars().count()
+        self.line(l);
+        if self.offsets.is_empty() {
+            return self.line(l).chars().count();
+        }
+        self.offsets.len() - 1
     }
 
     pub fn line_len_bytes(&mut self, l: usize) -> usize {
@@ -87,11 +113,9 @@ impl<'a> Buf<'a> {
     }
 
     pub fn char_at(&mut self, p: Pos) -> Option<char> {
-        let line = self.line(p.line);
-        if p.col >= line.chars().count() {
-            return None;
-        }
-        line.chars().nth(p.col)
+        self.line(p.line);
+        let at = *self.starts().get(p.col)? as usize;
+        self.line(p.line).get(at..).and_then(|t| t.chars().next())
     }
 
     pub fn char_idx(&self, byte: usize) -> Option<char> {
@@ -146,6 +170,15 @@ impl<'a> Buf<'a> {
 
     pub fn slice(&self, a: usize, b: usize) -> String {
         self.doc.slice_bytes(a, b)
+    }
+
+    /// The latest byte at or before `byte` that starts a char (or ends the text).
+    pub fn floor(&self, byte: usize) -> usize {
+        let mut b = byte.min(self.len_bytes());
+        while b > 0 && !self.doc.is_char_boundary(b) {
+            b -= 1;
+        }
+        b
     }
 
     pub fn clamp(&mut self, p: Pos, past_end: bool) -> Pos {
