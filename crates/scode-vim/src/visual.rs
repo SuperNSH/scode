@@ -642,19 +642,24 @@ pub(crate) fn start_block_insert(
         replace(edits, at, at, &" ".repeat(col - len));
     }
     vm.eng.block = Some(block);
-    insert::put(vm, Pos::new(first, col.min(len)));
+    insert::put(vm, Pos::new(first, col));
 }
 
 /// Copies the text typed on a block's first line to its other lines.
 pub(crate) fn finish_block_insert(vm: &mut VimKeymap, buf: &mut Buf, edits: &mut Vec<Edit>) {
-    let Some(b) = vm.eng.block.take() else { return };
+    let Some(b) = vm.eng.block.take() else {
+        return;
+    };
     let cur = vm.cursor;
     let len = buf.line_len(b.first);
-    if cur.line != b.first || len <= b.line_len || buf.rope_lines().saturating_sub(1) < b.last {
+    // why: the first line was padded to the block's column before typing, so that is where
+    // the typed text starts and only the chars up to the cursor are the typed ones.
+    let base = b.line_len.max(b.col);
+    if cur.line != b.first || len <= base || buf.rope_lines().saturating_sub(1) < b.last {
         return;
     }
-    let n = len - b.line_len;
-    let start = b.col.min(b.line_len);
+    let n = len - base;
+    let start = b.col.min(base);
     let line = buf.line_to_string(b.first);
     let text: String = line.chars().skip(start).take(n).collect();
     for l in b.first + 1..=b.last {
