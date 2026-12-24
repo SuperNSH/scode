@@ -103,12 +103,14 @@ impl Channel {
         if !control.push(SendAncillaryMessage::ScmRights(fds)) {
             return Err(ScodeError::internal("ancillary buffer too small"));
         }
-        let sent = rustix::net::sendmsg(
-            self.stream.as_fd(),
-            &[std::io::IoSlice::new(&prefix)],
-            &mut control,
-            SendFlags::empty(),
-        )
+        let sent = retry_on_intr(|| {
+            rustix::net::sendmsg(
+                self.stream.as_fd(),
+                &[std::io::IoSlice::new(&prefix)],
+                &mut control,
+                SendFlags::empty(),
+            )
+        })
         .map_err(std::io::Error::from)?;
         if sent != PREFIX_LEN {
             return Err(ScodeError::new(
@@ -168,12 +170,14 @@ impl Channel {
     fn recv_prefix_chunk(&mut self, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> ScodeResult<usize> {
         let mut control = Control::new();
         let mut control = RecvAncillaryBuffer::new(&mut control.0);
-        let msg = rustix::net::recvmsg(
-            self.stream.as_fd(),
-            &mut [std::io::IoSliceMut::new(buf)],
-            &mut control,
-            RecvFlags::empty(),
-        )
+        let msg = retry_on_intr(|| {
+            rustix::net::recvmsg(
+                self.stream.as_fd(),
+                &mut [std::io::IoSliceMut::new(buf)],
+                &mut control,
+                RecvFlags::empty(),
+            )
+        })
         .map_err(std::io::Error::from)?;
         for message in control.drain() {
             if let RecvAncillaryMessage::ScmRights(received) = message {
@@ -232,6 +236,19 @@ pub fn verify_shm_fd(fd: BorrowedFd, len: u64) -> ScodeResult<()> {
 
 fn poisoned() -> ScodeError {
     ScodeError::internal("channel writer lock poisoned")
+}
+
+/// Runs a socket call again when a signal interrupts it: `EINTR` means nothing was
+/// transferred, so the retry neither duplicates nor loses a frame.
+pub(crate) fn retry_on_intr<T>(
+    mut call: impl FnMut() -> rustix::io::Result<T>,
+) -> rustix::io::Result<T> {
+    loop {
+        match call() {
+            Err(rustix::io::Errno::INTR) => continue,
+            other => return other,
+        }
+    }
 }
 
 #[cfg(test)]

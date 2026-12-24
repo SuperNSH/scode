@@ -20,7 +20,9 @@ use rustix::event::{PollFd, PollFlags, poll};
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use serde_json::{Value, json};
 
-use crate::ipc::{Channel, Frame, Limits, Op, PixelSource, Reply, Request, ShmSlot, WireError};
+use crate::ipc::{
+    Channel, Frame, Limits, Op, PixelSource, Reply, Request, ShmSlot, WireError, retry_on_intr,
+};
 
 /// Request handler of a service.
 pub trait Dispatch: Send + 'static {
@@ -237,6 +239,8 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
         ];
         let ready = match poll(&mut fds, None) {
             Ok(ready) => ready,
+            // why: a signal interrupts poll with EINTR even under SA_RESTART; the socket is fine.
+            Err(rustix::io::Errno::INTR) => continue,
             Err(error) => {
                 let _ = writeln!(std::io::stderr(), "scode-service: poll: {error}");
                 return ExitCode::from(EXIT_SOCKET);
@@ -366,7 +370,7 @@ fn worker_loop(
             dispatch_result(&mut dispatch, &job.request)
         };
         let _ = done.send((job.request.id, job.request.generation, outcome));
-        let _ = rustix::io::write(&wake, &[1]);
+        let _ = retry_on_intr(|| rustix::io::write(&wake, &[1]));
         busy.store(false, Ordering::Release);
     }
 }

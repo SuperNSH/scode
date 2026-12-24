@@ -349,7 +349,7 @@ impl Service {
     }
 
     fn wake_reader(&self) {
-        let _ = rustix::io::write(&self.wake, &[1]);
+        let _ = crate::ipc::retry_on_intr(|| rustix::io::write(&self.wake, &[1]));
     }
 
     /// Reaps the child if it has exited. The group is signalled first, while the zombie still
@@ -1155,7 +1155,14 @@ fn wait_readable(
         PollFd::new(wake, PollFlags::IN),
     ];
     loop {
-        poll(&mut fds, None)?;
+        match poll(&mut fds, None) {
+            // why: a signal (profiler sampler, timer) interrupts poll with EINTR even under
+            // SA_RESTART; it says nothing about the service.
+            Err(rustix::io::Errno::INTR) => continue,
+            other => {
+                other?;
+            }
+        }
         let socket = fds[0].revents();
         if socket.contains(PollFlags::IN)
             || socket.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)

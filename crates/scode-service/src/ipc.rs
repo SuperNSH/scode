@@ -17,4 +17,6 @@ pub use wire::{
 };
 
 #[cfg(feature = "host")]
+pub(crate) use channel::retry_on_intr;
+#[cfg(feature = "host")]
 pub use channel::{Channel, MAX_FDS_PER_FRAME, Received, verify_shm_fd};
