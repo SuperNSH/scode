@@ -1,9 +1,10 @@
 //! The ticker: the only thread `scode-ext-host` adds.
 //!
 //! It owns every clock in the process (`Instant::now` / `SystemTime::now` appear nowhere else
-//! in this crate). While a call is in flight it wakes every [`TICK_PERIOD`] and advances the
-//! wasmtime epoch by the milliseconds elapsed, so a 50-tick deadline is 50 ms of wall time and a
-//! guest looping on a host call is interrupted (fuel alone cannot stop it). When nothing is in
+//! in this crate). While a call or an instantiation is in flight it wakes every [`TICK_PERIOD`]
+//! and advances the wasmtime epoch by the milliseconds elapsed, so a 50-tick deadline is 50 ms
+//! of wall time and a guest looping on a host call (or a start function doing so) is
+//! interrupted (fuel alone cannot stop it). When nothing is in
 //! flight it blocks on a condvar with no timeout: 0 wakeups at idle.
 //!
 //! It also drives the two timers of the host:
@@ -11,7 +12,8 @@
 //!   ([`Ticker::set_active`]); cancelled by a later [`Ticker::set_active`] above zero (a new
 //!   `activate`), postponed by any request served while it counts ([`Ticker::activity`]). On
 //!   expiry the process exits 0 (the socket closes; the supervisor sees EOF and reaps). A
-//!   request still being served defers the exit until it completes.
+//!   request still being served defers the exit until it is answered and its reply written
+//!   ([`REPLY_GRACE`] after the answer).
 //! * **kill** — a call in flight longer than [`KILL_AFTER`] gets the epoch pushed far past any
 //!   deadline, which traps the guest at its next epoch check (the 2 s hard kill of PRD 070 §8).
 
@@ -27,14 +29,18 @@ pub const TICK_PERIOD: Duration = Duration::from_millis(10);
 pub const IDLE_EXIT: Duration = Duration::from_secs(2);
 /// A call in flight this long is killed.
 pub const KILL_AFTER: Duration = Duration::from_secs(2);
-/// Epoch ticks pushed by a kill or a cancel: far past any per-call deadline, far below the
-/// instantiation deadline (`scode_ext::wasm::INSTANTIATION_EPOCH_TICKS`).
+/// After a request is answered the loop still has to write the reply; the idle exit waits this
+/// long for it (the write is a socket send that normally takes microseconds).
+pub const REPLY_GRACE: Duration = Duration::from_millis(100);
+/// Epoch ticks pushed by a kill or a cancel: far past any per-call or instantiation deadline
+/// (both are at most the activation budget, 500 ticks by default).
 pub const PUSH_TICKS: u64 = 1_000_000;
 
 struct Timers {
     in_flight: u32,
     active: usize,
     serving: u32,
+    served_at: Option<Instant>,
     idle_deadline: Option<Instant>,
     in_flight_since: Option<Instant>,
 }
@@ -81,6 +87,7 @@ impl Ticker {
                     in_flight: 0,
                     active: 0,
                     serving: 0,
+                    served_at: None,
                     idle_deadline: None,
                     in_flight_since: None,
                 }),
@@ -154,7 +161,8 @@ impl Ticker {
         }
     }
 
-    /// Marks a request being served (defers the idle exit until it is answered).
+    /// Marks a request being served (defers the idle exit until it is answered, then for
+    /// [`REPLY_GRACE`] more so the reply is written first).
     pub fn serving(&self) -> Serving {
         self.lock().serving += 1;
         Serving {
@@ -242,6 +250,7 @@ impl Drop for Serving {
     fn drop(&mut self) {
         let mut timers = self.shared.timers.lock().unwrap_or_else(|e| e.into_inner());
         timers.serving = timers.serving.saturating_sub(1);
+        timers.served_at = Some(Instant::now());
         drop(timers);
         self.shared.cv.notify_all();
     }
@@ -288,14 +297,24 @@ fn run(shared: Arc<Shared>) {
         last_tick = None;
         match timers.idle_deadline {
             Some(deadline) if now >= deadline => {
-                if timers.serving == 0 {
+                let reply_written = timers
+                    .served_at
+                    .is_none_or(|answered| now >= answered + REPLY_GRACE);
+                if timers.serving == 0 && reply_written {
                     drop(timers);
                     std::process::exit(0);
                 }
-                timers = shared
-                    .cv
-                    .wait(timers)
-                    .unwrap_or_else(|error| error.into_inner());
+                timers = match timers.served_at {
+                    Some(answered) if timers.serving == 0 => wait_for(
+                        &shared,
+                        timers,
+                        (answered + REPLY_GRACE).saturating_duration_since(now),
+                    ),
+                    _ => shared
+                        .cv
+                        .wait(timers)
+                        .unwrap_or_else(|error| error.into_inner()),
+                }
             }
             Some(deadline) => {
                 timers = wait_for(&shared, timers, deadline - now);

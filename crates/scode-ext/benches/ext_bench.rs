@@ -54,6 +54,7 @@ fn receipt_log_append(bencher: Bencher) {
         let receipt = ConsentReceipt {
             extension: format!("ext.acme.e{index}"),
             version: "1.0.0".into(),
+            digest: "sha256:7d0f".into(),
             capability: Capability::EditorRead,
             scope: "workspace:/home/me/proj".into(),
             granted_at_ms: index,

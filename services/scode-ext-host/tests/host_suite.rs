@@ -956,17 +956,20 @@ fn document_over_one_mib_is_e_parse_and_chunking_works() {
     .unwrap());
     assert_eq!(final_reply["bytes"], 6);
     assert_eq!(final_reply["final"], true);
-    let too_big = req(
-        &supervisor,
-        &handle,
-        custom("document"),
-        serde_json::json!({"doc": doc, "text": "y".repeat(1024 * 1024 + 1)}),
+    let too_big = expect_err(
+        &req(
+            &supervisor,
+            &handle,
+            custom("document"),
+            serde_json::json!({"doc": doc, "text": "y".repeat(1024 * 1024 + 1)}),
+        )
+        .unwrap(),
+        ErrorCode::Parse,
     );
     assert!(
-        too_big.is_err(),
-        "the wire refuses a 1 MiB header before it leaves"
+        too_big.message.contains("over"),
+        "a 1 MiB + 1 request travels in the payload and is refused by the host: {too_big:?}"
     );
-    eprintln!("wire refusal of a 1 MiB header: {:?}", too_big.unwrap_err());
     supervisor.close(&handle).unwrap();
 }
 

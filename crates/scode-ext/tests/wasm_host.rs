@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use scode_ext::capability::Capability;
 use scode_ext::wasm::{Host, HostBackend, Instance, Limits, OP_EDITOR_READ};
-use scode_proto::ErrorCode;
+use scode_proto::{ErrorCode, ScodeResult};
 
 const WELL_BEHAVED: &str = include_str!("fixtures/well_behaved.wat");
 const FUEL_LOOP: &str = include_str!("fixtures/fuel_loop.wat");
@@ -16,6 +16,27 @@ const EPOCH_BLOCKED: &str = include_str!("fixtures/epoch_blocked.wat");
 const MEMORY_HOG: &str = include_str!("fixtures/memory_hog.wat");
 const FOREIGN_IMPORT: &str = include_str!("fixtures/foreign_import.wat");
 const WASI_IMPORT: &str = include_str!("fixtures/wasi_import.wat");
+const TWO_MEMORIES: &str = include_str!("fixtures/two_memories.wat");
+const START_LOOP: &str = include_str!("fixtures/start_loop.wat");
+
+/// `well_behaved.wat` (one memory of its own) plus `count` core modules, each owning one
+/// 1-page memory.
+fn many_memories(count: usize) -> String {
+    let mut extra = String::new();
+    for index in 0..count {
+        extra.push_str(&format!("(core module $x{index} (memory 1))\n"));
+    }
+    for index in 0..count {
+        extra.push_str(&format!(
+            "(core instance $xi{index} (instantiate $x{index}))\n"
+        ));
+    }
+    WELL_BEHAVED.replacen(
+        "  (core module $m\n",
+        &format!("{extra}  (core module $m\n"),
+        1,
+    )
+}
 
 struct NoEditor;
 
@@ -147,6 +168,121 @@ fn memory_cap_traps() {
     let error = instance.call("hog", "{}").unwrap_err();
     assert_eq!(error.code, ErrorCode::Permission);
     assert_eq!(instance.fault().map(|f| f.reason.as_str()), Some("memory"));
+}
+
+#[test]
+fn m31_memories_of_one_instance_share_the_cap() {
+    let host = Host::new(Limits::default()).unwrap();
+    let component = host.compile(TWO_MEMORIES).unwrap();
+    let mut instance = Instance::new(&host, &component, Box::new(NoEditor), &[]).unwrap();
+    let error = instance.activate().unwrap_err();
+    assert!(
+        error
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("activate refused: ")),
+        "a memory past the store-wide cap must be refused: {error:?}"
+    );
+    assert_eq!(
+        instance.fault().map(|f| f.reason.as_str()),
+        Some("protocol")
+    );
+
+    let roomy = Host::new(Limits {
+        memory_pages: 4096,
+        ..Limits::default()
+    })
+    .unwrap();
+    let mut instance = Instance::new(
+        &roomy,
+        &roomy.compile(TWO_MEMORIES).unwrap(),
+        Box::new(NoEditor),
+        &[],
+    )
+    .unwrap();
+    instance.activate().unwrap();
+    assert_eq!(instance.call("echo", "x").unwrap(), "x");
+}
+
+#[test]
+fn m31_memories_per_instance_are_capped() {
+    let host = Host::new(Limits::default()).unwrap();
+    let fits = host.compile(&many_memories(63)).unwrap();
+    assert!(Instance::new(&host, &fits, Box::new(NoEditor), &[]).is_ok());
+    let over = host.compile(&many_memories(64)).unwrap();
+    let error = Instance::new(&host, &over, Box::new(NoEditor), &[]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Permission, "{error:?}");
+    assert!(error.message.contains("memory"), "{error:?}");
+}
+
+/// Sleeps on the host side for 20 ms per `editor.read`; bumps the engine epoch only when
+/// `tick` is set, like the host's ticker would while a call is in flight.
+struct SlowEditor {
+    tick: bool,
+    engine: wasmtime::Engine,
+}
+
+impl HostBackend for SlowEditor {
+    fn editor_read(
+        &mut self,
+        start_line: u32,
+        start_col: u32,
+        end_line: u32,
+        end_col: u32,
+    ) -> Result<String, String> {
+        std::thread::sleep(Duration::from_millis(20));
+        if self.tick {
+            for _ in 0..1000 {
+                self.engine.increment_epoch();
+            }
+        }
+        Ok(format!("{start_line}:{start_col}-{end_line}:{end_col}"))
+    }
+}
+
+fn start_loop(host: &Host, tick: bool) -> (ScodeResult<Instance>, Duration) {
+    let component = host.compile(START_LOOP).unwrap();
+    let backend = SlowEditor {
+        tick,
+        engine: host.engine().clone(),
+    };
+    let started = Instant::now();
+    let outcome = Instance::new(
+        host,
+        &component,
+        Box::new(backend),
+        &[Capability::EditorRead],
+    );
+    (outcome, started.elapsed())
+}
+
+#[test]
+fn m31_instantiation_runs_under_the_epoch_deadline() {
+    let host = Host::new(Limits::default()).unwrap();
+    let (outcome, wall) = start_loop(&host, true);
+    eprintln!("measured: start function looping on 20 ms host calls, ticked: {wall:?}");
+    let error = outcome.unwrap_err();
+    assert!(wall < Duration::from_millis(500), "{wall:?}");
+    assert_eq!(error.code, ErrorCode::Timeout, "{error:?}");
+    assert_eq!(error.message, "extension fault: epoch");
+}
+
+#[test]
+fn m31_instantiation_past_the_budget_without_a_ticker_is_epoch() {
+    let host = Host::new(Limits::default()).unwrap();
+    let (outcome, wall) = start_loop(&host, false);
+    eprintln!("measured: start function looping on 20 ms host calls, unticked: {wall:?}");
+    let error = outcome.unwrap_err();
+    assert!(wall >= Duration::from_millis(790), "{wall:?}");
+    assert_eq!(error.code, ErrorCode::Timeout, "{error:?}");
+    assert_eq!(error.message, "extension fault: epoch");
+    assert!(
+        error
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("instantiation took")),
+        "{error:?}"
+    );
 }
 
 #[test]

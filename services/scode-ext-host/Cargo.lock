@@ -1078,6 +1078,7 @@ dependencies = [
  "scode-service",
  "serde",
  "serde_json",
+ "sha2",
  "wasmtime",
  "wat",
 ]
