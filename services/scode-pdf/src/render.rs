@@ -18,6 +18,9 @@ use crate::tiles::{PageSize, page_pixels};
 pub const MAX_SCALE: f64 = 64.0;
 /// A tile's longest side.
 pub const MAX_TILE_SIDE: u32 = 512;
+/// Most pixel bytes one reply carries (the host's payload cap is 256 MiB; a whole page above
+/// this is asked for as tiles). reader-core would render up to 1 GiB, which no reply can hold.
+pub const MAX_RENDER_BYTES: u64 = 128 << 20;
 
 /// `render` params.
 #[derive(Deserialize, Debug)]
@@ -127,6 +130,20 @@ pub fn render(
     };
     if let Some(region) = tile {
         request = request.region(region);
+    }
+    let region = request.resolved_region(size);
+    let bytes = u64::from(region.w) * u64::from(region.h) * 4;
+    if bytes > MAX_RENDER_BYTES {
+        return Err(ScodeError::new(
+            ErrorCode::Parse,
+            format!(
+                "a whole-page render of {}x{} px is {} MiB, over the {} MiB a reply carries; ask for tiles",
+                region.w,
+                region.h,
+                bytes >> 20,
+                MAX_RENDER_BYTES >> 20
+            ),
+        ));
     }
     let bitmap: Bitmap = guard.run(reader_core::memtag::Tag::Render, |token| {
         doc.render(&request, token)

@@ -12,9 +12,13 @@ use crate::memory::{self, Guard};
 use crate::service::page_sizes;
 use crate::tiles::PageSize;
 
-/// Pages `Document::page_sizes_quick` measures exactly before it estimates.
+/// Pages `Document::page_sizes_quick` measures before it would estimate the rest; `open` reads
+/// the rest itself up to [`SIZES_EXACT_MAX_PAGES`] pages.
 pub const QUICK_EXACT_PAGES: usize = 500;
-/// Outline entries in one reply (the header is capped at 64 KiB).
+/// Up to this many pages, `open` reads every page's size rather than laying a long document out
+/// with an estimate.
+pub const SIZES_EXACT_MAX_PAGES: usize = 20_000;
+/// Outline entries in one reply (the rest through `outline { offset }`).
 pub const OUTLINE_PAGE: usize = 200;
 
 /// `open` params.
@@ -28,69 +32,84 @@ pub struct OpenParams {
 /// What `open` returns.
 #[derive(Debug)]
 pub struct Opened {
-    /// The document, `None` when it is encrypted and the password is missing.
+    /// The document, `None` when it is encrypted and the password is missing or wrong.
     pub document: Option<Document>,
     /// The reply's result.
     pub result: Value,
 }
 
-/// Opens the read-only file behind fd 0. An encrypted document without a (valid) password is
-/// `ok` with `encrypted: true` and no pages; the next `open { password }` tries again.
+/// Opens the read-only file behind fd 0. A document that needs a password is `ok` with
+/// `encrypted: true` and no pages (`passwordRejected` when one was given and did not open it);
+/// the next `open { password }` tries again. Every stage after parsing checks the cancel token,
+/// so a `cancel` or the memory watchdog stops before the outline is read.
 pub fn open(file: std::fs::File, params: OpenParams, guard: Guard) -> ScodeResult<Opened> {
     let started = Instant::now();
     let password = params.password.as_deref();
-    let outcome = guard.run(reader_core::memtag::Tag::Open, |_| {
-        Document::open_file(file, "<fd0>", password)
-    });
-    let doc = match outcome {
-        Ok(doc) => doc,
-        Err(error) if error.code == ErrorCode::Parse && error.message.contains("encrypted") => {
-            return Ok(Opened {
-                document: None,
-                result: json!({ "encrypted": true, "pageCount": null, "pages": [], "outline": [] }),
-            });
+    let stopped = || reader_core::Error::new(reader_core::ErrorKind::Cancelled, "cancelled");
+    let outcome = guard.run(reader_core::memtag::Tag::Open, |token| {
+        let doc = Document::open_file(file, "<fd0>", password)?;
+        if token.is_cancelled() {
+            return Err(stopped());
         }
-        Err(error) => return Err(error),
-    };
-    doc.set_text_index_budget(memory::BUDGET / 4);
-    let count = doc.page_count();
-    let visible: Vec<usize> = (0..count.min(QUICK_EXACT_PAGES)).collect();
-    let (sizes, exact) = doc.page_sizes_quick(&visible);
-    let sizes = if exact || sizes.len() == count {
-        sizes
-    } else {
-        doc.page_sizes()
-    };
-    let (outline, outline_truncated) = flatten_outline(&doc.outline(), OUTLINE_PAGE);
-    let info = doc.info();
-    let repairs = doc.repairs().len();
-    let result = json!({
-        "pageCount": count,
-        "pages": page_sizes(&sizes),
-        "exactSizes": exact || sizes.len() == count,
-        "outline": outline,
-        "outlineTruncated": outline_truncated,
-        "encrypted": doc.is_encrypted(),
-        "info": {
-            "title": info.title,
-            "author": info.author,
-            "subject": info.subject,
-            "keywords": info.keywords,
-            "creator": info.creator,
-            "producer": info.producer,
-            "creationDate": info.creation_date,
-            "modificationDate": info.modification_date,
-            "pdfVersion": info.pdf_version,
-            "pageLayout": info.page_layout,
-            "direction": info.direction,
-        },
-        "repairs": repairs,
-        "ms": json!(started.elapsed().as_secs_f64() * 1000.0),
+        doc.set_text_index_budget(memory::BUDGET / 4);
+        let count = doc.page_count();
+        let visible: Vec<usize> = (0..count.min(QUICK_EXACT_PAGES)).collect();
+        let (sizes, exact) = doc.page_sizes_quick(&visible);
+        // why: page_sizes_quick gives every page past 500 the first page's size, which a host laid out with as exact.
+        let (sizes, exact) = if exact || count > SIZES_EXACT_MAX_PAGES {
+            (sizes, exact)
+        } else {
+            (doc.page_sizes(), true)
+        };
+        if token.is_cancelled() {
+            return Err(stopped());
+        }
+        let (outline, outline_truncated) = flatten_outline(&doc.outline(), OUTLINE_PAGE);
+        let info = doc.info();
+        let repairs = doc.repairs().len();
+        let result = json!({
+            "pageCount": count,
+            "pages": page_sizes(&sizes),
+            "exactSizes": exact,
+            "outline": outline,
+            "outlineTruncated": outline_truncated,
+            "encrypted": false,
+            "wasEncrypted": doc.is_encrypted(),
+            "info": {
+                "title": info.title,
+                "author": info.author,
+                "subject": info.subject,
+                "keywords": info.keywords,
+                "creator": info.creator,
+                "producer": info.producer,
+                "creationDate": info.creation_date,
+                "modificationDate": info.modification_date,
+                "pdfVersion": info.pdf_version,
+                "pageLayout": info.page_layout,
+                "direction": info.direction,
+            },
+            "repairs": repairs,
+            "ms": json!(started.elapsed().as_secs_f64() * 1000.0),
+        });
+        Ok(Opened {
+            document: Some(doc),
+            result,
+        })
     });
-    Ok(Opened {
-        document: Some(doc),
-        result,
-    })
+    match outcome {
+        Ok(opened) => Ok(opened),
+        Err(error) if error.code == ErrorCode::Permission => Ok(Opened {
+            document: None,
+            result: json!({
+                "encrypted": true,
+                "passwordRejected": params.password.is_some(),
+                "pageCount": null,
+                "pages": [],
+                "outline": [],
+            }),
+        }),
+        Err(error) => Err(error),
+    }
 }
 
 /// The outline, depth-first, `limit` entries at a time: `{ items, total, next }` where `next` is
