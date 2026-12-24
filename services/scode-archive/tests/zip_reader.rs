@@ -5,8 +5,9 @@
 mod common;
 
 use common::*;
+use scode_archive::caps;
 use scode_archive::listing::{Listing, canonical, is_safe};
-use scode_archive::zip::{Budget, Entry, read_directory, read_entry};
+use scode_archive::zip::{Budget, Cache, Entry, read_directory, read_entry};
 use scode_proto::ErrorCode;
 
 const TEXT: &[u8] = b"hello archive\n";
@@ -67,7 +68,7 @@ fn zip_crate_archives_round_trip() {
     let archive = open(&bytes).unwrap();
     assert_eq!(archive.entries.len(), 3);
     let names: Vec<&str> = archive.entries.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, ["stored.txt", "big/bin.dat", "empty-dir/"]);
+    assert_eq!(names, ["stored.txt", "big/bin.dat", "empty-dir"]);
     assert!(archive.entries[2].is_dir);
     assert_eq!(read_all(&bytes, "stored.txt"), b"plain");
     assert_eq!(read_all(&bytes, "big/bin.dat"), payload);
@@ -86,7 +87,7 @@ fn directory_entries_and_synthesised_folders() {
         b"",
     );
     let archive = open(&bytes).unwrap();
-    let listing = Listing::build(&archive.entries);
+    let listing = Listing::build(&archive.entries).unwrap();
     let root = listing.list(&archive.entries, "/", 0, 100).unwrap();
     assert_eq!(root["total"], 2);
     assert_eq!(root["entries"][0]["path"], "/deep");
@@ -100,8 +101,10 @@ fn directory_entries_and_synthesised_folders() {
     assert_eq!(deep["entries"][0]["isDir"], false);
     let tree = listing.tree("/").unwrap();
     assert_eq!(tree["nodes"], 3);
-    assert_eq!(tree["children"][0]["path"], "/deep");
-    assert_eq!(tree["children"][0]["children"][0]["path"], "/deep/nested");
+    assert_eq!(
+        tree["directories"],
+        serde_json::json!(["/deep", "/deep/nested", "/empty"])
+    );
 }
 
 #[test]
@@ -144,7 +147,7 @@ fn utf8_and_cp437_names() {
     let archive = open(&bytes).unwrap();
     assert_eq!(archive.entries[0].name, "ünïcode/文件.txt");
     assert_eq!(read_all(&bytes, "ünïcode/文件.txt"), "héllo".as_bytes());
-    let listing = Listing::build(&archive.entries);
+    let listing = Listing::build(&archive.entries).unwrap();
     let page = listing.list(&archive.entries, "/ünïcode", 0, 10).unwrap();
     assert_eq!(page["entries"][0]["path"], "/ünïcode/文件.txt");
 
@@ -464,8 +467,15 @@ fn partial_reads_and_eof() {
     let archive = open(&bytes).unwrap();
     let entry = &archive.entries[0];
     let full = TEXT.repeat(1000);
-    let mut budget = Budget::default();
-    let mid = read_entry(&bytes[..], archive.len, entry, 100, 50, &mut budget).unwrap();
+    let mid = read_entry(
+        &bytes[..],
+        archive.len,
+        entry,
+        100,
+        50,
+        &mut Budget::default(),
+    )
+    .unwrap();
     assert_eq!(mid.bytes, full[100..150]);
     assert!(!mid.eof);
     let tail = read_entry(
@@ -474,7 +484,7 @@ fn partial_reads_and_eof() {
         entry,
         full.len() as u64 - 5,
         50,
-        &mut budget,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(tail.bytes, full[full.len() - 5..]);
@@ -485,7 +495,7 @@ fn partial_reads_and_eof() {
         entry,
         full.len() as u64 + 10,
         50,
-        &mut budget,
+        &mut Budget::default(),
     )
     .unwrap();
     assert!(past.bytes.is_empty());
@@ -498,26 +508,26 @@ fn partial_reads_and_eof() {
 }
 
 #[test]
-fn zip_bomb_ratio_is_refused_before_and_during_inflate() {
+fn a_zip_bomb_reads_only_what_is_asked_for() {
     let zeros = vec![0u8; 8 << 20];
-    let mut bomb = RawEntry::deflated("bomb", &zeros);
-    bomb.compressed = raw_deflate(&zeros);
+    let bomb = RawEntry::deflated("bomb", &zeros);
     let ratio = bomb.size as f64 / bomb.compressed.len() as f64;
     assert!(ratio > 1000.0, "fixture ratio {ratio}");
     let bytes = build(&[bomb], b"");
     let archive = open(&bytes).unwrap();
-    let error = read_entry(
+    let mut budget = Budget::default();
+    let read = read_entry(
         &bytes[..],
         archive.len,
         &archive.entries[0],
         0,
         64 * 1024,
-        &mut Budget::default(),
+        &mut budget,
     )
-    .err()
     .unwrap();
-    assert_eq!(error.code, ErrorCode::Unsupported);
-    assert!(error.message.contains("bomb"), "{error:?}");
+    assert_eq!(read.bytes.len(), 64 * 1024);
+    assert_eq!(budget.produced, 64 * 1024);
+    assert!(!read.eof);
 
     let honest = RawEntry::deflated("ok", &vec![0u8; 256 * 1024]);
     let bytes = build(&[honest], b"");
@@ -613,7 +623,7 @@ fn zip_slip_names_are_listed_but_refused() {
     ];
     let bytes = build(&entries, b"");
     let archive = open(&bytes).unwrap();
-    let listing = Listing::build(&archive.entries);
+    let listing = Listing::build(&archive.entries).unwrap();
     assert!(!is_safe("../x"));
     assert!(!is_safe("/etc/passwd"));
     assert!(!is_safe("C:\\x"));
@@ -623,7 +633,15 @@ fn zip_slip_names_are_listed_but_refused() {
     assert_eq!(canonical("/a//b/./c/"), "a/b/c");
     for name in ["../x", "/etc/passwd", "C:\\x", "ok/../../x"] {
         let error = listing
-            .read(&bytes[..], &archive, name, 0, 10, &mut Budget::default())
+            .read(
+                &bytes[..],
+                &archive,
+                name,
+                0,
+                10,
+                &mut Budget::default(),
+                &mut Cache::default(),
+            )
             .err()
             .unwrap();
         assert_eq!(error.code, ErrorCode::Permission, "{name}: {error:?}");
@@ -636,6 +654,7 @@ fn zip_slip_names_are_listed_but_refused() {
             0,
             10,
             &mut Budget::default(),
+            &mut Cache::default(),
         )
         .unwrap();
     assert_eq!(read.bytes, b"fine");
@@ -651,7 +670,15 @@ fn zip_slip_names_are_listed_but_refused() {
     assert_eq!(etc["entries"][0]["path"], "/etc/passwd");
     assert_eq!(etc["entries"][0]["isDir"], false);
     let error = listing
-        .read(&bytes[..], &archive, "/..", 0, 10, &mut Budget::default())
+        .read(
+            &bytes[..],
+            &archive,
+            "/..",
+            0,
+            10,
+            &mut Budget::default(),
+            &mut Cache::default(),
+        )
         .err()
         .unwrap();
     assert!(error.message.contains("directory"), "{error:?}");
@@ -663,6 +690,7 @@ fn zip_slip_names_are_listed_but_refused() {
             0,
             10,
             &mut Budget::default(),
+            &mut Cache::default(),
         )
         .err()
         .unwrap();
@@ -682,7 +710,7 @@ fn list_pages_are_sorted_bounded_and_paged() {
     entries.extend((0..7).map(|i| RawEntry::stored(&format!("d{i}/"), b"")));
     let bytes = build(&entries, b"");
     let archive = open(&bytes).unwrap();
-    let listing = Listing::build(&archive.entries);
+    let listing = Listing::build(&archive.entries).unwrap();
     let first = listing.list(&archive.entries, "/", 0, 500).unwrap();
     assert_eq!(first["total"], 2007);
     assert_eq!(first["len"], 500);
@@ -699,9 +727,10 @@ fn list_pages_are_sorted_bounded_and_paged() {
     );
     assert_eq!(paths[7], "/f0.txt");
     let second = listing.list(&archive.entries, "/", 500, 5000).unwrap();
-    assert!(second["len"].as_u64().unwrap() < 5000);
+    assert_eq!(second["len"], 1507);
+    assert_eq!(second["eof"], true);
     assert!(
-        second.to_string().len() < 65_536,
+        second.to_string().len() < caps::REPLY_BUDGET,
         "{}",
         second.to_string().len()
     );
@@ -718,11 +747,15 @@ fn list_pages_are_sorted_bounded_and_paged() {
         .map(|i| RawEntry::stored(&format!("dir{i}/"), b""))
         .collect();
     let archive = open(&build(&many_dirs, b"")).unwrap();
-    let listing = Listing::build(&archive.entries);
+    let listing = Listing::build(&archive.entries).unwrap();
     let tree = listing.tree("/").unwrap();
-    assert_eq!(tree["truncated"], true);
-    assert!(tree.to_string().len() < 65_536);
-    assert!(tree["nodes"].as_u64().unwrap() < 5000);
+    assert_eq!(tree["truncated"], false);
+    assert!(tree.to_string().len() < caps::REPLY_BUDGET);
+    assert_eq!(tree["nodes"], 5000);
+    let directories = tree["directories"].as_array().unwrap();
+    assert_eq!(directories.len(), 5000);
+    assert_eq!(directories[1], "/dir1");
+    assert_eq!(directories[4999], "/dir999");
 }
 
 #[test]
@@ -730,7 +763,7 @@ fn entry_struct_fields_round_trip_through_listing() {
     let bytes = build(&[RawEntry::deflated("z", &TEXT.repeat(10))], b"");
     let archive = open(&bytes).unwrap();
     let entry: &Entry = &archive.entries[0];
-    let listing = Listing::build(&archive.entries);
+    let listing = Listing::build(&archive.entries).unwrap();
     let page = listing.list(&archive.entries, "/", 0, 10).unwrap();
     assert_eq!(page["entries"][0]["size"], entry.size);
     assert_eq!(page["entries"][0]["compressed"], entry.compressed);

@@ -43,8 +43,8 @@ fn open_10k_entries(bencher: Bencher) {
     bencher.bench(|| {
         let archive = read_directory(&bytes[..]).unwrap();
         assert_eq!(archive.entries.len(), 11_201);
-        let listing = Listing::build(&archive.entries);
-        assert_eq!(listing.index.len(), 11_201);
+        let listing = Listing::build(&archive.entries).unwrap();
+        assert_eq!(listing.len(), 11_201);
     });
 }
 
@@ -52,10 +52,21 @@ fn open_10k_entries(bencher: Bencher) {
 fn list_page_500(bencher: Bencher) {
     let bytes = archive_10k();
     let archive = read_directory(&bytes[..]).unwrap();
-    let listing = Listing::build(&archive.entries);
+    let listing = Listing::build(&archive.entries).unwrap();
     bencher.bench(|| {
         let page = listing.list(&archive.entries, "/src", 0, 500).unwrap();
         assert_eq!(page["len"], 500);
+    });
+}
+
+#[divan::bench]
+fn list_page_500_at_offset_5000(bencher: Bencher) {
+    let bytes = archive_10k();
+    let archive = read_directory(&bytes[..]).unwrap();
+    let listing = Listing::build(&archive.entries).unwrap();
+    bencher.bench(|| {
+        let page = listing.list(&archive.entries, "/src", 5000, 500).unwrap();
+        assert_eq!(page["offset"], 5000);
     });
 }
 

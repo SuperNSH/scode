@@ -21,7 +21,7 @@ fn open(
 }
 
 #[test]
-fn f1_zip_bomb_is_refused_within_the_deadline() {
+fn f1_zip_bomb_output_is_bounded_by_the_size_caps() {
     let dir = scratch("bomb");
     let supervisor = Supervisor::new(config(&dir));
     let zeros = vec![0u8; 16 << 20];
@@ -38,24 +38,23 @@ fn f1_zip_bomb_is_refused_within_the_deadline() {
     )
     .expect("reply");
     let elapsed = started.elapsed();
-    let error = err(&reply);
-    assert_eq!(error.code, ErrorCode::Unsupported, "{error:?}");
-    assert!(error.message.contains("bomb"), "{error:?}");
-    assert!(
-        error.detail.as_deref().unwrap().contains(":1 > 1000:1"),
-        "{error:?}"
-    );
+    let Reply::Ok(frame) = &reply.reply else {
+        panic!("a file of zeros is legitimate: {:?}", reply.reply);
+    };
+    assert_eq!(frame.result["len"], 64 * 1024);
+    assert_eq!(reply.pixels.len(), 64 * 1024);
     assert!(
         elapsed < Duration::from_secs(2),
-        "refused after {elapsed:?}"
+        "answered after {elapsed:?}"
     );
-    eprintln!(
-        "f1: refused in {elapsed:?}: {}",
-        error.detail.as_deref().unwrap_or("")
-    );
+    eprintln!("f1: first 64 KiB of a 16 MiB zero file in {elapsed:?}");
     assert_eq!(handle.state(), ServiceState::Active);
     let status = ok(&req(&supervisor, &handle, Op::Status, serde_json::json!({})).unwrap());
-    assert_eq!(status["decompressed"], 0);
+    assert_eq!(
+        status["decompressed"],
+        64 * 1024,
+        "only what was asked for was inflated"
+    );
     assert_eq!(
         status["threads"],
         serde_json::Value::Null,
@@ -296,7 +295,7 @@ fn f7_non_zip_and_wrong_params_are_structured_and_service_survives() {
     assert_eq!(page["entries"][0]["path"], "/a/b.txt");
     assert_eq!(page["eof"], true);
     let skeleton = ok(&req(&supervisor, &handle2, tree(), serde_json::json!({})).unwrap());
-    assert_eq!(skeleton["children"][0]["path"], "/a");
+    assert_eq!(skeleton["directories"], serde_json::json!(["/a"]));
     assert_eq!(skeleton["truncated"], false);
     let read = req(
         &supervisor,
@@ -313,10 +312,14 @@ fn f7_non_zip_and_wrong_params_are_structured_and_service_survives() {
 }
 
 #[test]
-fn f8_header_budget_keeps_replies_under_64_kib() {
+fn f8_reply_budget_cuts_pages_that_cannot_be_shown_at_once() {
     let dir = scratch("budget");
     let supervisor = Supervisor::new(config(&dir));
+    let padding = "p".repeat(4000);
     let mut entries: Vec<RawEntry> = (0..3000)
+        .map(|i| RawEntry::stored(&format!("{padding}_{i}.txt"), &[]))
+        .collect();
+    let short: Vec<RawEntry> = (0..3000)
         .map(|i| {
             RawEntry::stored(
                 &format!("very_long_entry_name_number_{i}_padding_padding_padding.txt"),
@@ -347,9 +350,22 @@ fn f8_header_budget_keeps_replies_under_64_kib() {
     }
     assert_eq!(offset, 3040);
     assert!(pages > 1, "budget cut the page");
+    let handle2 = spawn(&supervisor, doc(&dir, "short.zip", &build(&short, b""))).unwrap();
+    open(&supervisor, &handle2);
+    let page = ok(&req(
+        &supervisor,
+        &handle2,
+        Op::List,
+        serde_json::json!({"offset": 0, "limit": 5000}),
+    )
+    .unwrap());
+    assert_eq!(page["len"], 3000);
+    assert_eq!(page["eof"], true);
     let skeleton = ok(&req(&supervisor, &handle, tree(), serde_json::json!({})).unwrap());
     assert_eq!(skeleton["nodes"], 40);
+    assert_eq!(skeleton["directories"].as_array().unwrap().len(), 40);
     assert_eq!(skeleton["truncated"], false);
+    assert_gone(&supervisor, &handle2, false);
     assert_gone(&supervisor, &handle, true);
 }
 
@@ -385,22 +401,21 @@ fn assert_gone(
 }
 
 #[test]
-fn f_multibyte_comment_cut_on_a_char_boundary_opens() {
+fn f_multibyte_comment_arrives_whole() {
     let dir = scratch("comment");
     let supervisor = Supervisor::new(config(&dir));
-    let mut comment = vec![b'a'; caps::HEADER_BUDGET / 2 - 1];
+    let mut comment = vec![b'a'; caps::MAX_COMMENT - 4];
     comment.extend_from_slice("é".as_bytes());
-    comment.extend_from_slice(&vec![b'b'; 1024]);
     let bytes = zip_bytes(&[("a.txt", false, b"content")], &comment);
     let handle = spawn(&supervisor, doc(&dir, "comment.zip", &bytes)).unwrap();
     let opened = open(&supervisor, &handle);
     let Reply::Ok(frame) = &opened.reply else {
-        panic!("comment cut inside a multi-byte char: {:?}", opened.reply);
+        panic!("a comment at the cap refused: {:?}", opened.reply);
     };
-    assert_eq!(frame.result["commentTruncated"], true, "{}", frame.result);
+    assert_eq!(frame.result["commentTruncated"], false, "{}", frame.result);
     let text = frame.result["comment"].as_str().unwrap();
-    assert_eq!(text.len(), caps::HEADER_BUDGET / 2 - 1);
-    assert!(text.ends_with('a'));
+    assert_eq!(text.len(), comment.len());
+    assert!(text.ends_with('é'));
     assert_eq!(handle.state(), ServiceState::Active);
     assert!(supervisor.quarantined().is_empty());
     supervisor.close(&handle).unwrap();
