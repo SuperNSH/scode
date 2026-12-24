@@ -2,11 +2,11 @@
 //!
 //! | op | params | result |
 //! |---|---|---|
-//! | `open` | `{ root, trusted? }` | `{ root, workdir, commonDir, gitDir, head: { oid, symbolicRef }, branch, upstream?, detached, bare, shallow, gitVersion, trusted }` |
+//! | `open` | `{ root, trusted? }` | `{ root, workdir, commonDir, gitDir, head: { oid, symbolicRef }, branch, upstream?, detached, bare, shallow, gitVersion, trusted }`; untrusted: described by gix only, `gitVersion: null` |
 //! | `status` (wire `{"custom":"status"}`) | `{ cursor?: 0, limit?: 500 (≤ 5 000) }` | `{ branch, upstream: { ahead, behind }, staged, unstaged, untracked, conflicted, counts: { staged, unstaged, untracked, conflicted }, len, next, truncated }` |
 //! | `log` | `{ limit?: 100 (≤ 1 000), cursor?: 0 }` | `{ commits: [{ oid, parents, author, email, time, subject, refs }], len, next }` |
 //! | `diff` | `{ path?, staged?, cursor?: 0, limit?: 500 }` | `{ files: [{ path, status, from?, additions?, deletions?, binary, similarity? }], total, len, next }` |
-//! | `diff_text` | `{ path, staged?, maxBytes?: 256 KiB (≤ 1 MiB) }` | `{ path, staged, binary, truncated, len, sizeBytes }`, the patch in the frame payload (no `pixels`) |
+//! | `diff_text` | `{ path, staged?, maxBytes?: 256 KiB (≤ 1 MiB) }` | `{ path, staged, binary, truncated, len, sizeBytes, patch }` (`patch` UTF-8 lossy, empty when binary; a result over the header cap rides in the frame payload as JSON) |
 //! | `branches` | `{}` | `{ branches: [{ name, oid, upstream?, isHead, worktree? }] }` |
 //! | `remotes` | `{}` | `{ remotes: [{ name, fetch?, push? }] }` |
 //! | `watch` | `{ cursor?: 0, maxWaitMs?: 25 000 (≤ 25 000) }` | `{ events: [{ kind, seq, at_ms }], cursor, truncated }` |
@@ -16,6 +16,12 @@
 //! The 64 KiB header cap of `scode-ipc/v1` pages every list: a page stops at `limit` items or
 //! at [`HEADER_BUDGET`] of JSON, whichever comes first, and `next` is the cursor of the rest.
 //! All lists are paged by position; `watch` by `seq`.
+//!
+//! Trust gate (C1): a repository's config names programs (`filter.<driver>.*`, `gpg.program`,
+//! `core.fsmonitor`); so until the host sends `open { root, trusted: true }` no `git` is
+//! spawned at all and every op below that runs `git` answers `E_PERMISSION`. Once trusted,
+//! each invocation still passes `-c log.showSignature=false` and blanks every configured
+//! filter command ([`crate::git::Git::filter_keys`]): defence in depth, verified by test.
 //!
 //! `why:` one worker thread (the host crate's `child::run_concurrent`): a long-poll `watch`
 //! blocks it for up to `maxWaitMs`, so the host asks `status` between polls, and `cancel`
@@ -114,6 +120,7 @@ pub struct Opened {
     info: OpenInfo,
     watcher: Watcher,
     git: Git,
+    trusted: bool,
     log_memo: BoundedMemo<(String, u64, u64), Vec<Commit>>,
 }
 
@@ -144,14 +151,19 @@ impl GitService {
         let trusted = bool_param(params, "trusted")?.unwrap_or(false);
         let root_path = std::path::PathBuf::from(root);
         let git = Git::new(&root_path);
-        let (repo, info) = repo::open_with(&root_path, trusted, &git)?;
-        let git = git.with_root(repo.git_dir_or_root());
+        let (repo, info) = repo::open_with(&root_path, trusted, trusted.then_some(&git))?;
+        let mut git = git.with_root(repo.git_dir_or_root());
+        if trusted {
+            let keys = git.filter_keys()?;
+            git = git.with_overrides(keys);
+        }
         let watcher = Watcher::start(&repo)?;
         self.opened = Some(Opened {
             repo,
             info,
             watcher,
             git,
+            trusted,
             log_memo: BoundedMemo::new(MEMO_CAP),
         });
         self.opened
@@ -168,9 +180,20 @@ impl GitService {
         self.opened.as_mut().ok_or_else(no_open)
     }
 
+    /// The open panel, when the host trusts it: the only state `git` may run in.
+    fn trusted_mut(&mut self) -> ScodeResult<&mut Opened> {
+        let opened = self.opened_mut()?;
+        if !opened.trusted {
+            return Err(ScodeError::new(ErrorCode::Permission, "repository not trusted").with_detail(
+                "no git runs in an untrusted folder: send open { root, trusted: true } once the user trusts it",
+            ));
+        }
+        Ok(opened)
+    }
+
     /// Porcelain v2 status, paged by position over `staged ++ unstaged ++ untracked ++ conflicted`.
     pub fn status(&mut self, params: &Value) -> ScodeResult<Value> {
-        let opened = self.opened_mut()?;
+        let opened = self.trusted_mut()?;
         let cursor = u64_param(params, "cursor")?.unwrap_or(0);
         let limit = u64_param(params, "limit")?
             .unwrap_or(DEFAULT_LIMIT)
@@ -247,7 +270,7 @@ impl GitService {
 
     /// `git log`, paged by skip cursor, memoized on `(HEAD, cursor, limit)` in a capped memo.
     pub fn log(&mut self, params: &Value) -> ScodeResult<Value> {
-        let opened = self.opened_mut()?;
+        let opened = self.trusted_mut()?;
         let cursor = u64_param(params, "cursor")?.unwrap_or(0);
         let limit = u64_param(params, "limit")?
             .unwrap_or(DEFAULT_LOG_LIMIT)
@@ -273,7 +296,7 @@ impl GitService {
 
     /// Changed files of the working-tree or staged diff.
     pub fn diff(&mut self, params: &Value) -> ScodeResult<Value> {
-        let opened = self.opened_mut()?;
+        let opened = self.trusted_mut()?;
         let staged = bool_param(params, "staged")?.unwrap_or(false);
         let path = str_param(params, "path");
         let cursor = u64_param(params, "cursor")?.unwrap_or(0);
@@ -302,9 +325,9 @@ impl GitService {
         Ok(json!({ "files": page, "total": total, "len": page.len(), "next": next }))
     }
 
-    /// The patch of one file; the text rides in the frame payload.
+    /// The patch of one file as `result.patch`.
     pub fn diff_text(&mut self, params: &Value) -> ScodeResult<Answer> {
-        let opened = self.opened_mut()?;
+        let opened = self.trusted_mut()?;
         let path = str_param(params, "path")
             .ok_or_else(|| param_error("diff_text: path missing", "path"))?;
         let staged = bool_param(params, "staged")?.unwrap_or(false);
@@ -327,7 +350,7 @@ impl GitService {
 
     /// Local branches.
     pub fn branches(&mut self) -> ScodeResult<Value> {
-        let opened = self.opened_mut()?;
+        let opened = self.trusted_mut()?;
         let out = opened.git.text(&[
             "for-each-ref",
             "--format=%(refname:short)%00%(objectname)%00%(upstream:short)%00%(HEAD)%00%(worktreepath)%00",
@@ -342,7 +365,7 @@ impl GitService {
 
     /// Remotes.
     pub fn remotes(&mut self) -> ScodeResult<Value> {
-        let opened = self.opened_mut()?;
+        let opened = self.trusted_mut()?;
         let out = opened.git.text(&["remote", "-v"])?;
         let remotes: Vec<Value> = parse_remotes(&out)
             .iter()

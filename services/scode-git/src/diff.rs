@@ -112,8 +112,10 @@ fn run_joined(
     git.run(&all)
 }
 
-/// The patch of one file, cut at the last newline within `max_bytes`. `size` is the working
-/// tree file's size (the `BigFile` guard); `None` when it does not exist (a deletion).
+/// The patch of one file as the `patch` field of the result (UTF-8, lossy; an oversized
+/// result travels in the frame payload as JSON, see `scode-service` H3), cut at the last newline
+/// within `max_bytes`. `size` is the working-tree file's size (the `BigFile` guard); `None`
+/// when it does not exist (a deletion).
 pub fn diff_text(
     git: &Git,
     staged_base: Option<&str>,
@@ -123,20 +125,22 @@ pub fn diff_text(
     size: Option<u64>,
 ) -> ScodeResult<Answer> {
     let size = size.unwrap_or(0);
+    let answer = |binary: bool, truncated: bool, patch: &str| Answer {
+        result: json!({
+            "path": path,
+            "staged": staged,
+            "binary": binary,
+            "truncated": truncated,
+            "len": patch.len(),
+            "sizeBytes": size,
+            "patch": patch,
+        }),
+        pixels: None,
+        payload: Vec::new(),
+        fds: Vec::new(),
+    };
     if plan(size) == Plan::Refuse {
-        return Ok(Answer {
-            result: json!({
-                "path": path,
-                "staged": staged,
-                "binary": true,
-                "truncated": false,
-                "len": 0,
-                "sizeBytes": size,
-            }),
-            pixels: None,
-            payload: Vec::new(),
-            fds: Vec::new(),
-        });
+        return Ok(answer(true, false, ""));
     }
     let mut args: Vec<String> = vec![
         "diff".into(),
@@ -157,28 +161,10 @@ pub fn diff_text(
         .split(|&b| b == b'\n')
         .any(|line| line.starts_with(b"Binary files "));
     if binary {
-        return Ok(Answer {
-            result: json!({ "path": path, "staged": staged, "binary": true, "truncated": false, "len": 0, "sizeBytes": size }),
-            pixels: None,
-            payload: Vec::new(),
-            fds: Vec::new(),
-        });
+        return Ok(answer(true, false, ""));
     }
     let (bytes, truncated) = cut(&out, max_bytes);
-    let len = bytes.len();
-    Ok(Answer {
-        result: json!({
-            "path": path,
-            "staged": staged,
-            "binary": false,
-            "truncated": truncated,
-            "len": len,
-            "sizeBytes": size,
-        }),
-        pixels: None,
-        payload: bytes,
-        fds: Vec::new(),
-    })
+    Ok(answer(false, truncated, &text(&bytes)))
 }
 
 /// Keeps at most `max_bytes`, ending on a line boundary when there is one.

@@ -12,6 +12,12 @@
 //! `exec` and so cannot apply; containment is the supervisor's process group, per-request
 //! deadline and sticky quarantine, plus the read-only `git` discipline below. Recorded
 //! decision, same as `scode-acp` (see `research/notes/core-git.md`).
+//!
+//! The repository's own config is data, not instruction: [`Git::new`] produces a runner
+//! that must only be used on an untrusted repository for commands that read nothing from it
+//! ([`Git::filter_keys`]); the service gates every other command on trust and arms the runner
+//! with [`Git::with_overrides`] from the configured filter commands, so no `filter.<driver>.*`
+//! program and no signature program (`log.showSignature=false`) is ever run.
 
 use std::ffi::OsStr;
 use std::os::fd::AsFd;
@@ -35,13 +41,30 @@ const CHUNK: usize = 64 * 1024;
 pub struct Git {
     /// Directory `git -C` runs in.
     pub root: PathBuf,
+    /// Config keys every invocation blanks (`filter.<driver>.clean`, …).
+    pub overrides: Vec<String>,
     /// Invocations so far (shared by every clone).
     pub runs: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
+/// Whether `key` (as `git config --name-only` prints it) names a filter command.
+fn is_filter_command(key: &str) -> bool {
+    if key.contains(['\n', '\r', '\0']) {
+        return false;
+    }
+    let Some(rest) = key.strip_prefix("filter.") else {
+        return false;
+    };
+    let Some((driver, command)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    !driver.is_empty() && matches!(command, "clean" | "smudge" | "process")
+}
+
 /// Builds the `git` command line: no optional locks, no fsmonitor daemon, no quoting, no colour,
-/// no automatic gc or maintenance; never prompts; `LC_ALL=C`; an empty environment.
-fn command(root: &Path) -> Command {
+/// no automatic gc or maintenance, no signature verification; then one `-c key=` per entry of
+/// `overrides` (blanks a configured command); never prompts; `LC_ALL=C`; an empty environment.
+fn command(root: &Path, overrides: &[String]) -> Command {
     let mut c = Command::new("git");
     c.arg("--no-optional-locks")
         .arg("-C")
@@ -51,7 +74,11 @@ fn command(root: &Path) -> Command {
         .args(["-c", "color.ui=false"])
         .args(["-c", "gc.auto=0"])
         .args(["-c", "maintenance.auto=false"])
-        .env_clear();
+        .args(["-c", "log.showSignature=false"]);
+    for key in overrides {
+        c.args(["-c", &format!("{key}=")]);
+    }
+    c.env_clear();
     for key in ["PATH", "HOME"] {
         if let Some(value) = std::env::var_os(key) {
             c.env(key, value);
@@ -191,6 +218,7 @@ impl Git {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            overrides: Vec::new(),
             runs: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
         }
     }
@@ -200,8 +228,37 @@ impl Git {
     pub fn with_root(&self, root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            overrides: self.overrides.clone(),
             runs: self.runs.clone(),
         }
+    }
+
+    /// The same runner blanking `overrides` (`filter.<driver>.clean`, …) on every invocation.
+    #[must_use]
+    pub fn with_overrides(mut self, overrides: Vec<String>) -> Self {
+        self.overrides = overrides;
+        self
+    }
+
+    /// Every filter command the repository configures (`filter.<driver>.clean`, `.smudge`,
+    /// `.process`): the keys to hand to [`Self::with_overrides`]. Runs `git config`, which
+    /// executes nothing from the config; `required` and other non-command keys are left out.
+    pub fn filter_keys(&self) -> ScodeResult<Vec<String>> {
+        let out = self.run_tolerating(
+            &[
+                "config",
+                "--null",
+                "--name-only",
+                "--get-regexp",
+                "^filter\\.",
+            ],
+            &[1],
+        )?;
+        Ok(text(&out)
+            .split('\0')
+            .filter(|key| is_filter_command(key))
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Invocations so far.
@@ -215,28 +272,42 @@ impl Git {
     /// child is killed first); `E_UNSUPPORTED` when its output exceeds [`MAX_OUTPUT`] (the child
     /// is killed first).
     pub fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> ScodeResult<Vec<u8>> {
+        self.run_inner(args, &[])
+    }
+
+    /// [`Self::run`] where exiting with one of `allowed` codes is not an error (empty stdout).
+    pub fn run_tolerating<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        allowed: &[i32],
+    ) -> ScodeResult<Vec<u8>> {
+        self.run_inner(args, allowed)
+    }
+
+    fn run_inner<S: AsRef<OsStr>>(&self, args: &[S], allowed: &[i32]) -> ScodeResult<Vec<u8>> {
         let joined = args
             .iter()
             .map(|a| a.as_ref().to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
-        let mut command = command(&self.root);
+        let mut command = command(&self.root, &self.overrides);
         command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        self.run_command(&mut command, &format!("git {joined}"), DEADLINE)
+        self.run_command(&mut command, &format!("git {joined}"), DEADLINE, allowed)
     }
 
     /// Runs `command` (stdout and stderr piped) under the same bounds as [`Self::run`]: the
     /// pipes are drained until EOF, then the child is reaped before `deadline` elapses. `label`
-    /// names the command in errors.
+    /// names the command in errors; exiting with one of `allowed` codes is not an error.
     fn run_command(
         &self,
         command: &mut Command,
         label: &str,
         deadline: Duration,
+        allowed: &[i32],
     ) -> ScodeResult<Vec<u8>> {
         let deadline_at = Instant::now() + deadline;
         let expired = || {
@@ -282,7 +353,7 @@ impl Git {
                     .with_detail(e.to_string()));
             }
         };
-        if !status.success() {
+        if !status.success() && !status.code().is_some_and(|code| allowed.contains(&code)) {
             let detail = String::from_utf8_lossy(&buffers.err).trim().to_owned();
             return Err(ScodeError::new(
                 ErrorCode::Io,
@@ -410,7 +481,7 @@ mod tests {
             .stderr(Stdio::piped());
         let started = Instant::now();
         let err = git
-            .run_command(&mut command, "stall", Duration::from_millis(300))
+            .run_command(&mut command, "stall", Duration::from_millis(300), &[])
             .unwrap_err();
         let elapsed = started.elapsed();
         eprintln!("stalled child: {err:?} after {elapsed:?}");
@@ -446,7 +517,7 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let err = git
-            .run_command(&mut command, "late", Duration::from_secs(5))
+            .run_command(&mut command, "late", Duration::from_secs(5), &[])
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Io, "{err:?}");
         assert!(err.message.ends_with("exit 3"), "{err:?}");
@@ -457,7 +528,7 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         assert_eq!(
-            git.run_command(&mut command, "quiet", Duration::from_secs(5))
+            git.run_command(&mut command, "quiet", Duration::from_secs(5), &[])
                 .unwrap(),
             Vec::<u8>::new()
         );

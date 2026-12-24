@@ -196,19 +196,21 @@ fn eof_exits_0_within_250_ms() {
         1,
         0,
         Op::Open,
-        serde_json::json!({"root": root.to_string_lossy()}),
+        serde_json::json!({"root": root.to_string_lossy(), "trusted": true}),
     );
     host.send_frame(&Frame::json(serde_json::to_value(&request).unwrap()))
         .unwrap();
-    let received = host.recv().unwrap().expect("reply");
-    let reply = Reply::from_header(&received.frame.header).unwrap();
-    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let reply = host.recv_reply().unwrap().expect("reply");
+    assert!(matches!(
+        Reply::from_header(&reply.frame.header).unwrap(),
+        Reply::Ok(_)
+    ));
     let request = Request::new(2, 0, custom("status"), serde_json::json!({}));
     host.send_frame(&Frame::json(serde_json::to_value(&request).unwrap()))
         .unwrap();
-    let received = host.recv().unwrap().expect("reply");
+    let reply = host.recv_reply().unwrap().expect("reply");
     assert!(matches!(
-        Reply::from_header(&received.frame.header).unwrap(),
+        Reply::from_header(&reply.frame.header).unwrap(),
         Reply::Ok(_)
     ));
     let started = Instant::now();

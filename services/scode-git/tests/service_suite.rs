@@ -105,7 +105,10 @@ fn clean_repo_status() {
     .unwrap());
     assert_eq!(info["open"], true);
     assert_eq!(info["threads"], 3, "main + worker + notify backend");
-    assert_eq!(info["gitRuns"], 2, "git --version at open + git status");
+    assert_eq!(
+        info["gitRuns"], 3,
+        "git --version and git config at open + git status"
+    );
     assert_eq!(
         ok(&req(
             &supervisor,
@@ -445,8 +448,12 @@ fn diff_numstat_and_diff_text_of_a_20_mib_file_is_binary_without_a_read() {
     let result = ok(&text);
     assert_eq!(result["binary"], false);
     assert_eq!(result["truncated"], false);
-    assert_eq!(result["len"], text.pixels.len() as u64);
-    let patch = String::from_utf8(text.pixels.clone()).unwrap();
+    let patch = result["patch"].as_str().unwrap().to_owned();
+    assert_eq!(result["len"], patch.len() as u64);
+    assert!(
+        text.pixels.is_empty(),
+        "no raw payload: the patch is result.patch"
+    );
     assert!(
         patch.starts_with("diff --git a/readme.md b/readme.md\n"),
         "{patch}"
@@ -470,13 +477,14 @@ fn diff_numstat_and_diff_text_of_a_20_mib_file_is_binary_without_a_read() {
     .unwrap();
     let result = ok(&cut);
     assert_eq!(result["truncated"], true);
-    assert!(cut.pixels.len() <= 60);
+    assert!(cut.pixels.is_empty());
+    assert!(result["patch"].as_str().unwrap().len() <= 60);
     assert!(
-        cut.pixels.ends_with(b"\n"),
+        result["patch"].as_str().unwrap().ends_with('\n'),
         "cut on a line boundary: {:?}",
-        cut.pixels
+        result["patch"]
     );
-    assert!(cut.pixels.len() < patch.len());
+    assert!(result["patch"].as_str().unwrap().len() < patch.len());
     supervisor.close(&handle).unwrap();
 }
 
@@ -647,7 +655,7 @@ fn git_missing_from_path_is_io_error() {
         &supervisor,
         &handle,
         scode_service::ipc::Op::Open,
-        serde_json::json!({"root": root.to_string_lossy()}),
+        serde_json::json!({"root": root.to_string_lossy(), "trusted": true}),
     )
     .unwrap();
     let error = err(&reply);
@@ -725,7 +733,7 @@ fn hostile_filenames_round_trip() {
         serde_json::json!({"path": "new\nline.txt", "staged": true}),
     )
     .unwrap();
-    let patch = String::from_utf8(text.pixels.clone()).unwrap();
+    let patch = ok(&text)["patch"].as_str().unwrap().to_owned();
     assert!(patch.contains("+++ \"b/new\\nline.txt\""), "{patch:?}");
     supervisor.close(&handle).unwrap();
 }
