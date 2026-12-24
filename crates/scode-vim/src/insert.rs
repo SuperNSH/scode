@@ -34,7 +34,7 @@ use super::operator::shift_lines;
 pub(crate) fn start_session(vm: &mut VimKeymap, kind: InsKind, count: usize, dot: Option<Cmd>) {
     vm.eng.insert = Some(InsertSession {
         kind,
-        count: count.max(1),
+        count: count.clamp(1, crate::state::MAX_REPEAT),
         keys: Vec::new(),
         dot,
     });

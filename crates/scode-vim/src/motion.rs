@@ -286,6 +286,7 @@ pub(crate) fn eval(
 ) -> Option<Reach> {
     let n = count.unwrap_or(1).max(1);
     let cur = vm.cursor;
+    let steps = || n.clamp(1, crate::state::MAX_REPEAT);
     let rows = vm.rows.max(1);
     let so = vm.opts.scrolloff.min(rows.saturating_sub(1) / 2);
     let top = vm.top;
@@ -421,14 +422,22 @@ pub(crate) fn eval(
         Motion::ParaFwd => {
             let mut p = cur;
             for _ in 0..n {
-                p = para_fwd(buf, p.line);
+                let q = para_fwd(buf, p.line);
+                if q == p {
+                    break;
+                }
+                p = q;
             }
             Reach::new(p, MKind::Excl).jump()
         }
         Motion::ParaBack => {
             let mut p = cur;
             for _ in 0..n {
-                p = para_back(buf, p.line);
+                let q = para_back(buf, p.line);
+                if q == p {
+                    break;
+                }
+                p = q;
             }
             Reach::new(p, MKind::Excl).jump()
         }
@@ -462,17 +471,21 @@ pub(crate) fn eval(
             Pos::new(cur.line, (n - 1).min(len.saturating_sub(1))),
             MKind::Excl,
         ),
-        Motion::SearchNext { reverse } => {
-            Reach::new(super::search::step(vm, buf, reverse, n, out)?, MKind::Excl).jump()
-        }
-        Motion::Star { backward, whole } => Reach::new(
-            super::search::star(vm, buf, backward, whole, n, out)?,
+        Motion::SearchNext { reverse } => Reach::new(
+            super::search::step(vm, buf, reverse, steps(), out)?,
             MKind::Excl,
         )
         .jump(),
-        Motion::Sentence { forward } => {
-            Reach::new(super::sentence::motion(buf, cur, forward, n), MKind::Excl).jump()
-        }
+        Motion::Star { backward, whole } => Reach::new(
+            super::search::star(vm, buf, backward, whole, steps(), out)?,
+            MKind::Excl,
+        )
+        .jump(),
+        Motion::Sentence { forward } => Reach::new(
+            super::sentence::motion(buf, cur, forward, steps()),
+            MKind::Excl,
+        )
+        .jump(),
         Motion::Syntax { obj, forward, end } => {
             let kind = super::textobj::kind_name(obj);
             match syntax {

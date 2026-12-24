@@ -422,12 +422,12 @@ pub(crate) fn put_reg(
         if !t.ends_with('\n') {
             t.push('\n');
         }
-        let rep = t.repeat(count);
+        let rep = crate::state::repeat_capped(&t, count);
         let cur = vm.cursor;
         let (first, col) = put_lines(buf, edits, cur.line, &rep, before);
         set_cur(vm, buf, Pos::new(first, col));
     } else {
-        let rep = text.repeat(count);
+        let rep = crate::state::repeat_capped(text, count);
         let cur = vm.cursor;
         let len = buf.line_len(cur.line);
         let col = if before || len == 0 {

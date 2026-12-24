@@ -528,7 +528,7 @@ pub(crate) fn put_at_target(
     linewise: bool,
     count: usize,
 ) {
-    let rep = text.repeat(count.max(1));
+    let rep = crate::state::repeat_capped(text, count);
     let len = buf.len_bytes();
     let at = t.at.min(len);
     let p = if t.line {

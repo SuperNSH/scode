@@ -41,6 +41,10 @@ pub(crate) fn stop_record(vm: &mut VimKeymap) {
 }
 
 pub(crate) fn play(vm: &mut VimKeymap, ctx: &mut Ctx, reg: char, n: usize) {
+    let n = n.clamp(1, crate::state::MAX_REPEAT);
+    if vm.eng.replaying > 20 {
+        return;
+    }
     if reg == ':' {
         if let Some(line) = vm.eng.last_ex.clone() {
             for _ in 0..n {
@@ -74,9 +78,6 @@ pub(crate) fn play(vm: &mut VimKeymap, ctx: &mut Ctx, reg: char, n: usize) {
             None => return,
         },
     };
-    if vm.eng.replaying > 20 {
-        return;
-    }
     vm.eng.last_macro = Some(reg);
     vm.eng.replaying += 1;
     for _ in 0..n {

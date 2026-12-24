@@ -321,6 +321,24 @@ pub struct VimSymbol {
     pub depth: usize,
 }
 
+/// The most times a count repeats a command that edits (a macro, an undo, a search step, an
+/// insert session): a line motion's count is a line number and stays unbounded.
+pub(crate) const MAX_REPEAT: usize = 10_000;
+/// The most one put repeats a register, in bytes.
+pub(crate) const MAX_PUT_BYTES: usize = 16 * 1024 * 1024;
+/// The most indent levels one `>` or `<` adds or removes.
+pub(crate) const MAX_SHIFT: usize = 100;
+
+/// `text` repeated `count` times, at most [`MAX_PUT_BYTES`].
+pub(crate) fn repeat_capped(text: &str, count: usize) -> String {
+    let max = if text.is_empty() {
+        count.max(1)
+    } else {
+        (MAX_PUT_BYTES / text.len()).max(1)
+    };
+    text.repeat(count.max(1).min(max))
+}
+
 /// A change buffered until the command ends: replace `[start, end)` with `inserted`, in the
 /// coordinates of the text as it was when the command began.
 #[derive(Clone, Debug, PartialEq, Eq)]

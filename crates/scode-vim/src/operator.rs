@@ -344,6 +344,7 @@ pub(crate) fn shift_lines(
 ) {
     let unit = vm.indent_unit();
     let tw = vm.opts.tab_width.max(1);
+    let times = times.clamp(1, crate::state::MAX_SHIFT);
     for l in a..=b.min(buf.last_line()) {
         let line = buf.line_to_string(l);
         if line.is_empty() {

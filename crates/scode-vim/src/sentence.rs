@@ -63,11 +63,15 @@ pub(crate) fn motion(buf: &mut Buf, cur: Pos, forward: bool, count: usize) -> Po
     let (st, end) = starts(buf, a, b);
     let mut i = buf.idx(cur);
     for _ in 0..count.max(1) {
-        i = if forward {
+        let next = if forward {
             st.iter().copied().find(|&s| s > i).unwrap_or(end)
         } else {
             st.iter().rev().copied().find(|&s| s < i).unwrap_or(0)
         };
+        if next == i {
+            break;
+        }
+        i = next;
     }
     buf.pos(i)
 }
