@@ -3753,6 +3753,133 @@ mod tests {
         }
     }
 
+    fn all_line_cols(coords: &DocCoords, bytes: &[u32]) -> Vec<LineCol> {
+        bytes
+            .iter()
+            .map(|b| coords.byte_to_line_col(*b))
+            .collect::<Result<_, _>>()
+            .expect("char boundaries map to positions")
+    }
+
+    fn char_and_unit_boundaries(text: &str) -> (Vec<u32>, Vec<u32>) {
+        let mut bytes = vec![0u32];
+        let mut units = vec![0u32];
+        let mut byte = 0u32;
+        let mut unit = 0u32;
+        for ch in text.chars() {
+            byte += ch.len_utf8() as u32;
+            unit += ch.len_utf16() as u32;
+            bytes.push(byte);
+            units.push(unit);
+            if ch.len_utf16() == 2 {
+                units.push(unit - 1);
+            }
+        }
+        (bytes, units)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(6_000))]
+        #[test]
+        fn forward_cursor_batches_match_single_conversions(
+            pieces in prop::collection::vec(
+                prop_oneof![
+                    Just("a"),
+                    Just("\n"),
+                    Just("\r\n"),
+                    Just("\r"),
+                    Just("\u{4e2d}"),
+                    Just("\u{1f980}"),
+                    Just("\u{2028}"),
+                    Just("\u{b}"),
+                    Just("\u{c}"),
+                    Just("\u{1f469}\u{200d}\u{1f4bb}"),
+                    Just("\u{301}"),
+                ],
+                0..30usize,
+            ),
+            dups in prop::collection::vec(0u8..4, 0..10usize),
+        ) {
+            let text: String = pieces.concat();
+            let coords = DocCoords::new(&text);
+            let (bytes, units) = char_and_unit_boundaries(&text);
+            let rope = &coords.rope;
+            let starts = coords.line_starts();
+            let ascii = coords.is_ascii;
+
+            let mut positions = all_line_cols(&coords, &bytes);
+            if positions.is_empty() {
+                return Ok(());
+            }
+            for &pick in &dups {
+                let idx = usize::from(pick) * 7 % positions.len();
+                positions.push(positions[idx]);
+            }
+            positions.sort();
+            let mut out = Vec::new();
+            batch_line_col_to_byte_with(rope, ascii, starts, &positions, &mut out)?;
+            let single: Vec<u32> = positions
+                .iter()
+                .map(|p| coords.line_col_to_byte(*p))
+                .collect::<Result<_, _>>()?;
+            prop_assert_eq!(out, single, "line_col_to_byte for {:?}", text);
+            let mut unsorted = positions.clone();
+            unsorted.reverse();
+            let mut out = Vec::new();
+            batch_line_col_to_byte_with(rope, ascii, starts, &unsorted, &mut out)?;
+            let single: Vec<u32> = unsorted
+                .iter()
+                .map(|p| coords.line_col_to_byte(*p))
+                .collect::<Result<_, _>>()?;
+            prop_assert_eq!(out, single, "unsorted line_col_to_byte for {:?}", text);
+
+            let mut sorted_bytes = bytes.clone();
+            sorted_bytes.extend(dups.iter().map(|d| bytes[usize::from(*d) * 5 % bytes.len()]));
+            sorted_bytes.sort_unstable();
+            let mut out = Vec::new();
+            batch_byte_to_line_col_with(rope, ascii, starts, &sorted_bytes, &mut out)?;
+            let single: Vec<LineCol> = sorted_bytes
+                .iter()
+                .map(|b| coords.byte_to_line_col(*b))
+                .collect::<Result<_, _>>()?;
+            prop_assert_eq!(out, single, "byte_to_line_col for {:?}", text);
+            let mut out = Vec::new();
+            batch_byte_to_utf16_with(rope, ascii, starts, &sorted_bytes, &mut out)?;
+            let single: Vec<u32> = sorted_bytes
+                .iter()
+                .map(|b| coords.byte_to_utf16(*b))
+                .collect::<Result<_, _>>()?;
+            prop_assert_eq!(out, single, "byte_to_utf16 for {:?}", text);
+
+            let mut sorted_units = units.clone();
+            let len_units = *units.last().unwrap();
+            sorted_units.extend([len_units, len_units.saturating_add(1)]);
+            sorted_units.sort_unstable();
+            sorted_units.dedup();
+            let single: Vec<Option<u32>> = sorted_units
+                .iter()
+                .map(|u| coords.utf16_to_byte(*u).ok())
+                .collect();
+            let valid_units: Vec<u32> = sorted_units
+                .iter()
+                .copied()
+                .filter(|u| coords.utf16_to_byte(*u).is_ok())
+                .collect();
+            let mut out = Vec::new();
+            batch_utf16_to_byte_with(rope, ascii, starts, &valid_units, &mut out)?;
+            let merged: Vec<Option<u32>> = sorted_units
+                .iter()
+                .map(|u| {
+                    valid_units
+                        .iter()
+                        .position(|k| k == u)
+                        .map(|pos| out[pos])
+                })
+                .collect();
+            prop_assert_eq!(merged, single, "utf16_to_byte for {:?}", text);
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(2_000))]
         #[test]

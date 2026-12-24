@@ -61,7 +61,7 @@ impl SubscriberRegistry {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SnapshotSegment {
     Original { start: u32, end: u32 },
     Inserted { change: usize, start: u32, end: u32 },
@@ -102,9 +102,17 @@ fn split_segment(segment: SnapshotSegment, at_offset: u32) -> (SnapshotSegment, 
     }
 }
 
-fn split_segments_at(segments: &mut Vec<SnapshotSegment>, at: u32) -> usize {
-    let mut pos = 0u32;
-    for index in 0..segments.len() {
+/// Index of the first segment at or after byte `at`, splitting
+/// the segment that straddles it. Scanning starts at `from_index`,
+/// which must begin exactly at byte `from_pos`.
+fn split_segments_from(
+    segments: &mut Vec<SnapshotSegment>,
+    at: u32,
+    from_index: usize,
+    from_pos: u32,
+) -> usize {
+    let mut pos = from_pos;
+    for index in from_index..segments.len() {
         let len = segment_len(&segments[index]);
         if at == pos {
             return index;
@@ -118,6 +126,95 @@ fn split_segments_at(segments: &mut Vec<SnapshotSegment>, at: u32) -> usize {
         pos = pos.saturating_add(len);
     }
     segments.len()
+}
+
+fn split_segments_at(segments: &mut Vec<SnapshotSegment>, at: u32) -> usize {
+    split_segments_from(segments, at, 0, 0)
+}
+
+/// Whether every change starts at or after the end of the text
+/// the previous change inserted, so no settled segment is ever
+/// revisited.
+fn changes_are_ascending(changes: &[ByteChange]) -> bool {
+    changes.windows(2).all(|pair| {
+        pair[1].start_byte
+            >= pair[0]
+                .start_byte
+                .saturating_add(hash::u32_saturating(pair[0].inserted.len()))
+    })
+}
+
+/// Applies `changes` in order to `work`, tracking `segments` (in
+/// `work` coordinates) for the net-edit derivation. With
+/// `ascending`, segment scans resume where the previous change
+/// settled instead of restarting from the first segment.
+fn apply_changes_to_work(
+    work: &mut Rope,
+    segments: &mut Vec<SnapshotSegment>,
+    changes: &[ByteChange],
+    mut exotic_breaks: usize,
+    ascending: bool,
+) -> ScodeResult<(usize, usize)> {
+    let mut sample_byte = 0usize;
+    let mut settled = (0usize, 0u32);
+    for (index, change) in changes.iter().enumerate() {
+        if index == 0 {
+            sample_byte = change.start_byte as usize;
+        }
+        let start_char = coords::validate_byte(work, change.start_byte as usize)?;
+        let end_char = coords::validate_byte(work, change.end_byte_exclusive as usize)?;
+        if exotic_breaks > 0 {
+            let removed = count_exotic_breaks_in_range(
+                work,
+                change.start_byte as usize,
+                change.end_byte_exclusive as usize,
+            );
+            exotic_breaks = exotic_breaks.saturating_sub(removed);
+        }
+        exotic_breaks =
+            exotic_breaks.saturating_add(count_exotic_breaks_bytes(change.inserted.as_bytes()));
+        if end_char > start_char {
+            work.try_remove(start_char..end_char).map_err(|e| {
+                ScodeError::invalid_range(format!("removing edited range failed: {e}"))
+            })?;
+        }
+        if !change.inserted.is_empty() {
+            work.try_insert(start_char, &change.inserted).map_err(|e| {
+                ScodeError::invalid_range(format!("inserting edited text failed: {e}"))
+            })?;
+        }
+        let (start_index, at_start) = if ascending {
+            let i = split_segments_from(segments, change.start_byte, settled.0, settled.1);
+            (i, change.start_byte)
+        } else {
+            (
+                split_segments_at(segments, change.start_byte),
+                change.start_byte,
+            )
+        };
+        let end_index =
+            split_segments_from(segments, change.end_byte_exclusive, start_index, at_start);
+        segments.drain(start_index..end_index);
+        if !change.inserted.is_empty() {
+            segments.insert(
+                start_index,
+                SnapshotSegment::Inserted {
+                    change: index,
+                    start: 0,
+                    end: hash::u32_saturating(change.inserted.len()),
+                },
+            );
+            settled = (
+                start_index + 1,
+                change
+                    .start_byte
+                    .saturating_add(hash::u32_saturating(change.inserted.len())),
+            );
+        } else {
+            settled = (start_index, change.start_byte);
+        }
+    }
+    Ok((exotic_breaks, sample_byte))
 }
 
 fn net_byte_edits(
@@ -1486,10 +1583,13 @@ impl ShadowDoc {
     /// wholesale, bumps the revision, clears `pending` and any
     /// queued echoes, and returns a full-replace delta.
     /// `resync_count` increments only for `ChangeOrigin::Resync`.
+    /// The delta history is dropped: every earlier delta is
+    /// superseded by the full replace.
     pub fn resync(&mut self, value: &str, origin: ChangeOrigin) -> DocDelta {
         if origin == ChangeOrigin::Resync {
             self.metrics.resync_count += 1;
         }
+        self.delta_history.clear();
         let from = self.rev;
         let old_len_utf16 = self.mirror_len_utf16();
         let old_len_bytes = self.rope.len_bytes();
@@ -1799,6 +1899,9 @@ impl DocumentSink for ShadowDoc {
                 batch.base_revision, self.doc_id, self.rev
             )));
         }
+        if batch.is_noop() && batch.new_revision == batch.base_revision {
+            return Ok(());
+        }
         if Some(batch.new_revision) != self.rev.as_u64().checked_add(1) {
             return Err(ScodeError::conflict(format!(
                 "edit batch new revision {} must advance {} by one",
@@ -1822,49 +1925,13 @@ impl DocumentSink for ShadowDoc {
                 end: original_len,
             }]
         };
-        let mut exotic_breaks = self.exotic_breaks;
-        let mut sample_byte = 0usize;
-
-        for (index, change) in batch.changes.iter().enumerate() {
-            if index == 0 {
-                sample_byte = change.start_byte as usize;
-            }
-            let start_char = coords::validate_byte(&work, change.start_byte as usize)?;
-            let end_char = coords::validate_byte(&work, change.end_byte_exclusive as usize)?;
-            if exotic_breaks > 0 {
-                let removed = count_exotic_breaks_in_range(
-                    &work,
-                    change.start_byte as usize,
-                    change.end_byte_exclusive as usize,
-                );
-                exotic_breaks = exotic_breaks.saturating_sub(removed);
-            }
-            exotic_breaks =
-                exotic_breaks.saturating_add(count_exotic_breaks_bytes(change.inserted.as_bytes()));
-            if end_char > start_char {
-                work.try_remove(start_char..end_char).map_err(|e| {
-                    ScodeError::invalid_range(format!("removing edited range failed: {e}"))
-                })?;
-            }
-            if !change.inserted.is_empty() {
-                work.try_insert(start_char, &change.inserted).map_err(|e| {
-                    ScodeError::invalid_range(format!("inserting edited text failed: {e}"))
-                })?;
-            }
-            let start_index = split_segments_at(&mut segments, change.start_byte);
-            let end_index = split_segments_at(&mut segments, change.end_byte_exclusive);
-            segments.drain(start_index..end_index);
-            if !change.inserted.is_empty() {
-                segments.insert(
-                    start_index,
-                    SnapshotSegment::Inserted {
-                        change: index,
-                        start: 0,
-                        end: hash::u32_saturating(change.inserted.len()),
-                    },
-                );
-            }
-        }
+        let (exotic_breaks, sample_byte) = apply_changes_to_work(
+            &mut work,
+            &mut segments,
+            &batch.changes,
+            self.exotic_breaks,
+            changes_are_ascending(&batch.changes),
+        )?;
 
         let net_edits = net_byte_edits(&segments, &batch.changes, original_len);
         let mut text_edits = EditList::new();
@@ -1999,6 +2066,179 @@ mod tests {
         assert_eq!(doc.delta_since(d0), None);
         assert_eq!(doc.delta_since(doc.rev), Some(Vec::new()));
         assert_eq!(doc.delta_since(Revision(999)), None);
+        doc.assert_invariants();
+    }
+
+    #[test]
+    fn resync_clears_stale_history() {
+        let mut doc = ShadowDoc::new(DocId(9), &"x".repeat(1_000));
+        let d0 = doc.rev;
+        let mut from = d0;
+        for _ in 0..80 {
+            let delta = doc.resync(&"y".repeat(1_000), ChangeOrigin::ExternalReload);
+            from = delta.from;
+        }
+        assert_eq!(
+            doc.delta_history.len(),
+            1,
+            "M33: a full-replace resync must not keep earlier deltas"
+        );
+        assert_eq!(doc.delta_since(d0), None);
+        assert_eq!(doc.delta_since(from).map(|d| d.len()), Some(1));
+        doc.assert_invariants();
+    }
+
+    #[test]
+    fn m34_large_ordered_batch_completes_quickly() {
+        let lines = 40_000u32;
+        let mut text = String::new();
+        let mut changes: SmallVec<[ByteChange; 4]> = SmallVec::new();
+        let mut offset = 0u32;
+        for i in 0..lines {
+            let line = format!("item {i} = a;\n");
+            text.push_str(&line);
+            let a_at = offset + u32::try_from(line.len() - 3).unwrap();
+            changes.push(ByteChange {
+                start_byte: a_at,
+                end_byte_exclusive: a_at + 1,
+                inserted: "b".into(),
+            });
+            offset += u32::try_from(line.len()).unwrap();
+        }
+        let mut doc = ShadowDoc::new(DocId(11), &text);
+        let batch = EditBatch::new(u64::from(DocId(11).as_u32()), 0, 1, changes).expect("batch");
+        let started = std::time::Instant::now();
+        DocumentSink::edit(&mut doc, batch).expect("edit");
+        let elapsed = started.elapsed();
+        assert_eq!(doc.text().matches("= b;").count(), lines as usize);
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "M34: 40k ordered changes took {elapsed:?}"
+        );
+    }
+
+    fn reference_apply(text: &str, changes: &[ByteChange]) -> Option<String> {
+        let mut out = text.to_string();
+        for change in changes {
+            if change.start_byte > change.end_byte_exclusive
+                || change.end_byte_exclusive > out.len() as u32
+                || !out.is_char_boundary(change.start_byte as usize)
+                || !out.is_char_boundary(change.end_byte_exclusive as usize)
+            {
+                return None;
+            }
+            out.replace_range(
+                change.start_byte as usize..change.end_byte_exclusive as usize,
+                &change.inserted,
+            );
+        }
+        Some(out)
+    }
+
+    fn run_paths(
+        text: &str,
+        changes: &[ByteChange],
+    ) -> (
+        Vec<SnapshotSegment>,
+        Vec<ByteEdit>,
+        String,
+        Vec<SnapshotSegment>,
+        Vec<ByteEdit>,
+        String,
+    ) {
+        let segments = || {
+            if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![SnapshotSegment::Original {
+                    start: 0,
+                    end: text.len() as u32,
+                }]
+            }
+        };
+        let mut work = Rope::from_str(text);
+        let mut segs = segments();
+        apply_changes_to_work(&mut work, &mut segs, changes, 0, true).unwrap();
+        let fast = (
+            segs.clone(),
+            net_byte_edits(&segs, changes, text.len() as u32),
+            rope_text(&work),
+        );
+        let mut work = Rope::from_str(text);
+        let mut segs = segments();
+        apply_changes_to_work(&mut work, &mut segs, changes, 0, false).unwrap();
+        let slow = (
+            segs.clone(),
+            net_byte_edits(&segs, changes, text.len() as u32),
+            rope_text(&work),
+        );
+        (fast.0, fast.1, fast.2, slow.0, slow.1, slow.2)
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(2000))]
+        #[test]
+        fn m34_fast_path_matches_rescan_path_and_reference(
+            chars in proptest::collection::vec("[a-z \n\u{e9}\u{1F600}]", 0..40),
+            raw in proptest::collection::vec((0u32..80, 0u32..80, "[a-z\u{e9}]{0,6}"), 0..12),
+        ) {
+            let text: String = chars.concat();
+            let mut changes: Vec<ByteChange> = Vec::new();
+            for (start, end, inserted) in raw {
+                let candidate = ByteChange { start_byte: start, end_byte_exclusive: end, inserted: inserted.into() };
+                let with = |list: &Vec<ByteChange>| { let mut c = list.clone(); c.push(candidate.clone()); c };
+                let next = with(&changes);
+                if reference_apply(&text, &next).is_some() {
+                    changes = next;
+                }
+            }
+            let expected = reference_apply(&text, &changes).unwrap();
+            let ascending = changes_are_ascending(&changes);
+            let (fsegs, fedits, ftext, ssegs, sedits, stext) = run_paths(&text, &changes);
+            proptest::prop_assert_eq!(&stext, &expected, "rescan path must match the reference");
+            if ascending {
+                proptest::prop_assert_eq!(&ftext, &expected, "fast path must match the reference");
+                proptest::prop_assert_eq!(&fsegs, &ssegs);
+                proptest::prop_assert_eq!(&fedits, &sedits);
+            }
+            let applied: String = {
+                let mut out = text.clone();
+                for e in sedits.iter().rev() {
+                    out.replace_range(e.start_byte as usize..e.end_byte as usize, &e.new_text);
+                }
+                out
+            };
+            proptest::prop_assert_eq!(&applied, &expected, "net edits must reproduce the batch");
+        }
+    }
+
+    #[test]
+    fn noop_batch_at_same_revision_is_accepted_without_bump() {
+        let mut doc = ShadowDoc::new(DocId(12), "hello");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let _sub = DocumentSource::subscribe(
+            &doc,
+            Box::new(move |batch: &EditBatch| sink.lock().unwrap().push(batch.clone())),
+        );
+        let base = doc.id();
+        let batch = EditBatch::new(
+            base,
+            0,
+            0,
+            vec![ByteChange {
+                start_byte: 2,
+                end_byte_exclusive: 2,
+                inserted: "".into(),
+            }]
+            .into(),
+        )
+        .expect("validate accepts a no-op batch at the same revision");
+        DocumentSink::edit(&mut doc, batch).expect("sink must agree with validate");
+        assert_eq!(doc.rev, Revision::ZERO);
+        assert_eq!(doc.text(), "hello");
+        let seen = seen.lock().unwrap();
+        assert!(seen.is_empty(), "nothing to publish: {seen:?}");
         doc.assert_invariants();
     }
 
