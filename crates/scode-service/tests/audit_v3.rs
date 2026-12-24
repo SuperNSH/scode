@@ -643,11 +643,18 @@ fn m14_request_deadline_starts_when_the_service_starts_the_job() {
 }
 
 #[test]
-fn m15_quarantine_does_not_stick_for_a_fresh_memfd_document() {
+fn m15_quarantine_sticks_for_an_explicit_identity_across_fresh_memfds() {
     let _serial = serial();
     let dir = scratch("m15");
     let supervisor = Supervisor::new(config(&dir));
-    let first = spawn(&supervisor, memfd_doc("m15-a"), args("crash")).unwrap();
+    let identity = "sha256:9f2c".to_owned();
+    let first = supervisor
+        .spawn(
+            &service_id(),
+            Launch::with_identity(memfd_doc("m15-a"), args("crash"), identity.clone()),
+        )
+        .unwrap();
+    assert_eq!(first.key().to_string(), "scode-mock-service:sha256:9f2c");
     let error = request(
         &supervisor,
         &first,
@@ -665,14 +672,56 @@ fn m15_quarantine_does_not_stick_for_a_fresh_memfd_document() {
     );
     assert!(wait_until(Duration::from_secs(2), || first.reaped()));
     assert!(matches!(first.state(), ServiceState::Quarantined { .. }));
-    let again = spawn(&supervisor, memfd_doc("m15-b"), args("echo"));
-    assert!(
-        again.is_err(),
-        "a fresh memfd (new inode) laundered the quarantine: the faulting service type restarted"
+    let again = supervisor.spawn(
+        &service_id(),
+        Launch::with_identity(memfd_doc("m15-b"), args("echo"), identity),
     );
-    if let Ok(handle) = again {
-        let _ = supervisor.close(&handle);
+    let error = again.expect_err("a fresh memfd must not launder the quarantine key");
+    assert_eq!(error.code, ErrorCode::Permission, "{error:?}");
+    assert!(supervisor.release_quarantine(first.key()));
+    let live = supervisor
+        .spawn(
+            &service_id(),
+            Launch::with_identity(memfd_doc("m15-c"), args("echo"), "sha256:9f2c"),
+        )
+        .unwrap();
+    assert_eq!(live.key(), first.key());
+    let duplicate = supervisor.spawn(
+        &service_id(),
+        Launch::with_identity(memfd_doc("m15-d"), args("echo"), "sha256:9f2c"),
+    );
+    assert_eq!(duplicate.unwrap_err().code, ErrorCode::Conflict);
+    let other = supervisor.spawn(
+        &service_id(),
+        Launch::with_identity(memfd_doc("m15-e"), args("echo"), "sha256:other"),
+    );
+    assert!(other.is_ok(), "another identity is another key");
+    for handle in [live, other.unwrap()] {
+        supervisor.close(&handle).unwrap();
     }
+    assert!(wait_zero_threads(&supervisor));
+}
+
+/// Without an identity the key is the document fd: a fresh memfd is a fresh key by design.
+#[test]
+fn m15_without_identity_the_document_fd_is_the_key() {
+    let _serial = serial();
+    let dir = scratch("m15-doc");
+    let supervisor = Supervisor::new(config(&dir));
+    let (path, doc) = write_doc(&dir, "a.pdf", b"doc");
+    let first = spawn(&supervisor, doc, args("crash")).unwrap();
+    assert!(first.key().to_string().starts_with("scode-mock-service:"));
+    let _ = request(
+        &supervisor,
+        &first,
+        Op::Status,
+        serde_json::json!({}),
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(wait_until(Duration::from_secs(2), || first.reaped()));
+    let again = spawn(&supervisor, open_doc(&path), args("echo"));
+    assert_eq!(again.unwrap_err().code, ErrorCode::Permission);
 }
 
 #[test]

@@ -101,18 +101,36 @@ pub struct DocIdentity {
     pub ino: u64,
 }
 
-/// Quarantine key: one service type per document.
+/// What a service was spawned for: the document fd, or an explicit identity.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Subject {
+    /// The document fd (`st_dev`, `st_ino`).
+    Document(DocIdentity),
+    /// An explicit, stable identity ([`Launch::identity`]).
+    Named(String),
+}
+
+impl std::fmt::Display for Subject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Document(doc) => write!(f, "{}:{}", doc.dev, doc.ino),
+            Self::Named(name) => f.write_str(name),
+        }
+    }
+}
+
+/// Quarantine key: one service type per subject (document, or explicit identity).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ServiceKey {
     /// Service type.
     pub id: ServiceId,
-    /// Document identity.
-    pub doc: DocIdentity,
+    /// What the service serves.
+    pub subject: Subject,
 }
 
 impl std::fmt::Display for ServiceKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}:{}", self.id, self.doc.dev, self.doc.ino)
+        write!(f, "{}:{}", self.id, self.subject)
     }
 }
 
@@ -130,6 +148,11 @@ pub struct Launch {
     /// `launch.sandbox = false` opts out (services whose own contract is to run unsandboxed,
     /// e.g. process-driving panel services, and tests of unsandboxed behaviour).
     pub sandbox: bool,
+    /// Stable identity of what the service serves (e.g. a package hash), replacing the
+    /// document fd's `dev:ino` in the quarantine key and the one-process-per-key check.
+    /// Set it whenever the document fd is created per spawn (a fresh memfd has a fresh
+    /// inode, so a fault would never stick and two processes for the same thing could run).
+    pub identity: Option<String>,
 }
 
 impl Launch {
@@ -140,6 +163,15 @@ impl Launch {
             args,
             env: Vec::new(),
             sandbox: true,
+            identity: None,
+        }
+    }
+
+    /// [`Self::new`] with an explicit [`Launch::identity`] for the quarantine key.
+    pub fn with_identity(doc: OwnedFd, args: Vec<OsString>, identity: impl Into<String>) -> Self {
+        Self {
+            identity: Some(identity.into()),
+            ..Self::new(doc, args)
         }
     }
 
@@ -596,12 +628,17 @@ impl Supervisor {
     /// Spawns `id` with `launch`. Refuses a quarantined key and a second live process for
     /// the same key.
     pub fn spawn(&self, id: &ServiceId, launch: Launch) -> ScodeResult<ServiceHandle> {
-        let stat = rustix::fs::fstat(launch.doc.as_fd()).map_err(io_error)?;
         let key = ServiceKey {
             id: id.clone(),
-            doc: DocIdentity {
-                dev: stat.st_dev,
-                ino: stat.st_ino,
+            subject: match &launch.identity {
+                Some(name) => Subject::Named(name.clone()),
+                None => {
+                    let stat = rustix::fs::fstat(launch.doc.as_fd()).map_err(io_error)?;
+                    Subject::Document(DocIdentity {
+                        dev: stat.st_dev,
+                        ino: stat.st_ino,
+                    })
+                }
             },
         };
         {
