@@ -489,15 +489,7 @@ impl LocalFs {
             match fs::rename(path, &candidate) {
                 Ok(()) => return Ok(()),
                 Err(e) if e.raw_os_error() == Some(18) => {
-                    // Cross-device (EXDEV): copy into the reserved
-                    // placeholder, then remove the source.
-                    match fallback_move(path, &candidate) {
-                        Ok(()) => return Ok(()),
-                        Err(e) => {
-                            cleanup_trash_placeholder(&candidate, src_is_dir);
-                            return Err(e);
-                        }
-                    }
+                    return trash_cross_device(path, &candidate, src_is_dir);
                 }
                 Err(e) => {
                     cleanup_trash_placeholder(&candidate, src_is_dir);
@@ -518,7 +510,25 @@ impl LocalFs {
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn fallback_move(from: &Path, to: &Path) -> ScodeResult<()> {
+/// Cross-device (EXDEV) trash move: copy into the reserved
+/// placeholder, then remove the source. A failed copy removes the
+/// partial placeholder; once the copy is complete it is kept even
+/// when removing the source fails partway.
+fn trash_cross_device(path: &Path, candidate: &Path, is_dir: bool) -> ScodeResult<()> {
+    let mut copied = false;
+    match fallback_move(path, candidate, &mut copied) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // why: the finished copy is the only intact copy of data the failed source removal may have partly deleted, so it stays in the trash.
+            if !copied {
+                cleanup_trash_placeholder(candidate, is_dir);
+            }
+            Err(e)
+        }
+    }
+}
+
+fn fallback_move(from: &Path, to: &Path, copied: &mut bool) -> ScodeResult<()> {
     let md = fs::symlink_metadata(from).map_err(|e| io_error(from, "move to trash", &e))?;
     if md.file_type().is_symlink() {
         return Err(ScodeError::new(
@@ -531,9 +541,11 @@ fn fallback_move(from: &Path, to: &Path) -> ScodeResult<()> {
     }
     if md.is_dir() {
         copy_dir_recursive(from, to)?;
+        *copied = true;
         fs::remove_dir_all(from).map_err(|e| io_error(from, "move to trash", &e))?;
     } else {
         fs::copy(from, to).map_err(|e| io_error(from, "move to trash", &e))?;
+        *copied = true;
         fs::remove_file(from).map_err(|e| io_error(from, "move to trash", &e))?;
     }
     Ok(())
@@ -589,6 +601,51 @@ fn set_mode(_path: &Path, _mode: u32) -> ScodeResult<()> {
     Ok(())
 }
 
+/// Opens the temp file for an atomic write: owner-only (`0o600`) on
+/// unix, so its content is never readable by other users while it is
+/// being written; the final mode is applied before the rename.
+fn open_temp_exclusive(candidate: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(candidate)
+}
+
+/// Mode a plain `create_new` would give a new file in `parent`
+/// (`0o666 & ~umask`, read from a probe entry removed at once).
+#[cfg(unix)]
+fn default_file_mode(parent: &Path, path: &Path) -> ScodeResult<u32> {
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let probe = parent.join(format!(".scode-tmp-probe-{}-{counter}", std::process::id()));
+    let probed = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .and_then(|handle| handle.metadata())
+        .map_err(|e| io_error(path, "write_atomic (mode probe)", &e));
+    let _ = fs::remove_file(&probe);
+    let md = probed?;
+    Ok(mode_of(&md).unwrap_or(0o644))
+}
+
+#[cfg(not(unix))]
+fn default_file_mode(_parent: &Path, _path: &Path) -> ScodeResult<u32> {
+    Ok(0o644)
+}
+
+/// The mode the temp file must carry before it replaces `target`:
+/// the target's own when it exists, else what a new file gets there.
+fn final_temp_mode(target: &Path, parent: &Path, preserved_mode: Option<u32>) -> ScodeResult<u32> {
+    match preserved_mode {
+        Some(mode) => Ok(mode),
+        None => default_file_mode(parent, target),
+    }
+}
+
 /// Creates a fresh temp file in `parent` (exclusive create).
 fn create_temp_file(
     parent: &Path,
@@ -601,11 +658,7 @@ fn create_temp_file(
             ".scode-tmp-{}-{counter}-{display_name}",
             std::process::id()
         ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        match open_temp_exclusive(&candidate) {
             Ok(opened) => return Ok((candidate, opened)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(io_error(path, "create_new (temp)", &e)),
@@ -741,11 +794,7 @@ fn write_atomic_impl(
             ".scode-tmp-{}-{counter}-{display_name}",
             std::process::id()
         ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        match open_temp_exclusive(&candidate) {
             Ok(opened) => {
                 temp = Some(candidate);
                 file = Some(opened);
@@ -791,9 +840,10 @@ fn write_atomic_impl(
         }
         hook(FaultStep::AfterFsync)?;
         drop(handle);
-        if let Some(mode) = preserved_mode {
-            set_mode(&temp_path, mode)?;
-        }
+        set_mode(
+            &temp_path,
+            final_temp_mode(&target, parent, preserved_mode)?,
+        )?;
         hook(FaultStep::BeforeRename)?;
         fs::rename(&temp_path, &target).map_err(|e| io_error(path, "write_atomic (rename)", &e))?;
         hook(FaultStep::AfterRename)?;
@@ -839,9 +889,47 @@ fn metadata_of(md: &fs::Metadata) -> Metadata {
     }
 }
 
+/// Opens `path` for reading without ever blocking and refuses
+/// anything but a regular file with `E_UNSUPPORTED`: a FIFO, socket
+/// or device would otherwise hang the caller for as long as no
+/// writer, reader or driver shows up (`O_NONBLOCK` makes the open
+/// return at once, `fstat` tells the kind before any byte is read).
+fn open_regular(path: &Path) -> ScodeResult<File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags, fstat, open};
+        let fd = open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(|e| io_error(path, "read", &std::io::Error::from(e)))?;
+        let stat = fstat(&fd).map_err(|e| io_error(path, "read", &std::io::Error::from(e)))?;
+        if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() {
+            return Err(ScodeError::new(
+                ErrorCode::Unsupported,
+                format!("read {}: not a regular file", path.display()),
+            ));
+        }
+        return Ok(File::from(fd));
+    }
+    #[cfg(not(unix))]
+    {
+        let handle = File::open(path).map_err(|e| io_error(path, "read", &e))?;
+        let md = handle.metadata().map_err(|e| io_error(path, "read", &e))?;
+        if !md.is_file() {
+            return Err(ScodeError::new(
+                ErrorCode::Unsupported,
+                format!("read {}: not a regular file", path.display()),
+            ));
+        }
+        Ok(handle)
+    }
+}
+
 impl FileSystem for LocalFs {
     fn read(&self, path: &Path, max: usize) -> ScodeResult<FileBytes> {
-        let mut handle = File::open(path).map_err(|e| io_error(path, "read", &e))?;
+        let mut handle = open_regular(path)?;
         // #6 size-aware buffering: reserve for the file length (bounded
         // by max + one chunk) and read straight into the vector's spare
         // capacity in 1 MiB chunks. The old path allocated a zeroed
@@ -891,7 +979,7 @@ impl FileSystem for LocalFs {
     }
 
     fn read_range(&self, path: &Path, offset: u64, len: usize) -> ScodeResult<Vec<u8>> {
-        let mut handle = File::open(path).map_err(|e| io_error(path, "read", &e))?;
+        let mut handle = open_regular(path)?;
         handle
             .seek(io::SeekFrom::Start(offset))
             .map_err(|e| io_error(path, "seek", &e))?;
@@ -969,6 +1057,7 @@ impl FileSystem for LocalFs {
                     .map_err(|e| io_error(path, "create_new (fsync file)", &e))?;
             }
             drop(handle);
+            set_mode(&temp_path, final_temp_mode(&target, parent, None)?)?;
             // Hard-link into place: fails atomically with EEXIST if
             // a racer created the target after the check above.
             match fs::hard_link(&temp_path, &target) {
@@ -1664,6 +1753,104 @@ mod tests {
             );
         }
     }
+    #[cfg(unix)]
+    #[test]
+    fn m1_read_of_a_fifo_does_not_hang_and_is_unsupported() {
+        let dir = TestDir::new("fs-fifo");
+        let fs = local(&dir);
+        let fifo = dir.path().join("pipe");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader_fs = fs.clone();
+        let reader_fifo = fifo.clone();
+        std::thread::spawn(move || {
+            tx.send(reader_fs.read(&reader_fifo, 16).map(|b| b.len()))
+                .unwrap();
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("read of a FIFO hung");
+        let err = result.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unsupported, "{err}");
+        assert!(fs.metadata(&fifo).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn low_temp_file_is_owner_only_while_written_and_final_mode_matches_a_plain_create() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TestDir::new("fs-temp-mode");
+        let fs = local(&dir);
+        let parent = dir.path();
+        let expected = {
+            let probe = parent.join("probe.txt");
+            std::fs::write(&probe, b"x").unwrap();
+            let mode = std::fs::metadata(&probe).unwrap().permissions().mode() & 0o7777;
+            std::fs::remove_file(&probe).unwrap();
+            mode
+        };
+        let temp = parent.join(".scode-tmp-unit");
+        let _handle = open_temp_exclusive(&temp).unwrap();
+        let temp_mode = std::fs::metadata(&temp).unwrap().permissions().mode() & 0o7777;
+        std::fs::remove_file(&temp).unwrap();
+        assert_eq!(
+            temp_mode, 0o600,
+            "temp file readable by others while written"
+        );
+        let fresh = parent.join("new.txt");
+        fs.write_atomic(&fresh, b"x", WriteOptions::default())
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o7777,
+            expected,
+            "a new file must keep the mode a plain create gives it"
+        );
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o640)).unwrap();
+        fs.write_atomic(&fresh, b"y", WriteOptions::default())
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o7777,
+            0o640
+        );
+        let created = parent.join("created.txt");
+        fs.create_new(&created, b"z", WriteOptions::default())
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&created).unwrap().permissions().mode() & 0o7777,
+            expected
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m7_cross_device_trash_keeps_the_finished_copy_when_source_removal_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TestDir::new("fs-trash-xdev-partial");
+        let fs = local(&dir);
+        let src = dir.path().join("folder");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/data.txt"), b"precious").unwrap();
+        std::fs::create_dir_all(dir.path().join("trash")).unwrap();
+        let candidate = dir.path().join("trash").join("copy");
+        reserve_trash_candidate(&candidate, true).unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = trash_cross_device(&src, &candidate, true);
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(
+            std::fs::read(candidate.join("sub/data.txt")).unwrap(),
+            b"precious",
+            "the finished trash copy was deleted"
+        );
+    }
+
     #[test]
     fn trash_name_reservation_never_overwrites_existing() {
         // M6: reserving an existing trash name fails and leaves the

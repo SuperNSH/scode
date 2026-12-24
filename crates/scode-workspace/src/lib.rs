@@ -43,7 +43,8 @@ pub mod watch;
 
 pub use backup::{BackupInfo, BackupManager};
 pub use encoding::{
-    Decoded, Encoding, Eol, decode, detect, detect_eol, dominant_eol, encode, encode_checked,
+    Decoded, Encoded, Encoding, Eol, as_utf8, decode, detect, detect_eol, dominant_eol, encode,
+    encode_checked, encode_report, encoding_name, unmappable,
 };
 pub use fs::{
     BoundedDirListing, DirEntry, FaultAction, FaultInjectingFs, FaultStep, FileBytes, FileSystem,
@@ -54,7 +55,7 @@ pub use ops::{
     OptimisticOp, create_file, create_folder, delete_file, delete_folder, rename_checked, rollback,
     validate_name, validate_rename_target,
 };
-pub use save::{ConflictView, DocFileState};
+pub use save::{ConflictView, DocFileState, MAX_VERIFY_BYTES};
 pub use session::{LoadedSession, Session, SessionStore, TabState, WindowGeometry, WindowState};
 pub use settings::{
     EffectiveSettings, SettingOrigin, SettingsLayers, SettingsReport, SettingsSources,
