@@ -127,6 +127,38 @@ impl Channel {
         self.send(frame, &[])
     }
 
+    /// Writes one small frame only if it goes out whole and at once: never waits for the
+    /// writer lock or for room in the socket (`MSG_DONTWAIT`). A frame that fits one socket
+    /// buffer chunk is either written completely or not at all, so the stream stays framed.
+    /// `Ok(false)`: another write is in progress or the socket is full; nothing was written.
+    pub fn try_send_frame(&self, frame: &Frame) -> ScodeResult<bool> {
+        let (prefix, header_text) = FrameCodec::encode(frame, &self.limits)?;
+        let Ok(_guard) = self.writer.try_lock() else {
+            return Ok(false);
+        };
+        let mut bytes = Vec::with_capacity(PREFIX_LEN + header_text.len() + frame.payload.len());
+        bytes.extend_from_slice(&prefix);
+        bytes.extend_from_slice(header_text.as_bytes());
+        bytes.extend_from_slice(&frame.payload);
+        let sent = retry_on_intr(|| {
+            rustix::net::sendmsg(
+                self.stream.as_fd(),
+                &[std::io::IoSlice::new(&bytes)],
+                &mut SendAncillaryBuffer::new(&mut []),
+                SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+            )
+        });
+        match sent {
+            Ok(sent) if sent == bytes.len() => Ok(true),
+            Ok(sent) => Err(ScodeError::new(
+                ErrorCode::Io,
+                format!("short non-blocking write: {sent}/{}", bytes.len()),
+            )),
+            Err(rustix::io::Errno::AGAIN) => Ok(false),
+            Err(error) => Err(std::io::Error::from(error).into()),
+        }
+    }
+
     /// Signals the peer that no more frames will be written (the peer reads EOF afterwards).
     pub fn shutdown_write(&self) -> ScodeResult<()> {
         self.stream.shutdown(std::net::Shutdown::Write)?;

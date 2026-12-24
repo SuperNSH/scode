@@ -238,9 +238,11 @@ impl ServiceHandle {
     /// Advances the generation: waiters of older generations are released with `E_CANCELLED`,
     /// their replies are dropped as stale by the reader thread, and a best-effort
     /// `cancel { gen }` request for the superseded generation is written to the service
-    /// (ARCHITECTURE §5.2 invariant 3). The write never waits for the service and a failed or
-    /// late write is dropped: a synchronous service answers it after its current request with
-    /// a reply nobody waits for; a concurrent service unwinds the stale work.
+    /// (ARCHITECTURE §5.2 invariant 3). The write never blocks: it is dropped when another
+    /// write is in progress or the socket is full, so the caller returns as soon as the
+    /// waiters are released. A synchronous service answers a delivered cancel after its
+    /// current request with a reply nobody waits for; a concurrent service unwinds the stale
+    /// work. Only a broken socket (a write error other than "no room") faults the service.
     pub fn bump_gen(&self) -> u32 {
         let next = self.service.bump_gen();
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
@@ -248,7 +250,16 @@ impl ServiceHandle {
         let Ok(header) = serde_json::to_value(&request) else {
             return next;
         };
-        let _ = self.service.writer.send_frame(&Frame::json(header));
+        if let Err(error) = self.service.writer.try_send_frame(&Frame::json(header))
+            && !self.service.closing.load(Ordering::Acquire)
+        {
+            fault(
+                &self.inner,
+                &self.service,
+                Fault::Write(format!("cancel write: {error}")),
+                None,
+            );
+        }
         next
     }
 
