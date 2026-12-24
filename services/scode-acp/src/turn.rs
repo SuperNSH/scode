@@ -827,10 +827,12 @@ impl TurnDriver {
                 "permission request for another session".into(),
             ));
         }
+        let targets = request.targets();
         let (decision, reason) = permission::evaluate(
             request.tool_name(),
             request.tool_kind(),
-            request.target(),
+            &targets,
+            request.raw_input(),
             self.auto_approve,
             &self.roots,
         );

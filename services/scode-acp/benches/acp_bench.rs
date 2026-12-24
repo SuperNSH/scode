@@ -79,11 +79,11 @@ fn permission_evaluate(bencher: Bencher, auto: bool) {
     let roots = vec![PathBuf::from("/ws/proj")];
     bencher.bench(|| {
         assert_eq!(
-            evaluate(Some("edit"), None, Some("src/lib.rs"), auto, &roots).0,
+            evaluate(Some("edit"), None, &["src/lib.rs"], None, auto, &roots).0,
             if auto { Decision::Allow } else { Decision::Ask }
         );
         assert_eq!(
-            evaluate(Some("read_file"), None, Some("../x"), auto, &roots).0,
+            evaluate(Some("read_file"), None, &["../x"], None, auto, &roots).0,
             Decision::Deny
         );
     });

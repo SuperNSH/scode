@@ -524,18 +524,39 @@ impl PermissionRequest {
         self.tool_call.as_ref().and_then(|t| t.kind.as_deref())
     }
 
-    /// Target path: first `toolCall.locations[].path`, else `toolCall.path`, else legacy `path`.
+    /// Every target path of the request, in order and without repeats: each
+    /// `toolCall.locations[].path`, then `toolCall.path`, then the legacy `path`; empty strings
+    /// are skipped.
+    #[must_use]
+    pub fn targets(&self) -> Vec<&str> {
+        fn push<'a>(targets: &mut Vec<&'a str>, path: Option<&'a str>) {
+            if let Some(path) = path.filter(|path| !path.is_empty())
+                && !targets.contains(&path)
+            {
+                targets.push(path);
+            }
+        }
+        let mut targets: Vec<&str> = Vec::new();
+        if let Some(call) = &self.tool_call {
+            for location in &call.locations {
+                push(&mut targets, location.path.as_deref());
+            }
+            push(&mut targets, call.path.as_deref());
+        }
+        push(&mut targets, self.path.as_deref());
+        targets
+    }
+
+    /// First target (what the legacy `target` field of a permission request shows).
     #[must_use]
     pub fn target(&self) -> Option<&str> {
-        self.tool_call
-            .as_ref()
-            .and_then(|t| {
-                t.locations
-                    .iter()
-                    .find_map(|l| l.path.as_deref())
-                    .or(t.path.as_deref())
-            })
-            .or(self.path.as_deref())
+        self.targets().first().copied()
+    }
+
+    /// `toolCall.rawInput`.
+    #[must_use]
+    pub fn raw_input(&self) -> Option<&Value> {
+        self.tool_call.as_ref().and_then(|t| t.raw_input.as_ref())
     }
 
     /// The option id of the first option of `kind`.

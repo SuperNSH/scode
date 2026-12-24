@@ -7,7 +7,8 @@
 //! ends with the mock dead *at once* proves the service killed its process group.
 //!
 //! Modes (argv, combinable): `--evil` (tool call + permission request for a path outside the
-//! root), `--ask` (permission request for a write inside the root; writes `notes.txt` when
+//! root), `--ask` (permission request for a write inside the root; writes `--target P`
+//! (default `notes.txt`) when allowed)
 //! allowed), `--form` (elicitation form), `--hang` (never replies, exits on stdin EOF),
 //! `--malformed` (writes garbage instead of the reply), `--crash` (exit 3 mid-turn),
 //! `--slow N` (sleep N ms before the updates), `--flood N` (N extra message chunks, for
@@ -30,6 +31,7 @@ struct Mock {
     crash: bool,
     slow_ms: u64,
     flood: usize,
+    target: String,
     sessions: u64,
     session: Option<String>,
 }
@@ -49,6 +51,12 @@ fn main() -> ! {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    let target = args
+        .iter()
+        .position(|a| a == "--target")
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+        .unwrap_or_else(|| "notes.txt".to_owned());
     if let Ok(path) = std::env::var("ACP_MOCK_PIDFILE") {
         let _ = std::fs::write(path, std::process::id().to_string());
     }
@@ -61,6 +69,7 @@ fn main() -> ! {
         crash: flag("--crash"),
         slow_ms,
         flood,
+        target,
         sessions: 0,
         session: None,
     };
@@ -210,13 +219,14 @@ impl Mock {
             );
         }
         if self.ask {
+            let target = &self.target;
             let answer = self.request(
                 reader,
                 "write-perm",
                 "session/request_permission",
                 &json!({
                     "sessionId": session,
-                    "toolCall": { "toolCallId": "write-1", "title": "Write notes.txt", "kind": "edit", "status": "pending", "locations": [{ "path": "notes.txt" }] },
+                    "toolCall": { "toolCallId": "write-1", "title": format!("Write {target}"), "kind": "edit", "status": "pending", "locations": [{ "path": target }] },
                     "options": [
                         { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
                         { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
@@ -225,11 +235,11 @@ impl Mock {
             );
             let allowed = answer["result"]["outcome"]["optionId"] == "allow";
             if allowed {
-                let _ = std::fs::write("notes.txt", "written by mock\n");
+                let _ = std::fs::write(target, "written by mock\n");
             }
             update(&json!({
                 "sessionUpdate": "tool_call_update", "toolCallId": "write-1", "kind": "edit",
-                "status": if allowed { "completed" } else { "failed" }, "locations": [{ "path": "notes.txt" }]
+                "status": if allowed { "completed" } else { "failed" }, "locations": [{ "path": target }]
             }));
         }
         if self.form {

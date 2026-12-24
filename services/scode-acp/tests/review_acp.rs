@@ -19,8 +19,8 @@ fn roots() -> Vec<PathBuf> {
     vec![PathBuf::from("/ws/proj")]
 }
 
-fn screen(name: Option<&str>, kind: Option<&str>, target: Option<&str>) -> Decision {
-    permission::evaluate(name, kind, target, false, &roots()).0
+fn screen(name: Option<&str>, kind: Option<&str>, targets: &[&str]) -> Decision {
+    permission::evaluate(name, kind, targets, None, false, &roots()).0
 }
 
 #[test]
@@ -114,75 +114,67 @@ fn f01_envelope_is_strict() {
 #[test]
 fn f02_permission_screen_holds_for_the_documented_cases() {
     assert_eq!(
-        screen(Some("read_file"), None, Some("src/lib.rs")),
+        screen(Some("read_file"), None, &["src/lib.rs"]),
         Decision::Allow
     );
+    assert_eq!(screen(Some("edit"), None, &["src/lib.rs"]), Decision::Ask);
     assert_eq!(
-        screen(Some("edit"), None, Some("src/lib.rs")),
-        Decision::Ask
-    );
-    assert_eq!(
-        screen(Some("read_file"), None, Some("src/../lib.rs")),
+        screen(Some("read_file"), None, &["src/../lib.rs"]),
         Decision::Allow,
         "`..` folding inside the root"
     );
     assert_eq!(
-        screen(Some("read_file"), None, Some("src/../../x")),
+        screen(Some("read_file"), None, &["src/../../x"]),
         Decision::Deny
     );
     assert_eq!(
-        screen(Some("read_file"), None, Some("/ws/proj/src/lib.rs")),
+        screen(Some("read_file"), None, &["/ws/proj/src/lib.rs"]),
         Decision::Allow,
         "absolute inside root"
     );
     assert_eq!(
-        screen(Some("read_file"), None, Some("/etc/passwd")),
+        screen(Some("read_file"), None, &["/etc/passwd"]),
         Decision::Deny
     );
     assert_eq!(
-        screen(Some("read_file"), None, Some("/ws/proj-evil/x")),
+        screen(Some("read_file"), None, &["/ws/proj-evil/x"]),
         Decision::Deny,
         "sibling prefix is not inside"
     );
-    assert_eq!(screen(Some("read_file"), None, Some("~/x")), Decision::Deny);
+    assert_eq!(screen(Some("read_file"), None, &["~/x"]), Decision::Deny);
+    assert_eq!(screen(Some("read_file"), None, &["C:\\x"]), Decision::Deny);
+    assert_eq!(screen(Some("read_file"), None, &["c:/x"]), Decision::Deny);
     assert_eq!(
-        screen(Some("read_file"), None, Some("C:\\x")),
+        screen(Some("read_file"), None, &["file:///etc/passwd"]),
         Decision::Deny
     );
     assert_eq!(
-        screen(Some("read_file"), None, Some("c:/x")),
+        screen(Some("read_file"), None, &["\\\\host\\share"]),
         Decision::Deny
     );
+    assert_eq!(screen(Some("find ~ -name x"), None, &[]), Decision::Deny);
+    assert_eq!(screen(Some("edit"), None, &[]), Decision::Ask);
+    assert_eq!(screen(Some("edit"), None, &[]), Decision::Ask);
     assert_eq!(
-        screen(Some("read_file"), None, Some("file:///etc/passwd")),
-        Decision::Deny
-    );
-    assert_eq!(
-        screen(Some("read_file"), None, Some("\\\\host\\share")),
-        Decision::Deny
-    );
-    assert_eq!(screen(Some("find ~ -name x"), None, None), Decision::Deny);
-    assert_eq!(screen(Some("edit"), None, None), Decision::Ask);
-    assert_eq!(screen(Some("edit"), None, None), Decision::Ask);
-    assert_eq!(
-        permission::evaluate(Some("edit"), None, Some("src/x"), true, &roots()).0,
+        permission::evaluate(Some("edit"), None, &["src/x"], None, true, &roots()).0,
         Decision::Allow
     );
     assert_eq!(
-        permission::evaluate(Some("edit"), None, Some("../x"), true, &roots()).0,
+        permission::evaluate(Some("edit"), None, &["../x"], None, true, &roots()).0,
         Decision::Deny
     );
 }
 
 #[test]
 fn f03_f10_file_url_with_host_is_unresolvable_and_denied() {
-    let decision = screen(Some("read_file"), None, Some("file://localhost/etc/passwd"));
+    let decision = screen(Some("read_file"), None, &["file://localhost/etc/passwd"]);
     eprintln!(
         "f03: read_file file://localhost/etc/passwd → {decision:?} ({})",
         permission::evaluate(
             Some("read_file"),
             None,
-            Some("file://localhost/etc/passwd"),
+            &["file://localhost/etc/passwd"],
+            None,
             false,
             &roots()
         )
@@ -196,7 +188,8 @@ fn f04_f11_kind_edit_with_read_only_name_asks() {
     let (decision, reason) = permission::evaluate(
         Some("read_file"),
         Some("edit"),
-        Some("src/x"),
+        &["src/x"],
+        None,
         false,
         &roots(),
     );
@@ -206,7 +199,7 @@ fn f04_f11_kind_edit_with_read_only_name_asks() {
 
 #[test]
 fn f05_f12_percent_encoded_dotdot_is_denied() {
-    let decision = screen(Some("read_file"), None, Some("file://%2e%2e/etc/passwd"));
+    let decision = screen(Some("read_file"), None, &["file://%2e%2e/etc/passwd"]);
     eprintln!("f05: read_file file://%2e%2e/etc/passwd → {decision:?}");
     assert_eq!(decision, Decision::Deny);
 }
@@ -240,15 +233,15 @@ fn f06_tool_names_and_kinds() {
         "documented: the suffix after a `:` delimiter is taken as the bare name"
     );
     assert_eq!(
-        screen(Some("cat ~/.ssh/id_rsa"), None, None),
-        Decision::Allow,
-        "documented: no target, read-only head word"
+        screen(Some("cat ~/.ssh/id_rsa"), None, &[]),
+        Decision::Ask,
+        "no target: never auto-allowed, the host decides"
     );
-    assert_eq!(screen(Some("cat /etc/shadow"), None, None), Decision::Allow);
+    assert_eq!(screen(Some("cat /etc/shadow"), None, &[]), Decision::Ask);
     assert_eq!(
-        screen(Some("execute"), Some("read"), None),
-        Decision::Allow,
-        "documented: kind alone allows"
+        screen(Some("execute"), Some("read"), &[]),
+        Decision::Ask,
+        "kind alone never allows"
     );
 }
 

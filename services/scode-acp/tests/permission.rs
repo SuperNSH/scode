@@ -17,31 +17,26 @@ fn roots() -> Vec<PathBuf> {
     vec![PathBuf::from("/ws/proj")]
 }
 
-fn d(tool: Option<&str>, kind: Option<&str>, target: Option<&str>, auto: bool) -> Decision {
-    evaluate(tool, kind, target, auto, &roots()).0
+fn d(tool: Option<&str>, kind: Option<&str>, targets: &[&str], auto: bool) -> Decision {
+    evaluate(tool, kind, targets, None, auto, &roots()).0
 }
 
 #[test]
 fn read_only_inside_root_is_auto_allowed() {
     assert_eq!(
-        d(Some("read_file"), None, Some("src/lib.rs"), false),
+        d(Some("read_file"), None, &["src/lib.rs"], false),
         Decision::Allow
     );
     assert_eq!(
-        d(Some("Read"), None, Some("/ws/proj/src/lib.rs"), false),
+        d(Some("Read"), None, &["/ws/proj/src/lib.rs"], false),
         Decision::Allow
     );
     assert_eq!(
-        d(
-            Some("mcp__srv__grep"),
-            None,
-            Some("src/../README.md"),
-            false
-        ),
+        d(Some("mcp__srv__grep"), None, &["src/../README.md"], false),
         Decision::Allow
     );
     assert_eq!(
-        d(Some("bash"), Some("read"), Some("notes.txt"), false),
+        d(Some("bash"), Some("read"), &["notes.txt"], false),
         Decision::Allow
     );
     assert!(is_read_only_tool(Some("ls -la src"), None));
@@ -61,17 +56,17 @@ fn outside_root_is_denied_without_asking_even_for_reads_and_auto_approve() {
         "~/secrets",
     ] {
         assert_eq!(
-            d(Some("read_file"), None, Some(target), false),
+            d(Some("read_file"), None, &[target], false),
             Decision::Deny,
             "{target}"
         );
         assert_eq!(
-            d(Some("edit"), None, Some(target), true),
+            d(Some("edit"), None, &[target], true),
             Decision::Deny,
             "{target}"
         );
     }
-    let (decision, reason) = evaluate(Some("edit"), None, Some("../outside"), true, &roots());
+    let (decision, reason) = evaluate(Some("edit"), None, &["../outside"], None, true, &roots());
     assert_eq!(decision, Decision::Deny);
     assert!(reason.contains("outside the workspace"), "{reason}");
 }
@@ -79,32 +74,35 @@ fn outside_root_is_denied_without_asking_even_for_reads_and_auto_approve() {
 #[test]
 fn protected_home_scans_are_denied() {
     assert_eq!(
-        d(Some("find ~ -name id_rsa"), None, None, true),
+        d(Some("find ~ -name id_rsa"), None, &[], true),
         Decision::Deny
     );
     assert_eq!(
-        d(Some("rg secret ~/Documents"), None, None, true),
+        d(Some("rg secret ~/Documents"), None, &[], true),
         Decision::Deny
     );
-    assert_eq!(d(Some("ls $HOME"), None, None, true), Decision::Deny);
+    assert_eq!(d(Some("ls $HOME"), None, &[], true), Decision::Deny);
     assert_eq!(
-        d(Some("grep -r TODO src"), None, None, true),
-        Decision::Allow
+        d(Some("grep -r TODO src"), None, &[], true),
+        Decision::Ask,
+        "no target is never auto-allowed"
     );
 }
 
 #[test]
 fn writes_ask_and_carry_the_agents_option_ids() {
+    assert_eq!(d(Some("edit"), None, &["src/lib.rs"], false), Decision::Ask);
+    assert_eq!(d(Some("bash"), None, &[], false), Decision::Ask);
     assert_eq!(
-        d(Some("edit"), None, Some("src/lib.rs"), false),
-        Decision::Ask
+        d(Some("bash"), None, &[], true),
+        Decision::Ask,
+        "no target, even under autoApprove"
     );
-    assert_eq!(d(Some("bash"), None, None, false), Decision::Ask);
     assert_eq!(
-        d(Some("edit"), None, Some("src/lib.rs"), true),
+        d(Some("edit"), None, &["src/lib.rs"], true),
         Decision::Allow
     );
-    assert_eq!(d(Some("edit"), None, Some("../x"), true), Decision::Deny);
+    assert_eq!(d(Some("edit"), None, &["../x"], true), Decision::Deny);
     assert_eq!(
         verdict_of("allow", Some("allow_once")),
         scode_acp::permission::Verdict::Allow
