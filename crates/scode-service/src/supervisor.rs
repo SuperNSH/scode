@@ -303,6 +303,40 @@ impl ServiceHandle {
         next
     }
 
+    /// Cancels the service's work registered under `scope` — and nothing else: no generation
+    /// bump, so every waiter stays registered, work of other scopes runs to completion and the
+    /// next requests go out under the same generation. Written like the cancel of
+    /// [`Self::bump_gen`] (best effort, never blocking): `false` when it was dropped because
+    /// another write is in progress or the socket is full, in which case the scoped work
+    /// simply completes. Only a broken socket faults the service.
+    pub fn cancel_scope(&self, scope: &str) -> bool {
+        let generation = self.generation();
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let request = Request::new(
+            id,
+            generation,
+            Op::Cancel,
+            json!({ "gen": generation, "scope": scope }),
+        );
+        let Ok(header) = serde_json::to_value(&request) else {
+            return false;
+        };
+        match self.service.writer.try_send_frame(&Frame::json(header)) {
+            Ok(written) => written,
+            Err(error) => {
+                if !self.service.closing.load(Ordering::Acquire) {
+                    fault(
+                        &self.inner,
+                        &self.service,
+                        Fault::Write(format!("cancel write: {error}")),
+                        None,
+                    );
+                }
+                false
+            }
+        }
+    }
+
     /// Current lifecycle state.
     #[must_use]
     pub fn state(&self) -> ServiceState {
@@ -814,8 +848,40 @@ impl Supervisor {
         let service = &handle.service;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let generation = service.generation.load(Ordering::Acquire);
+        self.request_with(handle, Request::new(id, generation, op, params), timeout)
+    }
+
+    /// [`Self::request`] under the cancellation `scope`: a [`ServiceHandle::cancel_scope`] of
+    /// that scope cancels this request while it is queued or running (answered `E_CANCELLED`)
+    /// without touching requests of other scopes or the generation.
+    pub fn request_scoped(
+        &self,
+        handle: &ServiceHandle,
+        op: Op,
+        params: Value,
+        scope: &str,
+        timeout: Duration,
+    ) -> ScodeResult<Delivered> {
+        let service = &handle.service;
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let generation = service.generation.load(Ordering::Acquire);
+        self.request_with(
+            handle,
+            Request::scoped(id, generation, op, params, scope),
+            timeout,
+        )
+    }
+
+    fn request_with(
+        &self,
+        handle: &ServiceHandle,
+        request: Request,
+        timeout: Duration,
+    ) -> ScodeResult<Delivered> {
+        let service = &handle.service;
+        let id = request.id;
+        let generation = request.generation;
         let started = Instant::now();
-        let request = Request::new(id, generation, op, params);
         // why: a request that cannot be framed (huge op name) was never seen by the service;
         // it is refused here and is not a fault of the key.
         let frame = serde_json::to_value(&request)

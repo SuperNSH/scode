@@ -13,7 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use memfd::{FileSeal, MemfdOptions, SealsHashSet};
 use rustix::event::{PollFd, PollFlags, poll};
@@ -82,20 +82,67 @@ impl Answer {
 
 /// Cancellation registry of a concurrently served connection.
 ///
-/// `cancel { gen }` marks every generation `<= gen` cancelled and fires the cancellers of the
-/// work in flight for them; the worker asks again before it starts a request.
+/// A `cancel { gen }` marks every generation `<= gen` cancelled and fires every registration
+/// of those generations, whatever its scope; the worker asks again before it starts a request.
+/// A `cancel { gen, scope }` bumps nothing: it fires only the registrations under that
+/// `scope`, in flight or still queued.
 #[derive(Clone, Default)]
 pub struct CancelHook(Arc<HookInner>);
 
-/// An in-flight job's registration: its generation, its unique id and its canceller.
-type InFlight = (u32, u32, Box<dyn Fn() + Send>);
+/// Cancellation flag of one job, shared by every registration made for it: the one
+/// `run_concurrent` makes when the request arrives (keyed by the request's scope) and the
+/// dispatch's own ([`CancelHook::track_scoped`]). `is_cancelled` turns true exactly once.
+#[derive(Clone, Debug)]
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+    generation: u32,
+    scope: Option<Arc<str>>,
+}
+
+impl CancelToken {
+    /// Whether a generation bump or a scoped cancel fired this job.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    /// Generation the job was issued under.
+    #[must_use]
+    pub const fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// Scope the job was issued under, if any.
+    #[must_use]
+    pub fn scope(&self) -> Option<&str> {
+        self.scope.as_deref()
+    }
+}
+
+/// One registration: what it belongs to, the flag its [`CancelToken`] shares and the
+/// canceller to fire, if any.
+struct Entry {
+    id: u32,
+    generation: u32,
+    scope: Option<Arc<str>>,
+    request: Option<u64>,
+    flag: Arc<AtomicBool>,
+    canceller: Option<Box<dyn Fn() + Send>>,
+}
 
 #[derive(Default)]
 struct HookInner {
     /// Cancelled through generation `through - 1`; `0` means nothing was cancelled yet.
     through: AtomicU32,
     next: AtomicU32,
-    in_flight: Mutex<Vec<InFlight>>,
+    in_flight: Mutex<Vec<Entry>>,
+}
+
+fn fire(entry: Entry) {
+    entry.flag.store(true, Ordering::Release);
+    if let Some(canceller) = entry.canceller {
+        canceller();
+    }
 }
 
 impl std::fmt::Debug for CancelHook {
@@ -124,56 +171,134 @@ impl CancelHook {
     }
 
     /// Registers `canceller` for in-flight work of `generation` until the returned [`Tracked`]
-    /// is dropped. It is called at once when that generation is already cancelled.
+    /// is dropped: fired by a cancel of that generation, whatever its scope. Called at once
+    /// when that generation is already cancelled.
     pub fn track(&self, generation: u32, canceller: impl Fn() + Send + 'static) -> Tracked {
-        let id = self.0.next.fetch_add(1, Ordering::Relaxed);
-        let mut in_flight = self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        if self.is_cancelled(generation) {
-            drop(in_flight);
-            canceller();
-        } else {
-            in_flight.push((generation, id, Box::new(canceller)));
-        }
+        self.track_scoped(generation, None, canceller)
+    }
+
+    /// [`Self::track`] for work issued under `scope`: also fired by [`Self::cancel_scope`] of
+    /// that scope, which leaves every other registration alone. `None`: exactly [`Self::track`].
+    pub fn track_scoped(
+        &self,
+        generation: u32,
+        scope: Option<&str>,
+        canceller: impl Fn() + Send + 'static,
+    ) -> Tracked {
+        let (id, token) = self.register(generation, scope, None, Some(Box::new(canceller)));
         Tracked {
             hook: self.clone(),
             id,
+            token,
         }
     }
 
-    /// Cancels every generation `<= generation`; returns how many in-flight jobs it fired.
+    /// The token of the request `id` as registered when `run_concurrent` received it (its
+    /// generation and scope); poll it to learn whether a generation bump or a scoped cancel
+    /// reached the request. `None` for an unknown or already answered id.
+    #[must_use]
+    pub fn request_token(&self, id: u64) -> Option<CancelToken> {
+        self.locked()
+            .iter()
+            .find(|entry| entry.request == Some(id))
+            .map(|entry| CancelToken {
+                flag: Arc::clone(&entry.flag),
+                generation: entry.generation,
+                scope: entry.scope.clone(),
+            })
+    }
+
+    /// Cancels every registration of a generation `<= generation`, every scope; returns how
+    /// many it fired.
     pub fn cancel_through(&self, generation: u32) -> usize {
         self.0
             .through
             .fetch_max(generation.saturating_add(1), Ordering::AcqRel);
-        let fired: Vec<Box<dyn Fn() + Send>> = {
-            let mut in_flight = self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-            let (fired, kept): (Vec<_>, Vec<_>) = in_flight
-                .drain(..)
-                .partition(|(job_gen, _, _)| *job_gen <= generation);
+        self.fire_where(|entry| entry.generation <= generation)
+    }
+
+    /// Cancels the registrations under `scope`, queued or in flight, whatever their
+    /// generation, and bumps nothing; returns how many it fired.
+    pub fn cancel_scope(&self, scope: &str) -> usize {
+        self.fire_where(|entry| entry.scope.as_deref() == Some(scope))
+    }
+
+    fn fire_where(&self, pred: impl Fn(&Entry) -> bool) -> usize {
+        let fired: Vec<Entry> = {
+            let mut in_flight = self.locked();
+            let (fired, kept): (Vec<_>, Vec<_>) =
+                in_flight.drain(..).partition(|entry| pred(entry));
             *in_flight = kept;
-            fired.into_iter().map(|(_, _, f)| f).collect()
+            fired
         };
         let count = fired.len();
-        for canceller in fired {
-            canceller();
+        for entry in fired {
+            fire(entry);
         }
         count
     }
 
+    /// Registers the job of `request` (its id when `run_concurrent` makes the registration)
+    /// under `generation` and `scope`, returning the registry id and the job's token.
+    fn register(
+        &self,
+        generation: u32,
+        scope: Option<&str>,
+        request: Option<u64>,
+        canceller: Option<Box<dyn Fn() + Send>>,
+    ) -> (u32, CancelToken) {
+        let id = self.0.next.fetch_add(1, Ordering::Relaxed);
+        let flag = Arc::new(AtomicBool::new(false));
+        let token = CancelToken {
+            flag: Arc::clone(&flag),
+            generation,
+            scope: scope.map(Arc::from),
+        };
+        let entry = Entry {
+            id,
+            generation,
+            scope: token.scope.clone(),
+            request,
+            flag,
+            canceller,
+        };
+        let mut in_flight = self.locked();
+        if self.is_cancelled(generation) {
+            drop(in_flight);
+            fire(entry);
+        } else {
+            in_flight.push(entry);
+        }
+        (id, token)
+    }
+
+    fn forget_request(&self, id: u64) {
+        self.locked().retain(|entry| entry.request != Some(id));
+    }
+
     fn untrack(&self, id: u32) {
-        self.0
-            .in_flight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|(_, tracked, _)| *tracked != id);
+        self.locked().retain(|entry| entry.id != id);
+    }
+
+    fn locked(&self) -> MutexGuard<'_, Vec<Entry>> {
+        self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// Registration of one in-flight job with a [`CancelHook`]; dropping it ends the registration.
+/// Registration of one job with a [`CancelHook`]; dropping it ends the registration.
 #[derive(Debug)]
 pub struct Tracked {
     hook: CancelHook,
     id: u32,
+    token: CancelToken,
+}
+
+impl Tracked {
+    /// The job's cancellation flag.
+    #[must_use]
+    pub fn token(&self) -> CancelToken {
+        self.token.clone()
+    }
 }
 
 impl Drop for Tracked {
@@ -184,6 +309,7 @@ impl Drop for Tracked {
 
 struct Job {
     request: Request,
+    token: CancelToken,
 }
 
 type Done = (u64, u32, Result<Answer, WireError>);
@@ -193,11 +319,14 @@ type Done = (u64, u32, Result<Answer, WireError>);
 ///
 /// The main thread reads every frame and is the only writer to the socket. `Op::Cancel` is
 /// answered at once and fired through the [`CancelHook`] handed to the dispatch by
-/// [`Dispatch::set_cancel_hook`]; every other request goes to one lazily spawned worker thread
-/// (blocked on its channel while idle: 0 wakeups) whose answer the main thread writes as soon
-/// as it arrives. The worker exits on EOF. Replies may interleave; the host matches by id.
-/// Both loops write a [`started_notice`] before a request is dispatched, which is where the
-/// host's request deadline starts.
+/// [`Dispatch::set_cancel_hook`]: without a `scope` it cancels every registration of the
+/// request's generations, with one only the registrations under that scope (the request's
+/// own `scope` keys it; nothing is bumped). Every other request goes to one lazily spawned
+/// worker thread (blocked on its channel while idle: 0 wakeups) whose answer the main thread
+/// writes as soon as it arrives; a request whose token was fired while queued is answered
+/// `E_CANCELLED` before it starts. The worker exits on EOF. Replies may interleave; the host
+/// matches by id. Both loops write a [`started_notice`] before a request is dispatched,
+/// which is where the host's request deadline starts.
 pub fn run_concurrent(dispatch: impl Dispatch) -> ExitCode {
     let channel = match stdout_channel(Limits::default()) {
         Ok(channel) => channel,
@@ -320,7 +449,10 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
                 .map_or(request.generation, |value| {
                     value.min(u64::from(u32::MAX)) as u32
                 });
-            let fired = hook.cancel_through(through);
+            let fired = match request.params.get("scope").and_then(Value::as_str) {
+                Some(scope) => hook.cancel_scope(scope),
+                None => hook.cancel_through(through),
+            };
             if write_outcome(
                 &channel,
                 request.id,
@@ -367,7 +499,13 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
             }
             continue;
         }
-        if jobs.send(Job { request }).is_err() {
+        let (_entry, token) = hook.register(
+            request.generation,
+            request.scope.as_deref(),
+            Some(request.id),
+            None,
+        );
+        if jobs.send(Job { request, token }).is_err() {
             return ExitCode::from(EXIT_SOCKET);
         }
     }
@@ -386,11 +524,17 @@ fn worker_loop(
         busy.store(true, Ordering::Release);
         let outcome = if hook.is_cancelled(job.request.generation) {
             Err(cancelled_error("cancelled before start"))
+        } else if job.token.is_cancelled() {
+            Err(cancelled_error(&format!(
+                "cancelled before start: {}",
+                job.token.scope().unwrap_or("scope")
+            )))
         } else {
             let _ = started.send((job.request.id, job.request.generation));
             let _ = retry_on_intr(|| rustix::io::write(&wake, &[1]));
             dispatch_result(&mut dispatch, &job.request)
         };
+        hook.forget_request(job.request.id);
         let _ = done.send((job.request.id, job.request.generation, outcome));
         let _ = retry_on_intr(|| rustix::io::write(&wake, &[1]));
         busy.store(false, Ordering::Release);

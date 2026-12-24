@@ -204,6 +204,130 @@ fn hook_tracks_and_fires_in_flight_cancellers() {
     );
 }
 
+/// M16 (wire form): `cancel { gen, scope }` cancels only the requests registered under that
+/// scope; a request of another scope queued behind the cancelled one runs to completion, the
+/// generation is untouched and a later request of the cancelled scope is served.
+struct Scoped {
+    hook: Option<CancelHook>,
+}
+
+impl Dispatch for Scoped {
+    fn set_cancel_hook(&mut self, hook: CancelHook) {
+        self.hook = Some(hook);
+    }
+
+    fn call(&mut self, request: &Request) -> ScodeResult<Answer> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let hook = self.hook.as_ref().expect("hook installed");
+        let _tracked = hook.track_scoped(request.generation, request.scope.as_deref(), {
+            let flag = Arc::clone(&flag);
+            move || flag.store(true, Ordering::Release)
+        });
+        assert_eq!(_tracked.token().scope(), request.scope.as_deref());
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(600) {
+            if flag.load(Ordering::Acquire) {
+                return Err(ScodeError::new(ErrorCode::Cancelled, "cancelled"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(Answer::from(serde_json::json!({ "op": request.op })))
+    }
+}
+
+fn send_scoped(host: &Channel, id: u64, generation: u32, op: Op, scope: &str) {
+    let request = Request::scoped(id, generation, op, serde_json::json!({}), scope);
+    host.send_frame(&Frame::json(serde_json::to_value(&request).unwrap()))
+        .unwrap();
+}
+
+#[test]
+fn m16_a_scoped_cancel_on_the_wire_cancels_only_the_matching_scope() {
+    let _serial = serial();
+    let (mut host, service) = Channel::pair(Limits::default()).unwrap();
+    let server = std::thread::spawn(move || run_concurrent_on(service, Scoped { hook: None }));
+    send_scoped(&host, 1, 0, Op::Find, "search");
+    std::thread::sleep(Duration::from_millis(100));
+    send_scoped(&host, 2, 0, Op::Render, "render");
+    let cancelled_at = Instant::now();
+    send(
+        &host,
+        3,
+        0,
+        Op::Cancel,
+        serde_json::json!({ "gen": 0, "scope": "search" }),
+    );
+    let cancel = recv(&mut host);
+    assert!(
+        matches!(&cancel, Reply::Ok(frame) if frame.id == 3 && frame.result["cancelled"].as_u64().is_some_and(|n| n >= 1)),
+        "{cancel:?}"
+    );
+    let search = recv(&mut host);
+    assert!(
+        matches!(&search, Reply::Err(frame) if frame.id == 1 && frame.error.code == ErrorCode::Cancelled),
+        "{search:?}"
+    );
+    assert!(
+        cancelled_at.elapsed() < Duration::from_millis(400),
+        "search answered after {:?}",
+        cancelled_at.elapsed()
+    );
+    let render = recv(&mut host);
+    assert!(
+        matches!(&render, Reply::Ok(frame) if frame.id == 2 && frame.result["op"] == "render" && frame.generation == 0),
+        "render of another scope must complete: {render:?}"
+    );
+    send_scoped(&host, 4, 0, Op::Find, "search");
+    assert!(matches!(recv(&mut host), Reply::Ok(frame) if frame.id == 4));
+    host.shutdown_write().unwrap();
+    assert_eq!(server.join().unwrap(), std::process::ExitCode::SUCCESS);
+}
+
+#[test]
+fn hook_cancel_scope_fires_only_the_matching_scope_and_bumps_nothing() {
+    let hook = CancelHook::default();
+    let fired = |scope: Option<&str>| {
+        let flag = Arc::new(AtomicBool::new(false));
+        let tracked = match scope {
+            Some(scope) => hook.track_scoped(0, Some(scope), {
+                let flag = Arc::clone(&flag);
+                move || flag.store(true, Ordering::Release)
+            }),
+            None => hook.track(0, {
+                let flag = Arc::clone(&flag);
+                move || flag.store(true, Ordering::Release)
+            }),
+        };
+        assert!(tracked.token().scope() == scope);
+        (tracked, flag)
+    };
+    let (search, search_flag) = fired(Some("search"));
+    let (render, render_flag) = fired(Some("render"));
+    let (plain, plain_flag) = fired(None);
+    assert_eq!(hook.cancel_scope("search"), 1);
+    assert!(search_flag.load(Ordering::Acquire));
+    assert!(search.token().is_cancelled());
+    assert!(!render_flag.load(Ordering::Acquire));
+    assert!(!plain_flag.load(Ordering::Acquire));
+    assert_eq!(
+        hook.cancelled_through(),
+        None,
+        "a scoped cancel bumps nothing"
+    );
+    assert!(!hook.is_cancelled(0));
+    assert_eq!(hook.cancel_scope("nothing"), 0);
+    assert_eq!(
+        hook.cancel_through(0),
+        2,
+        "an unscoped cancel fires every scope"
+    );
+    assert!(render_flag.load(Ordering::Acquire));
+    assert!(plain_flag.load(Ordering::Acquire));
+    assert_eq!(hook.cancelled_through(), Some(0));
+    drop((search, render, plain));
+    assert_eq!(hook.cancel_scope("search"), 0);
+}
+
 #[test]
 fn dispatch_errors_are_relayed_as_error_replies() {
     let _serial = serial();

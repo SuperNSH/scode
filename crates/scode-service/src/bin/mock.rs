@@ -10,16 +10,17 @@
 //! (`big-reply`), next to inline pixels (`big-pixel-reply`), in a plain error message and
 //! detail (`big-error`) or in an error made of control characters, which JSON escapes 6×
 //! (`big-error-hostile`), `fd-list` (answers `/proc/self/fd` as `{ fd: target }`, read before
-//! anything else is opened).
+//! anything else is opened), `cancellable --slow-ms N` (concurrent; every request polls its
+//! cancellation for N ms and answers `E_CANCELLED` when it is fired).
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use scode_service::PlatformSandbox;
-use scode_service::child::{self, Answer, Dispatch};
+use scode_service::child::{self, Answer, CancelHook, Dispatch};
 use scode_service::ipc::{Limits, Op, PixelHeader, PixelSource, Request};
 use serde_json::Value;
 
@@ -149,6 +150,12 @@ fn run(
             let report = serde_json::json!({ "fds": fd_table() });
             child::run(move |_request: &Request| Ok(Answer::from(report.clone())))
         }
+        "cancellable" => child::run_concurrent(Mock {
+            slow,
+            panic_op,
+            cancellable: true,
+            hook: None,
+        }),
         "sandbox-selftest" => {
             let report = match &policy {
                 None => serde_json::json!({"error": "no --sandbox flag"}),
@@ -216,7 +223,12 @@ fn run(
                 let _ = sleep.spawn();
             }
             let channel = child::stdout_channel(Limits::default()).expect("fd 1 socket");
-            let dispatch = Mock { slow, panic_op };
+            let dispatch = Mock {
+                slow,
+                panic_op,
+                cancellable: false,
+                hook: None,
+            };
             let code = child::run_on(channel, dispatch);
             if mode == "ignore-eof" {
                 loop {
@@ -235,9 +247,15 @@ fn run(
 struct Mock {
     slow: Option<u64>,
     panic_op: Option<String>,
+    cancellable: bool,
+    hook: Option<CancelHook>,
 }
 
 impl Dispatch for Mock {
+    fn set_cancel_hook(&mut self, hook: CancelHook) {
+        self.hook = Some(hook);
+    }
+
     fn call(&mut self, request: &Request) -> ScodeResult<Answer> {
         log_request(request.id);
         if request.op == Op::Cancel
@@ -258,7 +276,24 @@ impl Dispatch for Mock {
             );
         }
         if let Some(ms) = self.slow {
-            std::thread::sleep(Duration::from_millis(ms));
+            if self.cancellable {
+                let hook = self
+                    .hook
+                    .as_ref()
+                    .expect("run_concurrent installs the hook");
+                let token = hook
+                    .request_token(request.id)
+                    .expect("run_concurrent registers every request");
+                let started = Instant::now();
+                while started.elapsed() < Duration::from_millis(ms) {
+                    if token.is_cancelled() {
+                        return Err(ScodeError::new(ErrorCode::Cancelled, "cancelled"));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
         }
         if let Some(op) = &self.panic_op
             && format!("{:?}", request.op)

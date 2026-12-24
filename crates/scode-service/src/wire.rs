@@ -49,16 +49,36 @@ pub struct Request {
     pub op: Op,
     /// Operation parameters.
     pub params: serde_json::Value,
+    /// Cancellation scope, if any: a `cancel` carrying the same `scope` cancels this request
+    /// while it is queued or running without a generation bump (`child::CancelHook::cancel_scope`);
+    /// absent, only a generation bump cancels it. Absent from the wire when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl Request {
-    /// Builds a request.
+    /// Builds a request without a scope.
     pub fn new(id: u64, generation: u32, op: Op, params: serde_json::Value) -> Self {
         Self {
             id,
             generation,
             op,
             params,
+            scope: None,
+        }
+    }
+
+    /// Builds a request under the cancellation `scope`.
+    pub fn scoped(
+        id: u64,
+        generation: u32,
+        op: Op,
+        params: serde_json::Value,
+        scope: impl Into<String>,
+    ) -> Self {
+        Self {
+            scope: Some(scope.into()),
+            ..Self::new(id, generation, op, params)
         }
     }
 }
@@ -424,6 +444,28 @@ mod tests {
             r#"{"id":3,"gen":1,"op":"render","params":{"page":2}}"#
         );
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+    }
+
+    #[test]
+    fn scoped_request_carries_its_scope_and_the_plain_one_stays_as_before() {
+        let plain = Request::new(3, 1, Op::Render, serde_json::json!({"page": 2}));
+        assert_eq!(plain.scope, None);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("scope"));
+        let scoped = Request::scoped(4, 1, Op::Find, serde_json::json!({"q": "x"}), "search");
+        let scoped_json =
+            serde_json::json!({"id":4,"gen":1,"op":"find","params":{"q":"x"},"scope":"search"});
+        assert_eq!(serde_json::to_value(&scoped).unwrap(), scoped_json);
+        assert_eq!(
+            serde_json::from_value::<Request>(scoped_json).unwrap(),
+            scoped
+        );
+        assert!(
+            serde_json::from_value::<Request>(
+                serde_json::json!({"id":4,"gen":1,"op":"find","params":{},"scope":7})
+            )
+            .is_err(),
+            "a non-string scope must be refused"
+        );
     }
 
     #[test]
