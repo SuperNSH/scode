@@ -35,6 +35,8 @@ pub const WASI_IMPORT: &str =
     include_str!("../../../../crates/scode-ext/tests/fixtures/wasi_import.wat");
 pub const EDITOR_READ: &str = include_str!("../fixtures/editor_read.wat");
 pub const BIG_STRINGS: &str = include_str!("../fixtures/big_strings.wat");
+pub const START_READS: &str = include_str!("../fixtures/start_reads.wat");
+pub const EVENT_READS: &str = include_str!("../fixtures/event_reads.wat");
 
 /// A manifest requesting `capabilities`.
 pub fn manifest(name: &str, capabilities: &[&str]) -> Vec<u8> {
