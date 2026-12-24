@@ -726,7 +726,7 @@ fn install_omissions_fail_closed() {
         &supervisor,
         &handle,
         custom("install"),
-        serde_json::json!({"id": "d", "scope": "workspace:w1", "source": "policy"}),
+        serde_json::json!({"id": "d", "scope": "workspace:w1", "workspaceId": "w1", "source": "policy"}),
     )
     .unwrap());
     assert_eq!(policy["grants"], serde_json::json!([]));

@@ -4,16 +4,23 @@
 //!
 //! | op | params | result |
 //! |---|---|---|
-//! | `install` | `{ id?, grants?, scope, source }` — reads the next `.scx` on fd 0; omitted `grants` is `[]` (a package that requests anything is then `E_PERMISSION`), `scope` and `source` are required (`E_PARSE`) | `{ id, name, version, grants, digest, receipt, installed }` (`digest` = `sha256:<hex>` of `manifest \|\| component`, named by every receipt) |
+//! | `install` | `{ id?, grants?, scope, source, workspaceId? }` — reads the next `.scx` on fd 0; omitted `grants` is `[]` (a package that requests anything is then `E_PERMISSION`), `scope` and `source` are required (`E_PARSE`), a `workspace:<id>` scope needs `workspaceId == <id>` (`E_PERMISSION`) | `{ id, name, version, grants, digest, receipt, installed }` (`digest` = `sha256:<hex>` of `manifest \|\| component`, named by every receipt) |
 //! | `activate` | `{ id }` | `{ id, active }` |
-//! | `call` | `{ id, op, params }` | `{ id, result }` (the guest's JSON text) |
-//! | `event` | `{ id: "x" \| "*", event: { kind, fields } }` | `{ delivered, skipped, failed }` (`skipped`: inactive, or not visited because the broadcast was cancelled) |
+//! | `call` | `{ id, op, params, workspaceId? }` | `{ id, result }` (the guest's JSON text) |
+//! | `event` | `{ id: "x" \| "*", event: { kind, fields }, workspaceId? }` | `{ delivered, skipped, skippedReasons, failed }` (`skipped`: the ids not visited; `skippedReasons[id]`: `inactive`, `not_visited` (the broadcast was cancelled) or `scope` (a `workspace:<id>` extension in a broadcast for another workspace)) |
 //! | `deactivate` | `{ id }` | `{ id, active }` (drops the document snapshot) |
-//! | `document` | `{ doc?: { uri, language-id, revision }, text, more? }` | `{ bytes, final }` |
+//! | `document` | `{ doc?: { uri, language-id, revision }, text, more?, workspaceId? }` | `{ bytes, final }` |
 //! | `receipts` | `{}` | `{ receipts, ndjson }` |
 //! | `status` | `{}` | `{ installed, active, receipts, memtag, threads, epochTicks, … }` |
 //! | `close` | `{ id }` | `{ closed, installed, active }` |
 //! | `selftest` | `{}` (only with `--sandbox`) | the sandbox checks as JSON |
+//!
+//! Scope: every request that exercises a grant on behalf of an extension checks the scope of its
+//! receipts. `workspace:<id>` requires `workspaceId == <id>` on `install`, `call`, `event` (a
+//! broadcast skips the extension instead) and on the `document` that is read; `roots:<pattern>`
+//! is checked against the uri of the pushed document inside `editor.read`, so a push is never
+//! refused and an out-of-scope extension answers `E_PERMISSION "editor.read outside the granted
+//! scope"` while a global one reads the same document.
 //!
 //! Lifecycle: `install` compiles the component (safe `Component::new`; `Component::deserialize`
 //! is `unsafe` in wasmtime 50.0.4 and is never called), checks imports, proves it instantiates,
@@ -33,6 +40,7 @@ use scode_ext::receipt::{
     ConsentReceipt, Ed25519Verifier, NoVerifier, ReceiptLog, Source, Verifier,
 };
 use scode_ext::runner::{Backend, Cap, Fault, Poll, Runner, State};
+use scode_ext::scope::{self, MAX_WORKSPACE_ID_BYTES, Scope};
 use scode_ext::wasm::{Host, HostBackend, Instance, Limits, OP_EDITOR_READ};
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use scode_service::child::{Answer, CancelHook, Dispatch};
@@ -58,6 +66,12 @@ pub const RUNNER_DEADLINE_MS: u64 = 2_000;
 pub const KNOWN_THREADS: usize = 3;
 /// The host's `editor.read` grant refusal, relayed verbatim by a guest as its error string.
 const DENIED_PREFIX: &str = "denied: editor.read not granted";
+/// The message a scope refusal surfaces as (the refusal text travels in the detail).
+const DENIED_BY_SCOPE: &str = "editor.read outside the granted scope";
+/// Why an extension in `skipped` was not visited.
+const SKIP_INACTIVE: &str = "inactive";
+const SKIP_NOT_VISITED: &str = "not_visited";
+const SKIP_SCOPE: &str = "scope";
 /// The dev-only panic hook op (debug builds started with `--allow-unsigned`).
 const DEV_PANIC: &str = "dev.panic";
 
@@ -166,6 +180,8 @@ struct InstallParams {
     scope: Option<String>,
     #[serde(default)]
     source: Option<Source>,
+    #[serde(default, rename = "workspaceId")]
+    workspace_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -181,6 +197,8 @@ struct CallParams {
     op: String,
     #[serde(default)]
     params: Value,
+    #[serde(default, rename = "workspaceId")]
+    workspace_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +206,8 @@ struct CallParams {
 struct EventParams {
     id: String,
     event: EventDto,
+    #[serde(default, rename = "workspaceId")]
+    workspace_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -217,11 +237,20 @@ struct DocumentParams {
     text: String,
     #[serde(default)]
     more: bool,
+    #[serde(default, rename = "workspaceId")]
+    workspace_id: Option<String>,
+}
+
+struct PendingDocument {
+    id: DocId,
+    workspace_id: Option<String>,
+    text: String,
 }
 
 struct EditorBackend {
     document: DocumentHandle,
     reads: Arc<AtomicU64>,
+    scope: Scope,
 }
 
 impl HostBackend for EditorBackend {
@@ -235,9 +264,15 @@ impl HostBackend for EditorBackend {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let guard = self.document.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
-            Some(document) => document
-                .read_range(start_line, start_col, end_line, end_col)
-                .map_err(|error| error.message),
+            Some(document) => match self
+                .scope
+                .refusal(&document.id.uri, document.workspace_id.as_deref())
+            {
+                Some(refusal) => Err(refusal),
+                None => document
+                    .read_range(start_line, start_col, end_line, end_col)
+                    .map_err(|error| error.message),
+            },
             None => Err("no document".to_owned()),
         }
     }
@@ -254,13 +289,18 @@ impl InstanceBackend {
         host: &Host,
         component: &Component,
         grants: &[Capability],
+        scope: &Scope,
         document: DocumentHandle,
         reads: Arc<AtomicU64>,
     ) -> ScodeResult<Self> {
         let instance = Instance::new(
             host,
             component,
-            Box::new(EditorBackend { document, reads }),
+            Box::new(EditorBackend {
+                document,
+                reads,
+                scope: scope.clone(),
+            }),
             grants,
         )?;
         Ok(Self {
@@ -332,6 +372,7 @@ struct Installed {
     version: String,
     component: Component,
     grants: Vec<Capability>,
+    scope: Scope,
     runner: Option<Runner<InstanceBackend>>,
     editor_reads: Arc<AtomicU64>,
     calls: u64,
@@ -345,7 +386,7 @@ pub struct HostService {
     installed: Vec<Installed>,
     receipts: ReceiptLog,
     document: DocumentHandle,
-    pending_document: Option<(DocId, String)>,
+    pending_document: Option<PendingDocument>,
     packages: Box<dyn Read + Send>,
     options: Options,
     hook: Option<CancelHook>,
@@ -430,7 +471,9 @@ impl HostService {
 
     fn install(&mut self, params: &Value) -> ScodeResult<Value> {
         self.ticker.activity();
-        let params: InstallParams = parse_params(params, &["id", "grants", "scope", "source"])?;
+        let params: InstallParams =
+            parse_params(params, &["id", "grants", "scope", "source", "workspaceId"])?;
+        validate_workspace_id(params.workspace_id.as_deref())?;
         let package = read_package(&mut self.packages)?;
         match self.options.verifier {
             PackageVerifier::Ed25519 => Ed25519Verifier.verify(&package)?,
@@ -445,17 +488,27 @@ impl HostService {
         let requested = manifest.capabilities.clone();
         let grants = params.grants.unwrap_or_default();
         authorize(&requested, &grants)?;
-        let scope = params
-            .scope
-            .clone()
-            .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "install needs a scope"))?;
+        let scope = Scope::parse(
+            &params
+                .scope
+                .clone()
+                .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "install needs a scope"))?,
+        )?;
+        if let Some(required) = scope.workspace_mismatch(params.workspace_id.as_deref()) {
+            return Err(workspace_required(
+                &scope,
+                required,
+                "install",
+                params.workspace_id.as_deref(),
+            ));
+        }
         let source = params
             .source
             .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "install needs a source"))?;
         let component = self.host.compile_bytes(&package.component_bytes)?;
         self.host.check_imports(&component)?;
         let trial = self
-            .instantiate(&component, &grants, Arc::new(AtomicU64::new(0)))
+            .instantiate(&component, &grants, &scope, Arc::new(AtomicU64::new(0)))
             .map_err(|error| {
                 ScodeError::new(
                     error.code,
@@ -472,18 +525,19 @@ impl HostService {
                 version: manifest.version.clone(),
                 digest: digest.clone(),
                 capability: *capability,
-                scope: scope.clone(),
+                scope: scope.text().to_owned(),
                 granted_at_ms: self.ticker.wall_ms(),
                 source,
             })?;
         }
         let ndjson = String::from_utf8(produced.to_ndjson()?)
             .map_err(|_| ScodeError::internal("receipt log not UTF-8"))?;
-        if let Some(at) = self.installed.iter().position(|e| e.id == id) {
-            self.installed.remove(at);
-        }
+        let installed = self.installed.iter().position(|e| e.id == id);
         for receipt in produced.receipts() {
             self.receipts.append(receipt.clone())?;
+        }
+        if let Some(at) = installed {
+            self.installed.remove(at);
         }
         let installed = self.installed.len() + 1;
         self.installed.push(Installed {
@@ -492,6 +546,7 @@ impl HostService {
             version: manifest.version.clone(),
             component,
             grants: grants.clone(),
+            scope: scope.clone(),
             runner: None,
             editor_reads: Arc::new(AtomicU64::new(0)),
             calls: 0,
@@ -512,6 +567,7 @@ impl HostService {
         &self,
         component: &Component,
         grants: &[Capability],
+        scope: &Scope,
         reads: Arc<AtomicU64>,
     ) -> ScodeResult<InstanceBackend> {
         let _in_flight = self.ticker.enter();
@@ -519,6 +575,7 @@ impl HostService {
             &self.host,
             component,
             grants,
+            scope,
             Arc::clone(&self.document),
             reads,
         )
@@ -540,6 +597,7 @@ impl HostService {
         let backend = self.instantiate(
             &self.installed[at].component,
             &self.installed[at].grants,
+            &self.installed[at].scope,
             Arc::clone(&self.installed[at].editor_reads),
         )?;
         let mut runner = Runner::new(&self.cap, backend, RUNNER_DEADLINE_MS)?;
@@ -568,7 +626,8 @@ impl HostService {
 
     fn call(&mut self, params: &Value, generation: u32) -> ScodeResult<Value> {
         self.ticker.activity();
-        let params: CallParams = parse_params(params, &["id", "op", "params"])?;
+        let params: CallParams = parse_params(params, &["id", "op", "params", "workspaceId"])?;
+        validate_workspace_id(params.workspace_id.as_deref())?;
         if params.op.is_empty() || params.op.len() > MAX_OP_BYTES {
             return Err(ScodeError::new(
                 ErrorCode::Parse,
@@ -582,6 +641,17 @@ impl HostService {
                 .map_err(|error| ScodeError::internal(format!("params: {error}")))?,
         };
         let at = self.entry(&params.id)?;
+        if let Some(required) = self.installed[at]
+            .scope
+            .workspace_mismatch(params.workspace_id.as_deref())
+        {
+            return Err(workspace_required(
+                &self.installed[at].scope,
+                required,
+                "call",
+                params.workspace_id.as_deref(),
+            ));
+        }
         let (outcome, cancelled) = {
             let runner = self.installed[at].runner.as_mut().ok_or_else(|| {
                 ScodeError::new(ErrorCode::Permission, "extension is not activated")
@@ -611,12 +681,15 @@ impl HostService {
         let reply = match outcome? {
             Envelope::Ok { ok } => ok,
             Envelope::Err { err } => {
-                let message = format!("{} {}", err.message, err.detail.as_deref().unwrap_or(""));
-                if params.op == OP_EDITOR_READ && message.contains(DENIED_PREFIX) {
+                if params.op == OP_EDITOR_READ && err.message.contains(DENIED_PREFIX) {
                     return Err(ScodeError::new(
                         ErrorCode::Permission,
                         "editor.read not granted",
                     ));
+                }
+                if params.op == OP_EDITOR_READ && err.message.contains(scope::REFUSAL_PREFIX) {
+                    return Err(ScodeError::new(ErrorCode::Permission, DENIED_BY_SCOPE)
+                        .with_detail(err.message));
                 }
                 return Err(err.to_scode());
             }
@@ -631,19 +704,39 @@ impl HostService {
     }
 
     fn event(&mut self, params: &Value, generation: u32) -> ScodeResult<Value> {
-        let params: EventParams = parse_params(params, &["id", "event"])?;
+        let params: EventParams = parse_params(params, &["id", "event", "workspaceId"])?;
+        validate_workspace_id(params.workspace_id.as_deref())?;
         let event: Event = params.event.try_into()?;
-        let targets: Vec<usize> = if params.id == "*" {
+        let broadcast = params.id == "*";
+        let targets: Vec<usize> = if broadcast {
             (0..self.installed.len()).collect()
         } else {
             vec![self.entry(&params.id)?]
         };
         let mut delivered = Vec::new();
         let mut skipped = Vec::new();
+        let mut reasons = serde_json::Map::new();
         let mut failed = Vec::new();
         for at in targets {
             let id = self.installed[at].id.clone();
             if self.cancelled(generation) {
+                reasons.insert(id.clone(), SKIP_NOT_VISITED.into());
+                skipped.push(id);
+                continue;
+            }
+            if let Some(required) = self.installed[at]
+                .scope
+                .workspace_mismatch(params.workspace_id.as_deref())
+            {
+                if !broadcast {
+                    return Err(workspace_required(
+                        &self.installed[at].scope,
+                        required,
+                        "event",
+                        params.workspace_id.as_deref(),
+                    ));
+                }
+                reasons.insert(id.clone(), SKIP_SCOPE.into());
                 skipped.push(id);
                 continue;
             }
@@ -651,6 +744,7 @@ impl HostService {
             let outcome = {
                 let entry = &mut self.installed[at];
                 let Some(runner) = entry.runner.as_mut() else {
+                    reasons.insert(id.clone(), SKIP_INACTIVE.into());
                     skipped.push(id);
                     continue;
                 };
@@ -683,7 +777,12 @@ impl HostService {
                 }
             }
         }
-        Ok(json!({ "delivered": delivered, "skipped": skipped, "failed": failed }))
+        Ok(json!({
+            "delivered": delivered,
+            "skipped": skipped,
+            "skippedReasons": reasons,
+            "failed": failed,
+        }))
     }
 
     fn deactivate(&mut self, params: &Value, generation: u32) -> ScodeResult<Value> {
@@ -734,7 +833,8 @@ impl HostService {
 
     fn document(&mut self, params: &Value) -> ScodeResult<Value> {
         self.ticker.activity();
-        let params: DocumentParams = parse_params(params, &["doc", "text", "more"])?;
+        let params: DocumentParams = parse_params(params, &["doc", "text", "more", "workspaceId"])?;
+        validate_workspace_id(params.workspace_id.as_deref())?;
         if !self
             .installed
             .iter()
@@ -745,20 +845,27 @@ impl HostService {
                 "no installed extension holds editor.read",
             ));
         }
-        let (id, text) = match (self.pending_document.take(), params.doc) {
+        let (id, workspace_id, text) = match (self.pending_document.take(), params.doc) {
             (None, None) => {
                 return Err(ScodeError::new(
                     ErrorCode::Parse,
                     "the first document chunk needs doc",
                 ));
             }
-            (None, Some(id)) => (id, params.text),
-            (Some((id, mut pending)), maybe_id) => {
+            (None, Some(id)) => (id, params.workspace_id, params.text),
+            (Some(mut pending), maybe_id) => {
                 if maybe_id.is_some() {
                     return Err(ScodeError::conflict("a chunked document is still open"));
                 }
-                pending.push_str(&params.text);
-                (id, pending)
+                if let Some(workspace_id) = params.workspace_id
+                    && Some(&workspace_id) != pending.workspace_id.as_ref()
+                {
+                    return Err(ScodeError::conflict(
+                        "a chunked document is still open for another workspace",
+                    ));
+                }
+                pending.text.push_str(&params.text);
+                (pending.id, pending.workspace_id, pending.text)
             }
         };
         if text.len() > MAX_TEXT_BYTES {
@@ -769,10 +876,14 @@ impl HostService {
         }
         if params.more {
             let bytes = text.len();
-            self.pending_document = Some((id, text));
+            self.pending_document = Some(PendingDocument {
+                id,
+                workspace_id,
+                text,
+            });
             return Ok(json!({ "bytes": bytes, "final": false }));
         }
-        let document = Document::new(id, Arc::from(text))?;
+        let document = Document::new(id, Arc::from(text))?.with_workspace_id(workspace_id);
         *self.document.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(document.clone()));
         Ok(json!({ "bytes": document.text.len(), "final": true, "revision": document.id.revision }))
     }
@@ -792,6 +903,7 @@ impl HostService {
                     "id": entry.id,
                     "name": entry.name,
                     "version": entry.version,
+                    "scope": entry.scope.text(),
                     "active": entry.runner.is_some(),
                     "calls": entry.calls,
                     "editorReads": entry.editor_reads.load(Ordering::Relaxed),
@@ -964,6 +1076,31 @@ fn parse_params<T: serde::de::DeserializeOwned>(
     }
     serde_json::from_value(params.clone())
         .map_err(|error| ScodeError::new(ErrorCode::Parse, format!("request params: {error}")))
+}
+
+fn workspace_required(
+    scope: &Scope,
+    required: &str,
+    request: &str,
+    named: Option<&str>,
+) -> ScodeError {
+    ScodeError::new(
+        ErrorCode::Permission,
+        format!(
+            "scope {scope} needs workspaceId {required}, the {request} names {}",
+            named.unwrap_or("none")
+        ),
+    )
+}
+
+fn validate_workspace_id(workspace_id: Option<&str>) -> ScodeResult<()> {
+    match workspace_id {
+        Some(id) if !scope::valid_workspace_id(id) => Err(ScodeError::new(
+            ErrorCode::Parse,
+            format!("workspaceId must be 1..={MAX_WORKSPACE_ID_BYTES} plain bytes"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn package_digest(package: &scode_ext::receipt::Package) -> String {

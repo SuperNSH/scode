@@ -14,7 +14,6 @@ pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 pub const MAX_URI_BYTES: usize = 4096;
 /// Maximum language id.
 pub const MAX_LANGUAGE_ID_BYTES: usize = 64;
-
 /// Identity of the snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,13 +45,17 @@ impl DocId {
 pub struct Document {
     /// Identity.
     pub id: DocId,
+    /// The workspace that pushed the snapshot (`document { workspaceId }`); `None` = unknown,
+    /// which a `workspace:<id>` scope never covers.
+    pub workspace_id: Option<String>,
     /// Text (≤ [`MAX_TEXT_BYTES`], valid UTF-8 by construction).
     pub text: Arc<str>,
     line_starts: Vec<usize>,
 }
 
 impl Document {
-    /// Builds a snapshot; the text is bounded and the line index is computed once.
+    /// Builds a snapshot of unknown workspace; the text is bounded and the line index is
+    /// computed once.
     pub fn new(id: DocId, text: Arc<str>) -> ScodeResult<Document> {
         id.validate()?;
         if text.len() > MAX_TEXT_BYTES {
@@ -69,9 +72,17 @@ impl Document {
         }
         Ok(Document {
             id,
+            workspace_id: None,
             text,
             line_starts,
         })
+    }
+
+    /// The same snapshot pushed by `workspace_id` (`None` leaves it unknown).
+    #[must_use]
+    pub fn with_workspace_id(mut self, workspace_id: Option<String>) -> Document {
+        self.workspace_id = workspace_id;
+        self
     }
 
     /// Number of lines (at least 1).
