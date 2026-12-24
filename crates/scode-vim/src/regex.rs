@@ -47,6 +47,9 @@ enum Node {
     Eol,
     WordStart,
     WordEnd,
+    /// `\zs` and `\ze`: where the reported match starts or ends.
+    MatchStart,
+    MatchEnd,
     /// A group: its capture slot (`None` for `\%(`) and its alternatives.
     Group(Option<usize>, Vec<Vec<Node>>),
     Repeat {
@@ -146,6 +149,20 @@ impl Parser {
                 let Some(e) = self.peek() else {
                     return Ok(Node::Char('\\'));
                 };
+                if e == 'z' {
+                    self.i += 1;
+                    return Ok(match self.peek() {
+                        Some('s') => {
+                            self.i += 1;
+                            Node::MatchStart
+                        }
+                        Some('e') => {
+                            self.i += 1;
+                            Node::MatchEnd
+                        }
+                        _ => return Err("E71: Invalid character after \\z".into()),
+                    });
+                }
                 self.i += 1;
                 match e {
                     '(' => {
@@ -163,6 +180,18 @@ impl Parser {
                     }
                     '<' => Node::WordStart,
                     '>' => Node::WordEnd,
+                    '1'..='9' => return Err("E65: Illegal back reference".into()),
+                    'v' | 'm' | 'V' | 'M' => {
+                        return Err(format!(
+                            "E: \\{e} ({}) patterns are not supported",
+                            match e {
+                                'v' => "very magic",
+                                'm' => "magic",
+                                'V' => "very nomagic",
+                                _ => "nomagic",
+                            }
+                        ));
+                    }
                     '.' if !self.magic => Node::Any,
                     't' => Node::Char('\t'),
                     'e' => Node::Char('\x1b'),
@@ -508,6 +537,8 @@ impl Regex {
             steps: step_budget(text.len()),
             depth: 0,
             aborted: false,
+            zs: None,
+            ze: None,
         };
         let mut hit = None;
         for start in from..=text.len() {
@@ -522,14 +553,19 @@ impl Regex {
                 continue;
             }
             m.caps.iter_mut().for_each(|c| *c = None);
+            m.zs = None;
+            m.ze = None;
             let mut end = None;
             if m.alts(&self.alts, start, &mut |_, j| {
                 end = Some(j);
                 true
             }) {
                 hit = Some(Match {
-                    start,
-                    end: end.unwrap_or(start),
+                    start: m.zs.unwrap_or(start).min(end.unwrap_or(start)),
+                    end: m
+                        .ze
+                        .filter(|&e| e >= m.zs.unwrap_or(start))
+                        .unwrap_or(end.unwrap_or(start)),
                     groups: m.caps.clone(),
                 });
                 break;
@@ -541,15 +577,21 @@ impl Regex {
         Ok(hit)
     }
 
-    /// Every match in `text`, left to right, without overlaps. An empty match moves on by one.
+    /// Every match in `text`, left to right, without overlaps. An empty match moves on by
+    /// one, and an empty match where the last one ended is skipped, as `:s` does.
     pub fn find_all(&self, text: &[char]) -> Result<Vec<Match>, String> {
         let mut out = Vec::new();
         let mut from = 0;
+        let mut last_end = None;
         while from <= text.len() {
             let Some(m) = self.find_at(text, from)? else {
                 break;
             };
             from = if m.end > m.start { m.end } else { m.start + 1 };
+            if m.end == m.start && last_end == Some(m.start) {
+                continue;
+            }
+            last_end = Some(m.end);
             out.push(m);
         }
         Ok(out)
@@ -624,6 +666,8 @@ struct Matcher<'a> {
     steps: u32,
     depth: u32,
     aborted: bool,
+    zs: Option<usize>,
+    ze: Option<usize>,
 }
 
 impl<'a> Matcher<'a> {
@@ -708,9 +752,18 @@ impl<'a> Matcher<'a> {
         if !self.enter() {
             return false;
         }
+        let (zs, ze) = (self.zs, self.ze);
         let hit = match node {
             Node::Bol => i == 0 && k(self, i),
             Node::Eol => i == t.len() && k(self, i),
+            Node::MatchStart => {
+                self.zs = Some(i);
+                k(self, i)
+            }
+            Node::MatchEnd => {
+                self.ze = Some(i);
+                k(self, i)
+            }
             Node::WordStart => {
                 i < t.len() && is_word(t[i]) && (i == 0 || !is_word(t[i - 1])) && k(self, i)
             }
@@ -758,6 +811,10 @@ impl<'a> Matcher<'a> {
             _ => false,
         };
         self.depth -= 1;
+        if !hit {
+            self.zs = zs;
+            self.ze = ze;
+        }
         hit
     }
 
@@ -772,12 +829,17 @@ impl<'a> Matcher<'a> {
         i: usize,
         k: &mut Cont<'_, 'a>,
     ) -> bool {
+        // why: a repeated group may match empty once (Vim's `\(a*\)\+` matches ""), but
+        // never loops on it.
+        let again = |m: &mut Self, k: &mut Cont<'_, 'a>, j: usize| {
+            if j == i {
+                n + 1 >= min && k(m, j)
+            } else {
+                m.rep(node, min, max, greedy, n + 1, j, k)
+            }
+        };
         if greedy {
-            if n < max
-                && self.node(node, i, &mut |m, j| {
-                    j != i && m.rep(node, min, max, greedy, n + 1, j, k)
-                })
-            {
+            if n < max && self.node(node, i, &mut |m, j| again(m, k, j)) {
                 return true;
             }
             n >= min && k(self, i)
@@ -785,10 +847,7 @@ impl<'a> Matcher<'a> {
             if n >= min && k(self, i) {
                 return true;
             }
-            n < max
-                && self.node(node, i, &mut |m, j| {
-                    j != i && m.rep(node, min, max, greedy, n + 1, j, k)
-                })
+            n < max && self.node(node, i, &mut |m, j| again(m, k, j))
         }
     }
 }

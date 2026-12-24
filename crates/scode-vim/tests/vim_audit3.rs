@@ -515,3 +515,110 @@ fn syntax(id: &str, text: &str) -> (scode_syntax::Registry, scode_syntax::Docume
     let doc = scode_syntax::Document::open(&registry, lang, text).unwrap();
     (registry, doc)
 }
+
+fn line_matches_all(p: &str, t: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = t.chars().collect();
+    let re = scode_vim::regex::Regex::with_case(p, None, true).unwrap();
+    re.find_all(&chars)
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.start, m.end))
+        .collect()
+}
+
+#[test]
+fn a_star_group_plus_matches_empty_text() {
+    assert_eq!(matches("\\(a*\\)\\+", ""), Ok(true));
+    assert_eq!(matches("\\(a*\\)\\+", "b"), Ok(true));
+    assert_eq!(line_matches_all("\\(a*\\)\\+", "aab"), vec![(0, 2), (3, 3)]);
+    assert_eq!(line_matches_all("\\(x\\)\\{3\\}", "x"), vec![]);
+}
+
+#[test]
+fn unsupported_atoms_do_not_match_as_letters() {
+    assert_eq!(
+        matches("\\1", "a1b"),
+        Err("E65: Illegal back reference".into())
+    );
+    assert_eq!(
+        matches("a\\vb", "ab"),
+        Err("E: \\v (very magic) patterns are not supported".into())
+    );
+    assert_eq!(
+        matches("a\\zb", "ab"),
+        Err("E71: Invalid character after \\z".into())
+    );
+    let mut h = ed("a1b\n");
+    feed(&mut h, "/\\1<cr>");
+    assert_eq!(cur(&h), (0, 0));
+    assert_eq!(msg(&h).as_deref(), Some("E65: Illegal back reference"));
+}
+
+#[test]
+fn zs_and_ze_set_the_match_edges() {
+    let mut h = ed("abc\n");
+    ex(&mut h, "s/b\\zs/X/");
+    assert_eq!(text(&h), "abXc\n");
+    ex(&mut h, "u");
+    ex(&mut h, "s/\\zsb/X/");
+    assert_eq!(text(&h), "aXc\n");
+    ex(&mut h, "u");
+    ex(&mut h, "s/a\\zeb/X/");
+    assert_eq!(text(&h), "Xbc\n");
+    ex(&mut h, "u");
+    assert_eq!(
+        line_matches_all("a\\zsb\\|c", "abc c"),
+        vec![(1, 2), (2, 3), (4, 5)]
+    );
+    assert_eq!(
+        line_matches_all("\\(x\\|a\\zsb\\)\\+", "xabc"),
+        vec![(2, 3)]
+    );
+}
+
+#[test]
+fn put_after_line_zero_goes_above_the_first_line() {
+    let mut h = ed("a\nb\nc\n");
+    feed(&mut h, "yy");
+    ex(&mut h, "0put");
+    assert_eq!(text(&h), "a\na\nb\nc\n", "Vim: a, a, b, c");
+    ex(&mut h, "u");
+    ex(&mut h, "0pu");
+    assert_eq!(text(&h), "a\na\nb\nc\n");
+    ex(&mut h, "u");
+    ex(&mut h, "put");
+    assert_eq!(
+        text(&h),
+        "a\na\nb\nc\n",
+        "without an address, below the cursor line"
+    );
+}
+
+#[test]
+fn insert_ctrl_d_moves_the_cursor_with_the_indent() {
+    let mut h = ed("    ab\n");
+    feed(&mut h, "A  x<c-d>");
+    assert_eq!(text(&h), "ab  x\n");
+    assert_eq!(cur(&h), (0, 5), "Insert mode sits past x");
+    let mut h = ed("        ab\n");
+    feed(&mut h, "i");
+    feed(&mut h, "<c-d>");
+    assert_eq!(text(&h), "    ab\n");
+    assert_eq!(cur(&h), (0, 4), "the cursor sits at the new indent");
+}
+
+#[test]
+fn ctrl_a_reads_octal_and_hex_like_vim() {
+    let cases = [
+        ("007\n", "010\n"),
+        ("0089\n", "90\n"),
+        ("09\n", "10\n"),
+        ("-007\n", "-010\n"),
+        ("0x0f\n", "0x10\n"),
+    ];
+    for (before, after) in cases {
+        let mut h = ed(before);
+        feed(&mut h, "<c-a>");
+        assert_eq!(text(&h), after, "Vim: {before:?} + 1 = {after:?}");
+    }
+}
