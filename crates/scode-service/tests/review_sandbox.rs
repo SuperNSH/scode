@@ -207,6 +207,74 @@ fn run_probes() -> serde_json::Value {
     #[cfg(target_arch = "x86_64")]
     {
         use raw::*;
+        let self_pid = std::process::id() as i64;
+        let parent = rustix::process::getppid().map_or(1, |pid| pid.as_raw_pid() as i64);
+        let victim = victim_path();
+        let victim = std::ffi::CString::new(victim.to_str().unwrap()).unwrap();
+        let mut old_rlimit = [0u64; 2];
+        let omitted = [0i64, 0x3fff_fffe_i64, 0, 0x3fff_fffe];
+        report.insert("raw_setpgid".into(), serde_json::json!(errno(call(109))));
+        report.insert(
+            "raw_kill_self".into(),
+            serde_json::json!(errno(call1(62, self_pid))),
+        );
+        report.insert(
+            "raw_kill_parent".into(),
+            serde_json::json!(errno(call1(62, parent))),
+        );
+        report.insert(
+            "raw_tgkill_self".into(),
+            serde_json::json!(errno(call3(234, self_pid, self_pid, 0))),
+        );
+        report.insert(
+            "raw_tgkill_parent".into(),
+            serde_json::json!(errno(call3(234, parent, parent, 0))),
+        );
+        report.insert(
+            "raw_prlimit_self".into(),
+            serde_json::json!(errno(call5(
+                302,
+                0,
+                7,
+                0,
+                old_rlimit.as_mut_ptr() as i64,
+                0
+            ))),
+        );
+        report.insert(
+            "raw_prlimit_parent".into(),
+            serde_json::json!(errno(call5(
+                302,
+                parent,
+                7,
+                0,
+                old_rlimit.as_mut_ptr() as i64,
+                0
+            ))),
+        );
+        report.insert(
+            "raw_truncate".into(),
+            serde_json::json!(errno(call1(76, victim.as_ptr() as i64))),
+        );
+        report.insert(
+            "raw_fchmodat".into(),
+            serde_json::json!(errno(call3(268, -100, victim.as_ptr() as i64, 0o600))),
+        );
+        report.insert(
+            "raw_utimensat".into(),
+            serde_json::json!(errno(call5(
+                280,
+                -100,
+                victim.as_ptr() as i64,
+                omitted.as_ptr() as i64,
+                0,
+                0
+            ))),
+        );
+        report.insert(
+            "raw_x32_kill".into(),
+            serde_json::json!(errno(call(0x4000_0000 + 62))),
+        );
         let forked = call(57);
         if forked == 0 {
             exit_group(0);
@@ -285,12 +353,17 @@ fn run_probes() -> serde_json::Value {
     serde_json::Value::Object(report)
 }
 
+fn victim_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("review-m11-victim.txt")
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn review_sandbox_probe_entry() {
     if std::env::var("REVIEW_SANDBOX_PROBE").is_err() {
         return;
     }
+    std::fs::write(victim_path(), b"v").unwrap();
     let applied =
         scode_service::LinuxSandbox.apply_reported(&scode_service::SandboxPolicy::default());
     let report = match applied {
@@ -441,6 +514,21 @@ fn d1_sandbox_probes_in_a_child_process() {
             "{}",
             report["mmap_fd0_5mib"]
         );
+        for key in [
+            "raw_setpgid",
+            "raw_kill_parent",
+            "raw_tgkill_parent",
+            "raw_prlimit_parent",
+            "raw_truncate",
+            "raw_fchmodat",
+            "raw_utimensat",
+            "raw_x32_kill",
+        ] {
+            assert_eq!(report[key], "errno 1", "{key}: {}", report[key]);
+        }
+        for key in ["raw_kill_self", "raw_tgkill_self", "raw_prlimit_self"] {
+            assert_eq!(report[key], "ok 0", "{key}: {}", report[key]);
+        }
     }
 }
 

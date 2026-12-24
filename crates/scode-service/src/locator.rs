@@ -251,6 +251,40 @@ mod tests {
     }
 
     #[test]
+    fn newest_version_is_numeric_not_lexical() {
+        let (_root, bundled, data) = tree();
+        for version in ["1.10.0", "1.9.0"] {
+            let dir = data.join("services/pdf").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join("pdf");
+            std::fs::write(&exe, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let lax = ServiceLocator::with_verifier(
+            BundledRoot(bundled),
+            DataDir(data),
+            std::sync::Arc::new(NoVerifier),
+        );
+        let id = ServiceId::new("pdf").unwrap();
+        let newest = lax.resolve(&id, None).unwrap();
+        assert_eq!(
+            newest.path.parent().unwrap().file_name().unwrap(),
+            "1.10.0",
+            "versions sorted as text: 1.10.0 must be newer than 1.9.0"
+        );
+        assert_eq!(
+            lax.resolve(&id, Some("1.10.0"))
+                .unwrap()
+                .path
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap(),
+            "1.10.0"
+        );
+    }
+
+    #[test]
     fn bundled_wins_and_download_needs_verifier() {
         let (_root, bundled, data) = tree();
         std::fs::write(bundled.join("pdf"), b"#!/bin/sh\n").unwrap();

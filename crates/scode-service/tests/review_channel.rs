@@ -314,3 +314,34 @@ fn b8_split_prefix_without_fds_reassembles() {
     assert_eq!(received.frame.header["id"], 1);
     assert!(matches!(service.recv(), Ok(None)));
 }
+
+#[test]
+fn b9_received_fds_are_close_on_exec_and_do_not_leak_into_children() {
+    let _serial = serial();
+    let (host, mut service) = Channel::pair(Limits::default()).unwrap();
+    let fds = memfd(1);
+    let prefix = prefix(HEADER.len() as u32, 0);
+    let writer = std::thread::spawn(move || {
+        send_raw_fds(&host, &prefix, &fds);
+        host.stream().write_all(HEADER).unwrap();
+        let _ = host.shutdown_write();
+    });
+    let received = service.recv().unwrap().expect("frame");
+    writer.join().unwrap();
+    assert_eq!(received.fds.len(), 1);
+    let listing = std::process::Command::new("/bin/ls")
+        .args(["-l", "/proc/self/fd"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("ls");
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    eprintln!("b9: child sees {}\n{listing}", listing.lines().count());
+    assert!(
+        !listing.contains("memfd:"),
+        "the received memfd leaked through exec:\n{listing}"
+    );
+    drop(received);
+    drop(service);
+}

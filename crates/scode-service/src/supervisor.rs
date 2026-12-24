@@ -28,7 +28,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex, MutexGuard};
@@ -847,12 +847,10 @@ fn spawn_thread(
 ) {
     state.threads_alive += 1;
     let guard = ThreadGuard(inner.clone());
-    let _ = std::thread::Builder::new()
-        .name("scode-service-reader".into())
-        .spawn(move || {
-            let _guard = guard;
-            body();
-        });
+    let _ = thread_builder(ThreadKind::Reader).spawn(move || {
+        let _guard = guard;
+        body();
+    });
 }
 
 fn ensure_timer(inner: &Arc<Inner>, state: &mut MutexGuard<'_, State>) {
@@ -863,12 +861,56 @@ fn ensure_timer(inner: &Arc<Inner>, state: &mut MutexGuard<'_, State>) {
     state.threads_alive += 1;
     let guard = ThreadGuard(inner.clone());
     let weak = Arc::downgrade(inner);
-    let _ = std::thread::Builder::new()
-        .name("scode-service-timer".into())
-        .spawn(move || {
-            let _guard = guard;
-            timer_main(weak);
-        });
+    let _ = thread_builder(ThreadKind::Timer).spawn(move || {
+        let _guard = guard;
+        timer_main(weak);
+    });
+}
+
+/// Which supervisor thread [`fail_thread_spawns`] refuses to start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadKind {
+    /// The per-service reply reader.
+    Reader,
+    /// The shared hide/kill timer.
+    Timer,
+}
+
+#[cfg(feature = "mock")]
+static FAIL_SPAWN: AtomicU8 = AtomicU8::new(0);
+
+/// Tests only (`mock` feature): makes every attempt to start `kind` fail with the error the OS
+/// reports for an exhausted thread budget, until reset with `None`.
+#[cfg(feature = "mock")]
+pub fn fail_thread_spawns(kind: Option<ThreadKind>) {
+    let encoded = match kind {
+        None => 0,
+        Some(ThreadKind::Reader) => 1,
+        Some(ThreadKind::Timer) => 2,
+    };
+    FAIL_SPAWN.store(encoded, Ordering::Release);
+}
+
+#[cfg(feature = "mock")]
+fn spawn_fails(kind: ThreadKind) -> bool {
+    let expected = match kind {
+        ThreadKind::Reader => 1,
+        ThreadKind::Timer => 2,
+    };
+    FAIL_SPAWN.load(Ordering::Acquire) == expected
+}
+
+fn thread_builder(kind: ThreadKind) -> std::thread::Builder {
+    let name = match kind {
+        ThreadKind::Reader => "scode-service-reader",
+        ThreadKind::Timer => "scode-service-timer",
+    };
+    let builder = std::thread::Builder::new().name(name.into());
+    #[cfg(feature = "mock")]
+    if spawn_fails(kind) {
+        return builder.stack_size(1 << 47);
+    }
+    builder
 }
 
 /// Quarantines the service key (first reason wins) and answers every waiter exactly once.

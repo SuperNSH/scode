@@ -377,6 +377,29 @@ mod tests {
     }
 
     #[test]
+    fn ok_false_with_a_result_is_an_error_reply() {
+        let header = serde_json::json!({
+            "id": 1, "gen": 0, "ok": false,
+            "result": {"pages": 1},
+            "error": {"code": "E_PARSE", "message": "m"}
+        });
+        let reply = Reply::from_header(&header).unwrap();
+        assert!(
+            matches!(&reply, Reply::Err(frame) if frame.error.code == ErrorCode::Parse),
+            "ok:false parsed as success: {reply:?}"
+        );
+        assert!(
+            Reply::from_header(&serde_json::json!({"id": 1, "gen": 0, "ok": true, "result": {}, "error": {"code": "E_IO", "message": "m"}}))
+                .is_err(),
+            "ok:true with an error must not parse"
+        );
+        assert!(
+            Reply::from_header(&serde_json::json!({"id": 1, "gen": 0, "ok": "yes"})).is_err(),
+            "a non-boolean ok must not parse"
+        );
+    }
+
+    #[test]
     fn pixel_contract_enforced_both_directions() {
         let inline =
             |w, h| serde_json::json!({"id": 1, "ok": true, "pixels": {"inline": {"w": w, "h": h}}});

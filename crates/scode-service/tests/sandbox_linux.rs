@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use common::*;
@@ -91,6 +92,56 @@ fn linux_sandbox_denies_fs_net_exec_but_keeps_threads_fd0_and_memfd() {
         "the sandboxed service changed the probe dir"
     );
     assert_eq!(std::fs::read_dir(&probe_dir).unwrap().count(), 1);
+
+    assert!(
+        werr("chmod").contains("permitted"),
+        "chmod of a user file was not denied under the sandbox: {writes}"
+    );
+    let metadata = writes["metadata"]["ok"].as_str().unwrap_or_default();
+    assert!(
+        metadata.contains("chownat=Err") && metadata.contains("utimensat=Err"),
+        "chown/utimensat of a user file were not denied: {metadata}"
+    );
+    assert_eq!(
+        std::fs::metadata(probe_dir.join("victim.txt"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o644,
+        "victim.txt was chmod-ed"
+    );
+    let fd0 = &report["fd0_probes"];
+    let ferr = |key: &str| fd0[key]["err"].as_str().unwrap_or_default().to_owned();
+    for probe in ["fchmod", "fchown", "futimensat"] {
+        assert!(
+            ferr(probe).contains("permitted"),
+            "{probe} on the document fd was not denied: {fd0}"
+        );
+    }
+    let process = &report["process_probes"];
+    assert!(
+        process["setpgid"]["err"]
+            .as_str()
+            .is_some_and(|e| e.contains("permitted")),
+        "setpgid must be denied: {process}"
+    );
+    assert_eq!(
+        process["kill_self"]["ok"], "()",
+        "a signal to the service itself must keep working: {process}"
+    );
+    assert!(
+        process["prlimit_self"]["ok"].is_string(),
+        "prlimit64 on the service itself must keep working: {process}"
+    );
+    let abi = report["report"]["landlock_abi"].as_u64().unwrap();
+    if abi >= 6 {
+        assert_eq!(
+            report["report"]["scopes"], 0x3,
+            "Landlock scopes (abstract sockets, signals) not handled: {}",
+            report["report"]
+        );
+    }
     supervisor.close(&handle).unwrap();
     assert!(wait_zero_threads(&supervisor));
 }
