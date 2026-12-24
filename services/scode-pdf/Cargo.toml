@@ -65,6 +65,7 @@ reader-export = { path = "reader-export" }
 
 [dev-dependencies]
 divan = "0.1"
+flate2 = "1.0"
 rustix = { version = "=1.1.6", features = ["std", "fs"] }
 
 [[bench]]

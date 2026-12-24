@@ -48,6 +48,7 @@ pub use error::{Error, ErrorKind, Result};
 pub use hayro::raster::{display_list_usage, fill_paths, fill_paths_each, set_display_list_budget, trim_caches, trim_thread_caches};
 pub use hayro::strings::{decode_js_bytes, decode_text_raw};
 pub use hayro::render::set_glyph_budget;
+pub use hayro_interpret::hayro_syntax;
 
 /// The browser build: installs the standard fonts and cmaps the page fetched beside
 /// app_bg.wasm (`assets/standard-fonts.bin`, `assets/cmaps.brotli`), so a PDF without its own

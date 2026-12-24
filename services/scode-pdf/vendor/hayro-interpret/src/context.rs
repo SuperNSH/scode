@@ -23,6 +23,10 @@ use smallvec::smallvec;
 /// Maximum nesting depth for interpreting `XObject`'s/patterns/streams.
 pub(crate) const MAX_NESTED_INTERPRETATION_DEPTH: u32 = 50;
 
+/// Patched (ours): the most segments one path accumulates before it is painted; further ones are
+/// dropped, as millions of path operators without a painting one grow unseen by any device budget.
+pub(crate) const MAX_PATH_ELEMENTS: usize = 1_000_000;
+
 /// A cache used by the interpreter.
 ///
 /// Ideally, such a cache should be constructed once per PDF and then reused across
@@ -270,6 +274,11 @@ impl<'a> Context<'a> {
 
     pub(crate) fn path(&self) -> &BezPath {
         &self.path
+    }
+
+    /// Patched (ours): whether the current path may take another segment ([`MAX_PATH_ELEMENTS`]).
+    pub(crate) fn path_room(&self) -> bool {
+        self.path.elements().len() < MAX_PATH_ELEMENTS
     }
 
     pub(crate) fn path_mut(&mut self) -> &mut BezPath {

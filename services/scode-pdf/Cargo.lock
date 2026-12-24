@@ -929,6 +929,7 @@ name = "scode-pdf"
 version = "0.1.0"
 dependencies = [
  "divan",
+ "flate2",
  "reader-core",
  "reader-export",
  "rustix",

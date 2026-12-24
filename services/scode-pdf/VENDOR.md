@@ -38,15 +38,37 @@ Not vendored, by the brief: `vendor/vello` (GPU, for the Rune GPU renderer), `ve
 | vello_common | 0.3.0 | Apache-2.0 OR MIT | the Vello Authors |
 | vello_shaders | 0.11.0 | Apache-2.0 OR MIT | the Vello Authors |
 
-Changes to the vendored crate directories: **none** to any source file. Only their `Cargo.lock` files
+Changes to the vendored crate directories at vendoring: **none** to any source file. Only their `Cargo.lock` files
 were removed (10 files: a path dependency's lock file is ignored by Cargo and would only confuse
-readers; the one lock that matters is `services/scode-pdf/Cargo.lock`).
+readers; the one lock that matters is `services/scode-pdf/Cargo.lock`). The audit v3 fix pass
+(`research/notes/audit-v3-fix-pdf.md`, H12) later changed three files of `vendor/hayro-interpret`, recorded
+under *`vendor/hayro-interpret`: every change* below; the `.patch` files beside the sources still
+describe darkline's patches only.
 
 `vello_shaders` is **not** in the `[patch.crates-io]` table: `vello_cpu` 0.3 does not depend on it
 (only darkline's GPU renderer does), so a patch entry is "not used in the crate graph" and Cargo warns.
 It is kept for provenance with its `.patch`, as the brief asks; it compiles nothing here.
 
+## `vendor/hayro-interpret`: every change (audit v3, branch `fix/pdf`)
+
+Upstream 0.9.0 with darkline's patch as vendored, plus three edits, each marked `/// Patched (ours)` in the
+source (the marker darkline's own patches use). Reason for all three: the interpreter accumulated
+unbounded state **before** any device call, so no first-party budget or cancel check ran
+(`research/notes/audit-v3-fix-pdf.md`, H12: a 2 KiB Flate stream took 531 MiB, a 68 KiB one 736 MiB).
+
+| File | Change |
+|---|---|
+| `src/interpret/text.rs` | `MAX_GLYPHS_PER_RUN = 16_384`: `append_text_string` now takes the device and shows the run (`show_glyph_run`) whenever the scratch holds that many glyphs, so a `Tj` with millions of characters never holds them all and the device hears of it every 16 k glyphs. `append_text_string(ctx, device, resources, text)` is `pub(crate)`; its one caller in `mod.rs` passes `device`. Drawing is unchanged: every glyph keeps its own transform and the text state advances per glyph as before. |
+| `src/context.rs` | `MAX_PATH_ELEMENTS = 1_000_000` and `Context::path_room()`: the most segments one path accumulates before it is painted (48 bytes a segment). |
+| `src/interpret/mod.rs` | `RectPath`, `MoveTo`, `LineTo`, `CubicTo`, `CubicStartTo`, `CubicEndTo` append to the path only while `path_room()`: millions of path operators without a painting one are dropped past the cap instead of growing unseen by any device budget (8 M `m` operators took 736 MiB). |
+
 ## `reader-core`: every change
+
+The vendoring changes are below. The audit v3 fix pass (`research/notes/audit-v3-fix-pdf.md`) then
+changed `src/{backend,document,memtag,ocr,render,text}.rs`, `src/hayro/{mod,text}.rs` and
+`src/hayro/render/{mod,batch}.rs` (glyph and path caps, neighbour-bounded line joining, the scoped
+cancel token, the allocator's hard cap, OCR planning switch, `PageContent::truncated`), and added
+`tests/hard_cap.rs`.
 
 `Cargo.toml`:
 

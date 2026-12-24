@@ -76,7 +76,7 @@ impl HayroBackend {
             LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
                 Error::new(ErrorKind::Encrypted, "the document is password-protected")
             }
-            LoadPdfError::Decryption(e) => Error::new(ErrorKind::Encrypted, format!("cannot decrypt the document: {e:?}")),
+            LoadPdfError::Decryption(e) => Error::new(ErrorKind::Unsupported, format!("cannot decrypt the document: {e:?}")),
             LoadPdfError::Invalid if cut => Error::new(ErrorKind::Truncated, CUT),
             LoadPdfError::Invalid => Error::new(ErrorKind::InvalidPdf, "not a PDF the engine can read"),
         })?;
@@ -446,12 +446,12 @@ impl Backend for HayroBackend {
 
     fn content(&self, page: usize) -> Result<PageContent> {
         self.check(page)?;
-        crate::error::contained(ErrorKind::InvalidPdf, "reading the page", || Ok(text::content(self, page)))
+        crate::error::contained(ErrorKind::InvalidPdf, "reading the page", || text::content(self, page))
     }
 
     fn content_styled(&self, page: usize) -> Result<PageContent> {
         self.check(page)?;
-        crate::error::contained(ErrorKind::InvalidPdf, "reading the page", || Ok(text::content_styled(self, page)))
+        crate::error::contained(ErrorKind::InvalidPdf, "reading the page", || text::content_styled(self, page))
     }
 
     fn structure_headings(&self) -> Vec<crate::backend::StructHeading> {

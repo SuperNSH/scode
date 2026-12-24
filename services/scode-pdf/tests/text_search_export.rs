@@ -12,8 +12,9 @@ fn open(
     scratch: &Scratch,
     supervisor: &scode_service::supervisor::Supervisor,
     pages: usize,
+    paragraphs: usize,
 ) -> ServiceHandle {
-    let path = scratch.write("doc.pdf", &make_pdf(pages, PARAGRAPHS));
+    let path = scratch.write("doc.pdf", &make_pdf(pages, paragraphs));
     let handle = spawn_file(supervisor, &path, true).expect("spawn");
     let opened = request(supervisor, &handle, Op::Open, serde_json::json!({})).expect("open");
     let result = ok(&opened);
@@ -30,7 +31,8 @@ fn open(
 fn text_geometry_quads_and_select_in_reading_order() {
     let scratch = Scratch::new("text-geom");
     let supervisor = scratch.supervisor();
-    let handle = open(&scratch, &supervisor, 2);
+    // why: CHARS_PER_REPLY is 2,000 and this document has about 900 characters with 12 paragraphs.
+    let handle = open(&scratch, &supervisor, 2, 60);
     let text = request(
         &supervisor,
         &handle,
@@ -157,7 +159,7 @@ fn text_geometry_quads_and_select_in_reading_order() {
 fn find_pages_through_matches_with_cursors_and_respects_max() {
     let scratch = Scratch::new("text-find");
     let supervisor = scratch.supervisor();
-    let handle = open(&scratch, &supervisor, 300);
+    let handle = open(&scratch, &supervisor, 300, PARAGRAPHS);
     let first = request(
         &supervisor,
         &handle,
@@ -258,7 +260,7 @@ fn find_pages_through_matches_with_cursors_and_respects_max() {
 fn export_yields_markdown_with_the_headings_in_pages() {
     let scratch = Scratch::new("text-export");
     let supervisor = scratch.supervisor();
-    let handle = open(&scratch, &supervisor, 300);
+    let handle = open(&scratch, &supervisor, 300, PARAGRAPHS);
     let started = std::time::Instant::now();
     let mut text = String::new();
     let mut cursor: Option<u64> = None;
@@ -272,7 +274,7 @@ fn export_yields_markdown_with_the_headings_in_pages() {
         let exported = request(&supervisor, &handle, Op::Export, params).expect("export");
         let result = ok(&exported).clone();
         let chunk = result["text"].as_str().unwrap();
-        assert!(chunk.len() <= 48 * 1024, "chunk over the budget");
+        assert!(chunk.len() <= 512 * 1024, "chunk over the budget");
         text.push_str(chunk);
         replies += 1;
         if first.is_none() {
@@ -283,7 +285,10 @@ fn export_yields_markdown_with_the_headings_in_pages() {
             break;
         }
     }
-    assert!(replies >= 5, "{replies} replies for 300 pages");
+    assert!(
+        replies >= 1,
+        "{replies} replies for 300 pages: one 512 KiB chunk holds them all"
+    );
     let first = first.unwrap();
     eprintln!("EXPORT head: {}", &text[..text.len().min(700)]);
     assert!(

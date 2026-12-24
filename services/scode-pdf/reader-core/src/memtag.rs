@@ -80,9 +80,20 @@ static AT_PEAK: [AtomicIsize; TAGS] = [ZERO; TAGS];
 static TOTAL: AtomicIsize = AtomicIsize::new(0);
 static PEAK: AtomicIsize = AtomicIsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+static HARD_CAP: AtomicIsize = AtomicIsize::new(isize::MAX);
 
 /// The system allocator, counting by `Tag`.
 pub struct Counting;
+
+/// Past this many live bytes every allocation fails, whatever asks for it: a process that cannot
+/// stop in time aborts instead of taking the machine with it. Unset (`isize::MAX`) by default.
+pub fn set_hard_cap(bytes: usize) {
+    HARD_CAP.store(bytes.min(isize::MAX as usize) as isize, Ordering::Relaxed);
+}
+
+fn refused(bytes: usize) -> bool {
+    TOTAL.load(Ordering::Relaxed).saturating_add(bytes as isize) > HARD_CAP.load(Ordering::Relaxed)
+}
 
 /// Room before the block for its tag, keeping the caller's alignment.
 fn header(l: Layout) -> Option<(Layout, usize)> {
@@ -110,6 +121,9 @@ fn account(tag: u8, bytes: isize) {
 // caller's layout is honoured (size and alignment) and given back unchanged on free.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        if refused(l.size()) {
+            return std::ptr::null_mut();
+        }
         let Some((w, off)) = header(l) else { return std::ptr::null_mut() };
         // SAFETY: `w` has a non-zero size (the header).
         let p = unsafe { System.alloc(w) };

@@ -489,7 +489,9 @@ fn dispatch<'a, 'b>(
                     r.0.as_f64() + r.2.as_f64(),
                     r.1.as_f64() + r.3.as_f64(),
                 );
-                context.path_mut().extend(rect.path_elements(0.1));
+                if context.path_room() {
+                    context.path_mut().extend(rect.path_elements(0.1));
+                }
 
                 let p = Point::new(r.0.as_f64(), r.1.as_f64());
                 *(context.last_point_mut()) = p;
@@ -499,7 +501,9 @@ fn dispatch<'a, 'b>(
                 let p = Point::new(m.0.as_f64(), m.1.as_f64());
                 *(context.last_point_mut()) = p;
                 *(context.sub_path_start_mut()) = p;
-                context.path_mut().move_to(p);
+                if context.path_room() {
+                    context.path_mut().move_to(p);
+                }
             }
             TypedInstruction::FillPathEvenOdd(_) => {
                 fill_path(context, device, FillRule::EvenOdd);
@@ -546,7 +550,7 @@ fn dispatch<'a, 'b>(
                 context.fill_paint_mut().pattern = None;
             }
             TypedInstruction::LineTo(m) => {
-                if !context.path().elements().is_empty() {
+                if !context.path().elements().is_empty() && context.path_room() {
                     let last_point = *context.last_point();
                     let mut p = Point::new(m.0.as_f64(), m.1.as_f64());
                     *(context.last_point_mut()) = p;
@@ -559,7 +563,7 @@ fn dispatch<'a, 'b>(
                 }
             }
             TypedInstruction::CubicTo(c) => {
-                if !context.path().elements().is_empty() {
+                if !context.path().elements().is_empty() && context.path_room() {
                     let p1 = Point::new(c.0.as_f64(), c.1.as_f64());
                     let p2 = Point::new(c.2.as_f64(), c.3.as_f64());
                     let p3 = Point::new(c.4.as_f64(), c.5.as_f64());
@@ -570,7 +574,7 @@ fn dispatch<'a, 'b>(
                 }
             }
             TypedInstruction::CubicStartTo(c) => {
-                if !context.path().elements().is_empty() {
+                if !context.path().elements().is_empty() && context.path_room() {
                     let p1 = *context.last_point();
                     let p2 = Point::new(c.0.as_f64(), c.1.as_f64());
                     let p3 = Point::new(c.2.as_f64(), c.3.as_f64());
@@ -581,7 +585,7 @@ fn dispatch<'a, 'b>(
                 }
             }
             TypedInstruction::CubicEndTo(c) => {
-                if !context.path().elements().is_empty() {
+                if !context.path().elements().is_empty() && context.path_room() {
                     let p2 = Point::new(c.0.as_f64(), c.1.as_f64());
                     let p3 = Point::new(c.2.as_f64(), c.3.as_f64());
 
@@ -814,7 +818,7 @@ fn dispatch<'a, 'b>(
                             text::apply_glyph_run_adjustment(context, num.as_f32());
                         }
                         Object::String(text) => {
-                            text::append_text_string(context, resources, &text);
+                            text::append_text_string(context, device, resources, &text);
                         }
                         _ => {}
                     }

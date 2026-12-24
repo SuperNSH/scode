@@ -2,7 +2,7 @@
 //!
 //! The conversion holds every page's draft until written, so it runs once per `export` request
 //! (2 threads, no images) and the text is kept as a session; `export { cursor }` then returns the
-//! following chunk of at most [`CHUNK_BYTES`] (the reply header is capped at 64 KiB).
+//! following chunk of at most [`CHUNK_BYTES`] (carried in the frame's payload).
 
 use reader_core::Document;
 use reader_export::{Format, Options, TextMode};
@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::memory::Guard;
 
-/// Most text in one reply (the header cap is 64 KiB; one page of Markdown is ~2–4 KiB).
-pub const CHUNK_BYTES: usize = 48 * 1024;
+/// Most text in one reply (one page of Markdown is ~2–4 KiB).
+pub const CHUNK_BYTES: usize = 512 * 1024;
 /// Workers the export reads pages on.
 pub const THREADS: usize = 2;
 /// Most pages one export converts.
@@ -93,7 +93,17 @@ pub fn export(
             }
             list.clone()
         }
-        None => (0..count).collect(),
+        None => {
+            if count > MAX_PAGES {
+                return Err(ScodeError::new(
+                    ErrorCode::Parse,
+                    format!(
+                        "export: the document has {count} pages, over the {MAX_PAGES} one export converts; name the pages"
+                    ),
+                ));
+            }
+            (0..count).collect()
+        }
     };
     let options = Options {
         format,

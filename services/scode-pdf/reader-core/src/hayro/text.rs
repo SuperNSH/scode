@@ -2,6 +2,7 @@
 
 use super::HayroBackend;
 use crate::backend::{FontInfo, PageContent, RawGlyph};
+use crate::error::Result;
 use crate::geom::{Point, Quad, Rect};
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
@@ -44,10 +45,14 @@ struct Collect {
     seen: Vec<((usize, usize), u64)>,
     /// Type 3 fonts' ems (`type3_em`), by where their dictionaries' bytes are.
     type3: Vec<((usize, usize), f64)>,
+    cancelled: std::cell::Cell<bool>,
 }
 
 /// Rules kept per page at most (a map draws hundreds of thousands of strokes).
 const MAX_RULES: usize = 20_000;
+
+// why: no device call comes until a run ends, so nothing else bounds a megabyte-long Tj (2 KiB of Flate) before the first one.
+pub(crate) const MAX_TEXT_GLYPHS: usize = 200_000;
 
 /// Words in font names that say how a font is set.
 const BOLD_NAMES: [&str; 5] = ["bold", "black", "heavy", "semibold", "demi"];
@@ -298,7 +303,12 @@ impl Collect {
 
     fn charge(&mut self) {
         self.calls += 1;
-        if self.calls > MAX_TEXT_CALLS {
+        if crate::render::cancelled() {
+            self.cancelled.set(true);
+            std::panic::resume_unwind(Box::new(super::render::StopRender));
+        }
+        if self.calls > MAX_TEXT_CALLS || self.out.glyphs.len() >= MAX_TEXT_GLYPHS {
+            self.out.truncated = true;
             std::panic::resume_unwind(Box::new(super::render::StopRender));
         }
     }
@@ -365,7 +375,8 @@ impl<'a> Device<'a> for Collect {
             }
             _ => 1.0,
         };
-        for g in run.glyphs() {
+        let room = MAX_TEXT_GLYPHS.saturating_sub(self.out.glyphs.len());
+        for g in run.glyphs().iter().take(room) {
             // A substitute's glyph is fitted to its width (condensed, or centred): its box is the
             // cell the PDF gives it, so it's taken from the transform without that fit.
             let fit = match &**g {
@@ -422,6 +433,9 @@ impl<'a> Device<'a> for Collect {
             }
             self.out.glyphs.push(RawGlyph { text, quad: q, size, invisible, covered: false, mcid, font, weight, ink });
         }
+        if room < run.glyphs().len() {
+            self.out.truncated = true;
+        }
     }
     fn begin_marked_content(&mut self, _tag: &[u8], properties: Option<&hayro_interpret::hayro_syntax::object::Dict<'_>>) {
         self.marked.push(properties.and_then(|p| p.get::<i32>(b"MCID")));
@@ -443,16 +457,16 @@ impl<'a> Device<'a> for Collect {
     }
 }
 
-pub(crate) fn content(b: &HayroBackend, index: usize) -> PageContent {
+pub(crate) fn content(b: &HayroBackend, index: usize) -> Result<PageContent> {
     collect(b, index, false)
 }
 
-pub(crate) fn content_styled(b: &HayroBackend, index: usize) -> PageContent {
+pub(crate) fn content_styled(b: &HayroBackend, index: usize) -> Result<PageContent> {
     collect(b, index, true)
 }
 
-fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
-    let mut dev = Collect { cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
+fn collect(b: &HayroBackend, index: usize, styled: bool) -> Result<PageContent> {
+    let mut dev = Collect { cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new(), cancelled: std::cell::Cell::new(false) };
     // The thread's render cache holds the document's parsed fonts: a fresh cache per page spent
     // 37% of extraction parsing them again. A stop at the call cap keeps what was collected.
     super::raster::guarded(b, || {
@@ -477,5 +491,8 @@ fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
             interpret_page(page, &mut ctx, &mut dev);
         })
     });
-    dev.out
+    if dev.cancelled.get() {
+        return Err(crate::error::Error::cancelled());
+    }
+    Ok(dev.out)
 }

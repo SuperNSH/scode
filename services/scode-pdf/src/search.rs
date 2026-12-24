@@ -4,17 +4,22 @@
 //! (a deviation from `docs/ARCHITECTURE-EXTENSIONS.md` §7.2, noted in
 //! `research/notes/core-pdf.md`): the first `find { query, … }` runs the search (2 threads, no
 //! background index, at most [`MAX_MATCHES`] offsets kept) and answers the first page; `find
-//! { cursor }` answers the next ones from the kept offsets, so a page costs one `text_page`.
+//! { cursor }` answers the next ones from the kept offsets. The search keeps each match as a
+//! byte range of the page's *search text*; a reply turns them into caret ranges and highlight
+//! rectangles through `Document::resolve_matches`, one guard per page of the reply.
 
 use reader_core::Document;
-use reader_core::search::{SearchOptions, TextMatch};
+use reader_core::search::{SearchHit, SearchOptions, TextMatch};
+use reader_core::text::TextPage;
 use reader_core::text_index::{FindEvent, FindRequest};
 use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::memory::Guard;
 use crate::service::reader_error;
+use crate::text::round2;
 
 /// Most matches a search keeps offsets for.
 pub const MAX_MATCHES: usize = 10_000;
@@ -24,6 +29,8 @@ pub const MATCHES_PER_REPLY: usize = 100;
 pub const THREADS: usize = 2;
 /// Characters of context on either side of a match.
 const CONTEXT: usize = 24;
+/// Most characters of a match a preview shows (a `.+` regular expression matches a page).
+const PREVIEW_CHARS: usize = 200;
 
 /// `find` params.
 #[derive(Deserialize, Debug)]
@@ -41,6 +48,7 @@ pub struct FindParams {
     #[serde(default)]
     pub max: Option<usize>,
     /// Offset of the page to return (from the previous reply's `next`); `null` starts a search.
+    /// The session answers only while `query`, `case` and `regex` are those of the search.
     #[serde(default)]
     pub cursor: Option<usize>,
 }
@@ -50,7 +58,7 @@ pub struct FindParams {
 pub struct PageOfMatches {
     /// Page index.
     pub page: usize,
-    /// Matches on the page (their offsets), in reading order.
+    /// Matches on the page (their byte ranges in the search text), in reading order.
     pub matches: Vec<TextMatch>,
 }
 
@@ -59,6 +67,10 @@ pub struct PageOfMatches {
 pub struct SearchSession {
     /// The query text the session answers for.
     pub query: String,
+    /// Case-sensitive search.
+    pub case: bool,
+    /// `query` is a regular expression.
+    pub regex: bool,
     /// Pages with their matches.
     pub pages: Vec<PageOfMatches>,
     /// Matches whose offsets were kept (`<= max`).
@@ -70,6 +82,11 @@ pub struct SearchSession {
 }
 
 impl SearchSession {
+    /// Whether the session was made by this query with these options.
+    fn answers(&self, query: &str, case: bool, regex: bool) -> bool {
+        self.query == query && self.case == case && self.regex == regex
+    }
+
     /// Offsets kept, in search order.
     pub fn len(&self) -> usize {
         self.kept
@@ -80,13 +97,13 @@ impl SearchSession {
         self.kept == 0
     }
 
-    /// The `n`th kept match: `(page, start, end)`.
-    pub fn nth(&self, n: usize) -> Option<(usize, u32, u32)> {
+    /// The `n`th kept match: its page and its byte range of that page's search text.
+    fn nth(&self, n: usize) -> Option<(usize, TextMatch)> {
         let mut seen = 0;
         for page in &self.pages {
             if n < seen + page.matches.len() {
-                let m = &page.matches[n - seen];
-                return Some((page.page, m.start, m.end));
+                let m = page.matches[n - seen];
+                return Some((page.page, m));
             }
             seen += page.matches.len();
         }
@@ -115,13 +132,22 @@ pub fn find(
     if let Some(cursor) = params.cursor {
         let session = session
             .as_ref()
-            .filter(|s| s.query == query)
+            .filter(|s| s.answers(&query, params.case, params.regex))
             .ok_or_else(|| {
                 ScodeError::new(
                     ErrorCode::Parse,
-                    "find: `cursor` without a matching search session",
+                    "find: `cursor` without a matching search session (the same query, case and regex)",
                 )
             })?;
+        if cursor > session.len() {
+            return Err(ScodeError::new(
+                ErrorCode::Parse,
+                format!(
+                    "find: `cursor` {cursor} is past the end of the search ({})",
+                    session.len()
+                ),
+            ));
+        }
         return page_of_matches(doc, session, cursor, guard);
     }
     if query.is_empty() {
@@ -161,6 +187,8 @@ pub fn find(
     let kept: usize = pages.iter().map(|p| p.matches.len()).sum();
     let session_new = SearchSession {
         query,
+        case: params.case,
+        regex: params.regex,
         kept,
         total,
         pages,
@@ -171,7 +199,13 @@ pub fn find(
     reply
 }
 
-/// The matches from `offset`, with previews, and the `next` cursor.
+struct PageRun {
+    page: usize,
+    matches: Vec<TextMatch>,
+    hits: Vec<SearchHit>,
+    text: Arc<TextPage>,
+}
+
 fn page_of_matches(
     doc: &Document,
     session: &SearchSession,
@@ -179,20 +213,57 @@ fn page_of_matches(
     guard: Guard,
 ) -> ScodeResult<Value> {
     let end = offset.saturating_add(MATCHES_PER_REPLY).min(session.len());
-    let mut matches = Vec::with_capacity(end - offset);
+    let mut order: Vec<(usize, TextMatch)> = Vec::with_capacity(end - offset);
     for n in offset..end {
-        let (page, start, end_at) = session
+        let found = session
             .nth(n)
             .ok_or_else(|| ScodeError::internal("find: bad cursor"))?;
-        let tp = guard.run(reader_core::memtag::Tag::Text, |_| doc.text_page(page))?;
-        let len = tp.chars.len();
-        let preview = tp.text_range(
-            (start as usize).saturating_sub(CONTEXT)..(end_at as usize + CONTEXT).min(len),
-        );
+        order.push(found);
+    }
+    let mut grouped: Vec<(usize, Vec<TextMatch>)> = Vec::new();
+    for (page, m) in &order {
+        match grouped.last_mut() {
+            Some((p, ms)) if *p == *page => ms.push(*m),
+            _ => grouped.push((*page, vec![*m])),
+        }
+    }
+    let mut runs: Vec<PageRun> = Vec::with_capacity(grouped.len());
+    for (page, matches) in grouped {
+        let text = guard.run(reader_core::memtag::Tag::Text, |_| doc.text_page(page))?;
+        let hits = doc.resolve_matches(page, &matches).map_err(reader_error)?;
+        runs.push(PageRun {
+            page,
+            matches,
+            hits,
+            text,
+        });
+    }
+    let mut matches = Vec::with_capacity(order.len());
+    let (mut run_at, mut hit_at) = (0usize, 0usize);
+    for _ in 0..order.len() {
+        let run = &runs[run_at];
+        let hit = &run.hits[hit_at];
+        hit_at += 1;
+        if hit_at == run.matches.len() {
+            run_at += 1;
+            hit_at = 0;
+        }
+        let len = run.text.chars.len();
+        let long = hit.end - hit.start > PREVIEW_CHARS;
+        let preview_to = if long {
+            (hit.start + PREVIEW_CHARS).min(len)
+        } else {
+            hit.end.saturating_add(CONTEXT).min(len)
+        };
+        let preview = run
+            .text
+            .text_range(hit.start.saturating_sub(CONTEXT)..preview_to);
         matches.push(json!({
-            "page": page,
-            "range": [start, end_at],
+            "page": run.page,
+            "range": [hit.start, hit.end],
+            "rects": hit.rects.iter().map(|r| json!([round2(r.x0), round2(r.y0), round2(r.x1), round2(r.y1)])).collect::<Vec<_>>(),
             "preview": preview,
+            "previewCut": long,
         }));
     }
     let next = if end < session.len() {

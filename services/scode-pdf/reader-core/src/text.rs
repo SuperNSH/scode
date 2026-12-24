@@ -83,6 +83,9 @@ pub struct TextPage {
     pub source: TextSource,
     /// Character styles (`TextChar::style`); empty unless read with styles.
     pub styles: Vec<CharStyle>,
+    /// Reading the page stopped at the engine's glyph or call cap: the text is what was read
+    /// until then (`crate::backend::PageContent::truncated`).
+    pub truncated: bool,
 }
 
 /// Arabic script (the bidi algorithm's AL letters).
@@ -502,6 +505,11 @@ fn big_op(c: char) -> bool {
     matches!(c as u32, 0x220F..=0x2211 | 0x222B..=0x2233 | 0x22C0..=0x22C3 | 0x2A00..=0x2A0C)
 }
 
+const JOIN_NEIGHBOURS: usize = 6;
+const JOIN_BASELINES: usize = 6;
+const JOIN_PAIRS: usize = 500_000;
+const BLOCK_LINES: usize = 64;
+
 /// Pieces of one line drawn apart, each a run of its own: justified text drawn a run at a time, its
 /// lines' pieces interleaved (the census report's footnotes read "per c ent", "Na tiv e", in any
 /// direction). Runs in one direction, size and baseline, end to end with at most 0.8 em between them
@@ -530,7 +538,8 @@ fn join_pieces(runs: Vec<Vec<G>>) -> Vec<Vec<G>> {
         .collect();
     let mut order: Vec<usize> = (0..runs.len()).filter(|&i| pieces[i].is_some()).collect();
     let across = |i: usize| pieces[i].as_ref().map_or(0.0, |p| p.across);
-    order.sort_by(|&a, &b| across(a).total_cmp(&across(b)).then(a.cmp(&b)));
+    let lo = |i: usize| pieces[i].as_ref().map_or(0.0, |p| p.lo);
+    order.sort_by(|&a, &b| across(a).total_cmp(&across(b)).then(lo(a).total_cmp(&lo(b))).then(a.cmp(&b)));
     let mut parent: Vec<usize> = (0..runs.len()).collect();
     fn root(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
@@ -551,38 +560,64 @@ fn join_pieces(runs: Vec<Vec<G>>) -> Vec<Vec<G>> {
         };
         Some((*g, outer.c.is_whitespace()))
     };
+    let rtl = |k: usize| runs[k].iter().any(|g| is_rtl(g.c));
+    let mut group_start: Vec<usize> = vec![0; order.len()];
+    for k in 1..order.len() {
+        group_start[k] = if across(order[k]) == across(order[k - 1]) { group_start[k - 1] } else { k };
+    }
+    let group_end = |k: usize| -> usize { k + group_start[k..].partition_point(|&g| g == group_start[k]) };
     for (k, &i) in order.iter().enumerate() {
         let Some(a) = &pieces[i] else { continue };
-        for &j in &order[k + 1..] {
-            let Some(b) = &pieces[j] else { continue };
-            // Sorted by baseline: past 0.2 em of the larger size (at most 1.3 times a's), none further.
-            if b.across - a.across > 0.26 * a.size {
+        // Sorted by baseline: past 0.2 em of the larger size (at most 1.3 times a's), none further.
+        let window_end = k + 1 + order[k + 1..].partition_point(|&j| across(j) - a.across <= 0.26 * a.size);
+        let mut at = k + 1;
+        let mut groups = 0;
+        while at < window_end && groups < JOIN_BASELINES {
+            let end = group_end(at).min(window_end);
+            let start = at;
+            let mut candidates: Vec<usize> = Vec::with_capacity(2 * JOIN_NEIGHBOURS);
+            let s_max = 1.3 * a.size;
+            let abutting = start + order[start..end].partition_point(|&j| lo(j) < a.hi - 0.15 * s_max);
+            let abutting_end = abutting + order[abutting..end].partition_point(|&j| lo(j) <= a.hi + 0.8 * s_max);
+            candidates.extend_from_slice(&order[abutting..abutting_end.min(abutting + JOIN_NEIGHBOURS)]);
+            let tiny_end = (start + order[start..end].partition_point(|&j| lo(j) <= a.lo + 0.15 * s_max)).min(abutting);
+            candidates.extend_from_slice(&order[tiny_end.saturating_sub(JOIN_NEIGHBOURS).max(start)..tiny_end]);
+            candidates.sort_unstable();
+            candidates.dedup();
+            for j in candidates {
+                let Some(b) = &pieces[j] else { continue };
+                let s = a.size.max(b.size);
+                let gap = (b.lo - a.hi).max(a.lo - b.hi);
+                if a.dir.x * b.dir.x + a.dir.y * b.dir.y > 0.95
+                    && a.hidden == b.hidden
+                    && s <= 1.3 * a.size.min(b.size)
+                    && (b.across - a.across).abs() <= 0.2 * s
+                    && gap <= 0.8 * s
+                    && gap >= -0.15 * s
+                {
+                    let (l, r) = if b.lo >= a.hi - 0.15 * s { (i, j) } else { (j, i) };
+                    // Or, in a right-to-left line drawn in visual pieces, two that touch with no space between
+                    // (issue11656's "סעיף 15(ב)(4)": its number and brackets drawn after the words to their
+                    // right, each piece ending where the one before began).
+                    let word = match (edge(&runs[l], true), edge(&runs[r], false)) {
+                        (Some((p, sp)), Some((q, sq))) => {
+                            !sp && !sq && (p.c.is_alphanumeric() && q.c.is_alphanumeric() && q.along - p.end < WORD_GAP * s || (q.along - p.end).abs() < 0.1 * s && (rtl(l) || rtl(r)))
+                        }
+                        _ => false,
+                    // Or a list's marker at a right-to-left line's start, a word space to the right of its
+                    // words, drawn before them (the Arabic Wikipedia page's references: ".2" a line of its own).
+                    } || rtl(l) && marker(&runs[r]);
+                    joins.push((i, j, word));
+                    if joins.len() >= JOIN_PAIRS {
+                        break;
+                    }
+                }
+            }
+            if joins.len() >= JOIN_PAIRS {
                 break;
             }
-            let s = a.size.max(b.size);
-            let gap = (b.lo - a.hi).max(a.lo - b.hi);
-            if a.dir.x * b.dir.x + a.dir.y * b.dir.y > 0.95
-                && a.hidden == b.hidden
-                && s <= 1.3 * a.size.min(b.size)
-                && (b.across - a.across).abs() <= 0.2 * s
-                && gap <= 0.8 * s
-                && gap >= -0.15 * s
-            {
-                let (l, r) = if b.lo >= a.hi - 0.15 * s { (i, j) } else { (j, i) };
-                // Or, in a right-to-left line drawn in visual pieces, two that touch with no space between
-                // (issue11656's "סעיף 15(ב)(4)": its number and brackets drawn after the words to their
-                // right, each piece ending where the one before began).
-                let rtl = |k: usize| runs[k].iter().any(|g| is_rtl(g.c));
-                let word = match (edge(&runs[l], true), edge(&runs[r], false)) {
-                    (Some((p, sp)), Some((q, sq))) => {
-                        !sp && !sq && (p.c.is_alphanumeric() && q.c.is_alphanumeric() && q.along - p.end < WORD_GAP * s || (q.along - p.end).abs() < 0.1 * s && (rtl(l) || rtl(r)))
-                    }
-                    _ => false,
-                // Or a list's marker at a right-to-left line's start, a word space to the right of its
-                // words, drawn before them (the Arabic Wikipedia page's references: ".2" a line of its own).
-                } || rtl(l) && marker(&runs[r]);
-                joins.push((i, j, word));
-            }
+            at = group_end(at);
+            groups += 1;
         }
     }
     // A line's pieces, joined when one of them splits a word.
@@ -681,7 +716,8 @@ fn in_reading_order(runs: &mut [Vec<G>], joined: &[bool], info: &[Option<Extent>
     }
     for (k, &i) in idx.iter().enumerate() {
         let (da, sa, aa, la, ha) = get(i);
-        for &j in &idx[k + 1..] {
+        // why: 100,000 joined lines on one baseline compare every one with every one here, as the pieces above did.
+        for &j in idx[k + 1..].iter().take(BLOCK_LINES) {
             let (db, sb, ab, lb, hb) = get(j);
             if ab - aa > reach {
                 break;
@@ -759,7 +795,7 @@ fn project(q: &Quad, dir: Point) -> (f32, f32, f32) {
 
 impl TextPage {
     pub fn empty(page: usize, size: Size) -> Self {
-        Self { page, size, chars: Vec::new(), words: Vec::new(), lines: Vec::new(), source: TextSource::Pdf, styles: Vec::new() }
+        Self { page, size, chars: Vec::new(), words: Vec::new(), lines: Vec::new(), source: TextSource::Pdf, styles: Vec::new(), truncated: false }
     }
 
     /// Lay out glyphs (in content-stream order) into lines and words in reading order.

@@ -152,6 +152,9 @@ impl Guard {
     }
 }
 
+// why: the rasteriser records each glyph as its outline (650 bytes) until the page is drawn, so at 8 units a glyph a 2 M-glyph Tj reached the memory cap before the budget.
+pub(crate) const GLYPH_UNITS: u64 = 32;
+
 /// Drop the glyphs placed for lists replayed at other scales (an idle thread's).
 pub(crate) fn trim_replayed_glyphs() {
     glyph_cache::trim_replayed();
@@ -481,7 +484,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
             }
             self.finish_batch();
         }
-        if self.global.guard.charge(8 * glyph_run.glyphs().len() as u64) {
+        if self.global.guard.charge(GLYPH_UNITS * glyph_run.glyphs().len() as u64) {
             return;
         }
         let draw = |r: &mut Self| {

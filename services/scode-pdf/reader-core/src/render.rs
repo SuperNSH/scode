@@ -154,3 +154,25 @@ impl CancelToken {
         self.0.load(Ordering::Acquire)
     }
 }
+
+thread_local! {
+    static CANCEL: std::cell::RefCell<Option<CancelToken>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `token` as the calling thread's cancellation for work whose API takes no token
+/// (text extraction): a host that cancels mid-page stops at the next device call instead of
+/// running to the end. Nested calls restore the outer token when they end, unwinding too.
+pub fn with_cancel<T>(token: &CancelToken, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<CancelToken>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CANCEL.with(|c| *c.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(CANCEL.with(|c| c.replace(Some(token.clone()))));
+    f()
+}
+
+pub(crate) fn cancelled() -> bool {
+    CANCEL.with(|c| c.borrow().as_ref().is_some_and(CancelToken::is_cancelled))
+}
