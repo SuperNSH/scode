@@ -4,7 +4,7 @@
 //!
 //! | op | params | result |
 //! |---|---|---|
-//! | `install` | `{ id?, grants?, scope, source }` — reads the next `.scx` on fd 0; omitted `grants` is `[]` (a package that requests anything is then `E_PERMISSION`), `scope` and `source` are required (`E_PARSE`) | `{ id, name, version, grants, receipt, installed }` |
+//! | `install` | `{ id?, grants?, scope, source }` — reads the next `.scx` on fd 0; omitted `grants` is `[]` (a package that requests anything is then `E_PERMISSION`), `scope` and `source` are required (`E_PARSE`) | `{ id, name, version, grants, digest, receipt, installed }` (`digest` = `sha256:<hex>` of `manifest \|\| component`, named by every receipt) |
 //! | `activate` | `{ id }` | `{ id, active }` |
 //! | `call` | `{ id, op, params }` | `{ id, result }` (the guest's JSON text) |
 //! | `event` | `{ id: "x" \| "*", event: { kind, fields } }` | `{ delivered, skipped, failed }` (`skipped`: inactive, or not visited because the broadcast was cancelled) |
@@ -39,6 +39,7 @@ use scode_service::child::{Answer, CancelHook, Dispatch};
 use scode_service::ipc::{Op, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use wasmtime::component::Component;
 
 use crate::document::{DocId, Document, DocumentHandle, MAX_TEXT_BYTES};
@@ -463,24 +464,27 @@ impl HostService {
                 .with_detail(error.detail.unwrap_or_default())
             })?;
         drop(trial);
-        if let Some(at) = self.installed.iter().position(|e| e.id == id) {
-            self.installed.remove(at);
-        }
+        let digest = package_digest(&package);
         let mut produced = ReceiptLog::new();
         for capability in &grants {
-            let receipt = ConsentReceipt {
+            produced.append(ConsentReceipt {
                 extension: manifest.name.clone(),
                 version: manifest.version.clone(),
+                digest: digest.clone(),
                 capability: *capability,
                 scope: scope.clone(),
                 granted_at_ms: self.ticker.wall_ms(),
                 source,
-            };
-            self.receipts.append(receipt.clone())?;
-            produced.append(receipt)?;
+            })?;
         }
         let ndjson = String::from_utf8(produced.to_ndjson()?)
             .map_err(|_| ScodeError::internal("receipt log not UTF-8"))?;
+        if let Some(at) = self.installed.iter().position(|e| e.id == id) {
+            self.installed.remove(at);
+        }
+        for receipt in produced.receipts() {
+            self.receipts.append(receipt.clone())?;
+        }
         let installed = self.installed.len() + 1;
         self.installed.push(Installed {
             id: id.clone(),
@@ -498,6 +502,7 @@ impl HostService {
             "name": manifest.name,
             "version": manifest.version,
             "grants": grants,
+            "digest": digest,
             "receipt": ndjson,
             "installed": installed,
         }))
@@ -959,6 +964,12 @@ fn parse_params<T: serde::de::DeserializeOwned>(
     }
     serde_json::from_value(params.clone())
         .map_err(|error| ScodeError::new(ErrorCode::Parse, format!("request params: {error}")))
+}
+
+fn package_digest(package: &scode_ext::receipt::Package) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(package.signed_bytes());
+    format!("sha256:{:x}", hasher.finalize())
 }
 
 fn validate_id(id: &str) -> ScodeResult<()> {

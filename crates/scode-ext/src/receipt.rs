@@ -26,6 +26,8 @@ pub const MAX_LINE_BYTES: usize = 4096;
 pub const MAX_NAME_BYTES: usize = 64;
 /// Maximum scope string length.
 pub const MAX_SCOPE_BYTES: usize = 1024;
+/// Maximum package digest length (`<algorithm>:<hex>`).
+pub const MAX_DIGEST_BYTES: usize = 192;
 /// The `.scx` magic (4 bytes).
 pub const SCX_MAGIC: [u8; 4] = *b"SCX1";
 /// The `.scx` header size: magic + three `u32` little-endian lengths.
@@ -45,7 +47,8 @@ pub enum Source {
     Policy,
 }
 
-/// One granted capability, bound to a package version and a scope.
+/// One granted capability, bound to the exact package bytes (their digest), the version and a
+/// scope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConsentReceipt {
@@ -53,6 +56,10 @@ pub struct ConsentReceipt {
     pub extension: String,
     /// Package version the approval covered.
     pub version: String,
+    /// Fingerprint of the package the approval covered (`sha256:<hex>` of `manifest || component`),
+    /// supplied by the caller. Consent for other bytes under the same name and version is
+    /// another receipt.
+    pub digest: String,
     /// The capability granted.
     pub capability: Capability,
     /// Scope: `workspace:<id>`, `global`, or `roots:<glob>,…` for `fs.read`.
@@ -74,6 +81,15 @@ impl ConsentReceipt {
         }
         if self.version.is_empty() || self.version.len() > 64 {
             return Err(ScodeError::new(ErrorCode::Parse, "receipt version invalid"));
+        }
+        if self.digest.is_empty()
+            || self.digest.len() > MAX_DIGEST_BYTES
+            || self
+                .digest
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(ScodeError::new(ErrorCode::Parse, "receipt digest invalid"));
         }
         if self.scope.is_empty() || self.scope.len() > MAX_SCOPE_BYTES {
             return Err(ScodeError::new(ErrorCode::Parse, "receipt scope invalid"));
@@ -144,12 +160,14 @@ impl ReceiptLog {
     }
 
     /// Appends a receipt; the oldest is evicted at [`MAX_RECEIPTS`]. A receipt for the same
-    /// extension, version and capability replaces the older one (a re-consent, not a duplicate).
+    /// extension, version, digest and capability replaces the older one (a re-consent, not a
+    /// duplicate); one for other package bytes is kept beside it.
     pub fn append(&mut self, receipt: ConsentReceipt) -> ScodeResult<()> {
         receipt.validate()?;
         self.receipts.retain(|kept| {
             !(kept.extension == receipt.extension
                 && kept.version == receipt.version
+                && kept.digest == receipt.digest
                 && kept.capability.canonical() == receipt.capability.canonical())
         });
         if self.receipts.len() >= MAX_RECEIPTS {
@@ -159,20 +177,31 @@ impl ReceiptLog {
         Ok(())
     }
 
-    /// Receipts whose grant covers `extension` at exactly `version` (any scope).
+    /// Receipts whose grant covers exactly these package bytes: `extension` at `version` with
+    /// `digest` (any scope).
     #[must_use]
-    pub fn grants_for(&self, extension: &str, version: &str) -> Vec<ConsentReceipt> {
+    pub fn grants_for(&self, extension: &str, version: &str, digest: &str) -> Vec<ConsentReceipt> {
         self.receipts
             .iter()
-            .filter(|receipt| receipt.extension == extension && receipt.version == version)
+            .filter(|receipt| {
+                receipt.extension == extension
+                    && receipt.version == version
+                    && receipt.digest == digest
+            })
             .cloned()
             .collect()
     }
 
-    /// The distinct capabilities granted to `extension` at `version`, or an error if two receipts
-    /// for the same extension disagree (which never authorizes anything).
-    pub fn capabilities_for(&self, extension: &str, version: &str) -> ScodeResult<Vec<Capability>> {
-        let receipts = self.grants_for(extension, version);
+    /// The distinct capabilities granted to `extension` at `version` for the package bytes
+    /// `digest`, or an error if two receipts for the same extension disagree (which never
+    /// authorizes anything).
+    pub fn capabilities_for(
+        &self,
+        extension: &str,
+        version: &str,
+        digest: &str,
+    ) -> ScodeResult<Vec<Capability>> {
+        let receipts = self.grants_for(extension, version, digest);
         let capabilities: Vec<Capability> =
             receipts.iter().map(|receipt| receipt.capability).collect();
         check_distinct(&capabilities, "receipts")?;
@@ -415,6 +444,7 @@ mod tests {
         ConsentReceipt {
             extension: "ext.acme.todo".into(),
             version: "1.2.0".into(),
+            digest: "sha256:7d0f".into(),
             capability,
             scope: "workspace:/home/me/proj".into(),
             granted_at_ms: 1_700_000_000_000,
@@ -441,7 +471,15 @@ mod tests {
         let line = receipt(Capability::EditorRead).to_line().unwrap();
         assert_eq!(
             line,
-            r#"{"extension":"ext.acme.todo","version":"1.2.0","capability":"editor.read","scope":"workspace:/home/me/proj","granted_at_ms":1700000000000,"source":"user"}"#
+            r#"{"extension":"ext.acme.todo","version":"1.2.0","digest":"sha256:7d0f","capability":"editor.read","scope":"workspace:/home/me/proj","granted_at_ms":1700000000000,"source":"user"}"#
+        );
+        assert!(
+            ConsentReceipt {
+                digest: " ".into(),
+                ..receipt(Capability::EditorRead)
+            }
+            .validate()
+            .is_err()
         );
         assert!(
             ConsentReceipt {
@@ -480,20 +518,40 @@ mod tests {
         log.append(again).unwrap();
         assert_eq!(log.len(), 2);
         let policy = log
-            .grants_for("ext.acme.todo", "1.2.0")
+            .grants_for("ext.acme.todo", "1.2.0", "sha256:7d0f")
             .into_iter()
             .find(|r| r.capability == Capability::EditorRead)
             .unwrap();
         assert_eq!(policy.source, Source::Policy);
         assert_eq!(log.receipts()[0].capability, Capability::UiStatus);
-        assert!(log.grants_for("ext.acme.todo", "1.3.0").is_empty());
+        assert!(
+            log.grants_for("ext.acme.todo", "1.3.0", "sha256:7d0f")
+                .is_empty()
+        );
         assert_eq!(
-            log.capabilities_for("ext.acme.todo", "1.2.0")
+            log.capabilities_for("ext.acme.todo", "1.2.0", "sha256:7d0f")
                 .unwrap()
                 .len(),
             2
         );
-        assert_eq!(log.revoke("ext.acme.todo"), 2);
+        log.append(ConsentReceipt {
+            digest: "sha256:other".into(),
+            ..receipt(Capability::EditorRead)
+        })
+        .unwrap();
+        assert_eq!(log.len(), 3, "other package bytes keep their own receipt");
+        assert!(
+            log.grants_for("ext.acme.todo", "1.2.0", "sha256:other")
+                .len()
+                == 1
+        );
+        assert_eq!(
+            log.capabilities_for("ext.acme.todo", "1.2.0", "sha256:7d0f")
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(log.revoke("ext.acme.todo"), 3);
         assert!(log.is_empty());
         assert!(
             log.append(ConsentReceipt {
@@ -512,7 +570,7 @@ mod tests {
         let bytes = log.to_ndjson().unwrap();
         let mut text = String::from_utf8(bytes.clone()).unwrap();
         text.push_str("not json\n");
-        text.push_str("{\"extension\":\"ext.x\",\"version\":\"1\",\"capability\":\"nope\",\"scope\":\"global\",\"granted_at_ms\":1,\"source\":\"user\"}\n");
+        text.push_str("{\"extension\":\"ext.x\",\"version\":\"1\",\"digest\":\"sha256:1\",\"capability\":\"nope\",\"scope\":\"global\",\"granted_at_ms\":1,\"source\":\"user\"}\n");
         text.push_str(&format!("{}\n", " ".repeat(MAX_LINE_BYTES + 1)));
         text.push('\n');
         let mut loaded = ReceiptLog::new();
@@ -531,7 +589,7 @@ mod tests {
         loaded.append(receipt(Capability::UiStatus)).unwrap();
         let mut overflow = String::new();
         for index in 0..MAX_RECEIPTS {
-            overflow.push_str(&format!("{{\"extension\":\"ext.o{index}\",\"version\":\"1\",\"capability\":\"ui.output\",\"scope\":\"global\",\"granted_at_ms\":1,\"source\":\"user\"}}\n"));
+            overflow.push_str(&format!("{{\"extension\":\"ext.o{index}\",\"version\":\"1\",\"digest\":\"sha256:1\",\"capability\":\"ui.output\",\"scope\":\"global\",\"granted_at_ms\":1,\"source\":\"user\"}}\n"));
         }
         let stats = loaded.load_ndjson(overflow.as_bytes()).unwrap();
         assert_eq!(
