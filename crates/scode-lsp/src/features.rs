@@ -592,7 +592,7 @@ pub struct PathPolicy {
     /// Canonical workspace roots.
     pub roots: Vec<PathBuf>,
     /// Extra canonical roots whose reads are allowed (e.g.
-    /// dependency roots for definitions).
+    /// dependency roots for definitions). Never writable.
     pub allowed_roots: Vec<PathBuf>,
 }
 
@@ -615,9 +615,9 @@ impl PathPolicy {
         }
     }
 
-    /// Canonicalises path (parent-resolved for not-yet-existing
-    /// files) and checks containment in roots (+allowed). Outside
-    /// paths are E_PERMISSION.
+    /// Read containment: canonicalises path (parent-resolved for
+    /// not-yet-existing files) and checks it against roots and
+    /// allowed_roots. Outside paths are E_PERMISSION.
     pub fn canonical_inside(&self, path: &Path) -> ScodeResult<PathBuf> {
         let resolved = canonicalize_lenient(path)?;
         for root in self.roots.iter().chain(self.allowed_roots.iter()) {
@@ -635,6 +635,28 @@ impl PathPolicy {
     pub fn canonical_inside_uri(&self, uri: &str) -> ScodeResult<PathBuf> {
         let path = uri_to_path(uri)?;
         self.canonical_inside(&path)
+    }
+
+    /// Write containment: only `roots`; `allowed_roots` are
+    /// read-only.
+    pub fn canonical_inside_for_write(&self, path: &Path) -> ScodeResult<PathBuf> {
+        let resolved = canonicalize_lenient(path)?;
+        if self.roots.iter().any(|root| resolved.starts_with(root)) {
+            return Ok(resolved);
+        }
+        Err(ScodeError::new(
+            ErrorCode::Permission,
+            format!(
+                "path {} is outside the writable workspace",
+                resolved.display()
+            ),
+        ))
+    }
+
+    /// URI form of canonical_inside_for_write.
+    pub fn canonical_inside_uri_for_write(&self, uri: &str) -> ScodeResult<PathBuf> {
+        let path = uri_to_path(uri)?;
+        self.canonical_inside_for_write(&path)
     }
 }
 
@@ -899,7 +921,7 @@ pub fn plan_workspace_edit(
                 edits,
                 position_encoding,
             } => {
-                let canon = policy.canonical_inside_uri(uri)?;
+                let canon = policy.canonical_inside_uri_for_write(uri)?;
                 claim_plan_path(&mut touched_paths, &canon)?;
                 let mut ordered: Vec<&IncomingTextEdit> = edits.iter().collect();
                 ordered.sort_by(|a, b| {
@@ -952,13 +974,13 @@ pub fn plan_workspace_edit(
                 });
             }
             IncomingEditOp::Create { uri } => {
-                let canon = policy.canonical_inside_uri(uri)?;
+                let canon = policy.canonical_inside_uri_for_write(uri)?;
                 claim_plan_path(&mut touched_paths, &canon)?;
                 planned.push(PlannedOp::Create { uri: uri.clone() });
             }
             IncomingEditOp::Rename { old_uri, new_uri } => {
-                let canon_old = policy.canonical_inside_uri(old_uri)?;
-                let canon_new = policy.canonical_inside_uri(new_uri)?;
+                let canon_old = policy.canonical_inside_uri_for_write(old_uri)?;
+                let canon_new = policy.canonical_inside_uri_for_write(new_uri)?;
                 claim_plan_path(&mut touched_paths, &canon_old)?;
                 claim_plan_path(&mut touched_paths, &canon_new)?;
                 planned.push(PlannedOp::Rename {
@@ -967,7 +989,7 @@ pub fn plan_workspace_edit(
                 });
             }
             IncomingEditOp::Delete { uri } => {
-                let canon = policy.canonical_inside_uri(uri)?;
+                let canon = policy.canonical_inside_uri_for_write(uri)?;
                 claim_plan_path(&mut touched_paths, &canon)?;
                 planned.push(PlannedOp::Delete { uri: uri.clone() });
             }
@@ -1068,7 +1090,7 @@ fn execute_plan_inner(
                 position_encoding,
             } => {
                 if let Some(policy) = policy {
-                    policy.canonical_inside_uri(uri)?;
+                    policy.canonical_inside_uri_for_write(uri)?;
                 }
                 if let Some(expected) = version {
                     match ops.version_of(uri)? {
@@ -1121,7 +1143,7 @@ fn execute_plan_inner(
             }
             PlannedOp::Create { uri } => {
                 if let Some(policy) = policy {
-                    policy.canonical_inside_uri(uri)?;
+                    policy.canonical_inside_uri_for_write(uri)?;
                 }
                 match ops.read_text(uri) {
                     Ok(_) => {
@@ -1140,8 +1162,8 @@ fn execute_plan_inner(
             }
             PlannedOp::Rename { old_uri, new_uri } => {
                 if let Some(policy) = policy {
-                    policy.canonical_inside_uri(old_uri)?;
-                    policy.canonical_inside_uri(new_uri)?;
+                    policy.canonical_inside_uri_for_write(old_uri)?;
+                    policy.canonical_inside_uri_for_write(new_uri)?;
                 }
                 let text = ops.read_text(old_uri)?;
                 snapshot_put(&mut snapshots, old_uri, Some(text));
@@ -1167,7 +1189,7 @@ fn execute_plan_inner(
             }
             PlannedOp::Delete { uri } => {
                 if let Some(policy) = policy {
-                    policy.canonical_inside_uri(uri)?;
+                    policy.canonical_inside_uri_for_write(uri)?;
                 }
                 let text = ops.read_text(uri)?;
                 snapshot_put(&mut snapshots, uri, Some(text));
@@ -1204,9 +1226,10 @@ pub fn execute_plan(plan: &ApplyPlan, ops: &dyn FileOps) -> ScodeResult<()> {
 }
 
 /// Like execute_plan, but additionally re-checks every path
-/// against the containment policy at execute time (closing the
-/// plan/execute TOCTOU for symlink swaps between planning and
-/// execution, L3). Client::execute_plan uses this variant.
+/// against the write containment policy (roots only) at execute
+/// time (closing the plan/execute TOCTOU for symlink swaps
+/// between planning and execution, L3). Client::execute_plan
+/// uses this variant.
 pub fn execute_plan_with_policy(
     plan: &ApplyPlan,
     ops: &dyn FileOps,
@@ -2068,5 +2091,86 @@ mod h16_tests {
             "H16: UTF-8 byte column must be resolved against the closed file's own coords"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod m50_tests {
+    use super::*;
+    use crate::positions::PositionEncoding;
+    use scode_proto::LineCol;
+
+    fn fixture(tag: &str) -> (PathBuf, PathBuf, MemoryFileOps, PathPolicy) {
+        let base = std::env::temp_dir().join(format!("m50-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        let dep = base.join("dep");
+        std::fs::create_dir_all(&ws).expect("ws");
+        std::fs::create_dir_all(&dep).expect("dep");
+        std::fs::write(dep.join("lib.rs"), "fn lib() {}\n").expect("dep file");
+        let ws_c = std::fs::canonicalize(&ws).expect("ws canon");
+        let dep_c = std::fs::canonicalize(&dep).expect("dep canon");
+        (
+            ws_c.clone(),
+            dep_c.clone(),
+            MemoryFileOps::new(),
+            PathPolicy::new(vec![ws_c], vec![dep_c]),
+        )
+    }
+
+    fn text_op(uri: &str) -> IncomingEditOp {
+        IncomingEditOp::Text {
+            uri: uri.into(),
+            version: None,
+            position_encoding: PositionEncoding::Utf16,
+            edits: vec![IncomingTextEdit {
+                range: LineColRange::new_unchecked_ordered(LineCol::new(0, 0), LineCol::new(0, 3)),
+                new_text: "pub".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn allowed_roots_are_readable_but_not_writable() {
+        let (ws, dep, store, policy) = fixture("edit");
+        assert!(policy.canonical_inside(&dep).is_ok(), "reads stay allowed");
+        let dep_file = dep.join("lib.rs");
+        let uri = path_to_file_uri(&dep_file);
+        store.insert(&uri, 1, "fn lib() {}\n");
+        let ops = [
+            text_op(&uri),
+            IncomingEditOp::Create {
+                uri: path_to_file_uri(&dep.join("new.rs")).into(),
+            },
+            IncomingEditOp::Rename {
+                old_uri: uri.clone().into(),
+                new_uri: path_to_file_uri(&dep.join("renamed.rs")).into(),
+            },
+            IncomingEditOp::Delete {
+                uri: uri.clone().into(),
+            },
+        ];
+        for op in &ops {
+            let err = plan_workspace_edit(std::slice::from_ref(op), &store, &policy)
+                .expect_err("write into an allowed (read-only) root must be refused");
+            assert_eq!(err.code, ErrorCode::Permission, "{op:?}: {err}");
+        }
+        let err = execute_plan_with_policy(
+            &ApplyPlan::validated(
+                &[text_op(&uri)],
+                &store,
+                &PathPolicy::new(vec![dep], vec![]),
+            )
+            .expect("plan under a writable policy"),
+            &store,
+            &policy,
+        )
+        .expect_err("execute must re-check write containment");
+        assert_eq!(err.code, ErrorCode::Permission, "{err}");
+        assert_eq!(
+            store.get(&uri).map(|(_, t)| t),
+            Some("fn lib() {}\n".into())
+        );
+        let _ = ws;
     }
 }
