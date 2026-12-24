@@ -7,6 +7,9 @@ use serde::Serialize;
 
 use crate::memory::HEADER_MAX;
 
+/// Largest dimension a header may claim (2^31-1); anything above exists only to wrap tile plans.
+pub const MAX_DIMENSION: u32 = 2_147_483_647;
+
 /// Container format as read from the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum Format {
@@ -174,6 +177,14 @@ pub fn inspect(head: &[u8], bytes: u64) -> ScodeResult<Info> {
     let height = size
         .and_then(|s| u32::try_from(s.height).ok())
         .filter(|h| *h > 0);
+    // why: a dimension above 2^31-1 cannot be a real image; it only exists to make
+    // tile plans and byte counts wrap.
+    if width.is_some_and(|w| w > MAX_DIMENSION) || height.is_some_and(|h| h > MAX_DIMENSION) {
+        return Err(ScodeError::new(
+            ErrorCode::Parse,
+            "dimensions beyond 2^31-1",
+        ));
+    }
     let orientation = orientation_of(head, format).unwrap_or(1);
     let tile_mode = width
         .zip(height)

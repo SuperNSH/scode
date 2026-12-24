@@ -93,33 +93,63 @@ pub fn device_extent(width: u32, height: u32, scale: Scale) -> (u32, u32) {
     (width / scale.factor(), height / scale.factor())
 }
 
-/// Tiles of the 512 grid inside the image and intersecting `viewport` (every tile when `None`), row-major.
+/// Largest number of tiles in one plan; a larger image needs a `viewport`.
+pub const MAX_TILES: usize = 16_384;
+
+/// A tile plan: row-major tiles and whether [`MAX_TILES`] cut the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// Tiles of the 512 grid, row-major.
+    pub tiles: Vec<Tile>,
+    /// Whether the plan stopped at [`MAX_TILES`].
+    pub truncated: bool,
+}
+
+/// Tiles of the 512 grid inside the image and intersecting `viewport` (every tile when
+/// `None`), row-major, cut at [`MAX_TILES`].
 #[must_use]
-pub fn plan_tiles(width: u32, height: u32, scale: Scale, viewport: Option<Rect>) -> Vec<Tile> {
+pub fn plan(width: u32, height: u32, scale: Scale, viewport: Option<Rect>) -> Plan {
     let (dw, dh) = device_extent(width, height, scale);
+    let (x0, y0, x1, y1) = match viewport {
+        None => (0, 0, dw, dh),
+        Some(v) => (
+            v.x / TILE * TILE,
+            v.y / TILE * TILE,
+            v.x.saturating_add(v.w).min(dw),
+            v.y.saturating_add(v.h).min(dh),
+        ),
+    };
     let mut tiles = Vec::new();
-    let mut y = 0;
-    while y < dh {
-        let mut x = 0;
-        while x < dw {
-            let tile = Tile {
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            if tiles.len() >= MAX_TILES {
+                return Plan {
+                    tiles,
+                    truncated: true,
+                };
+            }
+            tiles.push(Tile {
                 x,
                 y,
                 w: (dw - x).min(TILE),
                 h: (dh - y).min(TILE),
-            };
-            if viewport.is_none_or(|v| intersects(v, tile)) {
-                tiles.push(tile);
-            }
+            });
             x += TILE;
         }
         y += TILE;
     }
-    tiles
+    Plan {
+        tiles,
+        truncated: false,
+    }
 }
 
-fn intersects(v: Rect, t: Tile) -> bool {
-    v.x < t.x + t.w && t.x < v.x + v.w && v.y < t.y + t.h && t.y < v.y + v.h
+/// [`plan`] without the truncation flag.
+#[must_use]
+pub fn plan_tiles(width: u32, height: u32, scale: Scale, viewport: Option<Rect>) -> Vec<Tile> {
+    plan(width, height, scale, viewport).tiles
 }
 
 /// Clips a requested tile rectangle to the device extent; `None` when nothing is left.
@@ -141,6 +171,10 @@ pub fn clip_to_image(width: u32, height: u32, scale: Scale, request: Rect) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn intersects(v: Rect, t: Tile) -> bool {
+        v.x < t.x + t.w && t.x < v.x + v.w && v.y < t.y + t.h && t.y < v.y + v.h
+    }
 
     fn area(tiles: &[Tile]) -> u64 {
         tiles

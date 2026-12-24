@@ -258,10 +258,11 @@ impl ImgService {
                 |error| ScodeError::new(ErrorCode::Parse, format!("viewport: {error}")),
             )?),
         };
-        let tiles = tiles::plan_tiles(width, height, scale, viewport);
+        let plan = tiles::plan(width, height, scale, viewport);
         let (scaled_width, scaled_height) = tiles::device_extent(width, height, scale);
         Ok(Answer::from(json!({
-            "tiles": tiles,
+            "tiles": plan.tiles,
+            "truncated": plan.truncated,
             "scale": scale,
             "scaledWidth": scaled_width,
             "scaledHeight": scaled_height,

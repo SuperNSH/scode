@@ -140,7 +140,7 @@ pub fn crc32(bytes: &[u8]) -> [u8; 4] {
     for &b in bytes {
         crc ^= u32::from(b);
         for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xEDB8_8320 & crc.wrapping_neg());
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
         }
     }
     (!crc).to_be_bytes()
