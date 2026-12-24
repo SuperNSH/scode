@@ -48,9 +48,9 @@ use serde_json::{Value, json};
 use crate::catalog;
 use crate::receipts::{Receipt, Receipts};
 use crate::turn::{
-    self, AgentSpec, Event, INTERRUPT_INPUT, INTERRUPT_PERMISSION, Interrupt, MAX_EVENTS_PER_TURN,
-    TurnDriver, TurnEnd, TurnFlags, TurnOutcome, TurnSink, TurnSummary, kill_group, run_turn, wake,
-    wake_pair,
+    self, AgentSpec, Event, INTERRUPT_INPUT, INTERRUPT_PERMISSION, Interrupt, KILL_GRACE,
+    MAX_EVENTS_PER_TURN, TurnDriver, TurnEnd, TurnFlags, TurnOutcome, TurnSink, TurnSummary,
+    kill_group, run_turn, wake, wake_pair,
 };
 
 /// Events per reply.
@@ -560,7 +560,7 @@ impl AcpService {
 
     fn permission(&self, params: &Value) -> ScodeResult<Value> {
         let turn = u64_param(params, "turn")?;
-        let request_id = string(params.get("requestId"), "requestId")?;
+        let request_id = request_id_param(params)?;
         let option_id = string(params.get("optionId"), "optionId")?;
         let log = self.handshake(turn, |state| {
             if state.decision.is_some() {
@@ -596,7 +596,7 @@ impl AcpService {
 
     fn answer(&self, params: &Value) -> ScodeResult<Value> {
         let turn = u64_param(params, "turn")?;
-        let request_id = string(params.get("requestId"), "requestId")?;
+        let request_id = request_id_param(params)?;
         let value = params
             .get("value")
             .cloned()
@@ -866,12 +866,7 @@ fn worker_main(
                     TurnEnd::Cancelled => None,
                 };
                 state.usage = summary.usage.clone();
-                state.outcome = Some(Ok(summary.clone()));
-                if let Some(session) = &summary.session_id
-                    && let Ok(mut prev) = log.prev_session.lock()
-                {
-                    *prev = Some(session.clone());
-                }
+                state.outcome = Some(Ok(summary));
             }
             TurnOutcome::Cancelled(error) => {
                 state.status = Some(if cancelled {
@@ -888,6 +883,12 @@ fn worker_main(
         }
         state.epoch += 1;
         drop(state);
+        if let Some(session) = driver.session_id()
+            && let Ok(mut prev) = log.prev_session.lock()
+            && prev.as_deref() != Some(session)
+        {
+            *prev = Some(session.to_owned());
+        }
         log.cv.notify_all();
     }
     let _ = done.send(());
@@ -907,16 +908,23 @@ fn stop_session(session: &mut Session) {
     }
     session.jobs = None;
     session.log.wake_worker();
-    let _ = session.done.recv_timeout(SETTLE);
-    if let Some(worker) = session.worker.take() {
-        let _ = worker.join();
-    }
-    if let Some(pgid) = *session
-        .log
-        .pgid
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    // why: the worker may be stuck on the agent (an agent that ignores SIGINT and stopped
+    // reading its stdin); the kill comes first and the join is bounded, so close always ends.
+    let pgid = || {
+        *session
+            .log
+            .pgid
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if session.done.recv_timeout(KILL_GRACE).is_err()
+        && let Some(pgid) = pgid()
     {
+        kill_group(pgid);
+    }
+    let _ = session.done.recv_timeout(SETTLE);
+    drop(session.worker.take());
+    if let Some(pgid) = pgid() {
         kill_group(pgid);
     }
 }
@@ -1021,6 +1029,15 @@ fn string(value: Option<&Value>, what: &str) -> ScodeResult<String> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| parse(format!("{what} must be a string")))
+}
+
+/// A JSON-RPC id as the host sends it: a string, or a number for a numeric agent id.
+fn request_id_param(params: &Value) -> ScodeResult<String> {
+    match params.get("requestId") {
+        Some(Value::String(id)) => Ok(id.clone()),
+        Some(value) if value.is_number() => Ok(value.to_string()),
+        _ => Err(parse("requestId must be a string or a number")),
+    }
 }
 
 fn u64_param(params: &Value, what: &str) -> ScodeResult<u64> {

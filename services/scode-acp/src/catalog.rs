@@ -138,7 +138,11 @@ fn expect_reply(
                 Incoming::Reply(got, Err(error)) if got == id => {
                     return Err(parse(format!(
                         "agent error: {}",
-                        wire::redact_secrets(error["message"].as_str().unwrap_or("unknown"))
+                        crate::turn::cut_text(
+                            &wire::redact_secrets(error["message"].as_str().unwrap_or("unknown")),
+                            crate::turn::MAX_AGENT_ERROR
+                        )
+                        .0
                     )));
                 }
                 Incoming::Update(wire::SessionUpdate::AvailableCommandsUpdate(value)) => {
@@ -217,6 +221,7 @@ fn decorate(
         message.push_str(&format!(" (agent exit {code})"));
     }
     if !tail.is_empty() {
+        let (tail, _) = crate::turn::cut_text(tail, crate::turn::MAX_ERROR_TAIL);
         message.push_str(&format!(" (stderr: {tail})"));
     }
     ScodeError::new(error.code, message)

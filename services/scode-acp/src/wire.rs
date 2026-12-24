@@ -252,6 +252,13 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::E
     Value::deserialize(d).map(Some)
 }
 
+/// `null` for a list or table means "none" (agents send `locations: null`, `options: null`).
+fn null_default<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 /// JSON-RPC "method not found".
 pub const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -443,6 +450,8 @@ pub enum SessionUpdate {
     ToolCallUpdate(ToolCallUpdate),
     /// `plan_update`.
     PlanUpdate(Value),
+    /// `plan`: a whole plan (`{ type: "items" | "markdown", planId, entries | content }`).
+    Plan(Value),
     /// `usage_update`.
     UsageUpdate(Value),
     /// `available_commands_update`.
@@ -464,6 +473,7 @@ impl SessionUpdate {
             | "tool_call"
             | "tool_call_update"
             | "plan_update"
+            | "plan"
             | "usage_update"
             | "available_commands_update" => serde_json::from_value(value)
                 .map_err(|e| format!("invalid ACP session/update: {e}")),
@@ -489,6 +499,7 @@ pub struct ToolCallUpdate {
     /// Legacy single path (pre-schema agents).
     pub path: Option<String>,
     /// Touched locations.
+    #[serde(default, deserialize_with = "null_default")]
     pub locations: Vec<Location>,
     /// Raw input.
     pub raw_input: Option<Value>,
@@ -541,7 +552,7 @@ pub struct PermissionRequest {
     #[serde(default)]
     pub path: Option<String>,
     /// The agent's own options (ids + labels).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub options: Vec<PermissionOption>,
 }
 

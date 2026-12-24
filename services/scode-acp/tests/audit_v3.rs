@@ -1085,3 +1085,403 @@ fn h6_permission_and_answer_return_at_once() {
     let (done, _) = settled_after(&supervisor, &handle, &json!("form-1"));
     assert_eq!(done["status"], "done", "{done}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// The acp side of H3 — oversized replies arrive (payload JSON) and stay bounded
+// ---------------------------------------------------------------------------------------------
+
+fn reply_bytes(reply: &Value) -> usize {
+    reply.to_string().len()
+}
+
+#[test]
+fn h3_acp_a_70_kib_prompt_a_long_title_usage_and_reason_all_arrive_bounded() {
+    let dir = scratch("h3-acp");
+    let _guard = agents(&dir, "h3-acp");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    open(&supervisor, &handle, &dir, &[]);
+    let text = "p".repeat(70_000);
+    let reply = ok(&req(
+        &supervisor,
+        &handle,
+        custom("prompt"),
+        json!({ "text": text }),
+    )
+    .unwrap());
+    assert_eq!(
+        reply["status"], "running",
+        "a 70 KiB prompt is accepted: {reply}"
+    );
+    let (done, _) = settled(&supervisor, &handle);
+    assert_eq!(done["status"], "done", "{done}");
+
+    let (reply, _) = prompt_settled(&supervisor, &handle, &dir, &["--ask", "--bigtitle"], "x");
+    assert_eq!(reply["status"], "awaiting_permission", "{reply}");
+    eprintln!(
+        "h3: awaiting_permission reply with a 70 KiB title: {} bytes",
+        reply_bytes(&reply)
+    );
+    let title = reply["request"]["title"].as_str().unwrap_or_default();
+    assert!(title.starts_with("Write notes.txt tttt"), "{title:.40}");
+    assert!(
+        title.len() <= scode_acp::turn::MAX_EVENT_TEXT + 3,
+        "the agent's title is capped, not forwarded whole: {} bytes",
+        title.len()
+    );
+    let refused = ok(&req(
+        &supervisor,
+        &handle,
+        custom("permission"),
+        json!({ "turn": 1, "requestId": "write-perm", "optionId": "reject" }),
+    )
+    .unwrap());
+    assert_ne!(refused["status"], "error", "{refused}");
+    settled_after(&supervisor, &handle, &json!("write-perm"));
+
+    let (done, events) = prompt_settled(&supervisor, &handle, &dir, &["--bigusage"], "x");
+    assert_eq!(done["status"], "done", "{done}");
+    eprintln!(
+        "h3: done reply with a 70 KiB usage update: {} bytes",
+        reply_bytes(&done)
+    );
+    assert_eq!(done["usage"]["used"], 120);
+    let note = done["usage"]["note"].as_str().unwrap_or_default();
+    assert!(
+        note.len() <= scode_acp::turn::MAX_EVENT_TEXT + 3,
+        "the usage payload is capped: {} bytes",
+        note.len()
+    );
+    assert!(events.iter().any(|e| e.kind_or() == "usage"));
+}
+
+trait KindOr {
+    fn kind_or(&self) -> &str;
+}
+
+impl KindOr for Value {
+    fn kind_or(&self) -> &str {
+        self["kind"].as_str().unwrap_or_default()
+    }
+}
+
+#[test]
+fn h3_acp_a_stderr_line_over_64_kib_does_not_lose_the_error() {
+    let dir = scratch("h3-stderr");
+    let _guard = agents(&dir, "h3-stderr");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    open(
+        &supervisor,
+        &handle,
+        &dir,
+        &["--malformed", "--noisy-stderr"],
+    );
+    let started = ok(&req(
+        &supervisor,
+        &handle,
+        custom("prompt"),
+        json!({ "text": "x" }),
+    )
+    .unwrap());
+    assert_eq!(started["status"], "running", "{started}");
+    let (reply, _) = settled(&supervisor, &handle);
+    let (code, message) = error_of(&reply);
+    assert_eq!(code, ErrorCode::Parse, "{reply}");
+    assert!(message.contains("ACP frame"), "{message}");
+    assert!(message.contains("(stderr: "), "{message}");
+    eprintln!(
+        "h3: E_PARSE message with a 100 KiB stderr line: {} bytes",
+        message.len()
+    );
+    assert!(
+        message.len() <= scode_service::ipc::MAX_ERROR_MESSAGE,
+        "the service bounds the tail itself: {} bytes",
+        message.len()
+    );
+    assert!(
+        message.ends_with(')'),
+        "the message is cut by the service at a marker, not by the frame cap: …{}",
+        &message[message.len().saturating_sub(24)..]
+    );
+    let still = status(&supervisor, &handle);
+    assert_eq!(still["open"], true, "the service stayed healthy");
+}
+
+// ---------------------------------------------------------------------------------------------
+// M17 — close must end a turn stuck writing to a deaf agent
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn m17_close_ends_a_turn_stuck_writing_to_a_deaf_agent() {
+    let dir = scratch("m17-deaf");
+    let _guard = agents(&dir, "m17-deaf");
+    let script = dir.path().join(format!("{}.sh", mock_tag(&dir)));
+    let agent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/deaf_agent.sh");
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(agent, &script).unwrap();
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    let opened = req(
+        &supervisor,
+        &handle,
+        Op::Open,
+        json!({ "root": root(&dir), "trusted": true, "agent": { "command": script } }),
+    )
+    .unwrap();
+    ok(&opened);
+    let reply = ok(&req(
+        &supervisor,
+        &handle,
+        custom("prompt"),
+        json!({ "text": "p".repeat(200_000) }),
+    )
+    .unwrap());
+    assert_eq!(reply["status"], "running");
+    assert!(
+        wait_until(Duration::from_secs(2), || deaf_sleepers() > 0),
+        "the deaf agent is up"
+    );
+    let started = Instant::now();
+    let closed = match req_timeout(
+        &supervisor,
+        &handle,
+        Op::Close,
+        json!({}),
+        Duration::from_secs(6),
+    ) {
+        Ok(delivered) => ok(&delivered),
+        Err(error) => panic!(
+            "close must not hang on a worker stuck writing to an agent that ignores SIGINT: {error}"
+        ),
+    };
+    let elapsed = started.elapsed();
+    assert_eq!(closed["ok"], true);
+    eprintln!("m17: close with a deaf agent took {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert!(
+        wait_until(Duration::from_secs(2), || deaf_sleepers() == 0),
+        "the deaf agent survived close: {} sleepers",
+        deaf_sleepers()
+    );
+    assert!(mock_agents_alive_by_tag(&mock_tag(&dir)).is_empty());
+    assert_eq!(status(&supervisor, &handle)["open"], false);
+    let (done, _) = prompt_settled(&supervisor, &handle, &dir, &[], "after");
+    assert_eq!(done["status"], "done", "the panel works again: {done}");
+}
+
+fn deaf_sleepers() -> usize {
+    std::fs::read_dir("/proc")
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    std::fs::read_to_string(entry.path().join("cmdline"))
+                        .map(|c| c.replace('\0', " ").contains("sleep 1000.7319"))
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn mock_agents_alive_by_tag(tag: &str) -> Vec<i32> {
+    let output = std::process::Command::new("pgrep")
+        .args(["-f", tag])
+        .output()
+        .expect("pgrep");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                .map(|c| c.contains(tag))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// M19 — the standard `plan` update
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn m19_the_standard_plan_update_is_emitted() {
+    let ws = Workspace::new("m19-plan");
+    let mut driver = prompting(&ws.root, false);
+    let plan = Incoming::parse(
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"plan","plan":{"type":"items","planId":"plan","entries":[{"content":"Add tests","priority":"high","status":"pending"}]}}}}"#,
+    )
+    .unwrap();
+    assert_eq!(driver.on_frame(plan).unwrap(), Progress::Running);
+    let events = driver.take_events();
+    let plan = events
+        .iter()
+        .find(|e| e.kind == "plan")
+        .expect("a plan event");
+    assert_eq!(plan.data["plan"]["entries"][0]["content"], "Add tests");
+    let markdown = Incoming::parse(
+        r##"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"plan","plan":{"type":"markdown","planId":"doc","content":"# Plan"}}}}"##,
+    )
+    .unwrap();
+    assert_eq!(driver.on_frame(markdown).unwrap(), Progress::Running);
+    assert_eq!(driver.take_events()[0].data["plan"]["content"], "# Plan");
+}
+
+// ---------------------------------------------------------------------------------------------
+// M20 — the approval prompt shows every target, the raw input and a diff
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn m20_the_approval_prompt_carries_every_target_the_raw_input_and_a_bounded_diff() {
+    let ws = Workspace::new("m20-prompt");
+    let mut driver = prompting(&ws.root, false);
+    let old = "x".repeat(40_000);
+    let progress = driver
+        .on_frame(permission(
+            "e1",
+            call(
+                json!("edit"),
+                &["a.txt", "src/b.txt", "a.txt"],
+                Some(json!({ "path": "a.txt", "oldText": old, "newText": "y" })),
+            ),
+        ))
+        .unwrap();
+    let Progress::Interrupted(interrupt) = progress else {
+        panic!("{progress:?}")
+    };
+    let wire = interrupt.to_json();
+    assert_eq!(wire["target"], "a.txt", "the first target stays");
+    assert_eq!(
+        wire["targets"],
+        json!(["a.txt", "src/b.txt"]),
+        "every target, once"
+    );
+    assert_eq!(wire["rawInput"]["path"], "a.txt");
+    let diff = &wire["diff"];
+    assert_eq!(diff["new"], "y");
+    let old_text = diff["old"].as_str().unwrap_or_default();
+    assert!(old_text.starts_with("xxxx"), "{old_text:.40}");
+    assert!(
+        old_text.len() <= scode_acp::turn::MAX_EVENT_TEXT + 3,
+        "the diff is bounded: {} bytes",
+        old_text.len()
+    );
+    let _ = old;
+}
+
+// ---------------------------------------------------------------------------------------------
+// acp LOWs
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn low_numeric_request_ids_can_be_answered() {
+    let dir = scratch("low-numeric");
+    let _guard = agents(&dir, "low-numeric");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    let (reply, _) = prompt_settled(
+        &supervisor,
+        &handle,
+        &dir,
+        &["--ask", "--numeric"],
+        "write it",
+    );
+    assert_eq!(reply["status"], "awaiting_permission", "{reply}");
+    assert_eq!(reply["request"]["requestId"], 7);
+    let resumed = ok(&req(
+        &supervisor,
+        &handle,
+        custom("permission"),
+        json!({ "turn": 1, "requestId": 7, "optionId": "allow" }),
+    )
+    .unwrap());
+    let (done, _) = settled(&supervisor, &handle);
+    assert_eq!(done["status"], "done", "{resumed} {done}");
+    assert!(wait_until(Duration::from_secs(1), || root(&dir)
+        .join("notes.txt")
+        .exists()));
+}
+
+#[test]
+fn low_a_cancelled_first_turn_keeps_its_session() {
+    let dir = scratch("low-session");
+    let _guard = agents(&dir, "low-session");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    open(&supervisor, &handle, &dir, &["--drip", "6"]);
+    ok(&req(
+        &supervisor,
+        &handle,
+        custom("prompt"),
+        json!({ "text": "one" }),
+    )
+    .unwrap());
+    follow(&supervisor, &handle, Duration::from_secs(5), |r, ev| {
+        r["status"] == "running" && ev.len() >= 4
+    });
+    assert!(wait_until(Duration::from_secs(2), || mock_pid(&dir)
+        .is_some_and(proc_exists)));
+    let pid = mock_pid(&dir).unwrap();
+    assert_eq!(handle.bump_gen(), 1);
+    assert!(wait_until(Duration::from_millis(2_500), || !proc_exists(
+        pid
+    )));
+    follow(&supervisor, &handle, Duration::from_secs(2), |r, _| {
+        r["status"] == "cancelled"
+    });
+    let second = ok(&req(
+        &supervisor,
+        &handle,
+        custom("prompt"),
+        json!({ "text": "two" }),
+    )
+    .unwrap());
+    assert_eq!(second["status"], "running", "{second}");
+    let (done, _) = settled(&supervisor, &handle);
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(
+        mock_log(&dir),
+        vec![
+            "initialize",
+            "session/new",
+            "session/prompt",
+            "initialize",
+            "session/load",
+            "session/prompt"
+        ],
+        "the session the agent confirmed is resumed after a cancelled turn"
+    );
+}
+
+#[test]
+fn low_null_locations_and_options_do_not_end_the_turn() {
+    let ws = Workspace::new("low-null");
+    let mut driver = prompting(&ws.root, false);
+    let update = Incoming::parse(
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c","kind":"edit","status":"pending","locations":null}}}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        update,
+        Incoming::Update(SessionUpdate::ToolCall(_))
+    ));
+    assert_eq!(driver.on_frame(update).unwrap(), Progress::Running);
+    assert_eq!(driver.take_events()[0].data["locations"], json!([]));
+    let ask = Incoming::parse(
+        r#"{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"toolCall":{"toolCallId":"c","kind":"edit","title":"Write","locations":null},"options":null}}"#,
+    )
+    .unwrap();
+    let progress = driver.on_frame(ask).unwrap();
+    assert!(
+        is_ask(&progress),
+        "no options: a legacy ask, not a violation: {progress:?}"
+    );
+    let Progress::Interrupted(interrupt) = &progress else {
+        panic!("{progress:?}")
+    };
+    let Interrupt::Permission { legacy, .. } = interrupt.as_ref() else {
+        panic!("{interrupt:?}")
+    };
+    assert!(*legacy);
+}
