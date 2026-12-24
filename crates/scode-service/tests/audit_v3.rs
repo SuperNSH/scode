@@ -270,15 +270,25 @@ fn m8_scenario(kind: scode_service::supervisor::ThreadKind, tag: &str) {
     let result = outcome.expect("spawn() deadlocked when a supervisor thread could not start");
     let error = result.expect_err("spawn must fail when its thread cannot start");
     assert_eq!(error.code, ErrorCode::Io, "{error:?}");
+    let thread = match kind {
+        scode_service::supervisor::ThreadKind::Reader => "reader",
+        scode_service::supervisor::ThreadKind::Timer => "timer",
+    };
+    assert!(error.message.contains(thread), "{error:?}");
     assert!(
-        error.message.contains(match kind {
-            scode_service::supervisor::ThreadKind::Reader => "reader",
-            scode_service::supervisor::ThreadKind::Timer => "timer",
-        }),
-        "{error:?}"
+        supervisor.quarantined().is_empty(),
+        "a host-side thread failure must not quarantine: {:?}",
+        supervisor.quarantined()
     );
     assert_eq!(supervisor.stats().active, 0);
-    assert_eq!(supervisor.stats().threads_alive, 0);
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            let stats = supervisor.stats();
+            stats.threads_alive == 0 && !stats.reaper_alive
+        }),
+        "threads outlived the failed spawn: {:?}",
+        supervisor.stats()
+    );
     assert!(
         wait_until(Duration::from_secs(2), || pgrep(MOCK).is_empty()),
         "the child survived its failed spawn: {:?}",

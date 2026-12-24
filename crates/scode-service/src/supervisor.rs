@@ -459,6 +459,15 @@ struct Inner {
 
 struct ThreadGuard(Arc<Inner>);
 
+impl ThreadGuard {
+    /// Taken by a thread that has started: its drop lowers `threads_alive`. The count is
+    /// raised by the spawner under its own lock, so it is visible at once, and undone there
+    /// when the start fails; nothing a failed `spawn` drops ever touches that lock.
+    const fn exiting_after(inner: Arc<Inner>) -> Self {
+        Self(inner)
+    }
+}
+
 impl Drop for ThreadGuard {
     fn drop(&mut self) {
         let mut state = self.0.state.lock();
@@ -663,18 +672,53 @@ impl Supervisor {
         {
             *self.inner.memory_limit.lock() = MemoryLimitStatus::MemtagOnly(error.to_string());
         }
-        self.inner.spawned_total.fetch_add(1, Ordering::Relaxed);
-        spawn_thread(&self.inner, &mut state, {
+        let reader = spawn_thread(&self.inner, &mut state, {
             let inner = self.inner.clone();
             let service = service.clone();
             move || reader_main(&inner, service, reader, wake_reader)
         });
-        ensure_timer(&self.inner, &mut state);
+        let timer = reader
+            .is_ok()
+            .then(|| ensure_timer(&self.inner, &mut state));
         self.inner.timer_cv.notify_all();
+        drop(state);
+        let started = match (reader, timer) {
+            (Err(error), _) => Err(("reader", error, false)),
+            (_, Some(Err(error))) => Err(("timer", error, true)),
+            _ => Ok(()),
+        };
+        if let Err((thread, error, reader_alive)) = started {
+            self.discard(&service, reader_alive);
+            return Err(ScodeError::new(
+                ErrorCode::Io,
+                format!("start {thread} thread for {}: {error}", service.key),
+            ));
+        }
+        self.inner.spawned_total.fetch_add(1, Ordering::Relaxed);
         Ok(ServiceHandle {
             inner: self.inner.clone(),
             service,
         })
+    }
+
+    /// Takes back a service whose reader or timer thread could not start, after the global
+    /// lock is released: the child is killed and reaped, the key stays free and nothing is
+    /// quarantined (the host, not the service, failed).
+    fn discard(&self, service: &Arc<Service>, reader_alive: bool) {
+        self.inner.state.lock().services.remove(&service.seq);
+        service.kill_group();
+        if reader_alive {
+            service.closing.store(true, Ordering::Release);
+            let _ = service.writer.shutdown_read();
+            service.wake_reader();
+            return;
+        }
+        let mut reaped = service.reaped.lock();
+        if let Some(mut child) = service.child.lock().take() {
+            let _ = child.wait();
+        }
+        *reaped = true;
+        service.reaped_cv.notify_all();
     }
 
     /// Sends one request and waits for its reply or `timeout`. Never replays.
@@ -851,27 +895,36 @@ fn spawn_thread(
     inner: &Arc<Inner>,
     state: &mut MutexGuard<'_, State>,
     body: impl FnOnce() + Send + 'static,
-) {
+) -> std::io::Result<()> {
     state.threads_alive += 1;
-    let guard = ThreadGuard(inner.clone());
-    let _ = thread_builder(ThreadKind::Reader).spawn(move || {
-        let _guard = guard;
+    let held = inner.clone();
+    let spawned = thread_builder(ThreadKind::Reader).spawn(move || {
+        let _guard = ThreadGuard::exiting_after(held);
         body();
     });
+    if spawned.is_err() {
+        state.threads_alive -= 1;
+    }
+    spawned.map(|_| ())
 }
 
-fn ensure_timer(inner: &Arc<Inner>, state: &mut MutexGuard<'_, State>) {
+fn ensure_timer(inner: &Arc<Inner>, state: &mut MutexGuard<'_, State>) -> std::io::Result<()> {
     if state.reaper_alive {
-        return;
+        return Ok(());
     }
     state.reaper_alive = true;
     state.threads_alive += 1;
-    let guard = ThreadGuard(inner.clone());
+    let held = inner.clone();
     let weak = Arc::downgrade(inner);
-    let _ = thread_builder(ThreadKind::Timer).spawn(move || {
-        let _guard = guard;
+    let spawned = thread_builder(ThreadKind::Timer).spawn(move || {
+        let _guard = ThreadGuard::exiting_after(held);
         timer_main(weak);
     });
+    if spawned.is_err() {
+        state.reaper_alive = false;
+        state.threads_alive -= 1;
+    }
+    spawned.map(|_| ())
 }
 
 /// Which supervisor thread [`fail_thread_spawns`] refuses to start.
