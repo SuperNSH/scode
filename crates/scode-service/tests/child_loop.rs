@@ -25,7 +25,7 @@ fn dispatch_panic_is_contained_as_internal_reply() {
         let request = Request::new(id, 0, op, serde_json::json!({}));
         host.send_frame(&Frame::json(serde_json::to_value(&request).unwrap()))
             .unwrap();
-        let received = host.recv().unwrap().expect("reply");
+        let received = host.recv_reply().unwrap().expect("reply");
         let reply = Reply::from_header(&received.frame.header).unwrap();
         assert_eq!(reply.id(), id);
         match (&reply, expected_ok) {
@@ -68,7 +68,7 @@ fn dispatch_error_and_bad_request_are_answered_not_killed() {
     let request = Request::new(7, 0, Op::Find, serde_json::json!({}));
     host.send_frame(&Frame::json(serde_json::to_value(&request).unwrap()))
         .unwrap();
-    let reply = Reply::from_header(&host.recv().unwrap().unwrap().frame.header).unwrap();
+    let reply = Reply::from_header(&host.recv_reply().unwrap().unwrap().frame.header).unwrap();
     assert_eq!(
         reply,
         Reply::error(
@@ -82,7 +82,7 @@ fn dispatch_error_and_bad_request_are_answered_not_killed() {
         serde_json::json!({"id": 9, "gen": 0, "op": "no-such-op"}),
     ))
     .unwrap();
-    let reply = Reply::from_header(&host.recv().unwrap().unwrap().frame.header).unwrap();
+    let reply = Reply::from_header(&host.recv_reply().unwrap().unwrap().frame.header).unwrap();
     assert!(
         matches!(&reply, Reply::Err(frame) if frame.id == 9 && frame.error.code == ErrorCode::Parse),
         "{reply:?}"

@@ -13,7 +13,7 @@ mod channel;
 pub use frame::{Frame, FrameCodec, FrameError, Limits, MAX_HEADER, MAX_PAYLOAD, PAYLOAD_JSON};
 pub use wire::{
     Delivered, MAX_ERROR_DETAIL, MAX_ERROR_MESSAGE, Op, PixelHeader, PixelSource, Reply, Request,
-    ShmSlot, WireError,
+    ShmSlot, WireError, as_started_notice, started_notice,
 };
 
 #[cfg(feature = "host")]

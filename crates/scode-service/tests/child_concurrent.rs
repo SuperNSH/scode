@@ -94,8 +94,7 @@ fn send(host: &Channel, id: u64, generation: u32, op: Op, params: serde_json::Va
 }
 
 fn recv(host: &mut Channel) -> Reply {
-    let received = host.recv().unwrap().expect("reply");
-    Reply::from_header(&received.frame.header).unwrap()
+    Reply::from_header(&host.recv_reply().unwrap().expect("reply").frame.header).unwrap()
 }
 
 #[test]

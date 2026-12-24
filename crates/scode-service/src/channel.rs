@@ -199,6 +199,19 @@ impl Channel {
         Ok(Some(Received { frame, fds }))
     }
 
+    /// Receives the next frame that is not a [`started_notice`] (those serve the supervisor's
+    /// deadline only; a host that reads replies itself skips them). `Ok(None)` on clean EOF.
+    pub fn recv_reply(&mut self) -> ScodeResult<Option<Received>> {
+        loop {
+            let Some(received) = self.recv()? else {
+                return Ok(None);
+            };
+            if super::wire::as_started_notice(&received.frame.header).is_none() {
+                return Ok(Some(received));
+            }
+        }
+    }
+
     fn recv_prefix_chunk(&mut self, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> ScodeResult<usize> {
         let mut control = Control::new();
         let mut control = RecvAncillaryBuffer::new(&mut control.0);

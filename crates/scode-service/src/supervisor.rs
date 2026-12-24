@@ -40,7 +40,8 @@ use serde_json::{Value, json};
 
 use crate::cgroup::CgroupV2;
 use crate::ipc::{
-    Channel, Delivered, Frame, Limits, Op, PixelSource, Received, Reply, Request, verify_shm_fd,
+    Channel, Delivered, Frame, Limits, Op, PixelSource, Received, Reply, Request,
+    as_started_notice, verify_shm_fd,
 };
 use crate::locator::{BundledRoot, DataDir, ServiceId, ServiceLocator};
 use crate::sandbox::SandboxPolicy;
@@ -279,11 +280,27 @@ impl ServiceHandle {
 struct Waiter {
     id: u64,
     generation: u32,
+    /// When the service announced it started the request; the deadline counts from here.
+    started: Mutex<Option<Instant>>,
     done: Mutex<Option<ScodeResult<Delivered>>>,
     cv: Condvar,
 }
 
 impl Waiter {
+    fn mark_started(&self) {
+        let mut started = self.started.lock();
+        if started.is_none() {
+            *started = Some(Instant::now());
+        }
+        self.cv.notify_all();
+    }
+
+    /// Deadline of this waiter: `timeout` after the service started the job, or after the
+    /// request was written when the service does not announce starts.
+    fn deadline(&self, enqueued: Instant, timeout: Duration) -> Instant {
+        self.started.lock().unwrap_or(enqueued) + timeout
+    }
+
     fn settle(&self, result: ScodeResult<Delivered>) {
         let mut done = self.done.lock();
         if done.is_none() {
@@ -733,6 +750,11 @@ impl Supervisor {
     }
 
     /// Sends one request and waits for its reply or `timeout`. Never replays.
+    ///
+    /// `timeout` is the service's budget for the job: it starts when the service announces
+    /// that it began the request ([`crate::ipc::started_notice`], sent by `child::run` and
+    /// `child::run_concurrent`), so time queued behind earlier requests of the same service
+    /// is not counted; a service that does not announce starts is timed from the write.
     pub fn request(
         &self,
         handle: &ServiceHandle,
@@ -753,7 +775,6 @@ impl Supervisor {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let generation = service.generation.load(Ordering::Acquire);
         let started = Instant::now();
-        let deadline = started + timeout;
         let request = Request::new(id, generation, op, params);
         let frame = match serde_json::to_value(&request)
             .map_err(|error| ScodeError::internal(format!("request: {error}")))
@@ -767,6 +788,7 @@ impl Supervisor {
         let waiter = Arc::new(Waiter {
             id,
             generation,
+            started: Mutex::new(None),
             done: Mutex::new(None),
             cv: Condvar::new(),
         });
@@ -789,6 +811,7 @@ impl Supervisor {
         }
         let mut done = waiter.done.lock();
         while done.is_none() {
+            let deadline = waiter.deadline(started, timeout);
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -1212,6 +1235,15 @@ fn read_loop(
         let Received { mut frame, fds } = received;
         if let Err(error) = frame.reassemble() {
             return Fault::Protocol(format!("reply payload: {error}"));
+        }
+        if let Some((id, generation)) = as_started_notice(&frame.header) {
+            let waiters = service.waiters.lock();
+            if let Some(waiter) = waiters.get(&id)
+                && waiter.generation == generation
+            {
+                waiter.mark_started();
+            }
+            continue;
         }
         let Ok(reply) = Reply::from_header(&frame.header) else {
             return Fault::Protocol(format!("unparseable reply header: {}", frame.header));

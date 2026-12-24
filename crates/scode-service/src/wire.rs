@@ -316,6 +316,26 @@ impl Reply {
     }
 }
 
+/// Header of the notice a service writes just before it starts a request: `{"id", "gen",
+/// "started": true}`. The host starts the request deadline when it arrives, so time spent
+/// queued behind earlier requests of the same service is not counted; without the notice the
+/// deadline counts from the write.
+#[must_use]
+pub fn started_notice(id: u64, generation: u32) -> serde_json::Value {
+    serde_json::json!({ "id": id, "gen": generation, "started": true })
+}
+
+/// `Some((id, generation))` when `header` is a [`started_notice`].
+#[must_use]
+pub fn as_started_notice(header: &serde_json::Value) -> Option<(u64, u32)> {
+    if header.get("started").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    let id = header.get("id").and_then(serde_json::Value::as_u64)?;
+    let generation = header.get("gen").and_then(serde_json::Value::as_u64)?;
+    Some((id, generation as u32))
+}
+
 /// Checks the pixel contract of a header against the payload length.
 ///
 /// For any header whose `pixels` is `inline`: `w > 0 && h > 0 && (w as u64) * (h as u64) * 4 ==

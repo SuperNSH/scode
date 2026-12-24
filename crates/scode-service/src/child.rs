@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::ipc::{
     Channel, Frame, Limits, Op, PixelSource, Reply, Request, ShmSlot, WireError, retry_on_intr,
+    started_notice,
 };
 
 /// Request handler of a service.
@@ -195,6 +196,8 @@ type Done = (u64, u32, Result<Answer, WireError>);
 /// [`Dispatch::set_cancel_hook`]; every other request goes to one lazily spawned worker thread
 /// (blocked on its channel while idle: 0 wakeups) whose answer the main thread writes as soon
 /// as it arrives. The worker exits on EOF. Replies may interleave; the host matches by id.
+/// Both loops write a [`started_notice`] before a request is dispatched, which is where the
+/// host's request deadline starts.
 pub fn run_concurrent(dispatch: impl Dispatch) -> ExitCode {
     let channel = match stdout_channel(Limits::default()) {
         Ok(channel) => channel,
@@ -222,6 +225,7 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
     };
     let (jobs, pending) = mpsc::channel::<Job>();
     let (done, finished) = mpsc::channel::<Done>();
+    let (begun, started) = mpsc::channel::<(u64, u32)>();
     let busy = Arc::new(AtomicBool::new(false));
     let mut worker: Option<std::thread::JoinHandle<()>> = None;
     let socket = match channel.stream().as_fd().try_clone_to_owned() {
@@ -231,7 +235,14 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
             return ExitCode::from(EXIT_SOCKET);
         }
     };
-    let mut worker_deps = Some((pending, done.clone(), busy.clone(), hook.clone(), dispatch));
+    let mut worker_deps = Some((
+        pending,
+        done.clone(),
+        begun,
+        busy.clone(),
+        hook.clone(),
+        dispatch,
+    ));
     loop {
         let mut fds = [
             PollFd::new(&socket, PollFlags::IN),
@@ -252,6 +263,14 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
         if !fds[1].revents().is_empty() {
             let mut byte = [0u8; 64];
             while matches!(rustix::io::read(&woke, &mut byte), Ok(n) if n == byte.len()) {}
+            while let Ok((id, generation)) = started.try_recv() {
+                if channel
+                    .send_frame(&Frame::json(started_notice(id, generation)))
+                    .is_err()
+                {
+                    return ExitCode::from(EXIT_SOCKET);
+                }
+            }
             while let Ok((id, generation, outcome)) = finished.try_recv() {
                 if write_outcome(&channel, id, generation, outcome).is_err() {
                     return ExitCode::from(EXIT_SOCKET);
@@ -315,7 +334,7 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
             continue;
         }
         if worker.is_none() {
-            let (jobs, done, busy, hook, dispatch) =
+            let (jobs, done, begun, busy, hook, dispatch) =
                 worker_deps.take().expect("the worker is spawned once");
             let wake = match wake.as_fd().try_clone_to_owned() {
                 Ok(wake) => wake,
@@ -326,7 +345,7 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
             };
             let spawned = std::thread::Builder::new()
                 .name("scode-worker".into())
-                .spawn(move || worker_loop(jobs, done, wake, busy, hook.clone(), dispatch));
+                .spawn(move || worker_loop(jobs, done, begun, wake, busy, hook.clone(), dispatch));
             match spawned {
                 Ok(handle) => worker = Some(handle),
                 Err(error) => {
@@ -357,6 +376,7 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
 fn worker_loop(
     jobs: Receiver<Job>,
     done: Sender<Done>,
+    started: Sender<(u64, u32)>,
     wake: OwnedFd,
     busy: Arc<AtomicBool>,
     hook: CancelHook,
@@ -367,6 +387,8 @@ fn worker_loop(
         let outcome = if hook.is_cancelled(job.request.generation) {
             Err(cancelled_error("cancelled before start"))
         } else {
+            let _ = started.send((job.request.id, job.request.generation));
+            let _ = retry_on_intr(|| rustix::io::write(&wake, &[1]));
             dispatch_result(&mut dispatch, &job.request)
         };
         let _ = done.send((job.request.id, job.request.generation, outcome));
@@ -516,6 +538,12 @@ pub fn run_on(mut channel: Channel, mut dispatch: impl Dispatch) -> ExitCode {
                 continue;
             }
         };
+        if channel
+            .send_frame(&Frame::json(started_notice(request.id, request.generation)))
+            .is_err()
+        {
+            return ExitCode::from(EXIT_SOCKET);
+        }
         let outcome = dispatch_result(&mut dispatch, &request);
         if write_outcome(&channel, request.id, request.generation, outcome).is_err() {
             return ExitCode::from(EXIT_SOCKET);
