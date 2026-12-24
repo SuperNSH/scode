@@ -101,11 +101,15 @@ fn linux_sandbox_denies_fs_net_exec_but_keeps_threads_fd0_and_memfd() {
         werr("chmod").contains("permitted"),
         "chmod of a user file was not denied under the sandbox: {writes}"
     );
-    let metadata = writes["metadata"]["ok"].as_str().unwrap_or_default();
-    assert!(
-        metadata.contains("chownat=Err") && metadata.contains("utimensat=Err"),
-        "chown/utimensat of a user file were not denied: {metadata}"
-    );
+    for probe in ["chownat", "utimensat"] {
+        assert!(
+            writes["metadata"][probe]["err"]
+                .as_str()
+                .is_some_and(|e| e.contains("permitted")),
+            "{probe} of a user file was not denied: {}",
+            writes["metadata"]
+        );
+    }
     assert_eq!(
         std::fs::metadata(probe_dir.join("victim.txt"))
             .unwrap()

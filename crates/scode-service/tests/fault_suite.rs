@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use scode_proto::ErrorCode;
 use scode_service::ipc::{Op, PixelSource, Reply};
-use scode_service::supervisor::{Launch, ServiceState, Supervisor, SupervisorConfig};
+use scode_service::supervisor::{Launch, ServiceState, Supervisor};
 
 fn request(
     supervisor: &Supervisor,

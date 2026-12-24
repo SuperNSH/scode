@@ -810,28 +810,15 @@ impl Supervisor {
         timeout: Duration,
     ) -> ScodeResult<Delivered> {
         let service = &handle.service;
-        match &*service.state.lock() {
-            ServiceState::Active | ServiceState::Hidden => {}
-            ServiceState::Quarantined { reason } => {
-                return Err(quarantined_error(&service.key, reason));
-            }
-            ServiceState::Closed => {
-                return Err(ScodeError::new(ErrorCode::Cancelled, "service closed"));
-            }
-        }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let generation = service.generation.load(Ordering::Acquire);
         let started = Instant::now();
         let request = Request::new(id, generation, op, params);
-        let frame = match serde_json::to_value(&request)
+        // why: a request that cannot be framed (huge op name) was never seen by the service;
+        // it is refused here and is not a fault of the key.
+        let frame = serde_json::to_value(&request)
             .map_err(|error| ScodeError::internal(format!("request: {error}")))
-            .and_then(|header| Frame::with_json_field(header, "params", &self.inner.limits))
-        {
-            Ok(frame) => frame,
-            // why: the host's own request does not fit the wire; the service never saw it,
-            // so this is not a fault and must not quarantine the key.
-            Err(error) => return Err(error),
-        };
+            .and_then(|header| Frame::with_json_field(header, "params", &self.inner.limits))?;
         let waiter = Arc::new(Waiter {
             id,
             generation,
@@ -839,7 +826,22 @@ impl Supervisor {
             done: Mutex::new(None),
             cv: Condvar::new(),
         });
-        service.waiters.lock().insert(id, waiter.clone());
+        {
+            // why: the state check and the waiter insert share one hold of the state lock, so
+            // a concurrent close() either refuses this request or drains its waiter; a request
+            // that slips past a close must not be faulted as a service failure below.
+            let state = service.state.lock();
+            match &*state {
+                ServiceState::Active | ServiceState::Hidden => {}
+                ServiceState::Quarantined { reason } => {
+                    return Err(quarantined_error(&service.key, reason));
+                }
+                ServiceState::Closed => {
+                    return Err(ScodeError::new(ErrorCode::Cancelled, "service closed"));
+                }
+            }
+            service.waiters.lock().insert(id, waiter.clone());
+        }
         if service.generation.load(Ordering::Acquire) != generation {
             service.waiters.lock().remove(&id);
             return Err(
@@ -850,6 +852,9 @@ impl Supervisor {
         }
         if let Err(error) = service.writer.send_frame(&frame) {
             service.waiters.lock().remove(&id);
+            if service.closing.load(Ordering::Acquire) {
+                return Err(ScodeError::new(ErrorCode::Cancelled, "service closed"));
+            }
             fault(&self.inner, service, Fault::Write(error.to_string()), None);
             return Err(ScodeError::new(
                 ErrorCode::Io,

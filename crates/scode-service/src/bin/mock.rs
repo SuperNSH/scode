@@ -487,15 +487,12 @@ fn write_probes(dir_fd: Option<&std::os::fd::OwnedFd>) -> Value {
     };
     let file = dir.join("victim.txt");
     let other = dir.join("other.txt");
-    let metadata = dir_fd.ok_or("no dir fd".to_owned()).and_then(|fd| {
-        use rustix::fs::{AtFlags, Timestamps, UTIME_OMIT};
-        let uid = rustix::process::getuid();
-        let gid = rustix::process::getgid();
-        let chown = rustix::fs::chownat(fd, "victim.txt", Some(uid), Some(gid), AtFlags::empty());
-        let utime = rustix::fs::utimensat(
-            fd,
-            "victim.txt",
-            &Timestamps {
+    let metadata = match dir_fd {
+        Some(fd) => {
+            use rustix::fs::{AtFlags, Timestamps, UTIME_OMIT};
+            let uid = rustix::process::getuid();
+            let gid = rustix::process::getgid();
+            let omitted = Timestamps {
                 last_access: rustix::fs::Timespec {
                     tv_sec: 0,
                     tv_nsec: UTIME_OMIT,
@@ -504,11 +501,14 @@ fn write_probes(dir_fd: Option<&std::os::fd::OwnedFd>) -> Value {
                     tv_sec: 0,
                     tv_nsec: UTIME_OMIT,
                 },
-            },
-            AtFlags::empty(),
-        );
-        Ok::<_, String>(format!("chownat={chown:?} utimensat={utime:?}"))
-    });
+            };
+            serde_json::json!({
+                "chownat": describe(rustix::fs::chownat(fd, "victim.txt", Some(uid), Some(gid), AtFlags::empty())),
+                "utimensat": describe(rustix::fs::utimensat(fd, "victim.txt", &omitted, AtFlags::empty())),
+            })
+        }
+        None => serde_json::json!("no dir fd"),
+    };
     serde_json::json!({
         "create": describe(std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join("created.txt")).map(|_| ())),
         "truncate": describe(std::fs::OpenOptions::new().write(true).truncate(true).open(&file).map(|_| ())),
@@ -517,7 +517,7 @@ fn write_probes(dir_fd: Option<&std::os::fd::OwnedFd>) -> Value {
         "mkdir": describe(std::fs::create_dir(dir.join("made-dir")).map(|_| ())),
         "symlink": describe(symlink("/etc/hostname", dir.join("made-link")).map(|_| ())),
         "chmod": describe(std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map(|_| ())),
-        "metadata": describe(metadata),
+        "metadata": metadata,
     })
 }
 

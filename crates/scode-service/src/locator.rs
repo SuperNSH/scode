@@ -202,9 +202,27 @@ impl ServiceLocator {
                 versions.push(name.to_owned());
             }
         }
-        versions.sort();
+        versions.sort_by(|a, b| version_key(a).cmp(&version_key(b)));
         Ok(versions)
     }
+}
+
+/// Sort key of a version directory: dot-separated components compared numerically when both
+/// are numbers (`1.10.0` after `1.9.0`), otherwise as text.
+fn version_key(version: &str) -> Vec<Component<'_>> {
+    version
+        .split('.')
+        .map(|part| match part.parse::<u64>() {
+            Ok(number) => Component::Number(number, part),
+            Err(_) => Component::Text(part),
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Component<'a> {
+    Text(&'a str),
+    Number(u64, &'a str),
 }
 
 impl std::fmt::Debug for ServiceLocator {
