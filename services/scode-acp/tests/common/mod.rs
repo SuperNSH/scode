@@ -391,3 +391,75 @@ pub fn open_doc(path: &Path) -> OwnedFd {
 pub fn is_code(error: &ScodeError, code: ErrorCode) -> bool {
     error.code == code
 }
+
+/// Every event of the current turn, paged through `next`, with the last page's reply.
+pub fn turn_events(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+) -> (Value, Vec<Value>) {
+    let mut reply = ok(&req(supervisor, handle, custom("events"), json!({ "cursor": 0 })).unwrap());
+    let mut events = reply["events"].as_array().cloned().unwrap_or_default();
+    while let Some(next) = reply["next"].as_u64() {
+        reply = ok(&req(
+            supervisor,
+            handle,
+            custom("events"),
+            json!({ "cursor": next }),
+        )
+        .unwrap());
+        events.extend(reply["events"].as_array().cloned().unwrap_or_default());
+    }
+    (reply, events)
+}
+
+/// Polls `events` until `pred(reply, events)` holds; returns the matching reply and every
+/// event of the turn so far. Panics with the last reply after `timeout`.
+pub fn follow(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+    timeout: Duration,
+    mut pred: impl FnMut(&Value, &[Value]) -> bool,
+) -> (Value, Vec<Value>) {
+    let started = Instant::now();
+    loop {
+        let (reply, events) = turn_events(supervisor, handle);
+        if pred(&reply, &events) {
+            return (reply, events);
+        }
+        assert!(
+            started.elapsed() < timeout,
+            "the turn did not reach the expected state in {timeout:?}: {reply}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// [`follow`] until the turn is not `running` (its first interruption or its end).
+pub fn settled(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+) -> (Value, Vec<Value>) {
+    follow(supervisor, handle, Duration::from_secs(10), |reply, _| {
+        reply["status"] != "running"
+    })
+}
+
+/// `prompt` then [`settled`]: the reply once the turn first stops running.
+pub fn prompt_settled(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+    dir: &tempfile::TempDir,
+    args: &[&str],
+    text: &str,
+) -> (Value, Vec<Value>) {
+    open(supervisor, handle, dir, args);
+    let reply = ok(&req(
+        supervisor,
+        handle,
+        custom("prompt"),
+        json!({ "text": text }),
+    )
+    .unwrap());
+    assert_eq!(reply["status"], "running", "{reply}");
+    settled(supervisor, handle)
+}

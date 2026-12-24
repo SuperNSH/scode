@@ -78,6 +78,10 @@ pub enum Incoming {
     Permission(Id, PermissionRequest),
     /// `elicitation/create` request.
     Question(Id, ElicitRequest),
+    /// A request of a method scode does not implement: answered `-32601`.
+    UnknownRequest(Id, String),
+    /// A notification of a method scode does not know: ignored.
+    UnknownNotification(String),
 }
 
 /// Client capabilities scode advertises: it answers elicitation forms.
@@ -219,6 +223,12 @@ pub fn error_line(id: &Id, code: i64, message: &str) -> String {
     )
 }
 
+/// The `-32601` reply to an [`Incoming::UnknownRequest`].
+#[must_use]
+pub fn method_not_found_line(id: &Id) -> String {
+    error_line(id, METHOD_NOT_FOUND, "method not found")
+}
+
 /// Writes one pre-serialised line to the agent's stdin.
 pub fn write_line(writer: &mut impl Write, line: &str) -> std::io::Result<()> {
     writer.write_all(line.as_bytes())?;
@@ -242,9 +252,14 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::E
     Value::deserialize(d).map(Some)
 }
 
+/// JSON-RPC "method not found".
+pub const METHOD_NOT_FOUND: i64 = -32601;
+
 impl Incoming {
-    /// Parses one stdout line. Strict: the envelope must be JSON-RPC 2.0, the method known,
-    /// requests must carry an id and responses exactly one of `result`/`error`.
+    /// Parses one stdout line. Strict: the envelope must be JSON-RPC 2.0, requests must carry
+    /// an id and responses exactly one of `result`/`error`. A method scode does not know is an
+    /// [`Incoming::UnknownRequest`] (carrying an id, to be answered) or an
+    /// [`Incoming::UnknownNotification`].
     pub fn parse(line: &str) -> Result<Self, String> {
         let trimmed = line.trim_start();
         if !trimmed.starts_with('{') {
@@ -261,7 +276,10 @@ impl Incoming {
                 "session/update" | "session/request_permission" | "elicitation/create"
             )
         {
-            return Err(format!("unknown ACP method {method}"));
+            return match frame.id {
+                Some(id) => Ok(Self::UnknownRequest(id, method.clone())),
+                None => Ok(Self::UnknownNotification(method.clone())),
+            };
         }
         match (frame.method, frame.id, frame.result, frame.error) {
             (Some(method), None, None, None) if method == "session/update" => {

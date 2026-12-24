@@ -35,8 +35,12 @@ fn f01_envelope_is_strict() {
         "result null + error"
     );
     assert!(
-        parse(r#"{"jsonrpc":"2.0","id":1,"method":"x"}"#).is_err(),
-        "unknown method"
+        parse(r#"{"jsonrpc":"2.0","id":1,"method":"x"}"#).is_ok(),
+        "an unknown request parses (answered -32601 by the driver)"
+    );
+    assert!(
+        parse(r#"{"jsonrpc":"1.0","id":1,"method":"x"}"#).is_err(),
+        "unknown method in a broken envelope"
     );
     assert!(
         parse(r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"options":[]}}"#)
@@ -653,20 +657,30 @@ fn f13_turn_driver_rejects_out_of_order_and_double_interrupts() {
         Ok(Progress::Interrupted(_))
     ));
     let question = r#"{"jsonrpc":"2.0","id":12,"method":"elicitation/create","params":{"message":"m","requestedSchema":{"type":"object","properties":{"a":{"type":"string"}}}}}"#;
-    assert!(
-        driver.on_frame(Incoming::parse(question).unwrap()).is_err(),
-        "second concurrent request is a violation"
+    assert_eq!(
+        driver.on_frame(Incoming::parse(question).unwrap()).unwrap(),
+        Progress::Running,
+        "a second concurrent request is queued (H7), not a violation"
     );
     assert!(matches!(
         driver.decide(&Id::Number(11), "nope"),
         Err(scode_acp::turn::TurnError::Parse(_))
     ));
+    assert!(
+        matches!(
+            driver.decide(&Id::Number(11), "allow"),
+            Ok(Progress::Interrupted(_))
+        ),
+        "the queued question opens once the permission is answered"
+    );
+    assert_eq!(
+        driver
+            .answer(&Id::Number(12), &serde_json::json!({ "a": "b" }))
+            .unwrap(),
+        Progress::Running
+    );
     assert!(matches!(
-        driver.decide(&Id::Number(11), "allow"),
-        Ok(Progress::Running)
-    ));
-    assert!(matches!(
-        driver.answer(&Id::Number(11), &serde_json::json!({})),
+        driver.answer(&Id::Number(12), &serde_json::json!({})),
         Err(scode_acp::turn::TurnError::Cancelled(_))
     ));
     let error: scode_proto::ScodeError = scode_acp::turn::TurnError::Parse("x".into()).into();

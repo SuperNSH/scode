@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::*;
-use scode_acp::turn::{Interrupt, Progress, TurnDriver};
+use scode_acp::turn::{Interrupt, Progress, TurnDriver, TurnError};
 use scode_acp::wire::{Id, Incoming};
 use scode_service::ipc::Op;
 use scode_service::supervisor::{ServiceHandle, Supervisor};
@@ -681,4 +681,237 @@ fn h4_the_fallback_reason_is_kept() {
         Some("unknown session"),
         "the host can tell why the context was lost"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// H7 — normal agent traffic while a permission request is open
+// ---------------------------------------------------------------------------------------------
+
+fn asking(root: &Path) -> TurnDriver {
+    let mut driver = prompting(root, false);
+    let progress = driver
+        .on_frame(permission("p1", call(json!("edit"), &["notes.txt"], None)))
+        .unwrap();
+    assert!(is_ask(&progress), "{progress:?}");
+    driver.take_out();
+    driver.take_events();
+    driver
+}
+
+const USAGE: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":7}}}"#;
+const CHUNK: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}}"#;
+
+#[test]
+fn h7_1_updates_while_a_permission_request_is_open_are_applied_not_fatal() {
+    let ws = Workspace::new("h7-usage");
+    let mut driver = asking(&ws.root);
+    let progress = driver
+        .on_frame(Incoming::parse(USAGE).unwrap())
+        .expect("Codex keeps sending usage updates while it waits for the answer");
+    assert_eq!(progress, Progress::Running);
+    assert_eq!(driver.usage().unwrap()["used"], 7);
+    assert!(
+        driver.open_interrupt().is_some(),
+        "the request stays open for the host"
+    );
+    assert_eq!(
+        driver.on_frame(Incoming::parse(CHUNK).unwrap()).unwrap(),
+        Progress::Running
+    );
+    assert!(
+        driver
+            .take_events()
+            .iter()
+            .any(|e| e.kind == "agent_message")
+    );
+    assert_eq!(
+        driver.decide(&Id::Text("p1".into()), "allow").unwrap(),
+        Progress::Running
+    );
+    assert!(matches!(
+        driver.on_frame(Incoming::Reply(
+            Id::Number(3),
+            Ok(json!({ "stopReason": "end_turn" }))
+        )),
+        Ok(Progress::Finished(_))
+    ));
+    let mut driver = asking(&ws.root);
+    assert!(
+        matches!(
+            driver.on_frame(Incoming::Reply(
+                Id::Number(3),
+                Ok(json!({ "stopReason": "end_turn" }))
+            )),
+            Err(TurnError::Parse(ref message)) if message == "agent ended the prompt with a request still open"
+        ),
+        "the prompt reply under an open request stays a violation"
+    );
+}
+
+#[test]
+fn h7_2_a_second_request_while_one_is_open_is_queued_not_fatal() {
+    let ws = Workspace::new("h7-queue");
+    let mut driver = asking(&ws.root);
+    let second = permission("p2", call(json!("edit"), &["other.txt"], None));
+    assert_eq!(
+        driver.on_frame(second).unwrap(),
+        Progress::Running,
+        "queued behind the open one"
+    );
+    assert!(driver.take_out().is_empty(), "nothing is answered yet");
+    let progress = driver.decide(&Id::Text("p1".into()), "allow").unwrap();
+    assert!(
+        matches!(progress, Progress::Interrupted(ref next) if matches!(**next, Interrupt::Permission { ref request_id, .. } if *request_id == Id::Text("p2".into()))),
+        "the queued request opens next: {progress:?}"
+    );
+    assert_eq!(
+        driver.open_interrupt().unwrap().request_id(),
+        &Id::Text("p2".into())
+    );
+    let events = driver.take_events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.kind == "permission" && e.data["decision"] == "ask")
+            .count(),
+        1,
+        "the queued request is announced when it opens"
+    );
+    let mut driver = asking(&ws.root);
+    assert_eq!(
+        driver
+            .on_frame(permission(
+                "p3",
+                call(json!("edit"), &["../outside.txt"], None)
+            ))
+            .unwrap(),
+        Progress::Running,
+        "a request the screen decides is answered at once while another is open"
+    );
+    assert!(driver.take_out()[0].contains("reject"));
+    assert!(driver.open_interrupt().is_some());
+    assert_eq!(
+        driver.on_frame(Incoming::parse(USAGE).unwrap()).unwrap(),
+        Progress::Running
+    );
+    driver.cancel();
+    assert!(driver.open_interrupt().is_none());
+    assert!(
+        driver
+            .on_frame(permission("p9", call(json!("edit"), &["x"], None)))
+            .is_err(),
+        "nothing is queued after the turn ended"
+    );
+}
+
+#[test]
+fn h7_3_unknown_requests_are_answered_with_32601_and_unknown_notifications_ignored() {
+    let ws = Workspace::new("h7-unknown");
+    let mut driver = prompting(&ws.root, false);
+    let unknown = Incoming::parse(
+        r#"{"jsonrpc":"2.0","id":"u1","method":"fs/read_text_file","params":{"path":"x"}}"#,
+    )
+    .unwrap();
+    assert!(
+        format!("{unknown:?}").starts_with("UnknownRequest("),
+        "an unknown request parses as such: {unknown:?}"
+    );
+    assert_eq!(driver.on_frame(unknown).unwrap(), Progress::Running);
+    let out = driver.take_out();
+    assert_eq!(out.len(), 1);
+    assert!(
+        out[0].contains("\"id\":\"u1\"") && out[0].contains("-32601"),
+        "{}",
+        out[0]
+    );
+    let note =
+        Incoming::parse(r#"{"jsonrpc":"2.0","method":"session/steer","params":{}}"#).unwrap();
+    assert!(
+        format!("{note:?}").starts_with("UnknownNotification("),
+        "an unknown notification parses as such: {note:?}"
+    );
+    assert_eq!(driver.on_frame(note).unwrap(), Progress::Running);
+    assert!(driver.take_out().is_empty(), "nothing to answer");
+
+    let mut driver = TurnDriver::new(&ws.root, None, false, "hi");
+    driver.start();
+    driver.take_out();
+    assert_eq!(
+        driver
+            .on_frame(Incoming::parse(r#"{"jsonrpc":"2.0","id":5,"method":"x/y"}"#).unwrap())
+            .unwrap(),
+        Progress::Running,
+        "during the handshake too"
+    );
+    assert!(driver.take_out()[0].contains("\"id\":5"));
+
+    assert!(
+        Incoming::parse("this is not json").is_err(),
+        "a non-JSON line is still a violation"
+    );
+    assert!(
+        Incoming::parse(r#"{"jsonrpc":"1.0","id":1,"method":"x"}"#).is_err(),
+        "the envelope stays strict"
+    );
+    assert!(
+        Incoming::parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionUpdate":"agent_message_chunk","content":{"text":5}}}"#
+        )
+        .is_err(),
+        "a malformed update is still a violation"
+    );
+}
+
+#[test]
+fn h7_service_a_usage_update_during_a_pending_permission_request_does_not_end_the_turn() {
+    let dir = scratch("h7-chatty");
+    let _guard = agents(&dir, "h7-chatty");
+    let supervisor = Supervisor::new(config(&dir));
+    let handle = spawn(&supervisor).unwrap();
+    open(&supervisor, &handle, &dir, &["--ask", "--chatty"]);
+    let reply = settled(
+        &supervisor,
+        &handle,
+        ok(&req(
+            &supervisor,
+            &handle,
+            custom("prompt"),
+            json!({ "text": "write it" }),
+        )
+        .unwrap()),
+    );
+    assert_eq!(
+        reply["status"], "awaiting_permission",
+        "traffic while the request was pending ended the turn: {reply}"
+    );
+    let resumed = ok(&req(
+        &supervisor,
+        &handle,
+        custom("permission"),
+        json!({ "turn": 1, "requestId": "write-perm", "optionId": "allow" }),
+    )
+    .unwrap());
+    let done = settled(&supervisor, &handle, resumed);
+    assert_eq!(done["status"], "done", "{done}");
+    let (_, events) = turn_events(&supervisor, &handle);
+    let usage: Vec<u64> = events
+        .iter()
+        .filter(|e| e["kind"] == "usage")
+        .map(|e| e["data"]["used"].as_u64().unwrap_or(0))
+        .collect();
+    assert_eq!(
+        usage,
+        vec![999, 120],
+        "the usage update sent while the request was pending is delivered"
+    );
+    assert!(
+        mock_log(&dir)
+            .iter()
+            .any(|line| line.starts_with("unknown-answered")),
+        "the unknown request was answered with -32601: {:?}",
+        mock_log(&dir)
+    );
+    assert!(wait_until(Duration::from_secs(2), || root(&dir)
+        .join("notes.txt")
+        .exists()));
 }

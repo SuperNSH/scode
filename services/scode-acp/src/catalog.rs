@@ -141,6 +141,14 @@ fn expect_reply(
                     *commands = Some(value);
                 }
                 Incoming::Update(_) => {}
+                Incoming::UnknownRequest(id, _) => {
+                    process
+                        .write(&wire::method_not_found_line(&id))
+                        .map_err(|error| {
+                            ScodeError::new(ErrorCode::Io, format!("agent stdin: {error}"))
+                        })?;
+                }
+                Incoming::UnknownNotification(_) => {}
                 other => {
                     return Err(parse(format!(
                         "unexpected frame during the probe: {}",
@@ -168,6 +176,8 @@ fn name(frame: &Incoming) -> &'static str {
         Incoming::Update(_) => "session/update",
         Incoming::Permission(..) => "session/request_permission",
         Incoming::Question(..) => "elicitation/create",
+        Incoming::UnknownRequest(..) => "unknown request",
+        Incoming::UnknownNotification(_) => "unknown notification",
     }
 }
 

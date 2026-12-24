@@ -9,11 +9,12 @@
 //!
 //! Modes (argv, combinable): `--evil` (tool call + permission request for a path outside the
 //! root), `--ask` (permission request for a write inside the root; writes `--target P`
-//! (default `notes.txt`) when allowed)
-//! allowed), `--form` (elicitation form), `--hang` (never replies, exits on stdin EOF),
-//! `--malformed` (writes garbage instead of the reply), `--crash` (exit 3 mid-turn),
-//! `--slow N` (sleep N ms before the updates), `--flood N` (N extra message chunks, for
-//! paging). The pid is written to `$ACP_MOCK_PIDFILE`; every method received is appended to
+//! (default `notes.txt`) when allowed), `--form` (elicitation form), `--hang` (never replies,
+//! exits on stdin EOF), `--malformed` (writes garbage instead of the reply), `--crash` (exit 3
+//! mid-turn), `--chatty` (with `--ask`: a usage update, an unknown request and an unknown
+//! notification while the permission request is pending; logs `unknown-answered:<id>` when the
+//! unknown request gets its -32601), `--slow N` (sleep N ms before the updates), `--flood N`
+//! (N extra message chunks, for paging). The pid is written to `$ACP_MOCK_PIDFILE`; every method received is appended to
 //! `$ACP_MOCK_LOG`.
 
 #![forbid(unsafe_code)]
@@ -30,6 +31,7 @@ struct Mock {
     hang: bool,
     malformed: bool,
     crash: bool,
+    chatty: bool,
     slow_ms: u64,
     flood: usize,
     target: String,
@@ -68,6 +70,7 @@ fn main() -> ! {
         hang: flag("--hang"),
         malformed: flag("--malformed"),
         crash: flag("--crash"),
+        chatty: flag("--chatty"),
         slow_ms,
         flood,
         target,
@@ -226,19 +229,25 @@ impl Mock {
         }
         if self.ask {
             let target = &self.target;
-            let answer = self.request(
-                reader,
-                "write-perm",
-                "session/request_permission",
-                &json!({
-                    "sessionId": session,
-                    "toolCall": { "toolCallId": "write-1", "title": format!("Write {target}"), "kind": "edit", "status": "pending", "locations": [{ "path": target }] },
-                    "options": [
-                        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
-                        { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
-                    ]
-                }),
+            let request = json!({
+                "sessionId": session,
+                "toolCall": { "toolCallId": "write-1", "title": format!("Write {target}"), "kind": "edit", "status": "pending", "locations": [{ "path": target }] },
+                "options": [
+                    { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
+                ]
+            });
+            out(
+                &json!({ "jsonrpc": "2.0", "id": "write-perm", "method": "session/request_permission", "params": request }),
             );
+            if self.chatty {
+                update(&json!({ "sessionUpdate": "usage_update", "used": 999, "size": 200_000 }));
+                out(
+                    &json!({ "jsonrpc": "2.0", "id": "u1", "method": "fs/read_text_file", "params": { "path": "x", "line": 1 } }),
+                );
+                update(&json!({ "sessionUpdate": "quota_update", "used": 3 }));
+            }
+            let answer = self.await_reply(reader, "write-perm");
             let allowed = answer["result"]["outcome"]["optionId"] == "allow";
             if allowed {
                 let _ = std::fs::write(target, "written by mock\n");
@@ -274,12 +283,24 @@ impl Mock {
 
     fn request(&self, reader: &mut impl BufRead, id: &str, method: &str, params: &Value) -> Value {
         out(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        self.await_reply(reader, id)
+    }
+
+    fn await_reply(&self, reader: &mut impl BufRead, id: &str) -> Value {
         while let Some(line) = read_line(reader) {
             let Ok(frame) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
             if frame["id"] == id {
                 return frame;
+            }
+            if frame["error"]["code"] == -32601
+                && let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(std::env::var("ACP_MOCK_LOG").unwrap_or_default())
+            {
+                let _ = writeln!(file, "unknown-answered:{}", frame["id"]);
             }
         }
         std::process::exit(0)

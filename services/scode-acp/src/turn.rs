@@ -561,6 +561,7 @@ pub struct TurnDriver {
     auto_approve: bool,
     out: VecDeque<String>,
     interrupt: Option<Interrupt>,
+    queued: VecDeque<Interrupt>,
     end: Option<TurnEnd>,
     events: Vec<Event>,
     think: ThinkStreamFilter,
@@ -594,6 +595,7 @@ impl TurnDriver {
             auto_approve,
             out: VecDeque::new(),
             interrupt: None,
+            queued: VecDeque::new(),
             end: None,
             events: Vec::new(),
             think: ThinkStreamFilter::default(),
@@ -682,8 +684,20 @@ impl TurnDriver {
         std::mem::take(&mut self.events)
     }
 
-    /// Feeds one frame.
+    /// Feeds one frame. Unknown requests are answered `-32601` and unknown notifications
+    /// ignored in every phase of a live turn.
     pub fn on_frame(&mut self, frame: Incoming) -> Result<Progress, TurnError> {
+        if self.phase == Phase::Finished {
+            return Err(TurnError::Parse("frame after the turn ended".into()));
+        }
+        match &frame {
+            Incoming::UnknownRequest(id, _) => {
+                self.out.push_back(wire::method_not_found_line(id));
+                return Ok(Progress::Running);
+            }
+            Incoming::UnknownNotification(_) => return Ok(Progress::Running),
+            _ => {}
+        }
         match (&self.phase, frame) {
             (Phase::Initializing, Incoming::Reply(id, result)) if id == init_id() => {
                 let value = ok_result(result)?;
@@ -711,7 +725,6 @@ impl TurnDriver {
                 self.absorb(update);
                 Ok(Progress::Running)
             }
-            (Phase::Finished, _) => Err(TurnError::Parse("frame after the turn ended".into())),
             (_, frame) => Err(TurnError::Parse(format!(
                 "frame out of handshake order: {}",
                 describe(&frame)
@@ -805,13 +818,13 @@ impl TurnDriver {
     }
 
     fn on_prompting(&mut self, frame: Incoming) -> Result<Progress, TurnError> {
-        if self.interrupt.is_some() {
-            return Err(TurnError::Parse(
-                "agent request while another is open".into(),
-            ));
-        }
         match frame {
             Incoming::Reply(id, result) if id == Id::Number(wire::FIRST_PROMPT as i64) => {
+                if self.interrupt.is_some() {
+                    return Err(TurnError::Parse(
+                        "agent ended the prompt with a request still open".into(),
+                    ));
+                }
                 let value = ok_result(result)?;
                 let prompt: PromptResult =
                     wire::parse_type(&value, "prompt result").map_err(TurnError::Parse)?;
@@ -833,6 +846,9 @@ impl TurnDriver {
             }
             Incoming::Permission(id, request) => self.on_permission(id, request),
             Incoming::Question(id, request) => self.on_question(id, request),
+            Incoming::UnknownRequest(..) | Incoming::UnknownNotification(_) => {
+                Ok(Progress::Running)
+            }
         }
     }
 
@@ -942,13 +958,7 @@ impl TurnDriver {
                     legacy: false,
                 }
                 .with_legacy_options();
-                self.emit(
-                    "permission",
-                    String::new(),
-                    Some(json!({ "decision": "ask", "request": interrupt.to_json() })),
-                );
-                self.interrupt = Some(interrupt.clone());
-                Ok(Progress::Interrupted(Box::new(interrupt)))
+                self.ask(interrupt)
             }
         }
     }
@@ -976,9 +986,7 @@ impl TurnDriver {
                 approval: true,
                 schema: None,
             };
-            self.emit("question", String::new(), Some(interrupt.to_json()));
-            self.interrupt = Some(interrupt.clone());
-            return Ok(Progress::Interrupted(Box::new(interrupt)));
+            return self.ask(interrupt);
         }
         let schema = request.requested_schema.clone().unwrap_or(Value::Null);
         let Some(question) = permission::question_from_schema(&title, &schema) else {
@@ -996,9 +1004,41 @@ impl TurnDriver {
             approval: false,
             schema: Some(schema),
         };
-        self.emit("question", String::new(), Some(interrupt.to_json()));
+        self.ask(interrupt)
+    }
+
+    /// Opens `interrupt` for the host, or queues it behind the open one (agents may ask again
+    /// before the first request is answered).
+    fn ask(&mut self, interrupt: Interrupt) -> Result<Progress, TurnError> {
+        if self.interrupt.is_some() {
+            self.queued.push_back(interrupt);
+            return Ok(Progress::Running);
+        }
+        Ok(self.open(interrupt))
+    }
+
+    /// Announces and opens the next request.
+    fn open(&mut self, interrupt: Interrupt) -> Progress {
+        if interrupt.kind() == INTERRUPT_PERMISSION {
+            self.emit(
+                "permission",
+                String::new(),
+                Some(json!({ "decision": "ask", "request": interrupt.to_json() })),
+            );
+        } else {
+            self.emit("question", String::new(), Some(interrupt.to_json()));
+        }
         self.interrupt = Some(interrupt.clone());
-        Ok(Progress::Interrupted(Box::new(interrupt)))
+        Progress::Interrupted(Box::new(interrupt))
+    }
+
+    /// Closes the answered request; the next queued one opens in its place.
+    fn answered(&mut self) -> Progress {
+        self.interrupt = None;
+        match self.queued.pop_front() {
+            Some(next) => self.open(next),
+            None => Progress::Running,
+        }
     }
 
     /// Host answered a permission request with one of the agent's option ids.
@@ -1045,8 +1085,7 @@ impl TurnDriver {
             String::new(),
             Some(json!({ "decision": verdict, "optionId": option_id, "requestId": open.wire() })),
         );
-        self.interrupt = None;
-        Ok(Progress::Running)
+        Ok(self.answered())
     }
 
     /// Host answered an elicitation: a string action (`accept` only for approvals) or the
@@ -1092,12 +1131,13 @@ impl TurnDriver {
             String::new(),
             Some(json!({ "action": action, "requestId": open.wire() })),
         );
-        self.interrupt = None;
-        Ok(Progress::Running)
+        Ok(self.answered())
     }
 
     /// Marks the turn cancelled (no reply will be written).
     pub fn cancel(&mut self) {
+        self.queued.clear();
+        self.interrupt = None;
         self.end = Some(TurnEnd::Cancelled);
         self.phase = Phase::Finished;
     }
@@ -1208,6 +1248,8 @@ fn describe(frame: &Incoming) -> &'static str {
         Incoming::Update(_) => "session/update",
         Incoming::Permission(..) => "session/request_permission",
         Incoming::Question(..) => "elicitation/create",
+        Incoming::UnknownRequest(..) => "unknown request",
+        Incoming::UnknownNotification(_) => "unknown notification",
     }
 }
 
