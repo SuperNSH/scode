@@ -911,6 +911,9 @@ fn del_marks(vm: &mut VimKeymap, args: &str, bang: bool) -> Res {
 
 /// `:normal`: types `keys` in Normal mode, then ends any insert or selection they left open.
 fn normal(vm: &mut VimKeymap, ctx: &mut Ctx, keys: &str) {
+    if vm.eng.replaying > 20 {
+        return;
+    }
     vm.eng.mode = Mode::Normal;
     vm.eng.replaying += 1;
     for c in keys.chars() {
