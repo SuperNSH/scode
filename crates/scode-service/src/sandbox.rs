@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use scode_proto::ScodeResult;
 use serde::{Deserialize, Serialize};
 
-/// Default font directories readable under the sandbox (system + per-user).
+/// Font directories a font-rendering service (PDF, image) may be granted by its host with
+/// [`default_font_dirs`]. Not part of [`SandboxPolicy::default`]: a `~` entry cannot be
+/// expanded without `$HOME` (services get no environment), and a parser that renders no text
+/// should not read the user's fonts at all.
 pub const DEFAULT_FONT_DIRS: [&str; 4] = [
     "/usr/share/fonts",
     "/usr/local/share/fonts",
@@ -34,7 +37,7 @@ pub struct SandboxPolicy {
 impl Default for SandboxPolicy {
     fn default() -> Self {
         Self {
-            font_dirs: default_font_dirs(),
+            font_dirs: Vec::new(),
             allow_memfd: true,
             deny_network: true,
             deny_exec: true,
@@ -53,24 +56,59 @@ impl SandboxPolicy {
         }
     }
 
-    /// Expands `~` entries against `$HOME` (no-op when `$HOME` is unset).
+    /// Expands `~` entries against `$HOME`; without `$HOME` they are dropped, never left as
+    /// relative paths (Landlock would resolve those against the service's working directory).
     #[must_use]
     pub fn expanded_font_dirs(&self) -> Vec<PathBuf> {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        self.font_dirs
-            .iter()
-            .map(|dir| match (home.as_ref(), dir.starts_with("~")) {
-                (Some(home), true) => home.join(dir.strip_prefix("~").unwrap_or(dir)),
-                _ => dir.clone(),
-            })
-            .collect()
+        expand_font_dirs(&self.font_dirs, std::env::var_os("HOME").as_deref())
     }
 }
 
-/// Default font dirs as paths.
+/// Default font dirs as paths, for a host to grant explicitly.
 #[must_use]
 pub fn default_font_dirs() -> Vec<PathBuf> {
     DEFAULT_FONT_DIRS.iter().map(PathBuf::from).collect()
+}
+
+fn expand_font_dirs(dirs: &[PathBuf], home: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    dirs.iter()
+        .filter_map(|dir| match (home, dir.starts_with("~")) {
+            (Some(home), true) => {
+                let home = PathBuf::from(home);
+                Some(home.join(dir.strip_prefix("~").unwrap_or(dir)))
+            }
+            (None, true) => None,
+            _ => Some(dir.clone()),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tilde_entries_expand_with_home_and_are_dropped_without() {
+        let dirs = default_font_dirs();
+        let home = std::ffi::OsStr::new("/home/scode");
+        assert_eq!(
+            expand_font_dirs(&dirs, Some(home)),
+            [
+                PathBuf::from("/usr/share/fonts"),
+                PathBuf::from("/usr/local/share/fonts"),
+                PathBuf::from("/home/scode/.fonts"),
+                PathBuf::from("/home/scode/.local/share/fonts"),
+            ]
+        );
+        assert_eq!(
+            expand_font_dirs(&dirs, None),
+            [
+                PathBuf::from("/usr/share/fonts"),
+                PathBuf::from("/usr/local/share/fonts")
+            ]
+        );
+        assert!(SandboxPolicy::default().font_dirs.is_empty());
+    }
 }
 
 /// Platform self-sandbox applied inside the service process.

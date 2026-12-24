@@ -75,6 +75,37 @@ pub struct WireError {
     pub detail: Option<String>,
 }
 
+/// Longest error message a reply carries, in bytes; a longer one is cut to this length.
+pub const MAX_ERROR_MESSAGE: usize = 4096;
+/// Longest error detail a reply carries, in bytes; a longer one is cut to this length.
+pub const MAX_ERROR_DETAIL: usize = 16 * 1024;
+
+impl WireError {
+    /// Cuts `message` to [`MAX_ERROR_MESSAGE`] and `detail` to [`MAX_ERROR_DETAIL`] bytes
+    /// (on character boundaries), keeping the code: an unbounded error text could never fit
+    /// the 64 KiB header.
+    #[must_use]
+    pub fn capped(self) -> Self {
+        Self {
+            message: cut(self.message, MAX_ERROR_MESSAGE),
+            detail: self.detail.map(|detail| cut(detail, MAX_ERROR_DETAIL)),
+            ..self
+        }
+    }
+}
+
+fn cut(mut text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text
+}
+
 impl WireError {
     /// Builds a wire error from a [`scode_proto::ScodeError`].
     #[must_use]
@@ -184,14 +215,22 @@ pub struct ReplyErrFrame {
     pub error: WireError,
 }
 
-/// A reply from a service.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A reply from a service. Parsing is strict about `ok`: `true` means an ok reply without an
+/// `error` object, `false` an error reply; anything else is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Reply {
     /// Success.
     Ok(ReplyOkFrame),
     /// Failure.
     Err(ReplyErrFrame),
+}
+
+impl<'de> Deserialize<'de> for Reply {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let header = serde_json::Value::deserialize(deserializer)?;
+        Self::from_header(&header).map_err(serde::de::Error::custom)
+    }
 }
 
 /// Reply plus the raw pixel bytes and any fds that arrived with the frame.
@@ -279,10 +318,45 @@ impl Reply {
         })
     }
 
-    /// Parses a header value as a reply.
+    /// Parses a header value as a reply: `ok: true` must carry a `result` and no `error`,
+    /// `ok: false` must carry an `error` (a stray `result` is ignored, the error wins).
     pub fn from_header(header: &serde_json::Value) -> Result<Self, String> {
-        serde_json::from_value(header.clone()).map_err(|error| format!("reply header: {error}"))
+        let ok = header
+            .get("ok")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or("reply must carry ok: true or false")?;
+        match ok {
+            true if header.get("error").is_none() => {
+                serde_json::from_value::<ReplyOkFrame>(header.clone())
+                    .map(Self::Ok)
+                    .map_err(|error| format!("reply header: {error}"))
+            }
+            false => serde_json::from_value::<ReplyErrFrame>(header.clone())
+                .map(Self::Err)
+                .map_err(|error| format!("reply header: {error}")),
+            true => Err("ok: true with an error object".into()),
+        }
     }
+}
+
+/// Header of the notice a service writes just before it starts a request: `{"id", "gen",
+/// "started": true}`. The host starts the request deadline when it arrives, so time spent
+/// queued behind earlier requests of the same service is not counted; without the notice the
+/// deadline counts from the write.
+#[must_use]
+pub fn started_notice(id: u64, generation: u32) -> serde_json::Value {
+    serde_json::json!({ "id": id, "gen": generation, "started": true })
+}
+
+/// `Some((id, generation))` when `header` is a [`started_notice`].
+#[must_use]
+pub fn as_started_notice(header: &serde_json::Value) -> Option<(u64, u32)> {
+    if header.get("started").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    let id = header.get("id").and_then(serde_json::Value::as_u64)?;
+    let generation = header.get("gen").and_then(serde_json::Value::as_u64)?;
+    Some((id, generation as u32))
 }
 
 /// Checks the pixel contract of a header against the payload length.
@@ -374,6 +448,44 @@ mod tests {
         );
         assert_eq!(Reply::from_header(&ok.to_header()).unwrap(), ok);
         assert_eq!(Reply::from_header(&err.to_header()).unwrap(), err);
+    }
+
+    #[test]
+    fn ok_false_with_a_result_is_an_error_reply() {
+        let header = serde_json::json!({
+            "id": 1, "gen": 0, "ok": false,
+            "result": {"pages": 1},
+            "error": {"code": "E_PARSE", "message": "m"}
+        });
+        let reply = Reply::from_header(&header).unwrap();
+        assert!(
+            matches!(&reply, Reply::Err(frame) if frame.error.code == ErrorCode::Parse),
+            "ok:false parsed as success: {reply:?}"
+        );
+        assert!(
+            Reply::from_header(&serde_json::json!({"id": 1, "gen": 0, "ok": true, "result": {}, "error": {"code": "E_IO", "message": "m"}}))
+                .is_err(),
+            "ok:true with an error must not parse"
+        );
+        assert!(
+            Reply::from_header(&serde_json::json!({"id": 1, "gen": 0, "ok": "yes"})).is_err(),
+            "a non-boolean ok must not parse"
+        );
+    }
+
+    #[test]
+    fn capped_cuts_on_character_boundaries() {
+        let error = WireError::new(
+            ErrorCode::Io,
+            "é".repeat(3000),
+            Some("x".repeat(16 * 1024 + 3)),
+        )
+        .capped();
+        assert_eq!(error.message.len(), 4096);
+        assert_eq!(error.message.chars().count(), 2048);
+        assert_eq!(error.detail.as_deref().map(str::len), Some(16 * 1024));
+        let short = WireError::new(ErrorCode::Io, "m", None);
+        assert_eq!(short.clone().capped(), short);
     }
 
     #[test]

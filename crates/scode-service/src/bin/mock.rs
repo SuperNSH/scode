@@ -2,20 +2,35 @@
 //!
 //! `scode-mock-service <mode> [--slow-ms N] [--panic-op OP] [--sandbox [policy.json]]`
 //! Modes: `echo`, `hang`, `lie-payload`, `flood-header`, `crash`, `ignore-eof`, `spawn-child`,
-//! `slow`, `panic-on-op`, `sandbox-selftest`, `cgroup-selftest`, `shm-pixels`, `fd0`, `wedge`.
+//! `slow`, `panic-on-op`, `sandbox-selftest`, `cgroup-selftest`, `shm-pixels`, `fd0`, `wedge`,
+//! `big-reply`, `big-pixel-reply`, `big-error`, `big-error-hostile`.
 //! A `cancel` request is logged as `cancel <gen>` (then its id).
 //! Every request id is appended to `$SCODE_MOCK_LOG` (one per line) when set.
+//! The `big-*` modes answer with a `blob` of `params.n` (default 70 000) bytes: in the result
+//! (`big-reply`), next to inline pixels (`big-pixel-reply`), in a plain error message and
+//! detail (`big-error`) or in an error made of control characters, which JSON escapes 6×
+//! (`big-error-hostile`).
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::time::Duration;
 
-use scode_proto::{ScodeError, ScodeResult};
+use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use scode_service::PlatformSandbox;
 use scode_service::child::{self, Answer, Dispatch};
-use scode_service::ipc::{Limits, Op, PixelSource, Request};
+use scode_service::ipc::{Limits, Op, PixelHeader, PixelSource, Request};
 use serde_json::Value;
+
+const DEFAULT_BLOB: usize = 70_000;
+
+fn blob_len(request: &Request) -> usize {
+    request
+        .params
+        .get("n")
+        .and_then(Value::as_u64)
+        .map_or(DEFAULT_BLOB, |n| n as usize)
+}
 
 fn main() -> std::process::ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -86,6 +101,18 @@ fn run(
     slow: Option<u64>,
     panic_op: Option<String>,
 ) -> std::process::ExitCode {
+    let probe_dir_fd = std::env::var_os("SCODE_PROBE_DIR")
+        .map(std::path::PathBuf::from)
+        .and_then(|dir| {
+            rustix::fs::open(
+                &dir,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .ok()
+        });
     if let Some(policy) = &policy
         && let Err(error) = apply(policy)
     {
@@ -120,7 +147,7 @@ fn run(
         "sandbox-selftest" => {
             let report = match &policy {
                 None => serde_json::json!({"error": "no --sandbox flag"}),
-                Some(policy) => sandbox_selftest(policy),
+                Some(policy) => sandbox_selftest(policy, probe_dir_fd.as_ref()),
             };
             child::run(move |request: &Request| {
                 Ok(Answer::from(serde_json::json!({
@@ -138,6 +165,28 @@ fn run(
                 })))
             })
         }
+        "big-reply" => child::run(|request: &Request| {
+            Ok(Answer::from(serde_json::json!({
+                "blob": "x".repeat(blob_len(request)),
+            })))
+        }),
+        "big-pixel-reply" => child::run(|request: &Request| {
+            let mut answer = Answer::inline(2, 2, vec![0u8; 16]);
+            answer.result = serde_json::json!({
+                "blob": "x".repeat(blob_len(request)),
+                "pixels": answer.pixels,
+            });
+            Ok(answer)
+        }),
+        "big-error" => child::run(|request: &Request| {
+            let n = blob_len(request);
+            Err(ScodeError::new(ErrorCode::NotFound, "m".repeat(n)).with_detail("d".repeat(n)))
+        }),
+        "big-error-hostile" => child::run(|request: &Request| {
+            let n = blob_len(request);
+            Err(ScodeError::new(ErrorCode::Io, "\u{0001}".repeat(n))
+                .with_detail("\u{0001}".repeat(n)))
+        }),
         "fd0" => child::run(|_request: &Request| {
             let mut document = child::document()?;
             use std::io::Read;
@@ -226,10 +275,7 @@ impl Dispatch for Mock {
             for i in 0..pixels.capacity() {
                 pixels.push((i % 251) as u8);
             }
-            answer.pixels = Some(PixelSource::Inline(scode_service::ipc::PixelHeader {
-                w,
-                h,
-            }));
+            answer.pixels = Some(PixelSource::Inline(PixelHeader { w, h }));
             answer.payload = pixels;
         }
         Ok(answer)
@@ -322,7 +368,10 @@ fn describe<T: std::fmt::Debug>(result: Result<T, impl std::fmt::Debug>) -> Valu
 }
 
 #[cfg(all(feature = "sandbox", target_os = "linux"))]
-fn sandbox_selftest(policy: &scode_service::SandboxPolicy) -> Value {
+fn sandbox_selftest(
+    policy: &scode_service::SandboxPolicy,
+    probe_dir_fd: Option<&std::os::fd::OwnedFd>,
+) -> Value {
     use std::net::{TcpStream, UdpSocket};
     let hostname = std::fs::read_to_string("/etc/hostname").map(|text| text.trim().to_owned());
     let udp = UdpSocket::bind("127.0.0.1:0").map(|socket| {
@@ -352,13 +401,14 @@ fn sandbox_selftest(policy: &scode_service::SandboxPolicy) -> Value {
             .map(|stat| stat.st_size)
             .unwrap_or(-1)
     });
+    let document_fd = child::document().ok();
     let report: Result<SandboxReport, ScodeError> =
         scode_service::LinuxSandbox.apply_reported(policy);
     serde_json::json!({
         "applied": report.is_ok(),
         "report": report.as_ref().ok(),
         "error": report.as_ref().err().map(ToString::to_string),
-        "write_probes": write_probes(),
+        "write_probes": write_probes(probe_dir_fd),
         "read_etc_hostname": describe(hostname),
         "udp_bind": describe(udp),
         "tcp_connect": describe(tcp),
@@ -366,19 +416,99 @@ fn sandbox_selftest(policy: &scode_service::SandboxPolicy) -> Value {
         "thread_ran": thread_ran,
         "fd0_bytes": describe(document),
         "memfd_size": describe(memfd),
+        "process_probes": process_probes(),
+        "fd0_probes": fd0_probes(document_fd.as_ref()),
     })
 }
 
-/// Create, truncate, unlink, rename, mkdir and symlink attempts inside `SCODE_PROBE_DIR`, i.e.
-/// after the sandbox was applied (every one must be denied; none may change the directory).
+/// `setpgid`, a signal to the service itself and `prlimit64` on the service itself after the
+/// sandbox was applied: the group change must be denied, the two self-directed calls keep working.
 #[cfg(all(feature = "sandbox", target_os = "linux"))]
-fn write_probes() -> Value {
+fn process_probes() -> Value {
+    use rustix::process::test_kill_process;
+    let self_pid = rustix::process::getpid();
+    let nofile = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+    serde_json::json!({
+        "setpgid": describe(rustix::process::setpgid(None, None)),
+        "kill_self": describe(test_kill_process(self_pid)),
+        "prlimit_self": describe(rustix::process::prlimit(None, rustix::process::Resource::Nofile, nofile)),
+    })
+}
+
+#[cfg(not(all(feature = "sandbox", target_os = "linux")))]
+fn process_probes() -> Value {
+    serde_json::json!({ "error": "sandbox feature off" })
+}
+
+/// Metadata changes to the document on fd 0 after the sandbox was applied: `fchmod` back to
+/// the mode it already has and `futimensat` with both timestamps omitted change nothing when
+/// they succeed, so a denial is the only observable outcome.
+#[cfg(all(feature = "sandbox", target_os = "linux"))]
+fn fd0_probes(document: Option<&std::fs::File>) -> Value {
+    use rustix::fs::{AtFlags, Mode, Timestamps, UTIME_OMIT};
+    use std::os::fd::AsFd;
+    let Some(document) = document else {
+        return serde_json::json!({ "error": "no fd 0" });
+    };
+    let mode = rustix::fs::fstat(document.as_fd())
+        .map(|stat| Mode::from_raw_mode(stat.st_mode))
+        .unwrap_or(Mode::empty());
+    let omitted = Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: UTIME_OMIT,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: UTIME_OMIT,
+        },
+    };
+    serde_json::json!({
+        "fchmod": describe(rustix::fs::fchmod(document.as_fd(), mode)),
+        "fchown": describe(rustix::fs::fchown(document.as_fd(), None, None)),
+        "futimensat": describe(rustix::fs::utimensat(document.as_fd(), "", &omitted, AtFlags::EMPTY_PATH)),
+    })
+}
+
+#[cfg(not(all(feature = "sandbox", target_os = "linux")))]
+fn fd0_probes(_document: Option<&std::fs::File>) -> Value {
+    serde_json::json!({ "error": "sandbox feature off" })
+}
+
+/// Create, truncate, unlink, rename, mkdir, symlink, chmod, chown and utimensat attempts
+/// inside `SCODE_PROBE_DIR`, i.e. after the sandbox was applied (every one must be denied;
+/// none may change the directory). `dir_fd` was opened before the sandbox went up, as a
+/// service could have opened a directory it was handed.
+#[cfg(all(feature = "sandbox", target_os = "linux"))]
+fn write_probes(dir_fd: Option<&std::os::fd::OwnedFd>) -> Value {
     use std::os::unix::fs::symlink;
     let Some(dir) = std::env::var_os("SCODE_PROBE_DIR").map(std::path::PathBuf::from) else {
         return serde_json::json!({ "error": "no SCODE_PROBE_DIR" });
     };
     let file = dir.join("victim.txt");
     let other = dir.join("other.txt");
+    let metadata = match dir_fd {
+        Some(fd) => {
+            use rustix::fs::{AtFlags, Timestamps, UTIME_OMIT};
+            let uid = rustix::process::getuid();
+            let gid = rustix::process::getgid();
+            let omitted = Timestamps {
+                last_access: rustix::fs::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: UTIME_OMIT,
+                },
+                last_modification: rustix::fs::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: UTIME_OMIT,
+                },
+            };
+            serde_json::json!({
+                "chownat": describe(rustix::fs::chownat(fd, "victim.txt", Some(uid), Some(gid), AtFlags::empty())),
+                "utimensat": describe(rustix::fs::utimensat(fd, "victim.txt", &omitted, AtFlags::empty())),
+            })
+        }
+        None => serde_json::json!("no dir fd"),
+    };
     serde_json::json!({
         "create": describe(std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join("created.txt")).map(|_| ())),
         "truncate": describe(std::fs::OpenOptions::new().write(true).truncate(true).open(&file).map(|_| ())),
@@ -386,35 +516,40 @@ fn write_probes() -> Value {
         "rename": describe(std::fs::rename(&file, &other).map(|_| ())),
         "mkdir": describe(std::fs::create_dir(dir.join("made-dir")).map(|_| ())),
         "symlink": describe(symlink("/etc/hostname", dir.join("made-link")).map(|_| ())),
+        "chmod": describe(std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map(|_| ())),
+        "metadata": metadata,
     })
 }
 
 #[cfg(not(all(feature = "sandbox", target_os = "linux")))]
-fn sandbox_selftest(_policy: &scode_service::SandboxPolicy) -> Value {
+fn sandbox_selftest(
+    _policy: &scode_service::SandboxPolicy,
+    _probe_dir_fd: Option<&std::os::fd::OwnedFd>,
+) -> Value {
     serde_json::json!({"error": "sandbox feature off"})
 }
 
+/// The service's own cgroup and its `memory.max`: the proof that a `MemoryMax` scope is in
+/// force when the supervisor was configured with a memory limit.
 fn cgroup_selftest() -> Value {
-    match scode_service::cgroup::CgroupV2::try_new("selftest", 512 * 1024 * 1024) {
-        Ok(cgroup) => {
-            let applied = cgroup.apply(std::process::id());
-            let max = std::fs::read_to_string(cgroup.path().join("memory.max"));
-            let procs = std::fs::read_to_string(cgroup.path().join("cgroup.procs"));
-            let path = cgroup.path().display().to_string();
-            cgroup.remove();
-            serde_json::json!({
-                "created": true,
-                "path": path,
-                "apply": describe(applied),
-                "memory.max": describe(max),
-                "cgroup.procs": describe(procs),
-            })
-        }
-        Err(error) => serde_json::json!({
-            "created": false,
-            "error": error.to_string(),
-            "code": error.code.as_str(),
-            "detail": error.detail,
-        }),
-    }
+    let own = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("0::").map(str::to_owned))
+        })
+        .map(|relative| relative.trim_start_matches('/').to_owned());
+    let max = own.as_deref().and_then(|relative| {
+        std::fs::read_to_string(
+            std::path::Path::new("/sys/fs/cgroup")
+                .join(relative)
+                .join("memory.max"),
+        )
+        .ok()
+        .map(|text| text.trim().to_owned())
+    });
+    serde_json::json!({
+        "cgroup": own,
+        "memory.max": max,
+    })
 }

@@ -24,6 +24,10 @@ pub const MAX_PAYLOAD: u32 = 256 * 1024 * 1024;
 pub const PREFIX_LEN: usize = 8;
 /// Message carried by [`ScodeError`] for a clean end of stream at a frame boundary.
 pub const EOF_MESSAGE: &str = "eof";
+/// Header key naming the field whose JSON value travels in the frame payload as UTF-8 JSON
+/// because it did not fit the header: `"params"` of a request, `"result"` of an ok reply.
+/// The named field is then absent from the header; [`Frame::reassemble`] puts it back.
+pub const PAYLOAD_JSON: &str = "payload_json";
 
 /// Per-connection size limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +105,73 @@ impl Frame {
             header,
             payload: Vec::new(),
         }
+    }
+
+    /// Builds a frame carrying `header`, with its `field` moved into the payload as UTF-8 JSON
+    /// when the serialized header would exceed the header cap. Small headers travel as they
+    /// are, with an empty payload. A header that carries `pixels` never splits (its payload is
+    /// the pixels), so an oversized one is refused like any other.
+    pub fn with_json_field(
+        header: serde_json::Value,
+        field: &str,
+        limits: &Limits,
+    ) -> ScodeResult<Self> {
+        let too_large = match serialize_header(&header, limits) {
+            Ok(_) => return Ok(Self::json(header)),
+            Err(error) => error,
+        };
+        let Some(object) = header.as_object() else {
+            return Err(too_large.into());
+        };
+        if object.get(field).is_none() || object.contains_key("pixels") {
+            return Err(too_large.into());
+        }
+        let mut split = object.clone();
+        let value = split.remove(field).unwrap_or_default();
+        split.insert(
+            PAYLOAD_JSON.into(),
+            serde_json::Value::String(field.to_owned()),
+        );
+        let payload = serde_json::to_vec(&value)
+            .map_err(|error| FrameError::Parse(format!("{field} not serializable: {error}")))?;
+        let payload_len = u32::try_from(payload.len())
+            .map_err(|_| FrameError::Parse("payload exceeds u32".into()))?;
+        let frame = Self {
+            header: serde_json::Value::Object(split),
+            payload,
+        };
+        let header_text = serialize_header(&frame.header, limits)?;
+        check_lengths(header_text.len() as u32, payload_len, limits)?;
+        Ok(frame)
+    }
+
+    /// Undoes [`Self::with_json_field`]: parses the payload as JSON into the field named by
+    /// `payload_json` and clears the payload. A frame without the marker is left untouched.
+    pub fn reassemble(&mut self) -> Result<(), FrameError> {
+        let Some(field) = self
+            .header
+            .get(PAYLOAD_JSON)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+        else {
+            return Ok(());
+        };
+        let value = serde_json::from_slice(&self.payload)
+            .map_err(|error| FrameError::Parse(format!("payload_json {field}: {error}")))?;
+        let Some(object) = self.header.as_object_mut() else {
+            return Err(FrameError::Parse(
+                "payload_json on a non-object header".into(),
+            ));
+        };
+        if object.contains_key(&field) {
+            return Err(FrameError::Parse(format!(
+                "{field} travels both in the header and in the payload"
+            )));
+        }
+        object.remove(PAYLOAD_JSON);
+        object.insert(field, value);
+        self.payload.clear();
+        Ok(())
     }
 
     /// Builds a frame, validating the pixel contract without writing anything.
@@ -272,6 +343,58 @@ mod tests {
                 FrameCodec::try_read_frame(&mut &bytes[..cut], &Limits::default()).unwrap_err();
             assert!(matches!(err, FrameError::Parse(_)), "cut {cut}: {err:?}");
         }
+    }
+
+    #[test]
+    fn large_json_field_travels_in_the_payload_and_back() {
+        let limits = Limits::default();
+        let mut header = serde_json::json!({
+            "id": 1, "gen": 0, "op": "status",
+            "params": {"prompt": "p".repeat(70_000)}
+        });
+        let frame = Frame::with_json_field(header.clone(), "params", &limits).unwrap();
+        assert_eq!(frame.payload.len(), 70_013);
+        assert_eq!(frame.header["payload_json"], "params");
+        assert!(frame.header.get("params").is_none());
+        assert!(
+            serde_json::to_string(&frame.header).unwrap().len() < 100,
+            "the split header must be small"
+        );
+        let mut bytes = Vec::new();
+        FrameCodec::write_frame(&mut bytes, &frame, &limits).unwrap();
+        let mut back = FrameCodec::read_frame(&mut bytes.as_slice(), &limits).unwrap();
+        back.reassemble().unwrap();
+        assert_eq!(back, Frame::json(header.clone()));
+        header["params"] = serde_json::json!({"page": 1});
+        let frame = Frame::with_json_field(header.clone(), "params", &limits).unwrap();
+        assert!(frame.payload.is_empty());
+        assert_eq!(frame.header, header);
+        let mut plain = Frame::json(header.clone());
+        plain.reassemble().unwrap();
+        assert_eq!(plain.header, header);
+        let mut bogus = Frame::json(serde_json::json!({"payload_json": "params"}));
+        bogus.payload = b"{not json".to_vec();
+        assert!(bogus.reassemble().is_err());
+    }
+
+    #[test]
+    fn a_pixel_header_never_splits_and_an_absent_field_is_refused() {
+        let limits = Limits::default();
+        let pixels = serde_json::json!({
+            "id": 1, "gen": 0, "ok": true,
+            "result": {"blob": "x".repeat(70_000)},
+            "pixels": {"inline": {"w": 2, "h": 2}}
+        });
+        let error = Frame::with_json_field(pixels, "result", &limits).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Parse);
+        assert!(error.message.contains("exceeds"), "{error:?}");
+        let error = Frame::with_json_field(
+            serde_json::json!({"id": 1, "op": "custom", "op2": "x".repeat(70_000)}),
+            "params",
+            &limits,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Parse);
     }
 
     #[test]

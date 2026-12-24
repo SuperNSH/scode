@@ -103,12 +103,14 @@ impl Channel {
         if !control.push(SendAncillaryMessage::ScmRights(fds)) {
             return Err(ScodeError::internal("ancillary buffer too small"));
         }
-        let sent = rustix::net::sendmsg(
-            self.stream.as_fd(),
-            &[std::io::IoSlice::new(&prefix)],
-            &mut control,
-            SendFlags::empty(),
-        )
+        let sent = retry_on_intr(|| {
+            rustix::net::sendmsg(
+                self.stream.as_fd(),
+                &[std::io::IoSlice::new(&prefix)],
+                &mut control,
+                SendFlags::empty(),
+            )
+        })
         .map_err(std::io::Error::from)?;
         if sent != PREFIX_LEN {
             return Err(ScodeError::new(
@@ -123,6 +125,38 @@ impl Channel {
     /// Writes one frame without fds.
     pub fn send_frame(&self, frame: &Frame) -> ScodeResult<()> {
         self.send(frame, &[])
+    }
+
+    /// Writes one small frame only if it goes out whole and at once: never waits for the
+    /// writer lock or for room in the socket (`MSG_DONTWAIT`). A frame that fits one socket
+    /// buffer chunk is either written completely or not at all, so the stream stays framed.
+    /// `Ok(false)`: another write is in progress or the socket is full; nothing was written.
+    pub fn try_send_frame(&self, frame: &Frame) -> ScodeResult<bool> {
+        let (prefix, header_text) = FrameCodec::encode(frame, &self.limits)?;
+        let Ok(_guard) = self.writer.try_lock() else {
+            return Ok(false);
+        };
+        let mut bytes = Vec::with_capacity(PREFIX_LEN + header_text.len() + frame.payload.len());
+        bytes.extend_from_slice(&prefix);
+        bytes.extend_from_slice(header_text.as_bytes());
+        bytes.extend_from_slice(&frame.payload);
+        let sent = retry_on_intr(|| {
+            rustix::net::sendmsg(
+                self.stream.as_fd(),
+                &[std::io::IoSlice::new(&bytes)],
+                &mut SendAncillaryBuffer::new(&mut []),
+                SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+            )
+        });
+        match sent {
+            Ok(sent) if sent == bytes.len() => Ok(true),
+            Ok(sent) => Err(ScodeError::new(
+                ErrorCode::Io,
+                format!("short non-blocking write: {sent}/{}", bytes.len()),
+            )),
+            Err(rustix::io::Errno::AGAIN) => Ok(false),
+            Err(error) => Err(std::io::Error::from(error).into()),
+        }
     }
 
     /// Signals the peer that no more frames will be written (the peer reads EOF afterwards).
@@ -165,15 +199,31 @@ impl Channel {
         Ok(Some(Received { frame, fds }))
     }
 
+    /// Receives the next frame that is not a [`started_notice`] (those serve the supervisor's
+    /// deadline only; a host that reads replies itself skips them). `Ok(None)` on clean EOF.
+    pub fn recv_reply(&mut self) -> ScodeResult<Option<Received>> {
+        loop {
+            let Some(received) = self.recv()? else {
+                return Ok(None);
+            };
+            if super::wire::as_started_notice(&received.frame.header).is_none() {
+                return Ok(Some(received));
+            }
+        }
+    }
+
     fn recv_prefix_chunk(&mut self, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> ScodeResult<usize> {
         let mut control = Control::new();
         let mut control = RecvAncillaryBuffer::new(&mut control.0);
-        let msg = rustix::net::recvmsg(
-            self.stream.as_fd(),
-            &mut [std::io::IoSliceMut::new(buf)],
-            &mut control,
-            RecvFlags::empty(),
-        )
+        let msg = retry_on_intr(|| {
+            rustix::net::recvmsg(
+                self.stream.as_fd(),
+                &mut [std::io::IoSliceMut::new(buf)],
+                &mut control,
+                // why: fds a service hands over must not outlive the host's exec boundary.
+                RecvFlags::CMSG_CLOEXEC,
+            )
+        })
         .map_err(std::io::Error::from)?;
         for message in control.drain() {
             if let RecvAncillaryMessage::ScmRights(received) = message {
@@ -232,6 +282,19 @@ pub fn verify_shm_fd(fd: BorrowedFd, len: u64) -> ScodeResult<()> {
 
 fn poisoned() -> ScodeError {
     ScodeError::internal("channel writer lock poisoned")
+}
+
+/// Runs a socket call again when a signal interrupts it: `EINTR` means nothing was
+/// transferred, so the retry neither duplicates nor loses a frame.
+pub(crate) fn retry_on_intr<T>(
+    mut call: impl FnMut() -> rustix::io::Result<T>,
+) -> rustix::io::Result<T> {
+    loop {
+        match call() {
+            Err(rustix::io::Errno::INTR) => continue,
+            other => return other,
+        }
+    }
 }
 
 #[cfg(test)]

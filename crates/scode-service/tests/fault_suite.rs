@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use scode_proto::ErrorCode;
 use scode_service::ipc::{Op, PixelSource, Reply};
-use scode_service::supervisor::{Launch, ServiceState, Supervisor, SupervisorConfig};
+use scode_service::supervisor::{Launch, ServiceState, Supervisor};
 
 fn request(
     supervisor: &Supervisor,
@@ -544,41 +544,6 @@ static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial_lock() -> std::sync::MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(|guard| guard.into_inner())
-}
-
-#[test]
-fn f10_cgroup_memory_max_outcome_on_this_box() {
-    let dir = scratch("cgroup");
-    let supervisor = Supervisor::new(config(&dir));
-    let (_path, doc) = write_doc(&dir, "a.pdf", b"doc");
-    let handle = spawn(&supervisor, doc, args("cgroup-selftest")).unwrap();
-    let delivered = request(&supervisor, &handle, Op::Status, Duration::from_secs(5)).unwrap();
-    let Reply::Ok(frame) = &delivered.reply else {
-        panic!("{:?}", delivered.reply);
-    };
-    eprintln!("cgroup selftest: {}", frame.result["cgroup"]);
-    assert_eq!(
-        frame.result["cgroup"]["created"], false,
-        "cgroup unexpectedly available: {}",
-        frame.result["cgroup"]
-    );
-    assert_eq!(frame.result["cgroup"]["code"], "E_UNSUPPORTED");
-    let limited = Supervisor::new(SupervisorConfig {
-        memory_limit: Some(256 * 1024 * 1024),
-        ..config(&dir)
-    });
-    let stats = limited.stats();
-    eprintln!("supervisor memory_limit status: {:?}", stats.memory_limit);
-    assert!(
-        matches!(
-            stats.memory_limit,
-            scode_service::supervisor::MemoryLimitStatus::MemtagOnly(_)
-        ),
-        "{:?}",
-        stats.memory_limit
-    );
-    supervisor.close(&handle).unwrap();
-    assert!(wait_zero_threads(&supervisor));
 }
 
 fn logged_grandchild(log: &std::path::Path) -> Option<i32> {

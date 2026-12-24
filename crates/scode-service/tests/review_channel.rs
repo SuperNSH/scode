@@ -1,5 +1,7 @@
 //! Review B: `SCM_RIGHTS` receive paths — truncated control buffer, fds closed on drop,
-//! non-memfd fds, the per-frame fd count cap, zero-length fd messages.
+//! non-memfd fds, the per-frame fd count cap, zero-length fd messages, close-on-exec of
+//! received fds. Every test holds the file's serial lock: the fd-count probes need the
+//! process's fd table to be quiet.
 
 use std::io::Write;
 use std::mem::MaybeUninit;
@@ -136,6 +138,7 @@ fn b2b_sixteen_fds_in_one_message_extras_closed_by_kernel() {
 
 #[test]
 fn b2_f04_max_fds_per_frame_is_not_the_receive_cap() {
+    let _serial = serial();
     let (host, mut service) = Channel::pair(Limits::default()).unwrap();
     let fds = memfd(16);
     let prefix = prefix(HEADER.len() as u32, 0);
@@ -283,6 +286,7 @@ fn b6_truncated_frame_after_fds_is_parse_and_fds_closed() {
 
 #[test]
 fn b7_eof_inside_frame_is_parse_even_with_fds_in_flight() {
+    let _serial = serial();
     let (host, mut service) = Channel::pair(Limits::default()).unwrap();
     let fds = memfd(1);
     let writer = std::thread::spawn(move || {
@@ -299,6 +303,7 @@ fn b7_eof_inside_frame_is_parse_even_with_fds_in_flight() {
 
 #[test]
 fn b8_split_prefix_without_fds_reassembles() {
+    let _serial = serial();
     let (host, mut service) = Channel::pair(Limits::default()).unwrap();
     let prefix = prefix(HEADER.len() as u32, 0);
     let writer = std::thread::spawn(move || {
@@ -313,4 +318,35 @@ fn b8_split_prefix_without_fds_reassembles() {
     assert!(received.fds.is_empty());
     assert_eq!(received.frame.header["id"], 1);
     assert!(matches!(service.recv(), Ok(None)));
+}
+
+#[test]
+fn b9_received_fds_are_close_on_exec_and_do_not_leak_into_children() {
+    let _serial = serial();
+    let (host, mut service) = Channel::pair(Limits::default()).unwrap();
+    let fds = memfd(1);
+    let prefix = prefix(HEADER.len() as u32, 0);
+    let writer = std::thread::spawn(move || {
+        send_raw_fds(&host, &prefix, &fds);
+        host.stream().write_all(HEADER).unwrap();
+        let _ = host.shutdown_write();
+    });
+    let received = service.recv().unwrap().expect("frame");
+    writer.join().unwrap();
+    assert_eq!(received.fds.len(), 1);
+    let listing = std::process::Command::new("/bin/ls")
+        .args(["-l", "/proc/self/fd"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("ls");
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    eprintln!("b9: child sees {}\n{listing}", listing.lines().count());
+    assert!(
+        !listing.contains("memfd:"),
+        "the received memfd leaked through exec:\n{listing}"
+    );
+    drop(received);
+    drop(service);
 }

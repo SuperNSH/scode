@@ -8,7 +8,7 @@
 //! * [`locator`] — `ServiceLocator` for bundled and data-dir service bundles.
 //! * [`sandbox`] — `PlatformSandbox` trait and `SandboxPolicy`; the Linux implementation lives in
 //!   [`sandbox::linux`].
-//! * [`cgroup`] — best-effort cgroup v2 `memory.max` helper.
+//! * [`cgroup`] — per-service `MemoryMax` through a `systemd-run --user --scope` (best effort, honest status).
 //!
 //! Pure Rust, std threads + parking_lot, no tokio, `#![forbid(unsafe_code)]`.
 
