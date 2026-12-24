@@ -40,7 +40,7 @@ use serde_json::{Value, json};
 
 use crate::cgroup::CgroupV2;
 use crate::ipc::{
-    Channel, Delivered, Frame, Limits, Op, PixelSource, Reply, Request, verify_shm_fd,
+    Channel, Delivered, Frame, Limits, Op, PixelSource, Received, Reply, Request, verify_shm_fd,
 };
 use crate::locator::{BundledRoot, DataDir, ServiceId, ServiceLocator};
 use crate::sandbox::SandboxPolicy;
@@ -700,8 +700,15 @@ impl Supervisor {
         let started = Instant::now();
         let deadline = started + timeout;
         let request = Request::new(id, generation, op, params);
-        let header = serde_json::to_value(&request)
-            .map_err(|error| ScodeError::internal(format!("request: {error}")))?;
+        let frame = match serde_json::to_value(&request)
+            .map_err(|error| ScodeError::internal(format!("request: {error}")))
+            .and_then(|header| Frame::with_json_field(header, "params", &self.inner.limits))
+        {
+            Ok(frame) => frame,
+            // why: the host's own request does not fit the wire; the service never saw it,
+            // so this is not a fault and must not quarantine the key.
+            Err(error) => return Err(error),
+        };
         let waiter = Arc::new(Waiter {
             id,
             generation,
@@ -717,7 +724,7 @@ impl Supervisor {
                 ),
             );
         }
-        if let Err(error) = service.writer.send_frame(&Frame::json(header)) {
+        if let Err(error) = service.writer.send_frame(&frame) {
             service.waiters.lock().remove(&id);
             fault(&self.inner, service, Fault::Write(error.to_string()), None);
             return Err(ScodeError::new(
@@ -1131,26 +1138,26 @@ fn read_loop(
             }
             Err(error) => return Fault::Protocol(error.to_string()),
         };
-        let Ok(reply) = Reply::from_header(&received.frame.header) else {
-            return Fault::Protocol(format!(
-                "unparseable reply header: {}",
-                received.frame.header
-            ));
+        let Received { mut frame, fds } = received;
+        if let Err(error) = frame.reassemble() {
+            return Fault::Protocol(format!("reply payload: {error}"));
+        }
+        let Ok(reply) = Reply::from_header(&frame.header) else {
+            return Fault::Protocol(format!("unparseable reply header: {}", frame.header));
         };
         if reply.generation() != service.generation.load(Ordering::Acquire) {
             inner.stale_dropped.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        if let Reply::Ok(frame) = &reply
-            && matches!(frame.pixels, Some(PixelSource::Shm(_)))
-            && received.fds.is_empty()
+        if let Reply::Ok(answer) = &reply
+            && matches!(answer.pixels, Some(PixelSource::Shm(_)))
+            && fds.is_empty()
         {
             return Fault::Protocol("shm reply without an fd".into());
         }
-        if let Reply::Ok(frame) = &reply
-            && let Some(PixelSource::Shm(shm)) = frame.pixels
-            && let Some(reason) = received
-                .fds
+        if let Reply::Ok(answer) = &reply
+            && let Some(PixelSource::Shm(shm)) = answer.pixels
+            && let Some(reason) = fds
                 .iter()
                 .find_map(|fd| verify_shm_fd(fd.as_fd(), shm.len).err())
         {
@@ -1162,8 +1169,8 @@ fn read_loop(
         if let Some(waiter) = service.waiters.lock().remove(&reply.id()) {
             waiter.settle(Ok(Delivered {
                 reply,
-                pixels: received.frame.payload,
-                fds: received.fds,
+                pixels: frame.payload,
+                fds,
                 elapsed: Duration::ZERO,
             }));
         }

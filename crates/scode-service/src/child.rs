@@ -274,25 +274,14 @@ pub fn run_concurrent_on(mut channel: Channel, mut dispatch: impl Dispatch) -> E
             }
         };
         drop(received.fds);
-        let id = received
-            .frame
-            .header
-            .get("id")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let generation = received
-            .frame
-            .header
-            .get("gen")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as u32;
-        let request: Request = match serde_json::from_value(received.frame.header) {
+        let RequestParts { id, generation } = RequestParts::of(&received.frame.header);
+        let request = match parse_request(received.frame) {
             Ok(request) => request,
             Err(error) => {
                 let reply = Reply::error(
                     id,
                     generation,
-                    WireError::new(ErrorCode::Parse, format!("request header: {error}"), None),
+                    WireError::new(ErrorCode::Parse, error, None),
                 );
                 if channel.send_frame(&Frame::json(reply.to_header())).is_err() {
                     return ExitCode::from(EXIT_SOCKET);
@@ -374,15 +363,7 @@ fn worker_loop(
         let outcome = if hook.is_cancelled(job.request.generation) {
             Err(cancelled_error("cancelled before start"))
         } else {
-            match catch_unwind(AssertUnwindSafe(|| dispatch.call(&job.request))) {
-                Ok(Ok(answer)) => Ok(answer),
-                Ok(Err(error)) => Err(WireError::from_scode(&error)),
-                Err(payload) => Err(WireError::new(
-                    ErrorCode::Internal,
-                    "dispatch panicked",
-                    Some(panic_message(payload.as_ref())),
-                )),
-            }
+            dispatch_result(&mut dispatch, &job.request)
         };
         let _ = done.send((job.request.id, job.request.generation, outcome));
         let _ = rustix::io::write(&wake, &[1]);
@@ -394,33 +375,88 @@ fn cancelled_error(detail: &str) -> WireError {
     WireError::new(ErrorCode::Cancelled, "cancelled", Some(detail.to_owned()))
 }
 
+fn dispatch_result(dispatch: &mut impl Dispatch, request: &Request) -> Result<Answer, WireError> {
+    match catch_unwind(AssertUnwindSafe(|| dispatch.call(request))) {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(error)) => Err(WireError::from_scode(&error)),
+        Err(payload) => Err(WireError::new(
+            ErrorCode::Internal,
+            "dispatch panicked",
+            Some(panic_message(payload.as_ref())),
+        )),
+    }
+}
+
+/// Writes one reply. An error reply is capped ([`WireError::capped`]); an ok reply without
+/// pixels moves a result that does not fit the header into the payload
+/// ([`Frame::with_json_field`]). When encoding still fails, nothing has been written yet, so
+/// the host gets a short `E_UNSUPPORTED "reply too large"` for the same id instead of a
+/// dropped reply or a dead service.
 fn write_outcome(
     channel: &Channel,
     id: u64,
     generation: u32,
     outcome: Result<Answer, WireError>,
 ) -> ScodeResult<()> {
-    match outcome {
-        Err(error) => channel.send_frame(&Frame::json(
-            Reply::error(id, generation, error).to_header(),
-        )),
-        Ok(answer) => {
-            let reply = Reply::ok(id, generation, answer.result, answer.pixels);
-            let fds: Vec<BorrowedFd<'_>> = answer.fds.iter().map(OwnedFd::as_fd).collect();
-            let frame = Frame {
-                header: reply.to_header(),
-                payload: answer.payload,
-            };
-            match channel.send(&frame, &fds) {
-                Ok(()) => Ok(()),
-                Err(error) if matches!(error.code, ErrorCode::Parse) => {
-                    let _ = writeln!(std::io::stderr(), "scode-service: reply rejected: {error}");
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            }
+    let result = match outcome {
+        Err(error) => {
+            let summary = format!("{}: {}", error.code, error.message);
+            channel
+                .send_frame(&Frame::json(
+                    Reply::error(id, generation, error.capped()).to_header(),
+                ))
+                .map_err(|error| (error, summary))
         }
+        Ok(answer) => send_answer(channel, id, generation, answer),
+    };
+    match result {
+        Ok(()) => Ok(()),
+        // why: encoding fails before any byte is written, so the host still gets exactly one
+        // reply for this id, in order, and the service stays alive.
+        Err((error, summary)) if matches!(error.code, ErrorCode::Parse) => {
+            let _ = writeln!(std::io::stderr(), "scode-service: reply rejected: {error}");
+            let detail = head(&format!("{summary} ({error})"), 256);
+            channel.send_frame(&Frame::json(
+                Reply::error(
+                    id,
+                    generation,
+                    WireError::new(ErrorCode::Unsupported, "reply too large", Some(detail)),
+                )
+                .to_header(),
+            ))
+        }
+        Err((error, _)) => Err(error),
     }
+}
+
+fn send_answer(
+    channel: &Channel,
+    id: u64,
+    generation: u32,
+    answer: Answer,
+) -> Result<(), (ScodeError, String)> {
+    let reply = Reply::ok(id, generation, answer.result, answer.pixels);
+    let frame = if answer.pixels.is_some() {
+        Frame {
+            header: reply.to_header(),
+            payload: answer.payload,
+        }
+    } else {
+        Frame::with_json_field(reply.to_header(), "result", channel.limits())
+            .map_err(|error| (error, "ok reply".to_owned()))?
+    };
+    let fds: Vec<BorrowedFd<'_>> = answer.fds.iter().map(OwnedFd::as_fd).collect();
+    channel
+        .send(&frame, &fds)
+        .map_err(|error| (error, "ok reply".to_owned()))
+}
+
+fn head(text: &str, max: usize) -> String {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
 }
 
 fn wake_pipe() -> ScodeResult<(OwnedFd, OwnedFd)> {
@@ -461,80 +497,42 @@ pub fn run_on(mut channel: Channel, mut dispatch: impl Dispatch) -> ExitCode {
             }
         };
         drop(received.fds);
-        let header = &received.frame.header;
-        let id = header.get("id").and_then(Value::as_u64).unwrap_or(0);
-        let generation = header.get("gen").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let request: Request = match serde_json::from_value(header.clone()) {
+        let RequestParts { id, generation } = RequestParts::of(&received.frame.header);
+        let request = match parse_request(received.frame) {
             Ok(request) => request,
             Err(error) => {
                 let reply = Reply::error(
                     id,
                     generation,
-                    WireError::new(ErrorCode::Parse, format!("request header: {error}"), None),
+                    WireError::new(ErrorCode::Parse, error, None),
                 );
-                if send_reply(&channel, id, generation, reply, &[], &[]).is_err() {
+                if channel.send_frame(&Frame::json(reply.to_header())).is_err() {
                     return ExitCode::from(EXIT_SOCKET);
                 }
                 continue;
             }
         };
-        let outcome = catch_unwind(AssertUnwindSafe(|| dispatch.call(&request)));
-        let answer = match outcome {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(error)) => {
-                let reply = Reply::error(
-                    request.id,
-                    request.generation,
-                    WireError::from_scode(&error),
-                );
-                if send_reply(&channel, request.id, request.generation, reply, &[], &[]).is_err() {
-                    return ExitCode::from(EXIT_SOCKET);
-                }
-                continue;
-            }
-            Err(payload) => {
-                let message = panic_message(payload.as_ref());
-                let reply = Reply::error(
-                    request.id,
-                    request.generation,
-                    WireError::new(ErrorCode::Internal, "dispatch panicked", Some(message)),
-                );
-                if send_reply(&channel, request.id, request.generation, reply, &[], &[]).is_err() {
-                    return ExitCode::from(EXIT_SOCKET);
-                }
-                continue;
-            }
-        };
-        let reply = Reply::ok(request.id, request.generation, answer.result, answer.pixels);
-        let fds: Vec<BorrowedFd<'_>> = answer.fds.iter().map(OwnedFd::as_fd).collect();
-        let frame = Frame {
-            header: reply.to_header(),
-            payload: answer.payload,
-        };
-        if let Err(error) = channel.send(&frame, &fds) {
-            if !matches!(error.code, ErrorCode::Parse) {
-                return ExitCode::from(EXIT_SOCKET);
-            }
-            let _ = writeln!(std::io::stderr(), "scode-service: reply rejected: {error}");
+        let outcome = dispatch_result(&mut dispatch, &request);
+        if write_outcome(&channel, request.id, request.generation, outcome).is_err() {
+            return ExitCode::from(EXIT_SOCKET);
         }
     }
 }
 
-fn send_reply(
-    channel: &Channel,
+/// `id` and `gen` of a request header, read before anything else so even a malformed request
+/// is answered under the right identity.
+struct RequestParts {
     id: u64,
     generation: u32,
-    reply: Reply,
-    payload: &[u8],
-    fds: &[BorrowedFd<'_>],
-) -> ScodeResult<()> {
-    debug_assert_eq!(reply.id(), id);
-    debug_assert_eq!(reply.generation(), generation);
-    let frame = Frame {
-        header: reply.to_header(),
-        payload: payload.to_vec(),
-    };
-    channel.send(&frame, fds)
+}
+
+impl RequestParts {
+    fn of(header: &Value) -> Self {
+        Self {
+            id: header.get("id").and_then(Value::as_u64).unwrap_or(0),
+            generation: header.get("gen").and_then(Value::as_u64).unwrap_or(0) as u32,
+        }
+    }
 }
 
 /// Dups fd 1 into a [`Channel`] (safe: via [`std::io::stdout`]).
@@ -598,6 +596,15 @@ pub fn shm_answer(slot: u64, result: Value, w: u32, h: u32, bytes: Vec<u8>) -> S
         payload: Vec::new(),
         fds: vec![fd],
     })
+}
+
+/// Reassembles a request whose params travelled in the payload ([`Frame::with_json_field`])
+/// and parses its header as a [`Request`]; `Err` carries the reason to refuse it with.
+fn parse_request(mut frame: Frame) -> Result<Request, String> {
+    frame
+        .reassemble()
+        .map_err(|error| format!("request payload: {error}"))?;
+    serde_json::from_value(frame.header).map_err(|error| format!("request header: {error}"))
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {

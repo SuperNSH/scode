@@ -75,6 +75,37 @@ pub struct WireError {
     pub detail: Option<String>,
 }
 
+/// Longest error message a reply carries, in bytes; a longer one is cut to this length.
+pub const MAX_ERROR_MESSAGE: usize = 4096;
+/// Longest error detail a reply carries, in bytes; a longer one is cut to this length.
+pub const MAX_ERROR_DETAIL: usize = 16 * 1024;
+
+impl WireError {
+    /// Cuts `message` to [`MAX_ERROR_MESSAGE`] and `detail` to [`MAX_ERROR_DETAIL`] bytes
+    /// (on character boundaries), keeping the code: an unbounded error text could never fit
+    /// the 64 KiB header.
+    #[must_use]
+    pub fn capped(self) -> Self {
+        Self {
+            message: cut(self.message, MAX_ERROR_MESSAGE),
+            detail: self.detail.map(|detail| cut(detail, MAX_ERROR_DETAIL)),
+            ..self
+        }
+    }
+}
+
+fn cut(mut text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text
+}
+
 impl WireError {
     /// Builds a wire error from a [`scode_proto::ScodeError`].
     #[must_use]
@@ -397,6 +428,21 @@ mod tests {
             Reply::from_header(&serde_json::json!({"id": 1, "gen": 0, "ok": "yes"})).is_err(),
             "a non-boolean ok must not parse"
         );
+    }
+
+    #[test]
+    fn capped_cuts_on_character_boundaries() {
+        let error = WireError::new(
+            ErrorCode::Io,
+            "é".repeat(3000),
+            Some("x".repeat(16 * 1024 + 3)),
+        )
+        .capped();
+        assert_eq!(error.message.len(), 4096);
+        assert_eq!(error.message.chars().count(), 2048);
+        assert_eq!(error.detail.as_deref().map(str::len), Some(16 * 1024));
+        let short = WireError::new(ErrorCode::Io, "m", None);
+        assert_eq!(short.clone().capped(), short);
     }
 
     #[test]
