@@ -5,13 +5,18 @@
 //! `is_protected_home_scan`, `is_under_allowed_read_root`, `READ_ONLY_FS_TOOLS`) and
 //! `ext/core/src/acp_questions.rs` (typed elicitation forms), Apache-2.0.
 //!
-//! Pure and lexical: roots must be canonical (the service canonicalises the workspace at
-//! `open`); `.`/`..` segments are folded without touching the filesystem. Targets that cannot
-//! be placed lexically are unresolvable and refused: a `file://` URL with a host part,
-//! percent-encoded path syntax (the agent CLI may decode it), `$`-expansions, leading
-//! whitespace. This is a policy screen in front of the user's consent, **not** a sandbox: the
-//! agent CLI runs with the user's own rights (see `research/notes/core-acp.md`, security review).
+//! Targets are resolved the way the kernel would ([`resolve`]: symlinks followed as far as the
+//! path exists, `..` folded after them, the not-yet-existing tail appended lexically) under
+//! canonical `roots` (the service canonicalises the workspace at `open`). A call is
+//! auto-allowed only when it names at least one target, every target resolves inside the roots
+//! and it is read-only (or the host opted into `autoApprove` and the call runs no command).
+//! Targets that cannot be placed are refused: a `file://` URL with a host part, percent-encoded
+//! path syntax (the agent CLI may decode it), `$`-expansions, leading whitespace, a dangling
+//! symlink or a symlink loop. This is a policy screen in front of the user's consent, **not** a
+//! sandbox: the agent CLI runs with the user's own rights (see `research/notes/core-acp.md`,
+//! security review).
 
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -134,7 +139,8 @@ fn path_of(target: &str) -> Option<&str> {
     }
 }
 
-/// Lexically resolves `target` against `base`. `None` for targets that cannot be placed
+/// Joins `target` to `base` (`file://` stripped, `.` dropped); `..` segments are kept for
+/// [`resolve`], which folds them after symlinks. `None` for targets that cannot be placed
 /// inside a POSIX workspace: a Windows drive prefix, a `\\` root, a `~` path, a `file://` URL
 /// with a host part (`file:///x` is absolute), percent-encoded path syntax, `$` or leading
 /// whitespace.
@@ -159,9 +165,7 @@ pub fn lexical_join(base: &Path, target: &str) -> Option<PathBuf> {
         match component {
             Component::RootDir => out.push("/"),
             Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
+            Component::ParentDir => out.push(".."),
             Component::Normal(part) => out.push(part),
             Component::Prefix(_) => return None,
         }
@@ -169,8 +173,84 @@ pub fn lexical_join(base: &Path, target: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-fn is_under_roots(resolved: &Path, roots: &[PathBuf]) -> bool {
-    roots.iter().any(|root| resolved.starts_with(root))
+/// Resolves `path` the way the kernel would as far as it exists: every existing component is
+/// canonicalised (symlinks followed, `..` folded afterwards), the not-yet-existing tail is
+/// appended lexically. `None` when an existing component cannot be resolved (a dangling
+/// symlink, a loop, a missing permission) or a prefix is not POSIX.
+#[must_use]
+pub fn resolve(path: &Path) -> Option<PathBuf> {
+    let mut resolved = PathBuf::new();
+    let mut missing = false;
+    for component in path.components() {
+        match component {
+            Component::RootDir => resolved.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                let candidate = resolved.join(name);
+                if !missing {
+                    match std::fs::symlink_metadata(&candidate) {
+                        Ok(_) => {
+                            resolved = std::fs::canonicalize(&candidate).ok()?;
+                            continue;
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => missing = true,
+                        Err(_) => return None,
+                    }
+                }
+                resolved = candidate;
+            }
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(resolved)
+}
+
+/// Why a target is not inside the roots.
+#[derive(Debug, PartialEq, Eq)]
+enum Outside {
+    /// Cannot be placed at all.
+    Unplaceable,
+    /// Resolves to a path outside every root.
+    Outside,
+}
+
+fn place<'a>(roots: &'a [PathBuf], target: &str) -> Result<&'a PathBuf, Outside> {
+    let root = roots.first().ok_or(Outside::Unplaceable)?;
+    let joined = lexical_join(root, target).ok_or(Outside::Unplaceable)?;
+    let resolved = resolve(&joined).ok_or(Outside::Unplaceable)?;
+    roots
+        .iter()
+        .find(|root| resolved.starts_with(root))
+        .ok_or(Outside::Outside)
+}
+
+/// Whether a tool call's `rawInput` carries a shell command: an object key `command`/`cmd`
+/// (any case) holding a non-empty string or list, at any depth.
+#[must_use]
+pub fn holds_command(raw_input: Option<&Value>) -> bool {
+    fn any(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => map.iter().any(|(key, value)| {
+                let key = key.to_ascii_lowercase();
+                if matches!(key.as_str(), "command" | "cmd")
+                    && match value {
+                        Value::String(text) => !text.trim().is_empty(),
+                        Value::Array(items) => !items.is_empty(),
+                        _ => false,
+                    }
+                {
+                    return true;
+                }
+                any(value)
+            }),
+            Value::Array(items) => items.iter().any(any),
+            _ => false,
+        }
+    }
+    any(raw_input.unwrap_or(&Value::Null))
 }
 
 fn is_protected_home_scan(tool_name: &str) -> bool {
@@ -199,13 +279,15 @@ fn is_protected_home_scan(tool_name: &str) -> bool {
     PROTECTED.iter().any(|t| lower.contains(t))
 }
 
-/// The screen. `target` is the tool's path (if any), `roots` the workspace root(s).
-/// Returns the decision and a human reason.
+/// The screen. `targets` are the tool's paths (every `toolCall.locations[].path`, the legacy
+/// `path`s), `raw_input` its `rawInput`, `roots` the canonical workspace root(s). Returns the
+/// decision and a human reason. A call that names no target is never auto-allowed.
 #[must_use]
 pub fn evaluate(
     tool_name: Option<&str>,
     tool_kind: Option<&str>,
-    target: Option<&str>,
+    targets: &[&str],
+    raw_input: Option<&Value>,
     auto_approve: bool,
     roots: &[PathBuf],
 ) -> (Decision, String) {
@@ -214,44 +296,64 @@ pub fn evaluate(
     {
         return (Decision::Deny, "scan of the home directory refused".into());
     }
-    let read_only = is_read_only_tool(tool_name, tool_kind);
+    let name = tool_name.unwrap_or("tool");
     decide(
-        read_only,
-        target,
+        is_read_only_tool(tool_name, tool_kind),
+        targets,
+        tool_kind == Some("execute") || holds_command(raw_input),
         auto_approve,
         roots,
-        tool_name.unwrap_or("tool"),
+        name,
     )
 }
 
 fn decide(
     read_only: bool,
-    target: Option<&str>,
+    targets: &[&str],
+    command: bool,
     auto_approve: bool,
     roots: &[PathBuf],
     name: &str,
 ) -> (Decision, String) {
-    if let Some(target) = target {
-        let inside = roots
-            .first()
-            .and_then(|root| lexical_join(root, target))
-            .is_some_and(|resolved| is_under_roots(&resolved, roots));
-        if !inside {
-            return (
-                Decision::Deny,
-                format!("target {target} resolves outside the workspace"),
-            );
+    let targets: Vec<&str> = targets
+        .iter()
+        .copied()
+        .filter(|target| !target.trim().is_empty())
+        .collect();
+    if targets.is_empty() {
+        return (
+            Decision::Ask,
+            format!("{name} names no target inside the workspace: needs consent"),
+        );
+    }
+    for target in &targets {
+        match place(roots, target) {
+            Ok(_) => {}
+            Err(Outside::Outside) => {
+                return (
+                    Decision::Deny,
+                    format!("target {target} resolves outside the workspace"),
+                );
+            }
+            Err(Outside::Unplaceable) => {
+                return (
+                    Decision::Deny,
+                    format!("target {target} cannot be placed inside the workspace"),
+                );
+            }
         }
-        if read_only {
-            return (
-                Decision::Allow,
-                format!("read-only {name} inside the workspace"),
-            );
-        }
-        return ask_or_allow(auto_approve, name);
     }
     if read_only {
-        return (Decision::Allow, format!("read-only {name}"));
+        return (
+            Decision::Allow,
+            format!("read-only {name} inside the workspace"),
+        );
+    }
+    if command {
+        return (
+            Decision::Ask,
+            format!("{name} runs a command: needs consent"),
+        );
     }
     ask_or_allow(auto_approve, name)
 }
@@ -475,27 +577,33 @@ mod tests {
         vec![PathBuf::from("/ws/proj")]
     }
 
+    fn d(tool: Option<&str>, kind: Option<&str>, targets: &[&str], auto: bool) -> Decision {
+        evaluate(tool, kind, targets, None, auto, &roots()).0
+    }
+
     #[test]
     fn read_only_inside_is_allowed_without_asking() {
         assert_eq!(
-            evaluate(Some("read_file"), None, Some("src/lib.rs"), false, &roots()).0,
+            d(Some("read_file"), None, &["src/lib.rs"], false),
             Decision::Allow
         );
-        assert_eq!(
-            evaluate(Some("edit"), None, Some("src/lib.rs"), false, &roots()).0,
-            Decision::Ask
-        );
+        assert_eq!(d(Some("edit"), None, &["src/lib.rs"], false), Decision::Ask);
     }
 
     #[test]
     fn outside_root_is_denied_without_asking() {
         for target in ["../etc/passwd", "/etc/passwd", "src/../../x", "C:\\x"] {
             assert_eq!(
-                evaluate(Some("read_file"), None, Some(target), true, &roots()).0,
+                d(Some("read_file"), None, &[target], true),
                 Decision::Deny,
                 "{target}"
             );
         }
+        assert_eq!(
+            d(Some("read_file"), None, &["src/lib.rs", "../x"], true),
+            Decision::Deny,
+            "every target must be inside"
+        );
     }
 
     #[test]
@@ -510,7 +618,7 @@ mod tests {
             " x",
         ] {
             assert_eq!(
-                evaluate(Some("read_file"), None, Some(target), true, &roots()).0,
+                d(Some("read_file"), None, &[target], true),
                 Decision::Deny,
                 "{target}"
             );
@@ -524,6 +632,11 @@ mod tests {
             lexical_join(&roots()[0], "file:///etc/passwd"),
             Some(PathBuf::from("/etc/passwd"))
         );
+        assert_eq!(
+            lexical_join(&roots()[0], "src/../x"),
+            Some(PathBuf::from("/ws/proj/src/../x")),
+            "`..` is left for resolve"
+        );
     }
 
     #[test]
@@ -531,19 +644,12 @@ mod tests {
         for kind in ["edit", "delete", "execute", "write", "fetch"] {
             assert!(!is_read_only_tool(Some("read_file"), Some(kind)), "{kind}");
             assert_eq!(
-                evaluate(
-                    Some("read_file"),
-                    Some(kind),
-                    Some("src/x"),
-                    false,
-                    &roots()
-                )
-                .0,
+                d(Some("read_file"), Some(kind), &["src/x"], false),
                 Decision::Ask,
                 "{kind}"
             );
             assert_eq!(
-                evaluate(Some("read_file"), Some(kind), Some("../x"), false, &roots()).0,
+                d(Some("read_file"), Some(kind), &["../x"], false),
                 Decision::Deny,
                 "{kind}"
             );
@@ -555,15 +661,121 @@ mod tests {
     #[test]
     fn auto_approve_only_short_circuits_the_ask() {
         assert_eq!(
-            evaluate(Some("edit"), None, Some("src/lib.rs"), true, &roots()).0,
+            d(Some("edit"), None, &["src/lib.rs"], true),
             Decision::Allow
         );
+        assert_eq!(d(Some("edit"), None, &["../x"], true), Decision::Deny);
         assert_eq!(
-            evaluate(Some("edit"), None, Some("../x"), true, &roots()).0,
+            d(Some("find ~ -name secret"), None, &[], true),
+            Decision::Deny
+        );
+    }
+
+    #[test]
+    fn no_target_is_never_auto_allowed() {
+        assert_eq!(d(Some("edit"), None, &[], true), Decision::Ask);
+        assert_eq!(d(Some("read"), Some("read"), &[], true), Decision::Ask);
+        assert_eq!(d(Some("read_file"), None, &["", " "], true), Decision::Ask);
+        assert_eq!(d(None, Some("read"), &[], false), Decision::Ask);
+    }
+
+    #[test]
+    fn a_command_in_the_raw_input_or_an_execute_is_never_auto_approved() {
+        for raw in [
+            serde_json::json!({ "command": "ls" }),
+            serde_json::json!({ "rawParams": { "Cmd": ["sh"] } }),
+            serde_json::json!([{ "command": "x" }]),
+        ] {
+            assert!(holds_command(Some(&raw)), "{raw}");
+            assert_eq!(
+                evaluate(Some("edit"), None, &["src/x"], Some(&raw), true, &roots()).0,
+                Decision::Ask,
+                "{raw}"
+            );
+        }
+        for raw in [
+            serde_json::json!({ "path": "src/x", "oldText": "a", "newText": "b" }),
+            serde_json::json!({ "command": "" }),
+            serde_json::json!({ "cmd": [] }),
+            serde_json::json!(null),
+        ] {
+            assert!(!holds_command(Some(&raw)), "{raw}");
+        }
+        assert!(!holds_command(None));
+        assert_eq!(
+            d(None, Some("execute"), &["src/x"], true),
+            Decision::Ask,
+            "an execute is a command"
+        );
+        assert_eq!(d(None, Some("execute"), &["src/x"], false), Decision::Ask);
+    }
+
+    #[test]
+    fn resolve_follows_symlinks_folds_dotdot_after_them_and_keeps_the_missing_tail() {
+        let dir = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        std::fs::write(root.join("dir/file"), "x").unwrap();
+        std::os::unix::fs::symlink(root.join("dir/file"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink("/etc", root.join("etc")).unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(root.join("loop_b"), root.join("loop_a")).unwrap();
+        std::os::unix::fs::symlink(root.join("loop_a"), root.join("loop_b")).unwrap();
+        assert_eq!(
+            resolve(&root.join("dir/../link")),
+            Some(root.join("dir/file"))
+        );
+        assert_eq!(
+            resolve(&root.join("link/../file")),
+            Some(root.join("dir/file"))
+        );
+        assert_eq!(
+            resolve(&root.join("etc/passwd")),
+            Some(PathBuf::from("/etc/passwd"))
+        );
+        assert_eq!(
+            resolve(&root.join("etc/../etc/passwd")),
+            Some(PathBuf::from("/etc/passwd"))
+        );
+        assert_eq!(
+            resolve(&root.join("dir/new/file")),
+            Some(root.join("dir/new/file"))
+        );
+        assert_eq!(
+            resolve(&root.join("dir/new/../file")),
+            Some(root.join("dir/file"))
+        );
+        assert_eq!(resolve(&root.join("missing/../x")), Some(root.join("x")));
+        assert_eq!(resolve(&root.join("dangling")), None);
+        assert_eq!(resolve(&root.join("loop_a")), None);
+        assert_eq!(
+            resolve(&root.join("link/new")),
+            None,
+            "a file is not a directory"
+        );
+        assert_eq!(resolve(Path::new("/")), Some(PathBuf::from("/")));
+        assert_eq!(resolve(Path::new("/..")), Some(PathBuf::from("/")));
+        assert_eq!(
+            d(Some("read_file"), None, &["link"], false),
+            Decision::Allow
+        );
+        let roots = vec![root.clone()];
+        assert_eq!(
+            evaluate(Some("edit"), None, &["link"], None, true, &roots).0,
+            Decision::Allow,
+            "a link to a file inside the root is inside"
+        );
+        assert_eq!(
+            evaluate(Some("read_file"), None, &["etc/passwd"], None, true, &roots).0,
+            Decision::Deny,
+            "a link to /etc leaves the root"
+        );
+        assert_eq!(
+            evaluate(Some("edit"), None, &["dangling"], None, true, &roots).0,
             Decision::Deny
         );
         assert_eq!(
-            evaluate(Some("find ~ -name secret"), None, None, true, &roots()).0,
+            evaluate(Some("edit"), None, &["loop_a/x"], None, true, &roots).0,
             Decision::Deny
         );
     }

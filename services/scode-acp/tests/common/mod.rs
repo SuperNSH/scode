@@ -278,6 +278,21 @@ pub fn tag(dir: &tempfile::TempDir) -> Tag {
     Tag(dir.path().to_path_buf())
 }
 
+/// Kills the process group of every survivor of `tag` (the mock and the deaf agent run as
+/// their own group leaders), waits briefly, and returns the survivors that could not be
+/// reaped. Called by the test guards on every path, panics included, so no fixture outlives
+/// its test or holds an inherited lock fd.
+pub fn kill_survivors(tag: &Tag) -> Vec<i32> {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    for pid in tag.alive() {
+        if let Some(pgid) = Pid::from_raw(pid) {
+            let _ = kill_process_group(pgid, Signal::KILL);
+        }
+    }
+    let _ = wait_until(Duration::from_millis(500), || tag.alive().is_empty());
+    tag.alive()
+}
+
 /// Opens a panel and asserts no agent was spawned by `open`.
 pub fn open(
     supervisor: &Supervisor,
@@ -390,4 +405,88 @@ pub fn open_doc(path: &Path) -> OwnedFd {
 #[must_use]
 pub fn is_code(error: &ScodeError, code: ErrorCode) -> bool {
     error.code == code
+}
+
+/// Every event of the current turn, paged through `next`, with the last page's reply.
+pub fn turn_events(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+) -> (Value, Vec<Value>) {
+    let mut reply = ok(&req(supervisor, handle, custom("events"), json!({ "cursor": 0 })).unwrap());
+    let mut events = reply["events"].as_array().cloned().unwrap_or_default();
+    while let Some(next) = reply["next"].as_u64() {
+        reply = ok(&req(
+            supervisor,
+            handle,
+            custom("events"),
+            json!({ "cursor": next }),
+        )
+        .unwrap());
+        events.extend(reply["events"].as_array().cloned().unwrap_or_default());
+    }
+    (reply, events)
+}
+
+/// Polls `events` until `pred(reply, events)` holds; returns the matching reply and every
+/// event of the turn so far. Panics with the last reply after `timeout`.
+pub fn follow(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+    timeout: Duration,
+    mut pred: impl FnMut(&Value, &[Value]) -> bool,
+) -> (Value, Vec<Value>) {
+    let started = Instant::now();
+    loop {
+        let (reply, events) = turn_events(supervisor, handle);
+        if pred(&reply, &events) {
+            return (reply, events);
+        }
+        assert!(
+            started.elapsed() < timeout,
+            "the turn did not reach the expected state in {timeout:?}: {reply}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// [`follow`] until the turn is not `running` (its first interruption or its end).
+pub fn settled(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+) -> (Value, Vec<Value>) {
+    follow(supervisor, handle, Duration::from_secs(10), |reply, _| {
+        reply["status"] != "running"
+    })
+}
+
+/// `prompt` then [`settled`]: the reply once the turn first stops running.
+pub fn prompt_settled(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+    dir: &tempfile::TempDir,
+    args: &[&str],
+    text: &str,
+) -> (Value, Vec<Value>) {
+    open(supervisor, handle, dir, args);
+    let reply = ok(&req(
+        supervisor,
+        handle,
+        custom("prompt"),
+        json!({ "text": text }),
+    )
+    .unwrap());
+    assert_eq!(reply["status"], "running", "{reply}");
+    settled(supervisor, handle)
+}
+
+/// [`follow`] until the host's answer to `request_id` was applied and the turn is not
+/// `running` (its next interruption or its end).
+pub fn settled_after(
+    supervisor: &Supervisor,
+    handle: &scode_service::supervisor::ServiceHandle,
+    request_id: &Value,
+) -> (Value, Vec<Value>) {
+    follow(supervisor, handle, Duration::from_secs(10), |reply, _| {
+        reply["status"] != "running" && reply["request"]["requestId"] != *request_id
+    })
 }

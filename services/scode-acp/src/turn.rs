@@ -54,8 +54,19 @@ pub const MAX_EVENT_DATA: usize = 32 * 1024;
 pub const MAX_EVENTS_PER_TURN: usize = 2_000;
 /// Stderr lines kept for error messages.
 pub const STDERR_TAIL: usize = 20;
+/// Longest stderr tail quoted in an error message (the whole message must stay under the
+/// 4 KiB the service protocol carries).
+pub const MAX_ERROR_TAIL: usize = 2 * 1024;
+/// Longest agent-supplied error text quoted in an error message.
+pub const MAX_AGENT_ERROR: usize = 1024;
 /// How often a blocked read re-checks the cancel/shutdown flags.
 pub const TICK: Duration = Duration::from_millis(100);
+/// Longest wait for room in the agent's stdin before the turn fails: an agent that stopped
+/// reading its stdin must not pin the worker (and so `close`).
+pub const STDIN_STALL: Duration = Duration::from_secs(15);
+/// Largest single write to the agent's stdin: a blocking pipe write of at most `PIPE_BUF`
+/// bytes never blocks once `poll` reported room.
+const PIPE_CHUNK: usize = 4096;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
@@ -154,13 +165,61 @@ impl AgentProcess {
         let _ = kill_process_group(self.pgid, Signal::KILL);
     }
 
-    /// Writes one line to the agent's stdin.
+    /// Writes one line to the agent's stdin (blocking; for lines that cannot fill the pipe).
     pub fn write(&mut self, line: &str) -> io::Result<()> {
         let stdin = self
             .stdin
             .as_mut()
             .ok_or_else(|| io::Error::other("agent stdin is closed"))?;
         wire::write_line(stdin, line)
+    }
+
+    /// Writes one line to the agent's stdin without ever blocking: waits for room in [`TICK`]
+    /// slices, re-checking `abort`; `Interrupted` when `abort` is set, `TimedOut` after
+    /// [`STDIN_STALL`] without room.
+    pub fn write_checked(&mut self, line: &str, abort: &AtomicBool) -> io::Result<()> {
+        use std::io::Write;
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| io::Error::other("agent stdin is closed"))?;
+        let deadline = Instant::now() + STDIN_STALL;
+        let mut rest = line.as_bytes();
+        while !rest.is_empty() {
+            if abort.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "turn cancelled"));
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "agent stdin stalled: the agent stopped reading",
+                ));
+            }
+            let (ready, revents) = {
+                let mut fds = [PollFd::new(&*stdin, PollFlags::OUT)];
+                let ready = poll(&mut fds, Some(&timespec(TICK)?)).map_err(io::Error::from)?;
+                (ready, fds[0].revents())
+            };
+            let dead = revents.intersects(PollFlags::ERR | PollFlags::HUP);
+            if ready == 0 || dead {
+                if dead {
+                    // why: let the write below report EPIPE instead of spinning on a dead pipe
+                    return match stdin.write(&rest[..rest.len().min(PIPE_CHUNK)]) {
+                        Ok(0) => Err(io::Error::new(io::ErrorKind::WriteZero, "agent stdin")),
+                        Ok(_) => Err(io::Error::other("agent stdin closed")),
+                        Err(error) => Err(error),
+                    };
+                }
+                continue;
+            }
+            match stdin.write(&rest[..rest.len().min(PIPE_CHUNK)]) {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "agent stdin")),
+                Ok(n) => rest = &rest[n..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        stdin.flush()
     }
 
     /// Closes the agent's stdin (the agent sees EOF).
@@ -377,10 +436,14 @@ pub fn stderr_tail(tail: &Mutex<VecDeque<String>>) -> String {
 }
 
 fn redacted_error(error: &Value) -> String {
-    match error.get("message").and_then(Value::as_str) {
-        Some(message) => wire::redact_secrets(message),
-        None => wire::redact_secrets(&error.to_string()),
-    }
+    cut_text(
+        &match error.get("message").and_then(Value::as_str) {
+            Some(message) => wire::redact_secrets(message),
+            None => wire::redact_secrets(&error.to_string()),
+        },
+        MAX_AGENT_ERROR,
+    )
+    .0
 }
 
 // SPDX-License-Identifier: Apache-2.0
@@ -481,14 +544,20 @@ impl Interrupt {
                         .map(|o| json!({ "optionId": o.option_id, "name": o.name, "kind": o.kind }))
                         .collect()
                 };
+                let raw_input = request
+                    .raw_input()
+                    .map(|raw| bound_data(&wire::redact_value(raw)).0);
                 json!({
                     "requestId": request_id.wire(),
                     "tool": request.tool_name(),
                     "kind": request.tool_kind(),
-                    "title": request.tool_call.as_ref().and_then(|t| t.title.clone()),
+                    "title": request.tool_call.as_ref().and_then(|t| t.title.as_deref()).map(|t| cut_text(&wire::redact_secrets(t), MAX_EVENT_TEXT).0),
                     "target": request.target(),
+                    "targets": request.targets(),
                     "options": options,
                     "reason": reason,
+                    "rawInput": raw_input,
+                    "diff": raw_input.as_ref().map(diff_of),
                 })
             }
             Self::Question {
@@ -556,9 +625,12 @@ pub struct TurnDriver {
     prev_session: Option<String>,
     can_load: bool,
     retried_without_load: bool,
+    loading: bool,
+    load_fallback: Option<String>,
     auto_approve: bool,
     out: VecDeque<String>,
     interrupt: Option<Interrupt>,
+    queued: VecDeque<Interrupt>,
     end: Option<TurnEnd>,
     events: Vec<Event>,
     think: ThinkStreamFilter,
@@ -587,9 +659,12 @@ impl TurnDriver {
             prev_session,
             can_load: false,
             retried_without_load: false,
+            loading: false,
+            load_fallback: None,
             auto_approve,
             out: VecDeque::new(),
             interrupt: None,
+            queued: VecDeque::new(),
             end: None,
             events: Vec::new(),
             think: ThinkStreamFilter::default(),
@@ -644,6 +719,12 @@ impl TurnDriver {
         self.end.as_ref()
     }
 
+    /// Why a refused or malformed `session/load` was followed by a `session/new`, once it was.
+    #[must_use]
+    pub fn load_fallback(&self) -> Option<&str> {
+        self.load_fallback.as_deref()
+    }
+
     /// Whether a session was opened (handshake complete).
     #[must_use]
     pub const fn has_session(&self) -> bool {
@@ -672,8 +753,20 @@ impl TurnDriver {
         std::mem::take(&mut self.events)
     }
 
-    /// Feeds one frame.
+    /// Feeds one frame. Unknown requests are answered `-32601` and unknown notifications
+    /// ignored in every phase of a live turn.
     pub fn on_frame(&mut self, frame: Incoming) -> Result<Progress, TurnError> {
+        if self.phase == Phase::Finished {
+            return Err(TurnError::Parse("frame after the turn ended".into()));
+        }
+        match &frame {
+            Incoming::UnknownRequest(id, _) => {
+                self.out.push_back(wire::method_not_found_line(id));
+                return Ok(Progress::Running);
+            }
+            Incoming::UnknownNotification(_) => return Ok(Progress::Running),
+            _ => {}
+        }
         match (&self.phase, frame) {
             (Phase::Initializing, Incoming::Reply(id, result)) if id == init_id() => {
                 let value = ok_result(result)?;
@@ -694,43 +787,13 @@ impl TurnDriver {
             (Phase::OpeningSession, Incoming::Reply(id, result))
                 if id == Id::Number(OPEN_SESSION as i64) =>
             {
-                match result {
-                    Ok(value) => {
-                        let opened: wire::Opened =
-                            wire::parse_type(&value, "session result").map_err(TurnError::Parse)?;
-                        if opened.session_id.is_empty() {
-                            return Err(TurnError::Parse(
-                                "agent returned an empty session id".into(),
-                            ));
-                        }
-                        self.session_id = Some(opened.session_id);
-                        self.config_options = opened.config_options;
-                        self.models = opened.models;
-                        self.phase = Phase::Prompting;
-                        let request = ClientRequest::prompt(
-                            self.session_id.as_deref().unwrap_or_default(),
-                            &self.prompt_text,
-                        );
-                        self.out.push_back(request.to_line(wire::FIRST_PROMPT));
-                        Ok(Progress::Running)
-                    }
-                    Err(_) if self.can_load && !self.retried_without_load => {
-                        self.retried_without_load = true;
-                        self.open_session();
-                        Ok(Progress::Running)
-                    }
-                    Err(error) => Err(TurnError::Parse(format!(
-                        "agent refused the session: {}",
-                        redacted_error(&error)
-                    ))),
-                }
+                self.on_session(result)
             }
             (Phase::Prompting, frame) => self.on_prompting(frame),
             (Phase::OpeningSession, Incoming::Update(update)) => {
-                self.on_update(update);
+                self.absorb(update);
                 Ok(Progress::Running)
             }
-            (Phase::Finished, _) => Err(TurnError::Parse("frame after the turn ended".into())),
             (_, frame) => Err(TurnError::Parse(format!(
                 "frame out of handshake order: {}",
                 describe(&frame)
@@ -741,6 +804,7 @@ impl TurnDriver {
     fn open_session(&mut self) {
         let request = match &self.prev_session {
             Some(session) if self.can_load && !self.retried_without_load => {
+                self.loading = true;
                 ClientRequest::load(session, &self.root)
             }
             _ => ClientRequest::open(&self.root),
@@ -748,14 +812,88 @@ impl TurnDriver {
         self.out.push_back(request.to_line(OPEN_SESSION));
     }
 
-    fn on_prompting(&mut self, frame: Incoming) -> Result<Progress, TurnError> {
-        if self.interrupt.is_some() {
-            return Err(TurnError::Parse(
-                "agent request while another is open".into(),
-            ));
+    /// The reply to `session/new` or `session/load`. A load that the agent refuses or answers
+    /// in a shape that does not parse is retried once as `session/new`.
+    fn on_session(&mut self, result: Result<Value, Value>) -> Result<Progress, TurnError> {
+        let retry = self.loading && self.can_load && !self.retried_without_load;
+        let session = match result {
+            Ok(value) => match self.parse_session(&value) {
+                Ok(session) => Some(session),
+                Err(message) if retry => {
+                    self.retry_without_load(&message);
+                    None
+                }
+                Err(message) => return Err(TurnError::Parse(message)),
+            },
+            Err(error) if retry => {
+                self.retry_without_load(&redacted_error(&error));
+                None
+            }
+            Err(error) => {
+                return Err(TurnError::Parse(format!(
+                    "agent refused the session: {}",
+                    redacted_error(&error)
+                )));
+            }
+        };
+        let Some((session_id, config_options, models)) = session else {
+            return Ok(Progress::Running);
+        };
+        self.session_id = Some(session_id);
+        self.config_options = config_options;
+        self.models = models;
+        self.phase = Phase::Prompting;
+        let request = ClientRequest::prompt(
+            self.session_id.as_deref().unwrap_or_default(),
+            &self.prompt_text,
+        );
+        self.out.push_back(request.to_line(wire::FIRST_PROMPT));
+        Ok(Progress::Running)
+    }
+
+    /// `(session_id, config_options, models)` of a session reply; a load without a session id
+    /// keeps the requested one.
+    fn parse_session(
+        &self,
+        value: &Value,
+    ) -> Result<(String, Option<Value>, Option<Value>), String> {
+        if self.loading {
+            let loaded: wire::Loaded = wire::parse_type(value, "session/load result")?;
+            let session_id = loaded
+                .session_id
+                .filter(|id| !id.is_empty())
+                .or_else(|| self.prev_session.clone())
+                .ok_or_else(|| "agent returned no session id".to_owned())?;
+            return Ok((session_id, loaded.config_options, loaded.models));
         }
+        let opened: wire::Opened = wire::parse_type(value, "session result")?;
+        if opened.session_id.is_empty() {
+            return Err("agent returned an empty session id".to_owned());
+        }
+        Ok((opened.session_id, opened.config_options, opened.models))
+    }
+
+    fn retry_without_load(&mut self, reason: &str) {
+        self.loading = false;
+        self.retried_without_load = true;
+        self.load_fallback = Some(reason.to_owned());
+        self.open_session();
+    }
+
+    fn absorb(&mut self, update: SessionUpdate) {
+        if let SessionUpdate::AvailableCommandsUpdate(value) = update {
+            self.commands = Some(value);
+        }
+    }
+
+    fn on_prompting(&mut self, frame: Incoming) -> Result<Progress, TurnError> {
         match frame {
             Incoming::Reply(id, result) if id == Id::Number(wire::FIRST_PROMPT as i64) => {
+                if self.interrupt.is_some() {
+                    return Err(TurnError::Parse(
+                        "agent ended the prompt with a request still open".into(),
+                    ));
+                }
                 let value = ok_result(result)?;
                 let prompt: PromptResult =
                     wire::parse_type(&value, "prompt result").map_err(TurnError::Parse)?;
@@ -777,6 +915,9 @@ impl TurnDriver {
             }
             Incoming::Permission(id, request) => self.on_permission(id, request),
             Incoming::Question(id, request) => self.on_question(id, request),
+            Incoming::UnknownRequest(..) | Incoming::UnknownNotification(_) => {
+                Ok(Progress::Running)
+            }
         }
     }
 
@@ -805,15 +946,17 @@ impl TurnDriver {
             SessionUpdate::ToolCallUpdate(update) => {
                 self.emit("tool_call_update", String::new(), Some(tool_json(&update)));
             }
-            SessionUpdate::PlanUpdate(value) => {
+            SessionUpdate::PlanUpdate(value) | SessionUpdate::Plan(value) => {
                 self.emit("plan", String::new(), Some(value));
             }
             SessionUpdate::UsageUpdate(value) => {
-                self.usage = Some(value.clone());
-                self.emit("usage", String::new(), Some(value));
+                let (bounded, _) = bound_data(&wire::redact_value(&value));
+                self.usage = Some(bounded.clone());
+                self.emit("usage", String::new(), Some(bounded));
             }
             SessionUpdate::AvailableCommandsUpdate(value) => {
-                self.commands = Some(value.clone());
+                let (bounded, _) = bound_data(&wire::redact_value(&value));
+                self.commands = Some(bounded);
             }
             SessionUpdate::Other(_) => {}
         }
@@ -827,10 +970,12 @@ impl TurnDriver {
                 "permission request for another session".into(),
             ));
         }
+        let targets = request.targets();
         let (decision, reason) = permission::evaluate(
             request.tool_name(),
             request.tool_kind(),
-            request.target(),
+            &targets,
+            request.raw_input(),
             self.auto_approve,
             &self.roots,
         );
@@ -884,13 +1029,7 @@ impl TurnDriver {
                     legacy: false,
                 }
                 .with_legacy_options();
-                self.emit(
-                    "permission",
-                    String::new(),
-                    Some(json!({ "decision": "ask", "request": interrupt.to_json() })),
-                );
-                self.interrupt = Some(interrupt.clone());
-                Ok(Progress::Interrupted(Box::new(interrupt)))
+                self.ask(interrupt)
             }
         }
     }
@@ -918,9 +1057,7 @@ impl TurnDriver {
                 approval: true,
                 schema: None,
             };
-            self.emit("question", String::new(), Some(interrupt.to_json()));
-            self.interrupt = Some(interrupt.clone());
-            return Ok(Progress::Interrupted(Box::new(interrupt)));
+            return self.ask(interrupt);
         }
         let schema = request.requested_schema.clone().unwrap_or(Value::Null);
         let Some(question) = permission::question_from_schema(&title, &schema) else {
@@ -938,9 +1075,41 @@ impl TurnDriver {
             approval: false,
             schema: Some(schema),
         };
-        self.emit("question", String::new(), Some(interrupt.to_json()));
+        self.ask(interrupt)
+    }
+
+    /// Opens `interrupt` for the host, or queues it behind the open one (agents may ask again
+    /// before the first request is answered).
+    fn ask(&mut self, interrupt: Interrupt) -> Result<Progress, TurnError> {
+        if self.interrupt.is_some() {
+            self.queued.push_back(interrupt);
+            return Ok(Progress::Running);
+        }
+        Ok(self.open(interrupt))
+    }
+
+    /// Announces and opens the next request.
+    fn open(&mut self, interrupt: Interrupt) -> Progress {
+        if interrupt.kind() == INTERRUPT_PERMISSION {
+            self.emit(
+                "permission",
+                String::new(),
+                Some(json!({ "decision": "ask", "request": interrupt.to_json() })),
+            );
+        } else {
+            self.emit("question", String::new(), Some(interrupt.to_json()));
+        }
         self.interrupt = Some(interrupt.clone());
-        Ok(Progress::Interrupted(Box::new(interrupt)))
+        Progress::Interrupted(Box::new(interrupt))
+    }
+
+    /// Closes the answered request; the next queued one opens in its place.
+    fn answered(&mut self) -> Progress {
+        self.interrupt = None;
+        match self.queued.pop_front() {
+            Some(next) => self.open(next),
+            None => Progress::Running,
+        }
     }
 
     /// Host answered a permission request with one of the agent's option ids.
@@ -987,8 +1156,7 @@ impl TurnDriver {
             String::new(),
             Some(json!({ "decision": verdict, "optionId": option_id, "requestId": open.wire() })),
         );
-        self.interrupt = None;
-        Ok(Progress::Running)
+        Ok(self.answered())
     }
 
     /// Host answered an elicitation: a string action (`accept` only for approvals) or the
@@ -1034,12 +1202,13 @@ impl TurnDriver {
             String::new(),
             Some(json!({ "action": action, "requestId": open.wire() })),
         );
-        self.interrupt = None;
-        Ok(Progress::Running)
+        Ok(self.answered())
     }
 
     /// Marks the turn cancelled (no reply will be written).
     pub fn cancel(&mut self) {
+        self.queued.clear();
+        self.interrupt = None;
         self.end = Some(TurnEnd::Cancelled);
         self.phase = Phase::Finished;
     }
@@ -1150,6 +1319,8 @@ fn describe(frame: &Incoming) -> &'static str {
         Incoming::Update(_) => "session/update",
         Incoming::Permission(..) => "session/request_permission",
         Incoming::Question(..) => "elicitation/create",
+        Incoming::UnknownRequest(..) => "unknown request",
+        Incoming::UnknownNotification(_) => "unknown notification",
     }
 }
 
@@ -1172,7 +1343,37 @@ fn tool_json(update: &ToolCallUpdate) -> Value {
         "status": update.status,
         "title": update.title,
         "path": update.locations.iter().find_map(|l| l.path.clone()).or(update.path.clone()),
+        "locations": update.locations.iter().filter_map(|l| l.path.clone()).collect::<Vec<_>>(),
     })
+}
+
+/// `{ old, new }` of an edit's `rawInput` (`oldText`/`oldString`/`oldStr`, `newText`/`newString`
+/// /`newStr`, any case, also under `rawParams`), a `patch` when the agent sends one, else null.
+/// The strings are already bounded by [`bound_data`].
+fn diff_of(raw_input: &Value) -> Value {
+    fn side(value: &Value, names: &[&str]) -> Option<String> {
+        match value {
+            Value::Object(map) => map
+                .iter()
+                .find(|(key, value)| {
+                    names.contains(&key.to_ascii_lowercase().as_str()) && value.is_string()
+                })
+                .and_then(|(_, value)| value.as_str().map(str::to_owned)),
+            _ => None,
+        }
+    }
+    let nested = raw_input.get("rawParams").unwrap_or(raw_input);
+    let old = side(nested, &["oldtext", "oldstring", "oldstr"])
+        .or_else(|| side(raw_input, &["oldtext", "oldstring", "oldstr"]));
+    let new = side(nested, &["newtext", "newstring", "newstr"])
+        .or_else(|| side(raw_input, &["newtext", "newstring", "newstr"]));
+    if let (Some(old), Some(new)) = (old, new) {
+        return json!({ "old": old, "new": new });
+    }
+    match raw_input.get("diff").or_else(|| raw_input.get("patch")) {
+        Some(Value::String(patch)) => json!({ "patch": patch }),
+        _ => Value::Null,
+    }
 }
 
 /// What the turn ended with, for the host.
@@ -1378,7 +1579,7 @@ fn flush(
     }
     for line in driver.take_out() {
         process
-            .write(&line)
+            .write_checked(&line, &sink.flags().cancelled)
             .map_err(|error| TurnError::Cancelled(format!("agent stdin: {error}")))?;
     }
     Ok(())
@@ -1444,6 +1645,7 @@ fn with_tail(message: &str, tail: &str, status: Option<&ExitStatus>) -> String {
         out.push_str(&format!(" (agent exit {code})"));
     }
     if !tail.is_empty() {
+        let (tail, _) = cut_text(tail, MAX_ERROR_TAIL);
         out.push_str(&format!(" (stderr: {tail})"));
     }
     out

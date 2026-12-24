@@ -211,18 +211,23 @@ fn envelope_is_strict_jsonrpc_2() {
 }
 
 #[test]
-fn unknown_method_is_a_violation() {
+fn unknown_methods_parse_as_request_or_notification() {
     let unknown = r#"{"jsonrpc":"2.0","id":1,"method":"fs/read_text_file","params":{"path":"x"}}"#;
-    assert!(
-        Incoming::parse(unknown)
-            .unwrap_err()
-            .contains("unknown ACP method")
+    assert_eq!(
+        Incoming::parse(unknown),
+        Ok(Incoming::UnknownRequest(
+            Id::Number(1),
+            "fs/read_text_file".into()
+        ))
     );
     let unknown_notification = r#"{"jsonrpc":"2.0","method":"session/steer","params":{}}"#;
+    assert_eq!(
+        Incoming::parse(unknown_notification),
+        Ok(Incoming::UnknownNotification("session/steer".into()))
+    );
     assert!(
-        Incoming::parse(unknown_notification)
-            .unwrap_err()
-            .contains("unknown ACP method")
+        Incoming::parse(r#"{"jsonrpc":"1.0","id":1,"method":"x"}"#).is_err(),
+        "the envelope stays strict"
     );
 }
 

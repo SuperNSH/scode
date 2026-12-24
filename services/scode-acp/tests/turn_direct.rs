@@ -116,7 +116,8 @@ fn run_turn_asks_and_resumes_on_decision() {
 #[test]
 fn catalog_probe_direct() {
     let root = temp();
-    let catalog = catalog::probe(&spec(&[]), &root, &[], catalog::CATALOG_DEADLINE).unwrap();
+    let catalog =
+        catalog::probe(&spec(&[]), &root, &[], catalog::CATALOG_DEADLINE, &|_| {}).unwrap();
     assert_eq!(catalog.name.as_deref(), Some("acp-mock-agent"));
     assert!(catalog.commands.is_some());
 }
@@ -130,8 +131,14 @@ fn catalog_probe_deadline_is_e_timeout() {
         env: Vec::new(),
     };
     let started = std::time::Instant::now();
-    let error = catalog::probe(&spec, &root, &[], std::time::Duration::from_millis(300))
-        .expect_err("a silent agent hits the deadline");
+    let error = catalog::probe(
+        &spec,
+        &root,
+        &[],
+        std::time::Duration::from_millis(300),
+        &|_| {},
+    )
+    .expect_err("a silent agent hits the deadline");
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     assert_eq!(error.code, scode_proto::ErrorCode::Timeout, "{error:?}");
     assert!(error.message.starts_with("catalog deadline"), "{error:?}");
