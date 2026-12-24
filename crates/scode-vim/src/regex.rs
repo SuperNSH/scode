@@ -367,6 +367,22 @@ fn has_upper(p: &str) -> bool {
     false
 }
 
+/// The other case of `c` when it is one char, beyond ASCII too.
+fn fold(c: char) -> Vec<char> {
+    let one = |v: String| {
+        let mut v = v.chars();
+        let f = v.next()?;
+        (v.next().is_none() && f != c).then_some(f)
+    };
+    [
+        one(c.to_lowercase().collect::<String>()),
+        one(c.to_uppercase().collect::<String>()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// The first char of every alternative, when each starts with a plain char.
 fn first_chars(alts: &[Vec<Node>]) -> Option<Vec<char>> {
     let mut out: Vec<char> = Vec::new();
@@ -474,10 +490,7 @@ impl Regex {
                 .any(|&b| (b as usize) < 128 && table[b as usize]);
         }
         first.iter().any(|&c| {
-            line.contains(c)
-                || (self.icase
-                    && (line.contains(c.to_ascii_lowercase())
-                        || line.contains(c.to_ascii_uppercase())))
+            line.contains(c) || (self.icase && fold(c).into_iter().any(|v| line.contains(v)))
         })
     }
 
