@@ -224,6 +224,9 @@ pub(crate) struct Ctx<'a> {
     pub syntax: Option<&'a scode_syntax::Document>,
     pub out: Vec<VimAction>,
     pub edits: Vec<Edit>,
+    /// Set while a `:g` runs its commands on a private copy: every change is bookkept
+    /// before it lands there.
+    pub track: Option<crate::global::Tracker>,
 }
 
 /// What a function works on: the document to read, the edits to append, the actions to
@@ -242,6 +245,7 @@ impl<'a> Ctx<'a> {
             syntax,
             out: Vec::new(),
             edits: Vec::new(),
+            track: None,
         }
     }
 
@@ -255,6 +259,7 @@ impl<'a> Ctx<'a> {
             syntax,
             out,
             edits,
+            ..
         } = self;
         (Buf::new(&**doc), edits, out, *syntax)
     }
@@ -263,10 +268,12 @@ impl<'a> Ctx<'a> {
         self.out.push(a);
     }
 
-    /// Sends the buffered edits to the document as one undo unit and moves the marks.
-    pub fn flush(&mut self, vm: &mut VimKeymap) {
+    /// Sends the buffered edits to the document as one undo unit and moves the marks. A
+    /// tracked context (`:g`) lands its changes one by one and returns them; otherwise the
+    /// return value is empty.
+    pub fn flush(&mut self, vm: &mut VimKeymap) -> Vec<ByteChange> {
         if self.edits.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut edits = std::mem::take(&mut self.edits);
         edits.sort_by_key(|e| e.start);
@@ -308,6 +315,20 @@ impl<'a> Ctx<'a> {
                 same_start_delta += d;
             }
         }
+        if self.track.is_some() {
+            let mut landed = Vec::with_capacity(changes.len());
+            for change in changes {
+                if let Some(t) = &mut self.track {
+                    t.apply(&*self.doc, &change);
+                }
+                if let Err(err) = self.doc.edit(vec![change.clone()]) {
+                    self.out.push(VimAction::Message(err.to_string()));
+                    break;
+                }
+                landed.push(change);
+            }
+            return landed;
+        }
         for change in &changes {
             let start = change.start_byte as usize;
             let end = change.end_byte_exclusive as usize;
@@ -324,6 +345,7 @@ impl<'a> Ctx<'a> {
         if let Err(err) = self.doc.edit(changes) {
             self.out.push(VimAction::Message(err.to_string()));
         }
+        Vec::new()
     }
 
     pub fn settle(&mut self, vm: &mut VimKeymap) {

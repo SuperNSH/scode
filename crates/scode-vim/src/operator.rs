@@ -559,8 +559,9 @@ pub(crate) fn move_lines(
     }
 }
 
-/// `:m`: moves lines `a..=b` to below line `dest` (1-based, 0 for the top). Returns false when
-/// `dest` is inside the range.
+/// `:m`: moves lines `a..=b` to below line `dest` (1-based, 0 for the top), as a deletion
+/// and an insertion, so the lines between keep their identity. Returns false when `dest` is
+/// inside the range.
 pub(crate) fn move_range(
     buf: &mut Buf,
     edits: &mut Vec<Edit>,
@@ -574,19 +575,23 @@ pub(crate) fn move_range(
     if dest > a && dest <= b {
         return false;
     }
-    let get = |buf: &mut Buf, r: std::ops::RangeInclusive<usize>| -> Vec<String> {
-        r.map(|l| buf.line_to_string(l)).collect()
+    let moved = lines_text(buf, a, b);
+    let (s, e) = line_span(buf, a, b);
+    replace(edits, s, e, "");
+    let below = dest.checked_sub(1);
+    let at = match below {
+        None => Some(0),
+        Some(l) if l + 1 < buf.line_count() || buf.ends_with_nl() => Some(buf.line_start(l + 1)),
+        Some(_) => None,
     };
-    let moved = get(buf, a..=b);
-    if dest > b {
-        let hi = (dest - 1).min(buf.last_line());
-        let mut lines = get(buf, b + 1..=hi);
-        lines.extend(moved);
-        replace_lines(buf, edits, a, hi, &lines);
-    } else {
-        let mut lines = moved;
-        lines.extend(get(buf, dest..=a - 1));
-        replace_lines(buf, edits, dest, b, &lines);
+    match at {
+        Some(at) => replace(edits, at, at, &moved),
+        None => replace(
+            edits,
+            buf.len_bytes(),
+            buf.len_bytes(),
+            &format!("\n{}", moved.trim_end_matches('\n')),
+        ),
     }
     true
 }

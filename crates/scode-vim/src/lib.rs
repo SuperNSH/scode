@@ -33,6 +33,7 @@ mod cmds;
 mod confirm;
 mod engine;
 mod ex;
+mod global;
 mod insert;
 mod motion;
 mod normal;

@@ -5,7 +5,7 @@
 //!
 //! SPDX-License-Identifier: MIT
 
-use crate::buf::{Buf, Ctx};
+use crate::buf::{Buf, Ctx, replace};
 use crate::key::{KeyCode, KeyInput};
 use crate::operator as ops;
 use crate::regex::Regex;
@@ -626,16 +626,15 @@ fn substitute(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str) 
         if count_only {
             continue;
         }
-        let mut new = String::new();
-        let mut at = 0;
+        let start = buf.line_start(l);
+        let mut added = 0usize;
         for m in &ms {
-            new.push_str(&text[at..m.start].iter().collect::<String>());
-            new.push_str(&expand(&rep, &text, m));
-            at = m.end;
+            let rep = expand(&rep, &text, m);
+            added += rep.matches('\n').count();
+            let a = start + crate::buf::byte_at_col(&line, m.start);
+            let b = start + crate::buf::byte_at_col(&line, m.end);
+            replace(edits, a, b, &rep);
         }
-        new.extend(&text[at..]);
-        let added = new.matches('\n').count();
-        ops::replace_line_text(&mut buf, edits, l, l, &[new]);
         added_total += added;
         last_line = Some(l + added_total);
     }
@@ -758,28 +757,21 @@ fn global(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str, inve
         vm.message(format!("{} matching lines", lines.len()));
         return Ok(());
     }
-    let word: String = cmd
-        .chars()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .collect();
-    let top_down = matches!(word.as_str(), "m" | "mo" | "move" | "t" | "co" | "copy");
     let before = ctx.doc.line_count();
-    let order: Vec<usize> = if top_down {
-        lines
-    } else {
-        lines.into_iter().rev().collect()
+    let syntax = ctx.syntax;
+    let text = {
+        let buf = ctx.buf();
+        let len = buf.len_bytes();
+        buf.slice(0, len)
     };
-    for l in order {
-        if l > ctx.doc.line_count().saturating_sub(1) {
-            continue;
-        }
-        vm.cursor = Pos::new(l, 0);
-        vm.want_col = 0;
-        if top_down {
-            ctx.flush(vm);
-        }
-        let _ = run(vm, ctx, &cmd);
-    }
+    let mut shadow = crate::global::Shadow::new(text);
+    let marks = std::mem::take(&mut vm.eng.marks);
+    let pending: Vec<usize> = {
+        let mut buf = ctx.buf();
+        lines.iter().map(|&l| buf.idx(Pos::new(l, 0))).collect()
+    };
+    run_tracked(vm, ctx, &mut shadow, syntax, pending, &cmd);
+    vm.eng.marks = marks;
     ctx.flush(vm);
     let after = ctx.doc.line_count();
     if before > after + 2 {
@@ -788,6 +780,36 @@ fn global(vm: &mut VimKeymap, ctx: &mut Ctx, r: (usize, usize), args: &str, inve
         vm.message(format!("{} more lines", after - before));
     }
     Ok(())
+}
+
+/// `:g`'s second pass: `cmd` runs on each marked line of `shadow`, a private copy of the
+/// text, from the top down; the copy's changed regions then go into `ctx` as one undo unit.
+fn run_tracked(
+    vm: &mut VimKeymap,
+    ctx: &mut Ctx,
+    shadow: &mut crate::global::Shadow,
+    syntax: Option<&scode_syntax::Document>,
+    pending: Vec<usize>,
+    cmd: &str,
+) {
+    let mut sctx = Ctx::new(shadow, syntax);
+    sctx.track = Some(crate::global::Tracker::new(pending));
+    while let Some(p) = sctx.track.as_mut().and_then(|t| t.next()) {
+        let pos = {
+            let mut buf = sctx.buf();
+            buf.pos(p)
+        };
+        vm.cursor = pos;
+        vm.want_col = 0;
+        let _ = run(vm, &mut sctx, cmd);
+        sctx.flush(vm);
+        ctx.out.append(&mut sctx.out);
+    }
+    let edits = match sctx.track.take() {
+        Some(t) => t.finish(&*sctx.doc),
+        None => Vec::new(),
+    };
+    ctx.edits.extend(edits);
 }
 
 fn sort(vm: &mut VimKeymap, ctx: &mut Ctx, a: usize, b: usize, reverse: bool, args: &str) {
