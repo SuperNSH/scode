@@ -586,7 +586,7 @@ pub(crate) fn exec(vm: &mut VimKeymap, ctx: &mut Ctx, cmd: Cmd) {
             } else {
                 VimAction::Redo
             };
-            for _ in 0..n {
+            for _ in 0..n.min(crate::state::MAX_REPEAT) {
                 ctx.push(action.clone());
             }
         }
