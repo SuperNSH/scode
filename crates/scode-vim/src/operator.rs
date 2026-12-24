@@ -244,6 +244,9 @@ fn delete(
         Range::Lines(a, b) => {
             let count = buf.line_count();
             delete_lines(buf, edits, a, b);
+            // why: a deleted line is gone for `U` too, as in Vim; `U` must not rewrite the
+            // line that took its place.
+            vm.eng.uline = None;
             let l = a.min(count.saturating_sub(b - a + 1).saturating_sub(1));
             let orig = if l >= a { b + 1 + (l - a) } else { l };
             let col = buf.first_non_blank(orig.min(buf.last_line()));
