@@ -16,6 +16,22 @@ const EPOCH_BLOCKED: &str = include_str!("fixtures/epoch_blocked.wat");
 const MEMORY_HOG: &str = include_str!("fixtures/memory_hog.wat");
 const FOREIGN_IMPORT: &str = include_str!("fixtures/foreign_import.wat");
 const WASI_IMPORT: &str = include_str!("fixtures/wasi_import.wat");
+const TWO_MEMORIES: &str = include_str!("fixtures/two_memories.wat");
+const START_LOOP: &str = include_str!("fixtures/start_loop.wat");
+
+/// `well_behaved.wat` plus `count` core modules, each owning one 1-page memory.
+fn many_memories(count: usize) -> String {
+    let mut extra = String::new();
+    for index in 0..count {
+        extra.push_str(&format!("(core module $x{index} (memory 1))\n"));
+    }
+    for index in 0..count {
+        extra.push_str(&format!(
+            "(core instance $xi{index} (instantiate $x{index}))\n"
+        ));
+    }
+    WELL_BEHAVED.replacen("  (core module $m\n", &format!("{extra}  (core module $m\n"), 1)
+}
 
 struct NoEditor;
 
@@ -147,6 +163,72 @@ fn memory_cap_traps() {
     let error = instance.call("hog", "{}").unwrap_err();
     assert_eq!(error.code, ErrorCode::Permission);
     assert_eq!(instance.fault().map(|f| f.reason.as_str()), Some("memory"));
+}
+
+#[test]
+fn m31_memories_of_one_instance_share_the_cap() {
+    let host = Host::new(Limits::default()).unwrap();
+    let component = host.compile(TWO_MEMORIES).unwrap();
+    let mut instance = Instance::new(&host, &component, Box::new(NoEditor), &[]).unwrap();
+    let error = instance.activate().unwrap_err();
+    assert!(
+        error.message.contains("activate refused: a"),
+        "the second full-cap memory must be refused: {error:?}"
+    );
+    assert_eq!(instance.fault().map(|f| f.reason.as_str()), Some("protocol"));
+
+    let roomy = Host::new(Limits {
+        memory_pages: 2048,
+        ..Limits::default()
+    })
+    .unwrap();
+    let mut instance = Instance::new(
+        &roomy,
+        &roomy.compile(TWO_MEMORIES).unwrap(),
+        Box::new(NoEditor),
+        &[],
+    )
+    .unwrap();
+    instance.activate().unwrap();
+    assert_eq!(instance.call("echo", "x").unwrap(), "x");
+}
+
+#[test]
+fn m31_memories_per_instance_are_capped() {
+    let host = Host::new(Limits::default()).unwrap();
+    let fits = host.compile(&many_memories(64)).unwrap();
+    assert!(Instance::new(&host, &fits, Box::new(NoEditor), &[]).is_ok());
+    let over = host.compile(&many_memories(65)).unwrap();
+    let error = Instance::new(&host, &over, Box::new(NoEditor), &[]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Permission, "{error:?}");
+    assert!(error.message.contains("memory"), "{error:?}");
+}
+
+#[test]
+fn m31_instantiation_runs_under_the_epoch_deadline() {
+    let host = Host::new(Limits::default()).unwrap();
+    let component = host.compile(START_LOOP).unwrap();
+    let engine = host.engine().clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ticker = {
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                engine.increment_epoch();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
+    let started = Instant::now();
+    let outcome = Instance::new(&host, &component, Box::new(NoEditor), &[]);
+    let wall = started.elapsed();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    ticker.join().unwrap();
+    eprintln!("measured: looping start function refused in {wall:?}");
+    let error = outcome.unwrap_err();
+    assert!(wall < Duration::from_secs(2), "{wall:?}");
+    assert_eq!(error.code, ErrorCode::Timeout, "{error:?}");
+    assert_eq!(error.message, "extension fault: epoch");
 }
 
 #[test]
