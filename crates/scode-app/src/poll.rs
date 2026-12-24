@@ -74,8 +74,8 @@ fn path_within(path: &Path, ancestor: &Path) -> bool {
     path == ancestor || path.starts_with(ancestor)
 }
 
-fn default_ignored(path: &Path) -> bool {
-    IgnoreSet::new(&[]).is_ignored(path)
+fn default_ignored(root: &Path, path: &Path) -> bool {
+    IgnoreSet::new(&[]).relative_to(root).is_ignored(path)
 }
 
 fn is_timestamp_suffix(text: &str) -> bool {
@@ -1479,7 +1479,7 @@ impl FsBatch {
                 || backup_destination(&root, &pre_path, &new_path)
             {
                 Step::Backup
-            } else if !path_within(&new_path, &root) || default_ignored(&new_path) {
+            } else if !path_within(&new_path, &root) || default_ignored(&root, &new_path) {
                 Step::Outside
             } else if entry.file_state.deleted && pre_path == *old_c {
                 Step::DeletedAtSource
@@ -1567,7 +1567,7 @@ impl FsBatch {
         let pre_path = state.docs.get(doc).map(|entry| entry.path.clone())?;
         let step = if backup_destination(&root, &pre_path, &new_path) {
             Step::Backup
-        } else if !path_within(&new_path, &root) || default_ignored(&new_path) {
+        } else if !path_within(&new_path, &root) || default_ignored(&root, &new_path) {
             Step::Outside
         } else {
             Step::Carry(Carry {
@@ -2948,7 +2948,7 @@ impl App {
                 ),
             ));
         }
-        if default_ignored(&to_c) {
+        if default_ignored(&root, &to_c) {
             return Err(ScodeError::new(
                 scode_proto::ErrorCode::Permission,
                 format!(

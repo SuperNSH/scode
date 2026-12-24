@@ -134,6 +134,13 @@ pub(crate) fn decode_for_entry(encoding: &EncodingInfo, bytes: &[u8]) -> ScodeRe
 /// `path` as text and the content must not be binary, unless
 /// `allow_binary` was consented. A missing file is left to the read.
 pub(crate) fn open_gate(path: &Path, bytes: &[u8], allow_binary: bool) -> ScodeResult<()> {
+    classify_gate(path, allow_binary)?;
+    binary_gate(path, bytes, allow_binary)
+}
+
+/// The header half of [`open_gate`]: runs before any body byte is
+/// read, so a refused file costs its first 64 KiB and nothing else.
+pub(crate) fn classify_gate(path: &Path, allow_binary: bool) -> ScodeResult<()> {
     match crate::classify::classify_path(path) {
         Ok(resource)
             if !matches!(
@@ -147,6 +154,10 @@ pub(crate) fn open_gate(path: &Path, bytes: &[u8], allow_binary: bool) -> ScodeR
         Err(e) if e.code == ErrorCode::NotFound => {}
         Err(e) => return Err(e),
     }
+    Ok(())
+}
+
+fn binary_gate(path: &Path, bytes: &[u8], allow_binary: bool) -> ScodeResult<()> {
     if !allow_binary && crate::gaps::is_binary_bytes(bytes) {
         return Err(ScodeError::new(
             ErrorCode::Unsupported,
@@ -184,11 +195,12 @@ fn open_document_locked_mode(
     if !reopen && let Some(existing) = crate::poll::document_at(state, project, &resolved, None) {
         return Ok(existing);
     }
+    classify_gate(&resolved, opts.allow_binary)?;
     let raw = match prefetched {
         Some(bytes) => bytes,
         None => state.fs.read(&resolved, MAX_DOC_BYTES)?.as_slice().to_vec(),
     };
-    open_gate(&resolved, &raw, opts.allow_binary)?;
+    binary_gate(&resolved, &raw, opts.allow_binary)?;
     let doc_config = state.settings_effective.config().document;
     let (large_file_mode, syntax_enabled, lsp_enabled, size_read_only) =
         large_file_policy(state, raw.len(), opts);
