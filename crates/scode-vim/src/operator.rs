@@ -373,33 +373,38 @@ pub(crate) fn shift_lines(
     }
 }
 
-/// `=`: gives each line the indent of the line above it, one level more after an opening
-/// bracket and one less before a closing one.
+/// `=`: each line gets the indent the line above it ended with, one level more after an
+/// opening bracket and one less before a closing one. The indents are followed down the
+/// range as they are computed, so a whole block nests.
 fn reindent(vm: &mut VimKeymap, buf: &mut Buf, edits: &mut Vec<Edit>, a: usize, b: usize) {
     let unit = vm.indent_unit();
+    let opens = |s: &str| s.trim_end().ends_with(['{', '(', '[']);
+    let mut indent = String::new();
+    let mut prev_opens = false;
+    for p in (0..a).rev() {
+        let t = buf.line_to_string(p);
+        if !t.trim().is_empty() {
+            indent = t.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            prev_opens = opens(&t);
+            break;
+        }
+    }
     for l in a..=b.min(buf.last_line()) {
         let line = buf.line_to_string(l);
         let body = line.trim_start();
         if body.is_empty() {
             continue;
         }
-        let mut prev_text = String::new();
-        let mut prev = None;
-        for p in (0..l).rev() {
-            let t = buf.line_to_string(p);
-            if !t.trim().is_empty() {
-                prev = Some(p);
-                prev_text = t;
-                break;
-            }
-        }
-        let mut indent = prev.map(|p| buf.indent_of(p)).unwrap_or_default();
-        if prev.is_some() && prev_text.trim_end().ends_with(['{', '(', '[']) {
+        indent = indent
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        if prev_opens {
             indent.push_str(&unit);
         }
         if body.starts_with(['}', ')', ']']) {
             for _ in 0..unit.chars().count() {
-                if indent.ends_with(' ') || indent.ends_with('\t') {
+                if indent.ends_with([' ', '\t']) {
                     indent.pop();
                 }
             }
@@ -408,6 +413,7 @@ fn reindent(vm: &mut VimKeymap, buf: &mut Buf, edits: &mut Vec<Edit>, a: usize, 
         if new != line {
             replace_lines(buf, edits, l, l, &[new]);
         }
+        prev_opens = opens(body);
     }
 }
 
