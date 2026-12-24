@@ -118,3 +118,34 @@ fn sandbox_arg_parses_flag_and_policy() {
         Some(Some(r#"{"deny_network":false}"#.to_owned()))
     );
 }
+
+#[test]
+fn raw_payload_without_pixels_keeps_its_bytes_and_result() {
+    let (mut host, service) = Channel::pair(Limits::default()).unwrap();
+    let server = std::thread::spawn(move || {
+        child::run_on(service, |request: &Request| {
+            Ok(Answer {
+                result: serde_json::json!({"op": request.op, "len": 5}),
+                pixels: None,
+                payload: vec![1, 2, 3, 4, 5],
+                fds: Vec::new(),
+            })
+        })
+    });
+    let request = Request::new(9, 0, Op::Open, serde_json::json!({}));
+    host.send_frame(&Frame::json(serde_json::to_value(&request).unwrap()))
+        .unwrap();
+    let received = host.recv_reply().unwrap().expect("reply");
+    let reply = Reply::from_header(&received.frame.header).unwrap();
+    let Reply::Ok(frame) = reply else {
+        panic!("expected an ok reply, got {reply:?}")
+    };
+    assert_eq!(frame.result["len"], 5);
+    assert_eq!(
+        received.frame.payload,
+        vec![1, 2, 3, 4, 5],
+        "raw payload of a non-pixel reply was dropped"
+    );
+    host.shutdown_write().unwrap();
+    assert_eq!(server.join().unwrap(), std::process::ExitCode::SUCCESS);
+}
