@@ -4,7 +4,7 @@
 //! read-only document, fd 1 is the socket (requests in, replies out), there is no path. The
 //! binary applies its sandbox before reading byte 0 and exits 0 on EOF.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -131,6 +131,9 @@ struct Entry {
     generation: u32,
     scope: Option<Arc<str>>,
     request: Option<u64>,
+    /// The request this registration serves: `request`, or for a dispatch's own registration
+    /// the request that was running when it was made. A cancel counts each job once.
+    job: Option<u64>,
     flag: Arc<AtomicBool>,
     canceller: Option<Box<dyn Fn() + Send>>,
 }
@@ -141,6 +144,8 @@ struct HookInner {
     through: AtomicU32,
     next: AtomicU32,
     in_flight: Mutex<Vec<Entry>>,
+    /// Id of the request the worker is dispatching.
+    running: Mutex<Option<u64>>,
 }
 
 fn fire(entry: Entry) {
@@ -214,7 +219,8 @@ impl CancelHook {
     }
 
     /// Cancels every registration of a generation `<= generation`, every scope; returns how
-    /// many it fired.
+    /// many jobs it fired. The registrations one request made count as one job; a
+    /// registration made while no request was running counts on its own.
     pub fn cancel_through(&self, generation: u32) -> usize {
         self.0
             .through
@@ -223,7 +229,8 @@ impl CancelHook {
     }
 
     /// Cancels the registrations under `scope`, queued or in flight, whatever their
-    /// generation, and bumps nothing; returns how many it fired.
+    /// generation, and bumps nothing; returns how many jobs it fired, counted as in
+    /// [`Self::cancel_through`].
     pub fn cancel_scope(&self, scope: &str) -> usize {
         self.fire_where(|entry| entry.scope.as_deref() == Some(scope))
     }
@@ -236,7 +243,11 @@ impl CancelHook {
             *in_flight = kept;
             fired
         };
-        let count = fired.len();
+        let mut jobs = HashSet::new();
+        let count = fired
+            .iter()
+            .filter(|entry| entry.job.is_none_or(|job| jobs.insert(job)))
+            .count();
         for entry in fired {
             fire(entry);
         }
@@ -264,6 +275,7 @@ impl CancelHook {
             generation,
             scope: token.scope.clone(),
             request,
+            job: request.or_else(|| *self.running()),
             flag,
             canceller,
         };
@@ -283,6 +295,10 @@ impl CancelHook {
 
     fn untrack(&self, id: u32) {
         self.locked().retain(|entry| entry.id != id);
+    }
+
+    fn running(&self) -> MutexGuard<'_, Option<u64>> {
+        self.0.running.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn locked(&self) -> MutexGuard<'_, Vec<Entry>> {
@@ -624,7 +640,10 @@ fn worker_loop(
         } else {
             let _ = started.send((job.request.id, job.request.generation));
             let _ = retry_on_intr(|| rustix::io::write(&wake, &[1]));
-            dispatch_result(&mut dispatch, &job.request)
+            *hook.running() = Some(job.request.id);
+            let outcome = dispatch_result(&mut dispatch, &job.request);
+            *hook.running() = None;
+            outcome
         };
         hook.forget_request(job.request.id);
         let _ = done.send((job.request.id, job.request.generation, outcome));

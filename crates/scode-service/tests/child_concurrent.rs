@@ -349,3 +349,36 @@ fn dispatch_errors_are_relayed_as_error_replies() {
     host.shutdown_write().unwrap();
     assert_eq!(server.join().unwrap(), std::process::ExitCode::SUCCESS);
 }
+
+/// The reply counts jobs, not registrations: a request is registered when it arrives and again
+/// by the dispatch's own `track`. One running, tracked request and one queued behind it are two.
+#[test]
+fn cancel_reply_counts_a_tracked_request_once() {
+    let _serial = serial();
+    let (mut host, cancelled, server) = spawn();
+    send(
+        &host,
+        1,
+        1,
+        Op::Custom("slow".into()),
+        serde_json::json!({}),
+    );
+    send(&host, 2, 1, Op::Find, serde_json::json!({}));
+    std::thread::sleep(Duration::from_millis(200));
+    send(&host, 3, 1, Op::Cancel, serde_json::json!({ "gen": 1 }));
+    let reply = recv(&mut host);
+    assert!(
+        matches!(&reply, Reply::Ok(frame) if frame.id == 3 && frame.result["cancelled"] == 2),
+        "{reply:?}"
+    );
+    assert!(cancelled.load(Ordering::Acquire));
+    for id in [1, 2] {
+        let reply = recv(&mut host);
+        assert!(
+            matches!(&reply, Reply::Err(frame) if frame.id == id && frame.error.code == ErrorCode::Cancelled),
+            "{reply:?}"
+        );
+    }
+    host.shutdown_write().unwrap();
+    assert_eq!(server.join().unwrap(), std::process::ExitCode::SUCCESS);
+}
