@@ -101,6 +101,17 @@ impl Format {
     }
 }
 
+/// What the IHDR of a PNG says beyond the dimensions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PngHeader {
+    /// Sample bit depth (1, 2, 4, 8 or 16).
+    pub bit_depth: u8,
+    /// Colour type (0 grey, 2 RGB, 3 palette, 4 grey+alpha, 6 RGBA).
+    pub color_type: u8,
+    /// Whether the samples arrive in Adam7 passes.
+    pub interlaced: bool,
+}
+
 /// What the header says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Info {
@@ -116,13 +127,32 @@ pub struct Info {
     pub orientation: u16,
     /// Whether tiles are the only way to look at the image (`w * h > 4 Mpx`).
     pub tile_mode: bool,
+    /// The IHDR, for a PNG.
+    pub png: Option<PngHeader>,
 }
 
 impl Info {
-    /// `w * h * 4` when the dimensions are known.
+    /// Bytes a full decode is accounted at per pixel: 8 for a 16-bit PNG (a whole-frame decoder
+    /// holds it as 16-bit RGBA before the RGBA8 result), 4 for everything else.
+    #[must_use]
+    pub fn bytes_per_pixel(&self) -> u32 {
+        if self.png.is_some_and(|png| png.bit_depth == 16) {
+            8
+        } else {
+            4
+        }
+    }
+
+    /// `w * h * bytes_per_pixel` when the dimensions are known.
     #[must_use]
     pub fn decoded_bytes(&self) -> Option<u64> {
-        crate::memory::decoded_bytes(self.width?, self.height?)
+        crate::memory::accounted_bytes(self.width?, self.height?, self.bytes_per_pixel())
+    }
+
+    /// Whether a full decode is accounted within `cap` bytes.
+    #[must_use]
+    pub fn fits_cap(&self, cap: u64) -> bool {
+        self.decoded_bytes().is_some_and(|bytes| bytes <= cap)
     }
 
     /// Dimensions as displayed (orientation 5–8 swaps width and height).
@@ -196,6 +226,19 @@ pub fn inspect(head: &[u8], bytes: u64) -> ScodeResult<Info> {
         bytes,
         orientation,
         tile_mode,
+        png: png_header(head, format),
+    })
+}
+
+fn png_header(head: &[u8], format: Format) -> Option<PngHeader> {
+    if format != Format::Png {
+        return None;
+    }
+    let ihdr = png_chunk(head, b"IHDR")?;
+    Some(PngHeader {
+        bit_depth: *ihdr.get(8)?,
+        color_type: *ihdr.get(9)?,
+        interlaced: *ihdr.get(12)? == 1,
     })
 }
 
@@ -208,11 +251,6 @@ pub fn check_complete(file: &File, info: &Info) -> ScodeResult<()> {
             "file is too short to hold an image",
         ));
     }
-    let mut tail = [0u8; 64];
-    let tail_len = (len.min(64)) as usize;
-    file.read_exact_at(&mut tail[..tail_len], len - tail_len as u64)
-        .map_err(ScodeError::from)?;
-    let tail = &tail[..tail_len];
     let short = |what: &str| {
         ScodeError::new(
             ErrorCode::Parse,
@@ -220,11 +258,22 @@ pub fn check_complete(file: &File, info: &Info) -> ScodeResult<()> {
         )
     };
     match info.format {
-        Format::Jpeg if !tail.windows(2).any(|w| w == [0xFF, 0xD9]) => {
-            Err(short("JPEG (no EOI marker)"))
+        Format::Jpeg => {
+            if !jpeg_has_eoi(file, len)? {
+                return Err(short("JPEG (no EOI marker)"));
+            }
+            Ok(())
         }
-        Format::Gif if tail.iter().rev().find(|b| !b.is_ascii_whitespace()) != Some(&0x3B) => {
-            Err(short("GIF (no trailer)"))
+        Format::Gif => {
+            let mut tail = [0u8; 64];
+            let tail_len = (len.min(64)) as usize;
+            file.read_exact_at(&mut tail[..tail_len], len - tail_len as u64)
+                .map_err(ScodeError::from)?;
+            let tail = &tail[..tail_len];
+            if tail.iter().rev().find(|b| !b.is_ascii_whitespace()) != Some(&0x3B) {
+                return Err(short("GIF (no trailer)"));
+            }
+            Ok(())
         }
         Format::WebP => {
             let mut header = [0u8; 8];
@@ -240,6 +289,164 @@ pub fn check_complete(file: &File, info: &Info) -> ScodeResult<()> {
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+/// Bytes read per block while scanning a JPEG for its EOI marker.
+const SCAN_BLOCK: usize = 256 * 1024;
+
+/// Offset of the first `FF` in `bytes`, eight bytes at a time.
+fn find_ff(bytes: &[u8]) -> Option<usize> {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let (words, tail) = bytes.as_chunks::<8>();
+    for (index, word) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(*word);
+        let zeroes = word ^ !0;
+        let hits = zeroes.wrapping_sub(LOW) & !zeroes & HIGH;
+        if hits != 0 {
+            return Some(index * 8 + (hits.trailing_zeros() / 8) as usize);
+        }
+    }
+    tail.iter()
+        .position(|&b| b == 0xFF)
+        .map(|at| words.len() * 8 + at)
+}
+
+/// A sequential reader over `read_at` that never moves the file cursor.
+struct Scan<'a> {
+    file: &'a File,
+    base: u64,
+    buf: Vec<u8>,
+    pos: usize,
+    filled: usize,
+}
+
+impl Scan<'_> {
+    fn byte(&mut self) -> ScodeResult<Option<u8>> {
+        if self.pos == self.filled && !self.refill()? {
+            return Ok(None);
+        }
+        let byte = self.buf[self.pos];
+        self.pos += 1;
+        Ok(Some(byte))
+    }
+
+    fn skip(&mut self, mut count: u64) {
+        let available = (self.filled - self.pos) as u64;
+        if count <= available {
+            self.pos += count as usize;
+            return;
+        }
+        count -= available;
+        self.pos = self.filled;
+        self.base += count;
+    }
+
+    fn refill(&mut self) -> ScodeResult<bool> {
+        self.base += self.filled as u64;
+        self.pos = 0;
+        self.filled = 0;
+        while self.filled < self.buf.len() {
+            match self
+                .file
+                .read_at(&mut self.buf[self.filled..], self.base + self.filled as u64)
+            {
+                Ok(0) => break,
+                Ok(n) => self.filled += n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(ScodeError::from(error)),
+            }
+        }
+        Ok(self.filled > 0)
+    }
+
+    /// The next marker code after any `FF` fill bytes; `None` at the end of the file.
+    fn marker(&mut self) -> ScodeResult<Option<u8>> {
+        match self.byte()? {
+            None => return Ok(None),
+            Some(0xFF) => {}
+            Some(_) => {
+                return Err(ScodeError::new(
+                    ErrorCode::Parse,
+                    "corrupt JPEG: a marker does not start with FF",
+                ));
+            }
+        }
+        loop {
+            match self.byte()? {
+                None => return Ok(None),
+                Some(0xFF) => {}
+                Some(marker) => return Ok(Some(marker)),
+            }
+        }
+    }
+
+    /// Runs over entropy-coded data (where `FF` is only followed by `00`, a restart marker or
+    /// another `FF`) and returns the code of the next real marker; `None` at the end of the file.
+    fn skip_entropy(&mut self) -> ScodeResult<Option<u8>> {
+        loop {
+            let rest = &self.buf[self.pos..self.filled];
+            let Some(at) = find_ff(rest) else {
+                self.pos = self.filled;
+                if !self.refill()? {
+                    return Ok(None);
+                }
+                continue;
+            };
+            self.pos += at + 1;
+            match self.byte()? {
+                None => return Ok(None),
+                Some(0x00 | 0xD0..=0xD7) => {}
+                Some(0xFF) => self.pos -= 1,
+                Some(marker) => return Ok(Some(marker)),
+            }
+        }
+    }
+}
+
+/// Whether the first image of a JPEG ends with an EOI marker: segments are walked from SOI, so
+/// trailing bytes after the EOI (MPF previews, motion-photo video, padding) do not count as
+/// truncation and an `FF D9` inside a segment does not count as the end.
+fn jpeg_has_eoi(file: &File, len: u64) -> ScodeResult<bool> {
+    let mut scan = Scan {
+        file,
+        base: 0,
+        buf: vec![0; (len as usize).min(SCAN_BLOCK)],
+        pos: 0,
+        filled: 0,
+    };
+    if scan.byte()? != Some(0xFF) || scan.byte()? != Some(0xD8) {
+        return Err(ScodeError::new(ErrorCode::Parse, "corrupt JPEG: no SOI"));
+    }
+    let mut pending = None;
+    loop {
+        let marker = match pending.take() {
+            Some(marker) => marker,
+            None => match scan.marker()? {
+                Some(marker) => marker,
+                None => return Ok(false),
+            },
+        };
+        match marker {
+            0xD9 => return Ok(true),
+            0x01 | 0xD0..=0xD8 => continue,
+            _ => {}
+        }
+        let (Some(high), Some(low)) = (scan.byte()?, scan.byte()?) else {
+            return Ok(false);
+        };
+        let length = u16::from_be_bytes([high, low]);
+        if length < 2 {
+            return Err(ScodeError::new(
+                ErrorCode::Parse,
+                format!("corrupt JPEG: segment length {length}"),
+            ));
+        }
+        scan.skip(u64::from(length - 2));
+        if marker == 0xDA {
+            pending = scan.skip_entropy()?;
+        }
     }
 }
 
@@ -298,8 +505,10 @@ fn jpeg_app1_exif(head: &[u8]) -> Option<&[u8]> {
         }
         let len = u16be(&rest[2..4])?;
         let body = rest.get(4..4 + len.checked_sub(2)?)?;
-        if marker == 0xE1 {
-            return body.strip_prefix(b"Exif\0\0");
+        if let Some(exif) = body.strip_prefix(b"Exif\0\0")
+            && marker == 0xE1
+        {
+            return Some(exif);
         }
         if marker == 0xDA || marker == 0xD9 {
             return None;
@@ -348,7 +557,11 @@ fn webp_exif_chunk(head: &[u8]) -> Option<&[u8]> {
 }
 
 fn tiff_orientation(head: &[u8]) -> Option<u16> {
-    let little = matches!(head.get(..4)?, [0x49, 0x49, 42, 0] | [0x4D, 0x4D, 0, 42]);
+    let little = match head.get(..4)? {
+        [0x49, 0x49, 42, 0] => true,
+        [0x4D, 0x4D, 0, 42] => false,
+        _ => return None,
+    };
     let u16at = |at: usize| -> Option<usize> {
         let b = head.get(at..at + 2)?;
         Some(if little {
@@ -386,6 +599,8 @@ fn tiff_orientation(head: &[u8]) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn png_chunk_bytes(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
@@ -440,7 +655,7 @@ mod tests {
         assert_eq!(Format::Png.name(), "Png");
     }
 
-    fn tiff_with(orientation: Option<u16>) -> Vec<u8> {
+    fn tiff_with(orientation: Option<u16>, big: bool) -> Vec<u8> {
         type Entry = (u16, u16, u32, u32);
         let mut entries: Vec<Entry> = vec![
             (256, 4, 1, 1),
@@ -468,16 +683,35 @@ mod tests {
                 _ => {}
             }
         }
-        let mut out = b"II*\0".to_vec();
-        out.extend_from_slice(&(ifd_offset as u32).to_le_bytes());
-        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        let endian = |out: &mut Vec<u8>, value: u32, width: usize| {
+            let bytes = if big {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            };
+            let start = if big { 4 - width } else { 0 };
+            out.extend_from_slice(&bytes[start..start + width]);
+        };
+        let mut out = if big {
+            b"MM\0*".to_vec()
+        } else {
+            b"II*\0".to_vec()
+        };
+        endian(&mut out, ifd_offset as u32, 4);
+        endian(&mut out, entries.len() as u32, 2);
         for (tag, ty, count, value) in &entries {
-            out.extend_from_slice(&tag.to_le_bytes());
-            out.extend_from_slice(&ty.to_le_bytes());
-            out.extend_from_slice(&count.to_le_bytes());
-            out.extend_from_slice(&value.to_le_bytes());
+            endian(&mut out, u32::from(*tag), 2);
+            endian(&mut out, u32::from(*ty), 2);
+            endian(&mut out, *count, 4);
+            if *ty == 3 {
+                // why: a SHORT value is left-justified in the 4-byte field whatever the byte order.
+                endian(&mut out, *value, 2);
+                endian(&mut out, 0, 2);
+            } else {
+                endian(&mut out, *value, 4);
+            }
         }
-        out.extend_from_slice(&0u32.to_le_bytes());
+        endian(&mut out, 0, 4);
         out.extend_from_slice(&[8, 0, 8, 0, 8, 0]);
         out.extend_from_slice(&[1, 2, 3]);
         out
@@ -514,10 +748,122 @@ mod tests {
         webp.extend_from_slice(&(tiff.len() as u32).to_le_bytes());
         webp.extend_from_slice(&tiff);
         assert_eq!(orientation_of(&webp, Format::WebP), Some(8));
-        assert_eq!(orientation_of(&tiff_with(Some(8)), Format::Tiff), Some(8));
-        assert_eq!(orientation_of(&tiff_with(None), Format::Tiff), None);
-        assert_eq!(inspect(&tiff_with(None), 143).unwrap().orientation, 1);
+        assert_eq!(
+            orientation_of(&tiff_with(Some(8), false), Format::Tiff),
+            Some(8)
+        );
+        assert_eq!(orientation_of(&tiff_with(None, false), Format::Tiff), None);
+        assert_eq!(
+            inspect(&tiff_with(None, false), 143).unwrap().orientation,
+            1
+        );
         assert_eq!(orientation_of(&jpeg, Format::Png), None);
+    }
+
+    fn app1(out: &mut Vec<u8>, body: &[u8]) {
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(body);
+    }
+
+    #[test]
+    fn low_c_an_xmp_app1_before_the_exif_app1_does_not_hide_the_orientation() {
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&exif_tiff(6));
+        let mut jpeg = vec![0xFF, 0xD8];
+        app1(
+            &mut jpeg,
+            b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>",
+        );
+        app1(&mut jpeg, &exif);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(orientation_of(&jpeg, Format::Jpeg), Some(6));
+    }
+
+    #[test]
+    fn low_d_big_endian_tiff_orientation_is_read() {
+        assert_eq!(
+            orientation_of(&tiff_with(Some(6), false), Format::Tiff),
+            Some(6)
+        );
+        assert_eq!(
+            orientation_of(&tiff_with(Some(6), true), Format::Tiff),
+            Some(6)
+        );
+        assert_eq!(orientation_of(&tiff_with(None, true), Format::Tiff), None);
+        assert_eq!(
+            orientation_of(&tiff_with(Some(9), true), Format::Tiff),
+            None
+        );
+    }
+
+    fn png_header(depth: u8, color: u8, interlaced: u8) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = 120u32.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&60u32.to_be_bytes());
+        ihdr.extend_from_slice(&[depth, color, 0, 0, interlaced]);
+        png.extend_from_slice(&png_chunk_bytes(b"IHDR", &ihdr));
+        png.extend_from_slice(&png_chunk_bytes(b"IDAT", &[0]));
+        png
+    }
+
+    #[test]
+    fn m24_16_bit_header_counts_eight_bytes() {
+        let sixteen = inspect(&png_header(16, 6, 0), 57).unwrap();
+        assert_eq!(sixteen.decoded_bytes(), Some(120 * 60 * 8));
+        assert_eq!(
+            inspect(&png_header(16, 0, 1), 57).unwrap().decoded_bytes(),
+            Some(120 * 60 * 8)
+        );
+        assert_eq!(
+            inspect(&png_header(8, 6, 0), 57).unwrap().decoded_bytes(),
+            Some(120 * 60 * 4)
+        );
+    }
+
+    fn jpeg_file(dir: &Path, name: &str, bytes: &[u8]) -> File {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        File::open(path).unwrap()
+    }
+
+    fn encoded_jpeg() -> Vec<u8> {
+        let image = image::RgbImage::from_fn(64, 48, |x, _| image::Rgb([(x * 4) as u8, 0, 0]));
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+            .encode_image(&image)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn m25_jpeg_completeness_accepts_trailing_data_and_refuses_a_missing_eoi() {
+        let dir = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
+        let jpeg = encoded_jpeg();
+
+        let mut trailing = jpeg.clone();
+        trailing.extend_from_slice(&[0u8; 300]);
+        trailing.extend_from_slice(&jpeg[..jpeg.len() / 2]);
+        let file = jpeg_file(dir.path(), "trailing.jpg", &trailing);
+        let info = inspect(&read_head(&file).unwrap(), trailing.len() as u64).unwrap();
+        check_complete(&file, &info).unwrap();
+
+        let mut with_thumbnail = vec![0xFF, 0xD8];
+        let mut thumbnail = b"Exif\0\0MM\0*".to_vec();
+        thumbnail.extend_from_slice(&jpeg[..jpeg.len() / 3]);
+        thumbnail.extend_from_slice(&[0xFF, 0xD9]);
+        app1(&mut with_thumbnail, &thumbnail);
+        with_thumbnail.extend_from_slice(&jpeg[2..]);
+        let file = jpeg_file(dir.path(), "thumbnail.jpg", &with_thumbnail);
+        let info = inspect(&read_head(&file).unwrap(), with_thumbnail.len() as u64).unwrap();
+        check_complete(&file, &info).unwrap();
+
+        let cut = &jpeg[..jpeg.len() * 6 / 10];
+        let file = jpeg_file(dir.path(), "cut.jpg", cut);
+        let info = inspect(&read_head(&file).unwrap(), cut.len() as u64).unwrap();
+        let error = check_complete(&file, &info).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Parse, "{error:?}");
+        assert!(error.message.contains("truncated JPEG"), "{error:?}");
     }
 
     #[test]
@@ -539,6 +885,22 @@ mod tests {
         webp.extend_from_slice(&3u32.to_le_bytes());
         webp.extend_from_slice(&[0; 3]);
         assert_eq!(orientation_of(&webp, Format::WebP), None);
+    }
+
+    #[test]
+    fn find_ff_sees_every_offset() {
+        for at in 0..24 {
+            let mut bytes = vec![0u8; 24];
+            bytes[at] = 0xFF;
+            assert_eq!(find_ff(&bytes), Some(at));
+            assert_eq!(find_ff(&bytes[..at + 1]), Some(at));
+        }
+        assert_eq!(find_ff(&[]), None);
+        assert_eq!(find_ff(&[0; 19]), None);
+        let mut two = vec![0u8; 16];
+        two[3] = 0xFF;
+        two[9] = 0xFF;
+        assert_eq!(find_ff(&two), Some(3));
     }
 
     #[test]

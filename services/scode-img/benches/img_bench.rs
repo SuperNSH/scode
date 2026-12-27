@@ -9,6 +9,7 @@ use std::hint::black_box;
 use std::sync::OnceLock;
 
 use common::{jpeg_24mp, pattern_for, png_bomb, tiff_tiled};
+use scode_img::memory::DECODE_CAP;
 use scode_img::{decode, header};
 
 fn bomb() -> &'static [u8] {
@@ -50,7 +51,7 @@ fn tiff_file() -> &'static (tempfile::TempDir, File, header::Info) {
 
 fn decoded_24mp() -> &'static decode::Decoded {
     static DECODED: OnceLock<decode::Decoded> = OnceLock::new();
-    DECODED.get_or_init(|| decode::full(&jpeg_file().1, &jpeg_file().2).unwrap())
+    DECODED.get_or_init(|| decode::full(&jpeg_file().1, &jpeg_file().2, DECODE_CAP).unwrap())
 }
 
 fn open_header_100mp() {
@@ -58,7 +59,7 @@ fn open_header_100mp() {
 }
 
 fn decode_fit_2048_24mp_jpeg() {
-    let decoded = decode::full(&jpeg_file().1, &jpeg_file().2).unwrap();
+    let decoded = decode::full(&jpeg_file().1, &jpeg_file().2, DECODE_CAP).unwrap();
     black_box(decode::fit_to_edge(&decoded.rgba, 2048));
 }
 
@@ -67,7 +68,7 @@ fn tile_512_24mp_scale1() {
 }
 
 fn decode_fit_2048_tiff_tiled() {
-    let decoded = decode::full(&tiff_file().1, &tiff_file().2).unwrap();
+    let decoded = decode::full(&tiff_file().1, &tiff_file().2, DECODE_CAP).unwrap();
     black_box(decode::fit_to_edge(&decoded.rgba, 2048));
 }
 

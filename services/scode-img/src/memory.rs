@@ -16,34 +16,51 @@ pub const MAX_EDGE_DEFAULT: u32 = 2048;
 /// `w * h * 4` in checked u64 math.
 #[must_use]
 pub fn decoded_bytes(width: u32, height: u32) -> Option<u64> {
+    accounted_bytes(width, height, 4)
+}
+
+/// `w * h * bytes_per_pixel` in checked u64 math.
+#[must_use]
+pub fn accounted_bytes(width: u32, height: u32, bytes_per_pixel: u32) -> Option<u64> {
     u64::from(width)
         .checked_mul(u64::from(height))
-        .and_then(|pixels| pixels.checked_mul(4))
+        .and_then(|pixels| pixels.checked_mul(u64::from(bytes_per_pixel)))
 }
 
-/// The `E_UNSUPPORTED` for anything over `DECODE_CAP`.
+/// `cap` as the user reads it: whole MiB when it is one, bytes otherwise.
 #[must_use]
-pub fn cap_error(what: &str) -> ScodeError {
+pub fn cap_label(cap: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    if cap.is_multiple_of(MIB) {
+        format!("{} MiB", cap / MIB)
+    } else {
+        format!("{cap} bytes")
+    }
+}
+
+/// The `E_UNSUPPORTED` for anything over `cap`.
+#[must_use]
+pub fn cap_error(what: &str, cap: u64) -> ScodeError {
     ScodeError::new(
         ErrorCode::Unsupported,
-        format!("{what} exceeds 512 MiB decode cap"),
+        format!("{what} exceeds {} decode cap", cap_label(cap)),
     )
-    .with_detail(format!("decodeCap:{DECODE_CAP}"))
+    .with_detail(format!("decodeCap:{cap}"))
 }
 
-/// `w * h * 4` when within `DECODE_CAP`, else the cap error.
-pub fn check_cap(width: u32, height: u32) -> ScodeResult<u64> {
+/// `w * h * 4` when within `cap`, else the cap error.
+pub fn check_cap(width: u32, height: u32, cap: u64) -> ScodeResult<u64> {
     match decoded_bytes(width, height) {
-        Some(bytes) if bytes <= DECODE_CAP => Ok(bytes),
-        _ => Err(cap_error("image")),
+        Some(bytes) if bytes <= cap => Ok(bytes),
+        _ => Err(cap_error("image", cap)),
     }
 }
 
 /// `png::Limits` for the streaming path.
 #[must_use]
-pub fn png_limits() -> png::Limits {
+pub fn png_limits(cap: u64) -> png::Limits {
     png::Limits {
-        bytes: DECODE_CAP as usize,
+        bytes: usize::try_from(cap).unwrap_or(usize::MAX),
     }
 }
 
@@ -54,12 +71,12 @@ pub struct Watchdog {
 }
 
 impl Watchdog {
-    // why: `memtag::watched_high` is thread-local, so every decode must run on the thread that called `start`.
-    /// Starts watching this thread's net allocations.
+    // why: `memtag::watched_high` is thread-local, so every decode must run on the thread that called `with_cap`.
+    /// Starts watching this thread's net allocations against `cap`.
     #[must_use]
-    pub fn start() -> Self {
+    pub fn with_cap(cap: u64) -> Self {
         memtag::watch();
-        Self { cap: DECODE_CAP }
+        Self { cap }
     }
 
     /// Highest net bytes this thread has held since `start`.
@@ -71,8 +88,8 @@ impl Watchdog {
     /// `E_UNSUPPORTED` once `high` is past the cap.
     pub fn check(&self) -> ScodeResult<()> {
         if self.high() > self.cap {
-            Err(cap_error("live allocation"))
-                .map_err(|e: ScodeError| e.with_detail(format!("watchedHigh:{}", self.high())))
+            Err(cap_error("live allocation", self.cap)
+                .with_detail(format!("watchedHigh:{}", self.high())))
         } else {
             Ok(())
         }
@@ -93,17 +110,22 @@ mod tests {
     fn cap_arithmetic_is_checked() {
         assert_eq!(decoded_bytes(10_000, 10_000), Some(400_000_000));
         assert_eq!(decoded_bytes(u32::MAX, u32::MAX), None);
-        assert!(check_cap(10_000, 10_000).is_ok());
-        let error = check_cap(20_000, 20_000).unwrap_err();
+        assert!(check_cap(10_000, 10_000, DECODE_CAP).is_ok());
+        let error = check_cap(20_000, 20_000, DECODE_CAP).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert_eq!(error.message, "image exceeds 512 MiB decode cap");
         assert_eq!(decoded_bytes(20_000, 20_000), Some(1_600_000_000));
         assert_eq!(DECODE_CAP, 536_870_912);
+        assert_eq!(accounted_bytes(120, 60, 8), Some(57_600));
+        assert_eq!(
+            check_cap(120, 60, 28_799).unwrap_err().message,
+            "image exceeds 28799 bytes decode cap"
+        );
     }
 
     #[test]
     fn watchdog_tracks_net_allocation() {
-        let watchdog = Watchdog::start();
+        let watchdog = Watchdog::with_cap(DECODE_CAP);
         let held = vec![0u8; 8 << 20];
         watchdog.check().unwrap();
         drop(held);

@@ -149,9 +149,7 @@ impl ImgService {
             .oriented_size()
             .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "dimensions unknown"))?;
         let max_edge = max_edge(params)?;
-        let full_bytes =
-            memory::decoded_bytes(width, height).ok_or_else(|| memory::cap_error("image"))?;
-        let (factor, exact) = if full_bytes <= memory::DECODE_CAP {
+        let (factor, exact) = if info.fits_cap(memory::DECODE_CAP) {
             (1, None)
         } else if info.format.streams() {
             let long = width.max(height);
@@ -163,7 +161,7 @@ impl ImgService {
             );
             (factor, Some(fit))
         } else {
-            return Err(memory::cap_error("image"));
+            return Err(memory::cap_error("image", memory::DECODE_CAP));
         };
         self.ensure_decoded(factor)?;
         let decoded = self
@@ -175,12 +173,9 @@ impl ImgService {
         } else {
             let reduced_long = decoded.rgba.width().max(decoded.rgba.height());
             match exact {
-                Some((tw, th)) if tw.max(th) != reduced_long => image::imageops::resize(
-                    &decoded.rgba,
-                    tw,
-                    th,
-                    image::imageops::FilterType::Triangle,
-                ),
+                Some((tw, th)) if tw.max(th) != reduced_long => {
+                    decode::resize_premultiplied(&decoded.rgba, tw, th)
+                }
                 _ => decoded.rgba.clone(),
             }
         };
@@ -271,21 +266,17 @@ impl ImgService {
 
     fn ensure_decoded(&mut self, factor: u32) -> ScodeResult<()> {
         let info = self.info()?.clone();
-        let (width, height) = info
-            .oriented_size()
-            .ok_or_else(|| ScodeError::new(ErrorCode::Parse, "dimensions unknown"))?;
-        let full_fits =
-            memory::decoded_bytes(width, height).is_some_and(|bytes| bytes <= memory::DECODE_CAP);
+        let full_fits = info.fits_cap(memory::DECODE_CAP);
         let want = if full_fits { 1 } else { factor };
         if self.decoded.as_ref().is_some_and(|d| d.factor == want) {
             return Ok(());
         }
         let decoded = if full_fits {
-            decode::full(&self.file, &info)?
+            decode::full(&self.file, &info, memory::DECODE_CAP)?
         } else if decode::reduced_possible(&info, want) {
-            decode::stream_png_reduced(&self.file, &info, want)?
+            decode::stream_png(&self.file, &info, want, memory::DECODE_CAP)?
         } else {
-            return Err(memory::cap_error("image"));
+            return Err(memory::cap_error("image", memory::DECODE_CAP));
         };
         self.decoded = Some(decoded);
         Ok(())

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageBuffer, ImageFormat, Luma, Rgb, RgbImage, Rgba, RgbaImage};
+use png::BitDepth;
 use scode_proto::ScodeResult;
 use scode_service::ipc::wire::ReplyOkFrame;
 use scode_service::ipc::{Delivered, Op, Reply, WireError};
@@ -154,14 +155,134 @@ pub fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
 }
 
 pub fn png_bomb(width: u32, height: u32) -> Vec<u8> {
+    png_header_bomb(width, height, 8, 2, 0)
+}
+
+/// A PNG whose IHDR (bit `depth`, `color` type, `interlaced` 0/1) is the only real content.
+pub fn png_header_bomb(width: u32, height: u32, depth: u8, color: u8, interlaced: u8) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut ihdr = width.to_be_bytes().to_vec();
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    ihdr.extend_from_slice(&[depth, color, 0, 0, interlaced]);
     png_chunk(&mut png, b"IHDR", &ihdr);
     png_chunk(&mut png, b"IDAT", &[0x78, 0x9c, 0x01]);
     png_chunk(&mut png, b"IEND", &[]);
     png
+}
+
+/// A 16-bit RGBA PNG.
+pub fn png_rgba16(w: u32, h: u32, f: impl Fn(u32, u32) -> [u16; 4]) -> Vec<u8> {
+    let image = ImageBuffer::<Rgba<u16>, Vec<u16>>::from_fn(w, h, |x, y| Rgba(f(x, y)));
+    let mut bytes = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
+        .expect("png encode");
+    bytes
+}
+
+/// An Adam7 (interlaced) RGBA PNG at `depth`; sample `v` is `v >> 8` at 8 bits.
+pub fn png_interlaced(
+    w: u32,
+    h: u32,
+    depth: BitDepth,
+    f: impl Fn(u32, u32) -> [u16; 4],
+) -> Vec<u8> {
+    const PASSES: [(u32, u32, u32, u32); 7] = [
+        (0, 0, 8, 8),
+        (4, 0, 8, 8),
+        (0, 4, 4, 8),
+        (2, 0, 4, 4),
+        (0, 2, 2, 4),
+        (1, 0, 2, 2),
+        (0, 1, 1, 2),
+    ];
+    let mut raw = Vec::new();
+    for (x0, y0, dx, dy) in PASSES {
+        let pass_w = (w.saturating_sub(x0)).div_ceil(dx);
+        let pass_h = (h.saturating_sub(y0)).div_ceil(dy);
+        if pass_w == 0 || pass_h == 0 {
+            continue;
+        }
+        for py in 0..pass_h {
+            raw.push(0);
+            for px in 0..pass_w {
+                for v in f(x0 + px * dx, y0 + py * dy) {
+                    match depth {
+                        BitDepth::Sixteen => raw.extend_from_slice(&v.to_be_bytes()),
+                        _ => raw.push((v >> 8) as u8),
+                    }
+                }
+            }
+        }
+    }
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = w.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[depth as u8, 6, 0, 0, 1]);
+    png_chunk(&mut png, b"IHDR", &ihdr);
+    png_chunk(&mut png, b"IDAT", &zlib_stored(&raw));
+    png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// A zlib stream holding `data` in stored (uncompressed) deflate blocks.
+pub fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let blocks = data.chunks(65_525).collect::<Vec<_>>();
+    for (index, block) in blocks.iter().enumerate() {
+        let len = block.len() as u16;
+        out.push(if index + 1 == blocks.len() {
+            0x01
+        } else {
+            0x00
+        });
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    out
+}
+
+/// `bytes` with the first IDAT's deflate stream cut to `keep` bytes; every later IDAT is dropped.
+pub fn png_cut_deflate(bytes: &[u8], keep: usize) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut rest = &bytes[8..];
+    let mut cut = false;
+    while rest.len() >= 12 {
+        let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        let kind = &rest[4..8];
+        let body = &rest[8..8 + len];
+        if kind == b"IDAT" {
+            if cut {
+                rest = &rest[12 + len..];
+                continue;
+            }
+            cut = true;
+            png_chunk(&mut out, b"IDAT", &body[..keep.min(len)]);
+        } else {
+            png_chunk(&mut out, kind.try_into().unwrap(), body);
+        }
+        rest = &rest[12 + len..];
+    }
+    out
+}
+
+/// `jpeg` with a non-Exif APP1 segment (an XMP packet) inserted right after SOI.
+pub fn with_xmp_before(jpeg: &[u8]) -> Vec<u8> {
+    assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+    let mut xmp = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+    xmp.extend_from_slice(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF/></x:xmpmeta>");
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    out.extend_from_slice(&((xmp.len() + 2) as u16).to_be_bytes());
+    out.extend_from_slice(&xmp);
+    out.extend_from_slice(&jpeg[2..]);
+    out
 }
 
 pub fn pattern_for(w: u32, h: u32) -> impl Fn(u32, u32) -> Rgb<u8> {
@@ -266,6 +387,47 @@ pub fn with_jpeg_exif_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
 
 pub fn truncated(bytes: &[u8]) -> Vec<u8> {
     bytes[..bytes.len() * 6 / 10].to_vec()
+}
+
+/// A 7×3 RGB TIFF written in big-endian byte order with IFD0 `orientation` (tag 274).
+pub fn tiff_big_endian(orientation: u16) -> Vec<u8> {
+    type Entry = (u16, u16, u32, u32);
+    let entries: Vec<Entry> = vec![
+        (256, 4, 1, 7),
+        (257, 4, 1, 3),
+        (258, 3, 3, 0),
+        (259, 3, 1, 1),
+        (262, 3, 1, 2),
+        (273, 4, 1, 0),
+        (274, 3, 1, u32::from(orientation)),
+        (277, 3, 1, 3),
+    ];
+    let ifd_offset = 8usize;
+    let bits_offset = ifd_offset + 2 + 12 * entries.len() + 4;
+    let pixel_offset = bits_offset + 6;
+    let mut out = b"MM\0*".to_vec();
+    out.extend_from_slice(&(ifd_offset as u32).to_be_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+    for (tag, ty, count, value) in &entries {
+        let value = match tag {
+            258 => bits_offset as u32,
+            273 => pixel_offset as u32,
+            _ => *value,
+        };
+        out.extend_from_slice(&tag.to_be_bytes());
+        out.extend_from_slice(&ty.to_be_bytes());
+        out.extend_from_slice(&count.to_be_bytes());
+        if *ty == 3 {
+            out.extend_from_slice(&(value as u16).to_be_bytes());
+            out.extend_from_slice(&[0, 0]);
+        } else {
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+    }
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&[0, 8, 0, 8, 0, 8]);
+    out.extend_from_slice(&[1, 2, 3]);
+    out
 }
 
 pub fn heif_header(brand: &[u8; 4], width: u32, height: u32) -> Vec<u8> {
