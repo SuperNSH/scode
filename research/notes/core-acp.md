@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | done (residuals in §Residuals) |
-| Owner | subagent `acp` (pi `zai/glm-5.4`, terminal `t1d7` orchestrator) |
-| Last updated | 2026-12-23 |
+| Status | done (residuals in §Residuals). **Audit v3 sync 2026-12-24:** the serial loop, blocking `prompt`, the service-owned `cancel` reply and the target-less symlink gap described below were superseded by `fix/acp` (103 passed / 0 failed / 1 ignored at HEAD `f9af1d0`); the current contract is `research/notes/audit-v3-fix-acp.md` §Protocol change and `docs/ARCHITECTURE-EXTENSIONS.md` §6.4, mirrored below where the text changed |
+| Owner | subagent `acp` (pi `zai/glm-5.4`, terminal `t1d7` orchestrator); docs sync by `fix/docs-tla-sync` (2026-12-24) |
+| Last updated | 2026-12-24 |
 | Depends on | `docs/ARCHITECTURE-EXTENSIONS.md` §1, §2 row C3, §3, §5.2, §6 (§6.2, §6.3), §9 rows 57 and 71; `docs/prd/110-security.md`, `070-extensions.md`, `120-testing-and-tla.md`; `research/notes/core-service.md`; `crates/scode-workspace/src/trust.rs`; `research/notes/ext-survey/lane.md` rows C1–C6, C22; `/home/thragg/cache/scode-brief-acp.md` |
 | Branch / worktree | `core/acp` @ `/home/thragg/nsh/scode-wt-acp` (cut from `master` `98b3ead`) |
 
@@ -48,21 +48,18 @@ Size (`wc -l`): `src/` 3 833 Rust (lib 3 533 + mock 279 + main 21), tests 1 966,
 |---|---|---|
 | `open` | `{ root, trusted, autoApprove?: false, agent: { command, args?: [], env?: {} } }` | `{ receipt: { workspace, command, args, atMs } }` |
 | `catalog` (`{"custom":"catalog"}`) | `{ agent: { command, args?, env? }, root? }` | `{ name?, protocolVersion, agentCapabilities, configOptions, models, agents?, commands?, ms }` |
-| `prompt` (`{"custom":"prompt"}`) | `{ text }` | `{ status, turn, events, dropped, next?, request?, reason?, stopReason?, usage? }` |
-| `permission` (`{"custom":"permission"}`) | `{ turn, requestId, optionId }` | same shape as `prompt` (events continue after the ones already delivered) |
-| `answer` (`{"custom":"answer"}`) | `{ turn, requestId, value }` (`value` = answer object, or `"accept"`/`"decline"`/`"cancel"`) | same shape as `prompt` |
-| `events` (`{"custom":"events"}`) | `{ cursor? }` | `{ turn, events, next?, dropped }` |
-| `cancel` | `{ gen? }` (ignored: one turn at a time) | `{ status, turn, events, next?, ms }` |
+| `prompt` (`{"custom":"prompt"}`) | `{ text }` | a turn reply `{ status, turn, events, dropped, next?, request?, reason?, stopReason?, usage?, error? }`, `status: "running"` at once (as built since H6; was: blocked until the first interruption or the end, `status` `awaiting_*`/`done`) |
+| `permission` (`{"custom":"permission"}`) | `{ turn, requestId, optionId }` | a turn reply; the decision is queued and the op returns at once (was: blocked until the next interruption or the end) |
+| `answer` (`{"custom":"answer"}`) | `{ turn, requestId, value }` (`value` = answer object, or `"accept"`/`"decline"`/`"cancel"`) | a turn reply, as `permission` |
+| `events` (`{"custom":"events"}`) | `{ cursor? }` | a turn reply (was `{ turn, events, next?, dropped }`); without `cursor`: the events after the last auto-delivered one; `cursor: 0`: from the start of the turn |
+| `cancel` | `{ gen? }` | `{ cancelled }`, answered by the service loop (`child::run_concurrent`); the host cancels with `ServiceHandle::bump_gen()` (was: `{ status, turn, events, next?, ms }` from the service's worker) |
 | `status` | `{}` | `{ open, root, agent: { command, args, autoApprove }, turns, receipts, agentsAlive, threads }` |
 | `close` | `{}` | `{ ok: true }` |
 
-`status` ∈ `awaiting_permission | awaiting_input | done | cancelled | error`. Event kinds:
-`agent_message` (thought chunks carry `data.thought: true`), `tool_call`, `tool_call_update`, `plan`,
+`status` ∈ `idle | running | awaiting_permission | awaiting_input | done | cancelled | error` (as built since H6: `idle`, `running`; an `error` turn is `Ok` with `status: "error"` and `error: { code, message, detail }` instead of `Err`). Event kinds:
+`agent_message` (thought chunks carry `data.thought: true`), `tool_call`, `tool_call_update`, `plan` (as built since M19),
 `usage`, `question`, `permission` (`data.decision` ∈ `allow | deny | ask`). Errors: unknown op / bad
-params / protocol violation → `E_PARSE`; agent exit ≠ 0 (or 0 before the prompt reply), host cancel,
-deadline → `E_CANCELLED` (`"agent exited <code>"`, `"turn cancelled"`, `"agent handshake deadline"`),
-spawn failure → `E_IO`, untrusted open → `E_PERMISSION "workspace not trusted"`, `prompt` while a turn
-runs → `E_CONFLICT`.
+params / protocol violation → `E_PARSE`; `prompt` while a turn runs → `E_CONFLICT`; spawn failure → `E_IO`, untrusted open → `E_PERMISSION "workspace not trusted"`. (Was: agent exit ≠ 0, host cancel and deadline also `E_CANCELLED` from `prompt`; since H6 no request blocks on a turn, so none of them does.)
 
 ### Design facts worth knowing
 
@@ -76,24 +73,12 @@ runs → `E_CONFLICT`.
   only exits on stdin EOF *or* a signal, and the service never closes stdin before `terminate`, so a
   dead mock at reply time means the signal landed.
 - **Kill path.** `SIGINT` to the pgid (== the agent's pid, `process_group(0)`), then a `pidfd` poll for
-  the 2 s grace (`KILL_GRACE`), then `SIGKILL` to the pgid and `wait`. `cancel` and `close` send the
-  `SIGINT` from the service loop (the worker is blocked in `poll` on the agent's stdout and wakes on
-  EOF); `shutdown` (socket EOF) sends `SIGKILL` immediately so the process exits within the 250 ms
-  budget.
-- **Concurrency.** `crates/scode-service/src/child.rs` on this branch exposes only `child::run` /
-  `run_on` (no `run_concurrent`), so **`child::run` was used** and every op runs on the loop thread.
-  The turn itself runs on the **one worker thread spawned at `open`** and joined at `close`; it parks on
-  a channel (0 CPU, 0 voluntary context switches while idle — measured) and reads the agent's stdout
-  through `poll` with a second fd, a wake socket the loop writes to after queueing a `permission` /
-  `answer` decision. `prompt` / `permission` / `answer` park on a condvar and re-check, every 50 ms
-  (`PEER_TICK`), whether the host closed the socket (a dup of fd 1 polls `RDHUP|HUP`): on EOF they
-  cancel the turn, `SIGKILL` the agent and answer, so the loop reaches `recv() == EOF` and exits 0
-  instead of being killed after the supervisor's 250 ms grace (`lifecycle::eof_during_a_turn…`).
-  Because the loop is synchronous, a `cancel` cannot overtake a pending `prompt`; it is processed
-  between requests (an `awaiting_*` turn is the mid-turn case the suite covers) and the per-request
-  deadline of the host is the bound for a turn that never interrupts (`hang…` test). When
-  `child::run_concurrent` lands, `cancel` already sets the flag, interrupts the pgid and wakes the
-  waiter.
+  the 2 s grace (`KILL_GRACE`), then `SIGKILL` to the pgid and `wait`. Since H6/M17 (2026-12-24) `cancel` is
+  `bump_gen` → canceller → this path, and `close` is **kill-first and bounded**: SIGINT → `KILL_GRACE` → SIGKILL →
+  a short settle, the worker detached (never joined unbounded: a 200 KiB prompt stuck in a deaf agent's pipe
+  no longer hangs `close`, 2.0 s); `shutdown` (socket EOF) sends `SIGKILL` immediately so the process exits within
+  the 250 ms budget. *Was:* `cancel` and `close` sent the `SIGINT` from the loop while the worker was blocked in `poll`.
+- **Concurrency (as built since H6, `fix/acp` 2026-12-24; evidence `research/notes/audit-v3-fix-acp.md`).** `child::run_concurrent`: `prompt` starts the turn on the panel's worker thread and returns `running` with the turn id at once; the host follows with `events`; `permission`/`answer` queue the decision and return before the worker applied it; no op holds the worker, so `events` and `cancel` are always read while a turn runs. `cancel` is answered by the service loop and fires the turn's canceller (registered through the `CancelHook` of the `prompt` request's generation): the agent's process group gets `SIGINT`, `SIGKILL` after `KILL_GRACE`, `events` under the new generation reports `cancelled`. A turn runs until the agent answers, the host cancels or the panel closes — no request deadline bounds it. 3 threads while a panel is open (loop, its parked worker, the parked turn worker). *Before (this note's original reading):* `child::run` only, every op on the loop thread, the turn on the one worker spawned at `open`, `prompt`/`permission`/`answer` parking on a condvar re-checking `RDHUP|HUP` every 50 ms (`PEER_TICK`), the host's request deadline the only bound on a turn that never interrupts.
 - **Trust gate.** `open` refuses with `E_PERMISSION "workspace not trusted"` unless `params.trusted ==
   true`; `root` must be absolute, without a `..` segment, an existing directory (canonicalised); the
   `agent.command` a non-empty string, `args` an array of strings, `env` an object of strings,
@@ -101,17 +86,7 @@ runs → `E_CONFLICT`.
   at_ms }` (≤ 64, oldest dropped), returned in `open`, listed by `status`, cleared by `close`. The
   host decides trust (`scode_workspace::trust::TrustStore`); the service never second-guesses it, it
   only refuses without the explicit flag.
-- **Permission screen.** `permission::evaluate(tool_name, tool_kind, target, auto_approve, roots)`:
-  protected-home scan → `Deny`; target present → resolved lexically against the canonical root
-  (`file://` stripped, `.`/`..` folded; drive letter, leading `\\`, `~` unresolvable) → outside →
-  `Deny` (even read-only, even `autoApprove`); inside → read-only (`READ_ONLY_FS_TOOLS` names after
-  `mcp__server__`/`/`/`:`/`.` stripping, or `toolCall.kind ∈ {read, search, think}`) → `Allow`, else
-  ask-or-auto-allow; no target → read-only `Allow`, else ask-or-auto-allow. `Deny` answers the agent
-  with its `reject_*` option id when it offered one, else `outcome.cancelled`; `Allow` picks
-  `allow_once` → `allow_always` → first option; `Ask` interrupts with the agent's own
-  `{ optionId, name, kind }` list (legacy agents that sent no `options` get synthesised
-  `allow_once`/`reject_once` ids and the legacy `{ outcome }` reply shape). `permission { optionId }`
-  must name one of those ids (`E_PARSE` otherwise).
+- **Permission screen (as built since H8, `fix/acp` 2026-12-24).** `permission::evaluate(tool_name, tool_kind, targets, raw_input, auto_approve, roots)`, first match wins: protected-home scan → `Deny`; **no target at all** (`toolCall.locations[]` and the legacy `path` empty) → `Ask`, even read-only, even under `autoApprove`; **every** target resolved by `permission::resolve` (kernel-like: existing components canonicalised, `..` folded after symlinks, missing tail lexical; a dangling link or a loop is unresolvable) — any outside or unresolvable → `Deny` (even read-only, even `autoApprove`); read-only (`READ_ONLY_FS_TOOLS` names after `mcp__server__`/`/`/`:`/`.` stripping, or `toolCall.kind ∈ {read, search, think}`) → `Allow`; `kind = execute` or a `command`/`cmd` key at any depth of `rawInput` → `Ask` (never auto-approved); inside → ask-or-auto-allow. The approval prompt carries every target, a bounded `rawInput` and a bounded diff (M20). *Was:* a single `target`, resolved lexically (`lexical_join`, symlinks not followed), and `no target → read-only Allow, else ask-or-auto-allow` — the four H8 bypasses. `Deny` answers the agent with its `reject_*` option id when it offered one, else `outcome.cancelled`; `Allow` picks `allow_once` → `allow_always` → first option; `Ask` interrupts with the agent's own `{ optionId, name, kind }` list (legacy agents that sent no `options` get synthesised `allow_once`/`reject_once` ids and the legacy `{ outcome }` reply shape). `permission { optionId }` must name one of those ids (`E_PARSE` otherwise).
 - **Elicitation.** `elicitation/create` with `mode: "form"` (or absent) → typed `Question` from
   `requestedSchema` (`string` → text / choice via `oneOf`/`enum`, `number`, `integer`, `boolean`,
   `array` → multiple) → `awaiting_input`; `answer` validates the object (`minLength`/`maxLength`/
@@ -123,8 +98,8 @@ runs → `E_CONFLICT`.
 - **Events.** One event per `session/update` (chunks stay chunks), text ≤ 16 KiB (UTF-8 boundary,
   `…`), secrets redacted (`sk-`, `AIza`, `fal_`, `fal-`, `ghp_`, `xoxb-`, ≥ 12 chars) before the event
   is stored; the log is per turn, ≤ 2 000 events (oldest dropped, `dropped` counts), sequence numbers
-  monotonic across the panel; a reply carries ≤ 200 events and ≤ 56 KiB (`REPLY_BUDGET`, under the
-  64 KiB frame header) and advances a per-turn `delivered` cursor; `next` is the cursor for
+  monotonic across the panel; a reply carries ≤ 200 events and ≤ `REPLY_BUDGET` (1 MiB since H6, riding
+  in the frame payload per `fix/service`; was 56 KiB under the 64 KiB frame header) and advances a per-turn `delivered` cursor; `next` is the cursor for
   `events { cursor }` (which never moves the cursor). `--flood 450` pages 454 events in 3 replies.
 - **Agent protocol violations** (non-2.0 envelope, unknown method, malformed JSON, line > 1 MiB,
   reply out of order, two requests at once, JSON-RPC error on `initialize`/`session/new`/`session/prompt`)
@@ -223,14 +198,19 @@ in < 2.5 s, pid gone, late `permission` → `E_PARSE`, a new turn asks again · 
 
 | Spec | Constants | Result |
 |---|---|---|
-| `AcpApproval.tla` | none | TLC green — 66 generated / 40 distinct, depth 7 |
+| `AcpApproval.tla` | none | TLC green — **12 604 generated / 4 040 distinct**, depth 14 (2026-12-24 model: resolved target sets, `autoApprove`, updates and queued requests while a request is open, `allowed`/`written` counters, the agent's reported process group `agentGroup` with `ServiceKilled`; pass 1: 5 428 / 2 882; was 66 / 40 at `98b3ead`) |
 | `AcpCatalog.tla` | `Timeout = 3`, `MaxClock = 5` | TLC green — 40 generated / 24 distinct, depth 9 |
 
-Invariants: `TypeOK`, `NoWriteWithoutDecision` (`written ⇒ decision ∈ {auto_allow, allow} ∧
-permission = closed`), `OutsideRootNeverAsked` (asked ⇒ target inside), `DecisionAnsweredOnce`
-(`answers ≤ 1`; a host decision ⇒ exactly one answer), `CancelledEndsTurn`, action property
-`NoWriteAfterCancel` (`[][cancelled ⇒ UNCHANGED vars]_vars`); catalog `TypeOK`,
-`NoProbeOutlivesTimeout` (live ⇒ clock < Timeout), `NothingPublishedAfterKill`, `OnlyDonePublishes`.
+Invariants: `TypeOK`, `NoWriteWithoutDecision` (`written ≤ allowed`: every tool that ran was the tool of an
+allowed request; was `written ⇒ decision ∈ {auto_allow, allow} ∧ permission = closed` for the single-request
+model), `OutsideRootNeverAsked` (asked ⇒ no target outside; a request without a target is asked, so the
+empty set passes), `AutoAllowNeedsInsideTarget` (`auto_allow` ⇒ named targets, all inside),
+`DecisionAnsweredOnce` (`answers ≤ requests ≤ 2`, `pending ⇒ answers < requests`, a host decision ⇒ ≥ 1 answer),
+`CancelledEndsTurn`, `UpdateIsNotFatal` / `QueueIsNotFatal` (traffic while a request is open never ends the turn
+before it is decided), `AgentGroupEndsWithTurn` (no agent process group outlives the turn, whoever ended it:
+`Finish`, `Cancel`, `ServiceKilled` with the host's `killpg` of the reported group), action property `NoWriteAfterCancel`
+(`[][cancelled ⇒ UNCHANGED vars]_vars`); catalog
+`TypeOK`, `NoProbeOutlivesTimeout` (live ⇒ clock < Timeout), `NothingPublishedAfterKill`, `OnlyDonePublishes`.
 
 Mutation check (copies under `$TMPDIR/tla-mut`, tla2tools 2.19, Java 21; originals restored and
 `cmp`-identical afterwards):
@@ -241,6 +221,12 @@ Mutation check (copies under `$TMPDIR/tla-mut`, tla2tools 2.19, Java 21; origina
 | `AcpApproval` | `Ask` allowed for a target outside the root | `Error: Invariant OutsideRootNeverAsked is violated.` — 17 states |
 | `AcpApproval` | `Answer` leaves the permission open (ask twice) | `Error: Invariant DecisionAnsweredOnce is violated.` — 46 states |
 | `AcpApproval` | `Resume` after cancel (phase guard widened, cancel guard dropped) | `Error: Action property NoWriteAfterCancel is violated.` — 42 states |
+| `AcpApproval` (2026-12-24 model) | `Resume` without an allow of its own request | `Error: Invariant NoWriteWithoutDecision is violated.` — 332 states |
+| `AcpApproval` (2026-12-24 model) | `Ask` allowed for a request with a target outside the root | `Error: Invariant OutsideRootNeverAsked is violated.` — 54 states |
+| `AcpApproval` (2026-12-24 model) | `Answer` leaves the permission open | `Error: Invariant DecisionAnsweredOnce is violated.` — 109 states |
+| `AcpApproval` (2026-12-24 model) | `AutoAllow` for a request naming no target / with a target outside | `Error: Invariant AutoAllowNeedsInsideTarget is violated.` — 28 / 37 states |
+| `AcpApproval` (2026-12-24 model) | `UpdateWhileOpen` / `QueueRequest` end the turn (pre-H7 behaviour) | `Error: Invariant UpdateIsNotFatal is violated.` — 27 states / `QueueIsNotFatal` — 26 states |
+| `AcpApproval` (pass 2) | `ServiceKilled` without the host's kill of the reported group / `Finish` or `Cancel` leaves the agent group | `Error: Invariant AgentGroupEndsWithTurn is violated.` — 16 / 15 / 14 states |
 | `AcpCatalog` | `Tick` no longer kills at the deadline | `Error: Invariant NoProbeOutlivesTimeout is violated.` — 25 states |
 | `AcpCatalog` | `Success` lands in `killed` with the catalog published | `Error: Invariant NothingPublishedAfterKill is violated.` (also hits `OnlyDonePublishes`) — 9 states |
 | `AcpCatalog` | `Crash` publishes the catalog | `Error: Invariant NothingPublishedAfterKill is violated.` — 5 states |
@@ -253,7 +239,7 @@ LspSync 13 701/2 461 · SaveWatch 6 564/1 202 · SearchCancel 126/28 · ServiceL
 
 | What | Value | Method |
 |---|---|---|
-| Idle panel, 5 s and 60 s | 0 CPU ticks, 0 voluntary context switches, 0 agents, 2 threads (loop + parked worker) | `/proc/<pid>/stat` utime+stime and `/proc/<pid>/status` `voluntary_ctxt_switches`, baseline 300 ms after `open` (`lifecycle.rs`) |
+| Idle panel, 5 s and 60 s | 0 CPU ticks, 0 voluntary context switches, 0 agents, 2 threads (loop + parked worker) at `98b3ead`; as built since H6: 3 threads (loop, its parked worker, the parked turn worker), idle numbers re-measured by `fix/acp`'s lifecycle tests (`research/notes/audit-v3-fix-acp.md`) | `/proc/<pid>/stat` utime+stime and `/proc/<pid>/status` `voluntary_ctxt_switches`, baseline 300 ms after `open` (`lifecycle.rs`) |
 | 20 × open → prompt → close | service PSS slope **16.5 KiB/cycle** (1 417 → ~2 000 KiB, then flat from cycle 7), host PSS slope **5.0 KiB/cycle** (2 514 → 2 653 KiB, flat from cycle 10); 2 threads after every turn (stderr drainer exits) | `smaps_rollup` `Pss:` of the service before `close` and of the test process after reap; least-squares slope |
 | EOF with a parked panel | exit 0 in < 250 ms (`Closed`, not quarantined) | `Supervisor::close` wall time |
 | EOF during a turn (`--slow 8000`) | exit 0 in < 500 ms, pending `prompt` gets an error, no agent survivor | same + `pgrep` |
@@ -279,7 +265,8 @@ for the workspace). The host is trusted (it holds the other end of the socket).
 What an agent CLI **can** make the service do: spawn it (only after a trusted `open`, which the host
 must have consented to and which leaves a receipt); run one turn per `prompt`; deliver ≤ 2 000 events
 per turn of ≤ 16 KiB text (the rest is dropped and counted); open one permission request or one
-elicitation at a time (a second concurrent request is a protocol violation that ends the turn); make
+elicitation at a time (since H7 a second request while one is open is queued behind it; was: a protocol
+violation that ended the turn); make
 the service write one JSON-RPC response per open request (the host's `optionId`, or a validated
 answer object); exit (→ `E_CANCELLED "agent exited <code>"`, turn `error`). It **cannot**: make the
 service reply `accept` to a form the host did not answer (except approval forms under an explicit
@@ -292,13 +279,14 @@ service (the service opens no file; it only `exec`s the agent with `cwd` = the r
 agent process itself has the user's rights — the screen protects the *consent flow*, not the
 filesystem.
 
-Path checks: lexical resolution against the canonical root (`open` canonicalises; `..` folds; a
-drive letter, a leading `\\` or `~` is unresolvable → deny; an absolute path is allowed only when it
-is inside the root and the tool is read-only). Symlinks inside the root that point outside are **not**
-resolved (no filesystem access in the screen): a read-only tool on such a link is auto-allowed. Since
-the agent CLI can read those paths anyway, the exposure is a consent question, not a confinement
-breach; a future host-side canonicalisation (`scode_workspace::trust::canonical_ish`) can replace
-`lexical_join` without changing the API.
+Path checks (as built since H8, 2026-12-24): kernel-like resolution against the canonical roots
+(`permission::resolve`: existing components canonicalised, `..` folded after symlinks, a missing tail
+kept lexically; a drive letter, a leading `\\` or `~`, a dangling link or a loop is unresolvable → deny);
+an absolute path is allowed only when it is inside the root and the tool is read-only. A symlink
+inside the root that points outside resolves outside → `Deny` without asking (red → green:
+`h8_4_a_symlink_to_outside_is_outside`, `h8_service_asks_before_editing_through_a_symlink_even_under_auto_approve`).
+*Was at `98b3ead`:* lexical resolution only, symlinks not followed, so a read-only tool on such a link
+was auto-allowed.
 
 Secret redaction: `redact_secrets` runs on every event text, on every JSON-RPC error message from the
 agent, on the stderr tail that is appended to `E_PARSE` messages, and on the reason strings; the
@@ -323,17 +311,26 @@ passes no secrets of its own.
 
 ## Residuals
 
-- **No `PR_SET_DEATHSIG`** (`#![forbid(unsafe_code)]`): orphan prevention relies on stdin EOF + the
-  explicit pgid kill on every service path. `rustix` 1.1.6 has no safe `parent_death_signal`.
-- **Synchronous loop.** Until `child::run_concurrent` exists in `crates/scode-service`, a `cancel`
-  cannot overtake a pending `prompt`; the host's per-request deadline (kill + quarantine + release) is
-  the only bound on a turn that never interrupts. `cancel` already does the right thing when it runs.
+- **No `PR_SET_DEATHSIG`** (`#![forbid(unsafe_code)]`) — the orphan risk is closed by the `pgid` notices since F2 (2026-12-24,
+  `research/notes/audit-v3-fix-svc-m10-m16-m17.md`): the service reports every agent group the moment it is spawned
+  (`WorkerSink::spawned` → `{"notice":"pgid","pgid":N}`) and retires it with `pgid_clear`; the supervisor `SIGKILL`s the
+  reported groups wherever it kills the service's own group (close, fault, request deadline, hidden timer, drop, once more after
+  the reap), so a `SIGKILL`ed `scode-acp` leaves 0 agents (`services/scode-acp/tests/pgid_notice.rs`). Before that, orphan
+  prevention relied on stdin EOF + the explicit pgid kill on every service path the service itself could reach; `rustix` 1.1.6 has
+  no safe `parent_death_signal`.
+- **Synchronous loop** — resolved 2026-12-24 (`fix/acp` H6): `child::run_concurrent` is in use, `cancel`
+  overtakes a running turn through the canceller, no request deadline bounds a turn. The agent's process
+  group under a `SIGKILL`ed service was closed by F2 (`fix/svc-m10-m16-m17`, merged `534b1f7`: `pgid` notices,
+  `docs/ARCHITECTURE-EXTENSIONS.md` §5.2 rule 10).
 - **No `CLOEXEC` on the host socket dup** created by `child::run` (`crates/scode-service`): the agent
   inherits it (observed as fd 4). It is a host-crate fix (`O_CLOEXEC` on `try_clone_to_owned`), not
   in this crate's scope; the agent cannot use it to impersonate the host (it is the same end of the
   socket the service writes replies on, and an agent that wrote to it could only corrupt its own
   replies).
-- Symlinks are not resolved by the screen (see security review).
+- Symlinks are resolved by the screen since H8 (2026-12-24; see security review). Residual found during the
+  docs sync: `decide` checks `read_only` before `command`, so a `toolCall.kind = read` carrying a `command` in
+  `rawInput` is auto-allowed (the screen trusts the kind; `research/notes/audit-v3-fix-docs-tla-sync.md`,
+  follow-ups).
 - `ThinkStreamFilter` is ported and unit-tested but the service does not advertise/accept
   `session/cancel` or `fs/*` client capabilities; `agents`/`commands` in `catalog` are best-effort
   legacy fields.

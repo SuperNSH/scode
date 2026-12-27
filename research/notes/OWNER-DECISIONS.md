@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | done (read-only consolidation; every quote grep-verified at HEAD `8485f48`) |
-| Owner | w42-owner-decisions (orchestrator t5g) |
-| Last updated | 2026-12-16 |
+| Status | done (read-only consolidation; every quote grep-verified at HEAD `8485f48`). 2026-12-24: §E appended — the owner decision that authorises the audit v3 docs/spec sync (row 72) |
+| Owner | w42-owner-decisions (orchestrator t5g); §E appended by `fix/docs-tla-sync` (orchestrator `t1fs`) |
+| Last updated | 2026-12-24 |
 | Depends on | `research/notes/{w29-*,w30-*,w31*-*,w32-*,w33-*…w37-*}.md` (no `w38-*.md` exists at HEAD), `research/notes/ROOT-CORE-SUMMARY.md` §3/§6/§7/§11/§12, `docs/adr/0013-shared-editor-document.md`, `AGENTS.md` |
 
 Method: every "For the owner" section of the dependency notes read in full; each row's **area** line was located with `grep -n` at HEAD (file:line quoted), each **proposed text** is quoted verbatim from its source note and section (multi-line sources are joined with spaces). Where a later wave superseded a text, the latest is quoted and the earlier one cited. **Blocks** abbreviations: M1 = `docs/START-HERE.md` gate / `tasks/M1.md`; budget = a PRD 100/090/060/050/040 verdict; bridge = `ext/scode-native`; release = PRD 100 §5 / 140. Rows 1–14 decide whether a budget is met; 15–23 whether the ADRs match the code; 24–51 are PRD/ADR amendments the owner signs; 52–53 the gate itself.
@@ -91,4 +91,12 @@ Method: every "For the owner" section of the dependency notes read in full; each
 Extension & on-demand viewer decisions 54–71 are **finalized** in `docs/ARCHITECTURE-EXTENSIONS.md` §9 (`research/notes/ext-survey/DECISIONS.md` was superseded and removed).
 
 Totals: 53 decisions in 4 groups (A 14, B 9, C 28, D 2); 106 quote fragments checked, 0 unverified.
+
+## E. Audit v3 follow-up (2026-12-24) — the decision behind the docs/spec sync
+
+| # | area → lines amended | decision | exact text — source | blocks | default if undecided |
+|---|---|---|---|---|---|
+| 72 | `docs/ARCHITECTURE-EXTENSIONS.md` §2.1 (new), §5.2, §5.4 (new), §6.1, §6.2, §6.3, §6.4 (new), §7.2; `specs/tla/ServiceLifecycle.tla` + `.cfg`, `specs/tla/AcpApproval.tla` + `.cfg`, `specs/tla/README.md`, `specs/tla/MUTATION.md`, `specs/tla/nightly/*`; `research/notes/core-ext-host.md`, `research/notes/core-acp.md` | **Decided (2026-12-24): `docs/` and `specs/tla/` are edited to match the merged code, in two passes (pass 1: the audit v3 merges; pass 2: F2 `scope`/`pgid`, F3 `scope` enforcement once on `master`).** This is the "explicit owner decision" `AGENTS.md` requires for a `docs/` edit and the "owner decision" the spec owner needed (`ROOT-CORE-SUMMARY.md` §16.4 item 1). | "Owner explicitly authorizes editing `docs/` and `specs/tla/` to match the merged code (including F1–F3 once merged — coordinate F4 to land last or incorporate F2's `scope`/`pgid` notices)" — `/home/thragg/cache/audit-fix-followup-prompt.md`, Workstream F4 item 3; "The owner authorized full autonomy to resolve ALL remaining deferred items, make all open engineering decisions below, and sync `docs/` and `specs/tla/` with the updated code." — same file, preamble | docs/spec behind the code (§16.4 item 1) | — (decided; applied on `fix/docs-tla-sync`, `research/notes/audit-v3-fix-docs-tla-sync.md`) |
+
+The same directive decides the other §16.4 items; their records live with the workstreams that apply them: M10 → option 1 (`research/notes/core-audit-v3-BLOCKER.md`, F2), M16 per-kind cancel `scope` and M17 `pgid` notices (F2), extension `scope` semantics (F3), img M24/M25/LOWs (F1).
 hc send t5g 'w42-owner-decisions: DONE 53 4'
