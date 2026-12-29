@@ -1,4 +1,8 @@
-# SuperCode (scode)
+<p align="center">
+  <a href="logo.svg"><img src="assets/icon/desktop.svg" width="112" height="112" alt="SuperCode"></a>
+</p>
+
+<h1 align="center">SuperCode (scode)</h1>
 
 A dead-simple, dead-fast desktop IDE built on [Native Shell](https://nsh.dev).
 TSX workbench, NSH's Rust `Editor`, Rust cores for workspace/search/LSP/extensions.
