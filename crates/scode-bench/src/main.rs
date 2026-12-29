@@ -76,6 +76,8 @@ Scenarios:
   find_next_10mb_regex       in-document regex find on the same fixture
   list_dir_flat_100k_root       explorer list_dir_stream cold first page on a flat 100k-file root
   list_dir_flat_100k_root_warm  explorer list_dir_stream warm index first page on the same root
+  classify_sparse_400mb        scode-app classify_path on a 400 MiB sparse binary (<= 64 KiB head read)
+  classify_text_64k            scode-app classify_path on a 64 KiB text file (reported, no budget)
   typing_replay              brief fixtures: insert/backspace pairs at first/mid/last row
   typing_replay_shared       shared-document pairs through scode-app (syntax + mock LSP didChange)
                              on delta (apply_local) vs echo (observe whole value), plus
@@ -501,7 +503,7 @@ fn self_test_scenarios() -> Result<(), String> {
     }
     check(
         records.len()
-            == 26
+            == 28
                 + scenarios::typing_replay_record_count(&tiny)
                 + scenarios::typing_replay_shared_record_count(&tiny),
         "tiny scenario record count",

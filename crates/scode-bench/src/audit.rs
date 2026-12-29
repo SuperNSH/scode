@@ -101,6 +101,7 @@ pub fn budget_p95_for(record: &BenchRecord) -> Option<f64> {
         ("lsp_diagnostics_5k", "diagnostics_ms") => Some(20.0),
         ("list_dir_flat_100k_root", "list_dir_ms") => Some(100.0),
         ("list_dir_flat_100k_root_warm", "list_dir_ms") => Some(20.0),
+        ("classify_sparse_400mb", "classify_ms") => Some(0.2),
         _ => None,
     }
 }
@@ -155,6 +156,11 @@ pub fn audit_record(record: &BenchRecord) -> AuditRow {
         (
             None,
             "W69-03: warm index first page <= 20 ms p50 (flat-100k shape)".to_string(),
+        )
+    } else if record.scenario == "classify_sparse_400mb" {
+        (
+            None,
+            "W90 / ARCHITECTURE-EXTENSIONS §7.1 Flow A step 2: classify < 0.2 ms on a 400 MiB sparse file".to_string(),
         )
     } else if record.scenario == "syntax_reparse_1char_1k" {
         (
@@ -376,6 +382,7 @@ mod tests {
             ("lsp_diagnostics_5k", "diagnostics_ms", 20.0),
             ("list_dir_flat_100k_root", "list_dir_ms", 100.0),
             ("list_dir_flat_100k_root_warm", "list_dir_ms", 20.0),
+            ("classify_sparse_400mb", "classify_ms", 0.2),
         ] {
             let pass = audit_record(&record(scenario, metric, budget));
             assert_eq!(pass.budget_p95, Some(budget), "{scenario}");

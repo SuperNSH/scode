@@ -52,7 +52,7 @@ src/
   `ResizablePanelGroup` for the sidebar/editor/panel split where docks are overkill.
 - **Sidebar:** activity rail (44 px) + panel (240–360 px). Panels: Explorer, Search, Extensions,
   Settings. State is a signal per panel; only the active panel mounts content.
-- **Editor group:** tab strip (36 px) + `Editor` (flex-1). DockArea keeps every tab's Editor mounted
+- **Editor group:** tab strip (36 px) + `Editor` or viewer surface (flex-1). Viewer tabs **unmount bitmaps immediately when hidden** and stop their C3 service after 30 s ([ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) §6.1). DockArea keeps every code tab's Editor mounted
   (hidden), so memory scales with open tabs × buffer. Keep them for undo in v1, but cap large-file
   tabs (≤3 files >10 MB open at once) and measure RSS/tab in S4. Do not silently evict; if the
   budget is missed, the fallback is upstream serializable undo/snapshot (U5).
@@ -168,8 +168,7 @@ S1–S4 run at M1; S5–S7 at M2; S8 at M4.
 
 - `nsh package --target macos|linux|windows`, signed/notarized in CI; `updater` manifest signed and
   hosted as a release asset (no accounts). Update checks are **off by default** (110 §7).
-- Capabilities: the first-party app **omits** `capabilities` (trusted standalone) and owns fs/process
-  via its Rust ext; runtime-loaded TSX extensions get explicit host grants, never ambient access.
+- Capabilities: **Amended ([ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) §9 #69):** declare minimal explicit `capabilities` in `nsh.json` from commit 1 (never omit them, avoiding ambient network access). `.nshpkg` shares the app VM and is strictly first-party only.
 - Single instance + `fileTypes` for "Open with scode" and CLI file args.
 
 ## 10. Performance rules for the UI

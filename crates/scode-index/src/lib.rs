@@ -264,7 +264,8 @@ impl Drop for WatchHandle {
 }
 
 /// Creates a raw-event sender plus the coalescing [`WatchHandle`].
-pub(crate) fn watch_channel() -> (mpsc::Sender<RawWatchItem>, WatchHandle, Arc<AtomicBool>) {
+pub(crate) fn watch_channel()
+-> ScodeResult<(mpsc::Sender<RawWatchItem>, WatchHandle, Arc<AtomicBool>)> {
     let (raw_tx, raw_rx) = mpsc::channel::<RawWatchItem>();
     let (out_tx, out_rx) = mpsc::channel::<Vec<IndexEvent>>();
     let alive = Arc::new(AtomicBool::new(true));
@@ -309,8 +310,8 @@ pub(crate) fn watch_channel() -> (mpsc::Sender<RawWatchItem>, WatchHandle, Arc<A
             }
         }
     })
-    .expect("spawn index coalescer thread");
-    (
+    .map_err(|e| ScodeError::new(ErrorCode::Io, format!("spawn index coalescer thread: {e}")))?;
+    Ok((
         raw_tx,
         WatchHandle {
             rx: out_rx,
@@ -319,7 +320,7 @@ pub(crate) fn watch_channel() -> (mpsc::Sender<RawWatchItem>, WatchHandle, Arc<A
             on_drop: None,
         },
         alive,
-    )
+    ))
 }
 
 /// The file-index contract shared by both engines. All fallible
@@ -490,7 +491,7 @@ mod tests {
 
     #[test]
     fn watch_handle_drop_disconnects() {
-        let (tx, handle, _alive) = watch_channel();
+        let (tx, handle, _alive) = watch_channel().expect("watch channel");
         assert!(
             tx.send(RawWatchItem::Event(IndexEvent {
                 kind: IndexEventKind::Created,

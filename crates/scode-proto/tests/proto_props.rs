@@ -22,6 +22,7 @@ fn error_codes_match_prd_030_section_7_exactly() {
         (ErrorCode::Permission, "E_PERMISSION"),
         (ErrorCode::Unsupported, "E_UNSUPPORTED"),
         (ErrorCode::Internal, "E_INTERNAL"),
+        (ErrorCode::Timeout, "E_TIMEOUT"),
     ];
     assert_eq!(ErrorCode::ALL, expected.map(|(code, _)| code));
     for (code, text) in expected {

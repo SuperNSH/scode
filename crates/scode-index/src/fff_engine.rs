@@ -875,7 +875,7 @@ impl FffIndex {
                     std::thread::sleep(Duration::from_millis(2));
                 }
             })
-            .expect("spawn fff scan monitor thread");
+            .map_err(|e| err(ErrorCode::Io, format!("spawn fff scan monitor thread: {e}")))?;
         }
         // M2 supplement: already collected by the merged
         // pre-pass above (`supplement.complete` is set), so no
@@ -899,7 +899,12 @@ impl FffIndex {
                     frecency_flush_rx,
                 );
             })
-            .expect("spawn fff frecency flush thread");
+            .map_err(|e| {
+                err(
+                    ErrorCode::Io,
+                    format!("spawn fff frecency flush thread: {e}"),
+                )
+            })?;
         }
         let watch_registry = Arc::new(Mutex::new(Vec::new()));
         let dir_map = DirMap::build(&canonical, cap).map(Arc::new);
@@ -1125,7 +1130,7 @@ impl FffIndex {
         let joined = scode_proto::thread_names::spawn_named("scode-idx-stest", || {
             panic!("scode-index self-test controlled panic")
         })
-        .expect("spawn self-test panic thread")
+        .map_err(|e| err(ErrorCode::Io, format!("spawn self-test panic thread: {e}")))?
         .join();
         let installed = std::panic::take_hook();
         drop(installed);
@@ -1677,7 +1682,7 @@ impl FileIndex for FffIndex {
         if let Some(fallback) = &self.fallback {
             return fallback.watch();
         }
-        let (raw_tx, mut handle, _alive) = watch_channel();
+        let (raw_tx, mut handle, _alive) = watch_channel()?;
         // L5: token-keyed senders; dropping the handle removes its entry
         // instead of leaking until a later event send fails.
         let token = self.next_watch_token.fetch_add(1, Ordering::Relaxed);

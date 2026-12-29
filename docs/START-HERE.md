@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | PRD complete; **M1 not approved yet** |
-| Approved | **no** |
+| Status | Core W1–W87 complete; **W89+ approved** per [ARCHITECTURE-EXTENSIONS.md](ARCHITECTURE-EXTENSIONS.md) |
+| Approved | **yes** |
 | Owner | hmziq |
 | Last updated | 2026-12-14 |
 

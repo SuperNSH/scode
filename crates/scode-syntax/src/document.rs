@@ -1744,6 +1744,15 @@ impl Document {
             .map(|t| byte_range_of(t.root_node().start_byte(), t.root_node().end_byte()))
     }
 
+    /// Runs `f` once on the root node of the current tree, read-only,
+    /// and returns its result: the one accessor a text-object or
+    /// structural-motion consumer needs (parents, siblings, fields),
+    /// with no snapshot, no cache and no parse. `None` when no tree
+    /// is present. The node borrows the tree; it cannot outlive `self`.
+    pub fn visit_tree<R>(&self, f: impl FnOnce(Node<'_>) -> R) -> Option<R> {
+        self.tree.as_ref().map(|t| f(t.root_node()))
+    }
+
     /// Pre-order snapshot of every node in the current tree,
     /// including anonymous tokens and ERROR/MISSING flags
     /// (diagnostic; used by the incremental-parse equivalence
@@ -2022,6 +2031,51 @@ mod tests {
         registry.register(pack).unwrap();
         let rust = registry.by_name("rust-test").unwrap();
         Document::open(&registry, rust, text).unwrap()
+    }
+
+    #[test]
+    fn visit_tree_reads_the_incremental_tree_without_a_snapshot() {
+        let mut doc = json_doc("{\"a\": [1, 2]}");
+        let seen = doc.visit_tree(|root| {
+            let mut names = Vec::new();
+            let mut cursor = root.walk();
+            loop {
+                if cursor.node().is_named() {
+                    names.push(cursor.node().kind().to_string());
+                }
+                if !cursor.goto_first_child() && !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+            (
+                root.kind().to_string(),
+                root.start_byte(),
+                root.end_byte(),
+                names,
+            )
+        });
+        assert_eq!(
+            seen.map(|(k, a, b, _)| (k, a, b)),
+            Some(("document".to_string(), 0, 13))
+        );
+        assert_eq!(doc.parse_count(), 1, "visit_tree never parses");
+        doc.edited(&[
+            crate::input_edit(doc.source(), ByteRange { start: 12, end: 12 }, ", 3").unwrap(),
+        ]);
+        doc.reparse("{\"a\": [1, 2, 3]}").unwrap();
+        let root = doc
+            .visit_tree(|root| (root.named_child_count(), root.end_byte()))
+            .unwrap();
+        assert_eq!(root, (1, 16));
+        assert_eq!(doc.parse_count(), 2);
+        assert_eq!(
+            doc.visit_tree(|r| r.descendant_count()),
+            Some(doc.syntax_nodes().len()),
+            "the visitor and the snapshot see one tree"
+        );
+        let mut empty = json_doc("");
+        empty.tree = None;
+        assert_eq!(empty.visit_tree(|_| 1), None);
     }
 
     #[test]

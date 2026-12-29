@@ -1,0 +1,73 @@
+[workspace]
+resolver = "2"
+members = ["reader-core", "reader-export", "."]
+exclude = ["vendor", "fuzz"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+
+[patch.crates-io]
+# Vendored from references/darkline @ c4c4f8e (v1.5.1): each directory is the crates.io release
+# with darkline's hardening patch applied; the original .patch file sits beside it for provenance
+# (vendor/<crate>.patch). The per-patch rationale is in darkline's root Cargo.toml and VENDOR.md.
+# These only take effect at a workspace root, which is why this is not part of the scode root
+# workspace (docs/ARCHITECTURE-EXTENSIONS.md §3).
+hayro-syntax = { path = "vendor/hayro-syntax" }
+hayro-interpret = { path = "vendor/hayro-interpret" }
+hayro-font = { path = "vendor/hayro-font" }
+hayro-cmap = { path = "vendor/hayro-cmap" }
+hayro-jpeg2000 = { path = "vendor/hayro-jpeg2000" }
+hayro-jbig2 = { path = "vendor/hayro-jbig2" }
+zune-jpeg = { path = "vendor/zune-jpeg" }
+vello_common = { path = "vendor/vello_common" }
+vello_cpu = { path = "vendor/vello_cpu" }
+# vello_shaders is vendored for provenance only (its patch is for darkline's GPU renderer):
+# vello_cpu 0.3 does not depend on it, so a patch entry would be "not used in the crate graph".
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# Why the package override: the vendored decoder and raster crates (≈130 k LOC) are unusably slow
+# at opt-level 0 and dominate the test and bench timings; the service's own crates stay at 0.
+[profile.dev.package."*"]
+opt-level = 1
+debug = 0
+
+[profile.bench]
+debug = 1
+
+[package]
+name = "scode-pdf"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "C3 PDF viewer service: darkline reader-core behind scode-ipc/v1 on fd 0 (document) + fd 1 (socket), self-sandboxed"
+
+[[bin]]
+name = "scode-pdf"
+path = "src/main.rs"
+
+[lib]
+name = "scode_pdf"
+path = "src/lib.rs"
+
+[dependencies]
+scode-service = { path = "../../crates/scode-service", default-features = false, features = ["sandbox"] }
+scode-proto = { path = "../../crates/scode-proto" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+reader-core = { path = "reader-core" }
+reader-export = { path = "reader-export" }
+
+[dev-dependencies]
+divan = "0.1"
+flate2 = "1.0"
+rustix = { version = "=1.1.6", features = ["std", "fs"] }
+
+[[bench]]
+name = "pdf_bench"
+harness = false

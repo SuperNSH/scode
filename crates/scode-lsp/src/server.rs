@@ -1416,10 +1416,13 @@ impl ServerSupervisor {
                     break;
                 }
                 Err(TransportError::OversizedFrame { claimed }) => {
-                    tracing::warn!(server = %self.id, "oversized frame rejected ({claimed} bytes claimed)");
-                    if self.register_malformed() {
-                        break;
-                    }
+                    // why: the claimed body is never read, so the stream is desynchronised and only a restart recovers.
+                    self.handle_disconnect(
+                        &conn,
+                        generation,
+                        &format!("oversized frame rejected ({claimed} bytes claimed)"),
+                    );
+                    break;
                 }
                 Err(TransportError::Malformed(msg)) => {
                     tracing::warn!(server = %self.id, "malformed frame ignored: {msg}");
@@ -1490,8 +1493,8 @@ impl ServerSupervisor {
         }
     }
 
-    /// Counts a malformed/oversized frame; on the 11th, stops the
-    /// server (fatal) and returns true.
+    /// Counts a malformed frame; on the 11th, stops the server
+    /// (fatal) and returns true.
     fn register_malformed(&self) -> bool {
         let stop = {
             let mut guard = self.inner.lock();

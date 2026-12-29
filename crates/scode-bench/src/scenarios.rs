@@ -25,6 +25,7 @@ use crate::fixtures::{
     sha256_hex, single_line_json, sized_code, utf16le_bytes,
 };
 use crate::stats::{BenchRecord, BuildInfo};
+use scode_app::classify::ResourceKind;
 use scode_doc::{DiffScratch, Rope, ShadowDoc, apply_byte_edits_to_string, diff_ropes};
 use scode_index::{FileIndex, StoragePaths};
 use scode_proto::{ByteRange, DocId, DocumentConfig, LineCol, TextEdit};
@@ -62,6 +63,8 @@ pub const ALL_SCENARIOS: &[&str] = &[
     "find_next_10mb_regex",
     "list_dir_flat_100k_root",
     "list_dir_flat_100k_root_warm",
+    "classify_sparse_400mb",
+    "classify_text_64k",
     "typing_replay",
     "typing_replay_shared",
 ];
@@ -1025,6 +1028,95 @@ static TEMP_FIXTURE_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn unique_temp_dir(prefix: &str) -> PathBuf {
     let n = TEMP_FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()))
+}
+
+const CLASSIFY_SPARSE_BYTES: u64 = 400 << 20;
+const CLASSIFY_TEXT_BYTES: usize = 64 * 1024;
+const CLASSIFY_METHOD: &str = "w90 scode_app::classify_path: open O_RDONLY|O_NOFOLLOW|O_CLOEXEC, fstat regular-file gate, one <= 64 KiB head read, header classify (imagesize/PDF/ZIP/NUL sniff); timed segment = one classify_path call, result black-boxed; sparse fixture = File::set_len(400 MiB) (all-zero head) under TMPDIR (no disk blocks), text fixture = 64 KiB ASCII lines; warmup untimed; peak_rss=VmHWM process peak at record time";
+
+fn classify_record(sparse: bool, scale: &ScenarioScale) -> Result<BenchRecord, String> {
+    let scenario = if sparse {
+        "classify_sparse_400mb"
+    } else {
+        "classify_text_64k"
+    };
+    let dir = unique_temp_dir(&format!("scode-bench-{scenario}"));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("{scenario}: create {}: {e}", dir.display()))?;
+    let (path, fixture, expected) = if sparse {
+        let path = dir.join("sparse-400mb.bin");
+        let file = std::fs::File::create(&path)
+            .map_err(|e| format!("{scenario}: create {}: {e}", path.display()))?;
+        file.set_len(CLASSIFY_SPARSE_BYTES)
+            .map_err(|e| format!("{scenario}: set_len {}: {e}", path.display()))?;
+        drop(file);
+        let len = std::fs::metadata(&path)
+            .map_err(|e| format!("{scenario}: metadata {}: {e}", path.display()))?
+            .len();
+        if len != CLASSIFY_SPARSE_BYTES {
+            return Err(format!("{scenario}: sparse fixture is {len} bytes"));
+        }
+        let magic = [0u8; 8];
+        (
+            path,
+            "sparse-400mb-set_len",
+            ResourceKind::UnknownBinary {
+                bytes: CLASSIFY_SPARSE_BYTES,
+                magic,
+            },
+        )
+    } else {
+        let path = dir.join("text-64k.txt");
+        let mut text = String::with_capacity(CLASSIFY_TEXT_BYTES + 64);
+        let mut line = 0usize;
+        while text.len() < CLASSIFY_TEXT_BYTES {
+            text.push_str(&format!("fn line_{line}() -> u32 {{ {line} }}\n"));
+            line += 1;
+        }
+        text.truncate(CLASSIFY_TEXT_BYTES);
+        std::fs::write(&path, text.as_bytes())
+            .map_err(|e| format!("{scenario}: write {}: {e}", path.display()))?;
+        (
+            path,
+            "text-64k-ascii-lines",
+            ResourceKind::TextSource { is_svg: false },
+        )
+    };
+    let result = (|| -> Result<BenchRecord, String> {
+        let expected_path = path.clone();
+        let measured = measure_fallible(warmup_reps(scale.samples), scale.samples, || {
+            let resource = scode_app::classify::classify_path(&expected_path)
+                .map_err(|e| format!("{scenario}: classify_path failed: {e}"))?;
+            if resource.kind != expected {
+                return Err(format!(
+                    "{scenario}: classified as {:?}, expected {expected:?}",
+                    resource.kind
+                ));
+            }
+            if resource.head_bytes_read > scode_app::classify::CLASSIFY_MAX_READ {
+                return Err(format!(
+                    "{scenario}: read {} head bytes",
+                    resource.head_bytes_read
+                ));
+            }
+            std::hint::black_box(&resource);
+            Ok(())
+        })?;
+        let ops = measured.samples_ns.len();
+        Ok(make_record(
+            scenario,
+            "classify_ms",
+            fixture,
+            &measured.samples_ns,
+            &measured.alloc,
+            ops,
+        ))
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut record = result?;
+    record.method = format!("{CLASSIFY_METHOD}; samples {}", record.samples.len());
+    record.peak_rss_bytes = peak_rss_bytes();
+    Ok(record)
 }
 
 fn find_in_document_record(
@@ -2362,6 +2454,8 @@ pub fn run_scenario(name: &str, scale: &ScenarioScale) -> Result<Vec<BenchRecord
         "find_next_10mb_regex" => Ok(vec![find_in_document_record(name, scale, true)?]),
         "list_dir_flat_100k_root" => Ok(vec![list_dir_flat_record(scale, false)?]),
         "list_dir_flat_100k_root_warm" => Ok(vec![list_dir_flat_record(scale, true)?]),
+        "classify_sparse_400mb" => Ok(vec![classify_record(true, scale)?]),
+        "classify_text_64k" => Ok(vec![classify_record(false, scale)?]),
         "typing_replay" => typing_replay_records(scale),
         "typing_replay_shared" => typing_replay_shared_records(scale),
         other => Err(format!(
@@ -2421,7 +2515,7 @@ mod tests {
         let records = run_scenarios(ALL_SCENARIOS, &scale).expect("tiny scenarios run");
         assert_eq!(
             records.len(),
-            26 + typing_replay_record_count(&scale) + typing_replay_shared_record_count(&scale)
+            28 + typing_replay_record_count(&scale) + typing_replay_shared_record_count(&scale)
         );
         for record in &records {
             assert_eq!(record.schema, 1, "{record:?}");

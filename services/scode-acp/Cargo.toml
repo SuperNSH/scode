@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = ["."]
+
+[package]
+name = "scode-acp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+description = "C3 ACP agents panel service: scode-ipc/v1 over fd 1, 0 warm agents (one user-chosen agent CLI per turn, killed at turn end), workspace trust gate with consent receipts"
+publish = false
+
+[features]
+default = ["mock"]
+mock = []
+
+[[bin]]
+name = "scode-acp"
+path = "src/main.rs"
+
+[[bin]]
+name = "acp-mock-agent"
+path = "src/bin/acp-mock-agent.rs"
+required-features = ["mock"]
+
+[[bench]]
+name = "acp_bench"
+harness = false
+test = false
+
+[dependencies]
+scode-service = { path = "../../crates/scode-service", default-features = false, features = ["host"] }
+scode-proto = { path = "../../crates/scode-proto" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+regex = "=1.13.2"
+rustix = { version = "=1.1.6", features = ["process", "event", "std", "time"] }
+
+[dev-dependencies]
+divan = "0.1"
+tempfile = "3.27"
+rustix = { version = "=1.1.6", features = ["process", "event", "fs", "std", "time"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[profile.bench]
+inherits = "release"
+debug = 1
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"

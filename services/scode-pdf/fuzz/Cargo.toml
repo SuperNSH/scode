@@ -1,0 +1,29 @@
+# cargo-fuzz crate (outside the workspace, as cargo-fuzz requires). Run with:
+#   cd services/scode-pdf/fuzz && cargo +nightly fuzz run pdf_open_render -- -rss_limit_mb=2048 -timeout=15
+# and for the seed corpus:
+#   cargo +nightly fuzz run pdf_open_render ../tests/fixtures/fuzz -- -rss_limit_mb=2048 -timeout=15
+[package]
+name = "scode-pdf-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[workspace.members]
+
+[profile.release]
+debug = 1
+
+[profile.dev]
+debug = 1
+
+[dependencies.scode-pdf]
+path = ".."
+
+[dependencies.reader-core]
+path = "../reader-core"

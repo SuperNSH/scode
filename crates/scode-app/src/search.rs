@@ -15,6 +15,7 @@ use scode_search::{
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(crate) const MAX_FIND_MATCHES: usize = 10_000;
 
@@ -62,21 +63,34 @@ struct CollectStructural {
     matches: Vec<StructuralMatch>,
 }
 
-fn rollback_structural_rewrite(
-    state: &mut AppState,
-    applied_open: &[(DocHandle, Vec<TextEdit>, String)],
-    applied_closed: &[(PathBuf, Vec<u8>)],
-) {
-    for (doc, edits, original) in applied_open.iter().rev() {
+struct ClosedWrite {
+    path: PathBuf,
+    original: Vec<u8>,
+    written: Vec<u8>,
+}
+
+fn rollback_closed_rewrites(fs: &dyn scode_workspace::FileSystem, applied: &[ClosedWrite]) {
+    for write in applied.iter().rev() {
+        let unchanged_since_write = fs
+            .read(&write.path, crate::project::MAX_DOC_BYTES)
+            .map(|current| current.as_slice() == write.written.as_slice())
+            .unwrap_or(false);
+        if unchanged_since_write {
+            let _ = fs.write_atomic(
+                &write.path,
+                &write.original,
+                scode_workspace::WriteOptions::default(),
+            );
+        }
+    }
+}
+
+fn rollback_open_rewrites(state: &mut AppState, applied: &[(DocHandle, Vec<TextEdit>, String)]) {
+    for (doc, edits, original) in applied.iter().rev() {
         if let Ok(inverse) = crate::features::inverse_edits(original, edits) {
             let _ =
                 crate::project::apply_edits_locked(state, *doc, &inverse, EditOrigin::Programmatic);
         }
-    }
-    for (path, original) in applied_closed.iter().rev() {
-        let _ = state
-            .fs
-            .write_atomic(path, original, scode_workspace::WriteOptions::default());
     }
 }
 
@@ -446,91 +460,151 @@ impl App {
         Ok(StructuralSearchOutcome { report, matches })
     }
 
-    /// Applies structural rewrite matches atomically through the
-    /// workspace layer: open documents through the mirror
-    /// (returning Editor edits), closed files via atomic writes,
-    /// with full rollback on any failure. Matches must carry
-    /// `fix_preview` and stay inside the project.
+    /// Applies structural rewrite matches atomically: open
+    /// documents through the mirror (returning Editor edits),
+    /// closed files via backed-up atomic writes, with rollback of
+    /// every applied write on any failure. A rollback never
+    /// overwrites a closed file that changed again after our
+    /// write. Matches must carry `fix_preview`, still match the
+    /// current text and stay inside the project. Shared NSH
+    /// buffers are drained first; a mirror still pending is
+    /// `E_CONFLICT`. Disk reads and writes happen outside the
+    /// app lock.
     pub fn apply_structural_rewrite(
         &self,
         p: ProjectHandle,
         matches: &[StructuralMatch],
     ) -> ScodeResult<StructuralRewriteReport> {
+        struct Target {
+            path: PathBuf,
+            matches: Vec<StructuralMatch>,
+            open_doc: Option<DocHandle>,
+            mirror_text: String,
+        }
         struct Prepared {
             path: PathBuf,
             fixed_text: String,
             edits: Vec<TextEdit>,
             open_doc: Option<DocHandle>,
             original_text: String,
-            original_bytes: Option<Vec<u8>>,
         }
         if matches.is_empty() {
             return Ok(StructuralRewriteReport::default());
         }
-        let mut state = self.state.lock();
-        let root = state
-            .projects
-            .get(&p)
-            .map(|proj| proj.root.clone())
-            .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
-        let mut groups: BTreeMap<PathBuf, Vec<StructuralMatch>> = BTreeMap::new();
-        for m in matches {
-            let resolved = crate::resolve_inside(&root, &m.path)?;
-            let mut normalized = m.clone();
-            normalized.path = resolved.clone();
-            groups.entry(resolved).or_default().push(normalized);
-        }
-        let mut prepared = Vec::with_capacity(groups.len());
-        for (path, group) in groups {
-            let open_doc = state
-                .docs
-                .values()
-                .find(|d| d.project == p && d.path == path)
-                .map(|d| d.handle);
-            let original_text = if let Some(doc) = open_doc {
-                let entry = state
+        let (fs, backups_dir, targets) = {
+            let mut state = self.state.lock();
+            crate::shared::drain_all_shared_locked(&mut state);
+            let proj = state
+                .projects
+                .get(&p)
+                .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "project not found"))?;
+            let root = proj.root.clone();
+            let mut groups: BTreeMap<PathBuf, Vec<StructuralMatch>> = BTreeMap::new();
+            for m in matches {
+                let resolved = crate::resolve_inside(&root, &m.path)?;
+                let mut normalized = m.clone();
+                normalized.path = resolved.clone();
+                groups.entry(resolved).or_default().push(normalized);
+            }
+            let mut targets = Vec::with_capacity(groups.len());
+            for (path, matches) in groups {
+                let open_doc = state
                     .docs
-                    .get(&doc)
-                    .ok_or_else(|| ScodeError::new(ErrorCode::NotFound, "document not found"))?;
-                if !entry.doc.is_shared() && entry.doc.pending() {
-                    return Err(ScodeError::conflict(
-                        "editor value is ahead of the mirror (pending); drain via document_edited before rewriting",
-                    ));
+                    .values()
+                    .find(|d| d.project == p && d.path == path)
+                    .map(|d| d.handle);
+                let mirror_text = match open_doc {
+                    Some(doc) => {
+                        let entry = state.docs.get(&doc).ok_or_else(|| {
+                            ScodeError::new(ErrorCode::NotFound, "document not found")
+                        })?;
+                        if entry.doc.pending() {
+                            return Err(ScodeError::conflict(
+                                "editor value is ahead of the mirror (pending); drain via document_edited before rewriting",
+                            ));
+                        }
+                        entry.doc.text()
+                    }
+                    None => String::new(),
+                };
+                targets.push(Target {
+                    path,
+                    matches,
+                    open_doc,
+                    mirror_text,
+                });
+            }
+            (
+                Arc::clone(&state.fs),
+                state.paths.backups_dir().to_path_buf(),
+                targets,
+            )
+        };
+        let mut prepared = Vec::with_capacity(targets.len());
+        let mut originals = Vec::with_capacity(targets.len());
+        for target in targets {
+            let (original_text, original_bytes) = match target.open_doc {
+                Some(_) => (target.mirror_text.clone(), None),
+                None => {
+                    let bytes = fs
+                        .read(&target.path, crate::project::MAX_DOC_BYTES)?
+                        .as_slice()
+                        .to_vec();
+                    let text = String::from_utf8(bytes.clone()).map_err(|_| {
+                        ScodeError::new(
+                            ErrorCode::Unsupported,
+                            format!(
+                                "structural rewrite requires UTF-8 text: {}",
+                                target.path.display()
+                            ),
+                        )
+                    })?;
+                    (text, Some(bytes))
                 }
-                entry.doc.text()
-            } else {
-                let bytes = state
-                    .fs
-                    .read(&path, crate::project::MAX_DOC_BYTES)?
-                    .as_slice()
-                    .to_vec();
-                String::from_utf8(bytes).map_err(|_| {
-                    ScodeError::new(
-                        ErrorCode::Unsupported,
-                        format!("structural rewrite requires UTF-8 text: {}", path.display()),
-                    )
-                })?
             };
-            let plan = scode_search::build_apply_plan(&path, &original_text, &group)?;
-            let original_bytes = if open_doc.is_some() {
-                None
-            } else {
-                Some(original_text.as_bytes().to_vec())
-            };
+            let plan =
+                scode_search::build_apply_plan(&target.path, &original_text, &target.matches)?;
+            if let Some(bytes) = original_bytes {
+                originals.push(ClosedWrite {
+                    path: target.path.clone(),
+                    original: bytes,
+                    written: Vec::new(),
+                });
+            }
             prepared.push(Prepared {
-                path,
+                path: target.path,
                 fixed_text: plan.fixed_text.to_string(),
                 edits: plan.utf16_edits.iter().cloned().collect(),
-                open_doc,
+                open_doc: target.open_doc,
                 original_text,
-                original_bytes,
             });
         }
         let mut report = StructuralRewriteReport::default();
         let mut applied_open: Vec<(DocHandle, Vec<TextEdit>, String)> = Vec::new();
-        let mut applied_closed: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-        for item in &prepared {
-            if let Some(doc) = item.open_doc {
+        {
+            let mut state = self.state.lock();
+            if !state.projects.contains_key(&p) {
+                return Err(ScodeError::new(ErrorCode::NotFound, "project not found"));
+            }
+            for item in prepared.iter().filter(|i| i.open_doc.is_some()) {
+                let Some(doc) = item.open_doc else {
+                    continue;
+                };
+                let entry = state
+                    .docs
+                    .get(&doc)
+                    .ok_or_else(|| ScodeError::conflict("document closed during rewrite"))?;
+                if entry.doc.pending() || entry.doc.text() != item.original_text {
+                    return Err(ScodeError::conflict(format!(
+                        "{} changed during the rewrite; search again",
+                        item.path.display()
+                    )));
+                }
+            }
+            for item in prepared.iter().filter(|i| i.open_doc.is_some()) {
+                let Some(doc) = item.open_doc else {
+                    continue;
+                };
                 match crate::project::apply_edits_locked(
                     &mut state,
                     doc,
@@ -548,28 +622,46 @@ impl App {
                         applied_open.push((doc, applied_edits, item.original_text.clone()));
                     }
                     Err(err) => {
-                        rollback_structural_rewrite(&mut state, &applied_open, &applied_closed);
+                        rollback_open_rewrites(&mut state, &applied_open);
                         return Err(err);
                     }
                 }
-            } else {
-                match state.fs.write_atomic(
-                    &item.path,
-                    item.fixed_text.as_bytes(),
-                    scode_workspace::WriteOptions::default(),
-                ) {
-                    Ok(_) => {
-                        report.edited_paths.push(item.path.clone());
-                        report.edits_applied += item.edits.len();
-                        applied_closed.push((
-                            item.path.clone(),
-                            item.original_bytes.clone().unwrap_or_default(),
-                        ));
-                    }
-                    Err(err) => {
-                        rollback_structural_rewrite(&mut state, &applied_open, &applied_closed);
-                        return Err(err);
-                    }
+            }
+        }
+        let closed: Vec<&Prepared> = prepared.iter().filter(|i| i.open_doc.is_none()).collect();
+        let backups = scode_workspace::BackupManager::new(&backups_dir);
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut applied_closed: Vec<ClosedWrite> = Vec::new();
+        for (item, original) in closed.iter().zip(originals.iter_mut()) {
+            let written = item.fixed_text.as_bytes().to_vec();
+            let result = backups
+                .backup_before_first_write(&item.path, &original.original, now_secs)
+                .and_then(|_| {
+                    fs.write_atomic(
+                        &item.path,
+                        &written,
+                        scode_workspace::WriteOptions::default(),
+                    )
+                });
+            match result {
+                Ok(_) => {
+                    let _ = backups.mark_saved(&item.path, now_secs);
+                    report.edited_paths.push(item.path.clone());
+                    report.edits_applied += item.edits.len();
+                    applied_closed.push(ClosedWrite {
+                        path: item.path.clone(),
+                        original: std::mem::take(&mut original.original),
+                        written,
+                    });
+                }
+                Err(err) => {
+                    rollback_closed_rewrites(fs.as_ref(), &applied_closed);
+                    let mut state = self.state.lock();
+                    rollback_open_rewrites(&mut state, &applied_open);
+                    return Err(err);
                 }
             }
         }
@@ -612,5 +704,39 @@ impl App {
     #[must_use]
     pub fn palette(&self, commands: &[&str], query: &str, limit: usize) -> Vec<(usize, f32)> {
         PaletteMatcher::new(commands).match_query(query, limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollback_keeps_concurrently_changed_closed_file() {
+        let dir = std::env::temp_dir().join(format!("h17-rollback-{}", std::process::id()));
+        let root = dir.join("proj");
+        let storage = dir.join("storage");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&storage).expect("storage");
+        let file = root.join("a.rs");
+        std::fs::write(&file, "let someone = 3;\n").expect("fixture");
+        let app = crate::App::new(crate::AppConfig::with_storage_root(storage)).expect("app");
+        let state = app.state.lock();
+        rollback_closed_rewrites(
+            state.fs.as_ref(),
+            &[ClosedWrite {
+                path: file.clone(),
+                original: b"let x = 1;\n".to_vec(),
+                written: b"let x = 2;\n".to_vec(),
+            }],
+        );
+        drop(state);
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("after"),
+            "let someone = 3;\n",
+            "rollback must not overwrite a file changed by someone else"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

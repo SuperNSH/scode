@@ -912,16 +912,50 @@ fn decode_utf16(bytes: &[u8], little_endian: bool, bom: bool) -> (String, bool) 
     (cow.into_owned(), had_errors)
 }
 
-/// Re-encodes `decoded` with the chosen `eol` style (`Mixed` means
-/// the decoded dominant style), restoring the BOM when present.
-/// For `Latin1`, characters above U+00FF encode as `?` — decode of
-/// real Latin-1 input never produces those, edited text might.
-///
-/// This infallible helper does NOT enforce the lossy-save gate:
-/// saving code must call [`encode_checked`] with explicit
-/// `allow_lossy` consent instead (W7 L8).
+/// Characters of `text` that `encoding` cannot represent: the first
+/// offender, `None` when every character maps. `Guessed` asks
+/// `encoding_rs` whether the charset would emit a numeric reference.
 #[must_use]
-pub fn encode(decoded: &Decoded, eol: Eol) -> Vec<u8> {
+pub fn unmappable(encoding: Encoding, guessed_label: Option<&str>, text: &str) -> Option<char> {
+    text.chars().find(|ch| match encoding {
+        Encoding::Utf8 | Encoding::Utf8Bom | Encoding::Utf16Le | Encoding::Utf16Be => false,
+        Encoding::Latin1 => u32::from(*ch) > 0xFF,
+        Encoding::Guessed => {
+            let label = guessed_label.unwrap_or("UTF-8");
+            let enc =
+                encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::UTF_8);
+            let mut buffer = [0u8; 4];
+            enc.encode(ch.encode_utf8(&mut buffer)).2
+        }
+    })
+}
+
+/// Display name of an encoding (the `encoding_rs` label for `Guessed`).
+#[must_use]
+pub fn encoding_name(encoding: Encoding, guessed_label: Option<&str>) -> String {
+    match encoding {
+        Encoding::Guessed => guessed_label.unwrap_or("UTF-8").to_ascii_lowercase(),
+        other => format!("{other:?}").to_ascii_lowercase(),
+    }
+}
+
+/// An encode result: the bytes plus the first character the target
+/// encoding could not hold, when any. That character is in `bytes`
+/// as `?` (Latin-1) or a numeric character reference (`Guessed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Encoded {
+    /// The encoded bytes (BOM and EOL style applied).
+    pub bytes: Vec<u8>,
+    /// First character not representable in the target encoding.
+    pub unmappable: Option<char>,
+}
+
+/// Re-encodes `decoded` with the chosen `eol` style (`Mixed` means
+/// the decoded dominant style), restoring the BOM when present, and
+/// reports the first unmappable character. Saving code must call
+/// [`encode_checked`], which turns that report into `E_ENCODING`.
+#[must_use]
+pub fn encode_report(decoded: &Decoded, eol: Eol) -> Encoded {
     let chosen = match eol {
         Eol::Mixed => {
             if decoded.dominant_eol == Eol::Mixed {
@@ -970,24 +1004,51 @@ pub fn encode(decoded: &Decoded, eol: Eol) -> Vec<u8> {
                 .unwrap_or_else(|| "UTF-8".to_string());
             let enc =
                 encoding_rs::Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::UTF_8);
-            if decoded.bom {
-                if label.eq_ignore_ascii_case("UTF-16LE") {
-                    out.extend_from_slice(&[0xFF, 0xFE]);
-                } else if label.eq_ignore_ascii_case("UTF-16BE") {
-                    out.extend_from_slice(&[0xFE, 0xFF]);
-                } else if label.eq_ignore_ascii_case("UTF-8") {
-                    out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-                }
+            if decoded.bom && label.eq_ignore_ascii_case("UTF-8") {
+                out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
             }
             let (cow, _, _) = enc.encode(&styled);
             out.extend_from_slice(&cow);
         }
     }
-    out
+    Encoded {
+        unmappable: unmappable(
+            decoded.encoding,
+            decoded.guessed_label.as_deref(),
+            &decoded.text,
+        ),
+        bytes: out,
+    }
+}
+
+/// [`encode_report`] as bare bytes (the infallible form; unmappable
+/// characters are substituted silently, so never use it to save).
+#[must_use]
+pub fn encode(decoded: &Decoded, eol: Eol) -> Vec<u8> {
+    encode_report(decoded, eol).bytes
+}
+
+/// `decoded` as a UTF-8 document: same text and EOL style, no BOM,
+/// not lossy. The "save as UTF-8" path for a document whose
+/// characters its current encoding cannot hold.
+#[must_use]
+pub fn as_utf8(decoded: &Decoded) -> Decoded {
+    Decoded {
+        text: decoded.text.clone(),
+        encoding: Encoding::Utf8,
+        lossy: false,
+        bom: false,
+        eol: decoded.eol,
+        dominant_eol: decoded.dominant_eol,
+        guessed_label: None,
+    }
 }
 
 /// Checked encode for saving: a lossy decode requires explicit
-/// `allow_lossy`, otherwise `E_ENCODING` (090 §7).
+/// `allow_lossy`, otherwise `E_ENCODING` (090 §7). A character the
+/// document's encoding cannot hold is refused the same way (it would
+/// be written as `?` or a numeric character reference): the caller
+/// offers [`as_utf8`] or takes explicit consent.
 pub fn encode_checked(decoded: &Decoded, eol: Eol, allow_lossy: bool) -> ScodeResult<Vec<u8>> {
     if decoded.lossy && !allow_lossy {
         return Err(ScodeError::new(
@@ -995,6 +1056,23 @@ pub fn encode_checked(decoded: &Decoded, eol: Eol, allow_lossy: bool) -> ScodeRe
             "saving a lossy document requires explicit allow_lossy consent \
              (invalid bytes would be replaced with U+FFFD)",
         ));
+    }
+    if let Some(ch) = unmappable(
+        decoded.encoding,
+        decoded.guessed_label.as_deref(),
+        &decoded.text,
+    ) && !allow_lossy
+    {
+        return Err(ScodeError::new(
+            ErrorCode::Encoding,
+            format!(
+                "U+{:04X} cannot be written in {}; save as UTF-8 or pass allow_lossy \
+                 to write a substitute",
+                u32::from(ch),
+                encoding_name(decoded.encoding, decoded.guessed_label.as_deref())
+            ),
+        )
+        .with_detail(format!("unmappable:U+{:04X}", u32::from(ch))));
     }
     Ok(encode(decoded, eol))
 }

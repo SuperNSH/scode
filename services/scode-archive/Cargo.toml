@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = ["."]
+
+[package]
+name = "scode-archive"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+description = "C3 ZIP browsing service: scode-ipc/v1 over fd 0 (read-only archive) + fd 1 (socket), self-sandboxed, capped against zip bombs"
+publish = false
+
+[[bin]]
+name = "scode-archive"
+path = "src/main.rs"
+
+[[bench]]
+name = "archive_bench"
+harness = false
+test = false
+
+[dependencies]
+scode-service = { path = "../../crates/scode-service", default-features = false, features = ["sandbox"] }
+scode-proto = { path = "../../crates/scode-proto" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+miniz_oxide = "=0.8.9"
+
+[dev-dependencies]
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+divan = "0.1"
+tempfile = "3.27"
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[profile.bench]
+inherits = "release"
+debug = 1
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"

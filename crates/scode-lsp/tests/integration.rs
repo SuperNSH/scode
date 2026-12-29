@@ -365,7 +365,7 @@ fn over_200_changes_sends_full_text() {
 }
 
 #[test]
-fn oversized_frame_rejected_and_recovers() {
+fn oversized_frame_rejected_disconnects_and_restarts() {
     MAX_SINGLE.store(0, Ordering::SeqCst);
     TRACK_MAX.store(true, Ordering::SeqCst);
     let h = make_client("oversized", &[], &[], &|_| {});
@@ -378,6 +378,12 @@ fn oversized_frame_rejected_and_recovers() {
     assert!(
         max < 8 * 1024 * 1024,
         "no allocation proportional to the 70 MiB claim allowed (max single alloc {max})"
+    );
+    let record = read_record(&h.record);
+    assert_eq!(
+        record.matches("frame method=initialize").count(),
+        2,
+        "M49: parsing must not resume on the desynchronised stream"
     );
     h.finish();
 }

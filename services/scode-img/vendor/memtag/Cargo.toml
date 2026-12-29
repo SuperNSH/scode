@@ -1,0 +1,18 @@
+[package]
+name = "memtag"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "darkline's counting global allocator, vendored verbatim from references/darkline/crates/core/src/memtag.rs (c4c4f8e); see services/scode-img/vendor/memtag.rs"
+
+[lib]
+path = "../memtag.rs"
+
+# why: the file is verbatim, so its lint relaxations live here.
+[lints.rust]
+missing_docs = "allow"
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "allow" }

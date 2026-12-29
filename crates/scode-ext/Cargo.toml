@@ -1,0 +1,30 @@
+[package]
+name = "scode-ext"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "C4 extension-host foundation: capability algebra, bounded manifests, consent receipts, .scx container, poll-driven runner, MCP core, optional wasmtime component host"
+
+[features]
+default = []
+wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:wat"]
+
+[dependencies]
+scode-proto = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+parking_lot = { workspace = true }
+wasmtime = { workspace = true, optional = true }
+wasmtime-wasi = { workspace = true, optional = true }
+wat = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+divan = { workspace = true }
+
+[[bench]]
+name = "ext_bench"
+harness = false
+test = false

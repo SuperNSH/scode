@@ -1,8 +1,9 @@
-use scode_app::{App, AppConfig, AppEvent, ProjectHandle, TrustDecision};
+use scode_app::{App, AppConfig, AppEvent, OpenOpts, ProjectHandle, TrustDecision};
 use scode_proto::ErrorCode;
 use scode_search::{CancelToken, StructuralQuery};
 use scode_syntax::{LanguageId, Registry};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn tmp_base() -> PathBuf {
     let base = std::env::var_os("TMPDIR")
@@ -139,6 +140,103 @@ fn w67_apply_structural_rewrite_closed_open_and_conflict() {
     assert_eq!(std::fs::read_to_string(&c).unwrap(), "let z = 1;\n");
     app.save_document(doc).expect("save c");
     assert_eq!(std::fs::read_to_string(&c).unwrap(), "let z = 2;\n");
+}
+
+#[test]
+fn h17_stale_closed_file_conflicts_and_stays_untouched() {
+    let fx = fixture("h17-stale-");
+    let a = write_file(&fx.root, "a.rs", "let x = 1;\n");
+    let app = app(&fx);
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("project");
+    let mut q = StructuralQuery::new(rust_language(), "let $X = $Y;");
+    q.fix = Some("let $X = 2;".into());
+    let out = app
+        .structural_search(p, &q, CancelToken::new())
+        .expect("search");
+    assert_eq!(out.matches.len(), 1, "{out:?}");
+    std::fs::write(&a, "let q = 1;\n").expect("external change");
+    let err = app
+        .apply_structural_rewrite(p, &out.matches)
+        .expect_err("stale match must conflict");
+    assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "let q = 1;\n");
+}
+
+#[test]
+fn h17_closed_file_rewrite_creates_backup() {
+    let fx = fixture("h17-backup-");
+    let a = write_file(&fx.root, "a.rs", "let x = 1;\n");
+    let app = app(&fx);
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("project");
+    let mut q = StructuralQuery::new(rust_language(), "let $X = $Y;");
+    q.fix = Some("let $X = 2;".into());
+    let out = app
+        .structural_search(p, &q, CancelToken::new())
+        .expect("search");
+    app.apply_structural_rewrite(p, &out.matches)
+        .expect("apply");
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "let x = 2;\n");
+    let backup_originals = walk_files(&fx.storage)
+        .into_iter()
+        .filter(|f| std::fs::read_to_string(f).ok().as_deref() == Some("let x = 1;\n"))
+        .count();
+    assert_eq!(
+        backup_originals, 1,
+        "closed-file rewrite must back up the original"
+    );
+}
+
+fn walk_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).expect("read_dir") {
+            let entry = entry.expect("entry");
+            if entry.file_type().expect("type").is_dir() {
+                stack.push(entry.path());
+            } else {
+                out.push(entry.path());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn h17_shared_pending_doc_is_drained_before_rewrite() {
+    let fx = fixture("h17-shared-");
+    let a = write_file(&fx.root, "a.rs", "let x = 1;\n");
+    let app = app(&fx);
+    let p = app
+        .open_project(&fx.root, TrustDecision::Untrusted)
+        .expect("project");
+    let mut q = StructuralQuery::new(rust_language(), "let $X = $Y;");
+    q.fix = Some("let $X = 2;".into());
+    let out = app
+        .structural_search(p, &q, CancelToken::new())
+        .expect("search");
+    assert_eq!(out.matches.len(), 1, "{out:?}");
+    let fake =
+        scode_app::testing::ShadowFakeDocument::new(scode_proto::DocId::new(91), "let x = 1;\n");
+    let source: Arc<dyn scode_proto::DocumentSource> = Arc::new(fake.clone());
+    let sink: scode_app::SharedSink = Arc::new(std::sync::Mutex::new(fake.clone()));
+    let doc = app
+        .open_document_shared(p, &a, &OpenOpts::default(), source, sink)
+        .expect("open shared");
+    fake.insert_utf16(0, "// typed\n").expect("editor insert");
+    let err = app
+        .apply_structural_rewrite(p, &out.matches)
+        .expect_err("stale match on a drained shared buffer must conflict");
+    assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
+    assert_eq!(
+        app.document_text(doc).unwrap(),
+        "// typed\nlet x = 1;\n",
+        "H17: shared NSH buffer must not be patched at stale offsets"
+    );
 }
 
 #[test]

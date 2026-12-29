@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Draft (supplemented & amended by [ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) — canonical source for classes C0–C4, viewers, services, and `.nshpkg` limits) |
 | Depends on | [ADR-0005](../adr/0005-extension-runtime.md), [110-security.md](110-security.md) |
 | Owns | Extension tiers, API v1, manifest, sandbox, packaging, compat path |
 | Last updated | 2026-12-14 |
@@ -21,7 +21,7 @@ later without re-architecting.
 | **E0 Declarative** | Themes, keybindings, snippets, language packs (grammar+queries), task recipes | Data only | P0 |
 | **E1 WASM** | `wasm32-wasip2` component, our host ABI | Sandboxed, capability-gated | M4 (behind flag earlier) |
 | **E2 Process/JS** | Bun/Node or QuickJS process with a VS Code-compatible API | Full trust, out of process | P2 / M5 spike |
-| **E3 UI (nshpkg)** | TSX panel loaded as a signed NSH package | Sandboxed by NSH limits + host grants | P2 |
+| **E3 UI (nshpkg)** | Optional first-party out-of-band TSX panel (C2-OTA) | Full host VM trust, first-party signed only, no unload ([ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) §2) | P2 |
 
 v1 promises E0 + E1. E2 is a research spike with a written report, no compatibility promise. E3 is
 designed now, shipped later.
@@ -172,9 +172,7 @@ Plan for M5 spike:
 
 - NSH ships signed `.nshpkg` TSX modules and a registry-stub pattern for host extension points.
 - scode exposes a small set of slots: side panel, editor tab, status item, command.
-- Packages run under host-set NSH limits (heap 256 MB, 2 s per call, 200k nodes) and the host's
-  capability grants; they cannot block the engine thread; UI is sandboxed per package.
-- No filesystem/process access beyond host-provided APIs; no direct Editor mutation.
+- **Amended ([ARCHITECTURE-EXTENSIONS.md](../ARCHITECTURE-EXTENSIONS.md) §2):** In standalone NSH apps, `.nshpkg` runs inside the host QuickJS VM with the host's full `Access`, cannot unload without restart, and is strictly first-party signed only. Third-party isolation lives in E1/C4 (`wasmtime`).
 
 ## 12. Acceptance criteria
 

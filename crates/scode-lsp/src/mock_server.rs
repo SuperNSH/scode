@@ -381,8 +381,12 @@ pub fn maybe_run_mock_server() {
                         send_diagnostics(&mut out, &uri, version, "mock diagnostic");
                     }
                     "oversized" => {
-                        let _ = out.write_all(b"Content-Length: 73400320\r\n\r\n");
-                        let _ = out.flush();
+                        let marker = std::env::var("SCODE_MOCK_MARKER").unwrap_or_default();
+                        if !marker.is_empty() && !Path::new(&marker).exists() {
+                            let _ = std::fs::write(&marker, "oversized");
+                            let _ = out.write_all(b"Content-Length: 73400320\r\n\r\n");
+                            let _ = out.flush();
+                        }
                         send_diagnostics(&mut out, &uri, version, "mock diagnostic");
                     }
                     _ => {

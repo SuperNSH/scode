@@ -1,0 +1,84 @@
+# Audit v3 fix pass — `crates/scode-ext` + `services/scode-ext-host` (`fix/ext`)
+
+| | |
+|---|---|
+| Status | done — M31, M32, Improvement #4 and three of four ext LOWs fixed red-first; H3 ext-host side not reproducible on the merged base (fixed by `fix/service`); `scope` enforcement reproduced, not fixed (needs a semantics decision) |
+| Owner | fix-ext subagent (pi `zai/glm-5.4` thinking low, terminal `fix-ext`); orchestrator `t1fs` |
+| Last updated | 2026-12-24 |
+| Depends on | `/home/thragg/cache/audit-opus.md` (H3 ext-host row, M31, M32, Imp #4, Extensions LOWs), `/home/thragg/cache/audit-fix-orch-prompt.md` §0/§2, `research/notes/audit-v3-fix-service.md` (H3 payload JSON), `research/notes/core-ext-host.md` |
+| Branch / worktree | `fix/ext` @ `/home/thragg/nsh/scode-wt-fix-ext` (cut from `master` `daaa30d`, base `987df59`); 7 commits `aca6e62..9c68b90`, no merge |
+
+Verified = read/run on this box (Linux 6.12.90+deb13-amd64, x86_64, wasmtime 50.0.4). Assumed = not run.
+Owned and touched: `crates/scode-ext/**`, `services/scode-ext-host/**` (its own `Cargo.lock` gained the `sha2` line), this
+note. Nothing under `docs/`, `specs/`, `references/`, no UI files; `#![forbid(unsafe_code)]` and `#![deny(missing_docs)]`
+untouched.
+
+Commands: `bash ~/cache/fix-ext-cargo.sh <dir> <cargo args>` = the §2 guard (free ≥ 3 GiB, `flock $TMPDIR/cargo-slot-0.lock`,
+`CARGO_BUILD_JOBS=2`, `CARGO_TARGET_DIR=$HOME/cache/fix-ext-target`, `CARGO_PROFILE_DEV_DEBUG=0`, `TMPDIR=$HOME/cache/tmp`).
+
+**Final gate** (all run after the last commit's tree): `cargo fmt --all --check` clean in the root workspace and in
+`services/scode-ext-host`; `cargo clippy -p scode-ext --all-targets -- -D warnings` clean (with and without `--features wasm`);
+`cargo clippy --all-targets -- -D warnings` in `services/scode-ext-host` clean.
+Tests: `cargo test -p scode-ext` **41 passed, 0 failed, 0 ignored**; `cargo test -p scode-ext --features wasm` **54 / 0 / 0**;
+`services/scode-ext-host` **36 passed, 0 failed, 1 ignored** (the pre-existing 60 s `idle_60s_…` variant).
+
+| test binary | passed | ignored |
+|---|---|---|
+| `scode-ext` lib unit tests | 36 | 0 |
+| `scode-ext` `tests/props.rs` | 4 | 0 |
+| `scode-ext` `tests/wasm_host.rs` (`--features wasm`; 4 new) | 13 | 0 |
+| `scode-ext` `tests/zero_idle.rs` | 1 | 0 |
+| `scode-ext-host` lib unit tests | 2 | 0 |
+| `scode-ext-host` `tests/audit_v3.rs` (new) | 8 | 0 |
+| `scode-ext-host` `tests/host_suite.rs` | 19 | 0 |
+| `scode-ext-host` `tests/lifecycle.rs` | 7 | 1 |
+
+## Findings and fixes
+
+| id | file:line (after) | fix | test | red → green |
+|---|---|---|---|---|
+| **H3** ext-host side | — (no code; `services/scode-ext-host/tests/common/mod.rs:342` now reads replies with `Channel::recv_reply()`) | none needed: `scode-ext-host` returns `Answer::from(Value)` through `child::run_concurrent`, so since `fix/service` a guest reply over 64 KiB travels in the frame payload and a guest error over 64 KiB is cut to `MAX_ERROR_MESSAGE` keeping its code | `tests/audit_v3.rs` `h3_guest_reply_over_64_kib_is_answered_and_the_host_stays_healthy` (100 000-byte `ok` reply; a second extension then answers; `status.active == 2`, service `Active`), `h3_guest_error_over_64_kib_is_answered_with_its_code_and_the_host_stays_healthy` (100 000-byte `err` string → `E_PARSE "extension refused boom: bbbb…"`, message 4096 bytes, no detail; second extension answers; `Active`) | **green on the pre-fix tree** (first run of the new tests, before any change of mine): reply 13.8 ms, error 6.5 ms, host `Active`. See "Not reproduced". |
+| follow-up of `fix/service` #1 | `tests/common/mod.rs:342` | the raw-socket helper `recv` uses `recv_reply()` (skips the `started` notice); on the untouched base the first frame read is the `started` notice (`reply must carry ok: true or false`): 4 of 19 `host_suite` tests and `lifecycle` `eof_exits_0_within_250_ms` failed | whole suite | red: `host_suite` 15 passed / 4 failed, `lifecycle` 6 passed / 1 failed → green 19 / 7 (+1 ignored) |
+| **M31** aggregate memory cap | `crates/scode-ext/src/wasm/mod.rs:172-197` (`MemoryLimiter`) | the limiter counts **every** memory of the store: `granted_bytes += desired - current` on allow, refused when the running total would pass `memory_pages` (the old code compared each memory's own `desired` with the cap, so N memories of 64 MiB each all passed) | `tests/wasm_host.rs` `m31_memories_of_one_instance_share_the_cap` (new fixture `tests/fixtures/two_memories.wat`: two core instances, each growing to 1024 pages) | red: `called unwrap_err() on an Ok value: ()` (both full-cap memories accepted) → green: `activate refused: a` (`protocol`, sticky); with `memory_pages: 4096` the same component activates and answers `echo` |
+| **M31** instance cap | `mod.rs:44` (`MAX_MEMORIES_PER_INSTANCE = 64`), `:180-197`, `:553` | a 65th memory (one per core instance; creation is reported as `memory_growing(0, n)`) is refused → `memory` fault (`E_PERMISSION`); a refused *creation* is an error, not a trap, so `classify` now maps a non-trap error after a refusal to `memory` (was `protocol`) | `m31_memories_per_instance_are_capped` (`many_memories(63)` beside the ABI memory instantiates; `many_memories(64)` does not) | red: `unwrap_err() on Ok(Instance {..})` (64 + 1 memories accepted) → green: `E_PERMISSION "extension fault: memory"` |
+| **M31** instantiation under the timer | `mod.rs:369-390` (`Instance::new`), `:386`; `services/scode-ext-host/src/service.rs:511` (`HostService::instantiate`, `ticker.enter()` around both the install trial and `activate`), `:39` | `INSTANTIATION_EPOCH_TICKS = 2^40` (effectively "never") is gone: the store's epoch deadline is the activation budget (500 ticks), and a wall check after `instantiate` returns `epoch` when it took longer than the budget without a ticker (the embedder that never bumps the epoch); `epoch.rs:31-35` and `service.rs:22-24` document it | `m31_instantiation_runs_under_the_epoch_deadline` (fixture `start_loop.wat`: a start function looping on a 20 ms host call, epoch bumped like a ticker), `m31_instantiation_past_the_budget_without_a_ticker_is_epoch` (no bumps), host: `tests/audit_v3.rs` `m31_a_start_function_looping_on_host_calls_times_out_at_install` (fixture `start_reads.wat`, real binary through the `Supervisor`) | red (crate): the start function ran to its end, `Ok(Instance)` after 814 ms (ticked) / 813 ms (unticked) → green: `E_TIMEOUT "extension fault: epoch"` after **20.7 ms** ticked, 817 ms unticked with `detail "instantiation took 8xx ms"`. red (host, before the ticker wrapped instantiation): `install` was stuck **5.19 s** then `E_PARSE "extension fault: protocol"` (heap of the looping guest overgrew its memory; no time limit) → green: `E_TIMEOUT "extension does not instantiate: extension fault: epoch"` after **559 ms**, the next install/activate/call work, service `Active`. Note: a *tight* wasm loop at instantiation was already stopped by `INSTANTIATION_FUEL` (measured 47–73 ms, fault `fuel`); the unbounded case was a start function blocked in a host call, which is what the tests now pin. |
+| **M32** cancelled broadcast | `services/scode-ext-host/src/service.rs:643-650`, `:11` | `event` checks `cancelled(generation)` at the top of every target: once cancelled, the targets not yet visited go to `skipped` (their runner, instance and document snapshot are untouched); the one in flight at the cancel is still answered `E_CANCELLED` and deactivated (its instance was epoch-trapped), the finished ones keep their result | `tests/audit_v3.rs` `m32_cancelling_a_broadcast_keeps_the_extensions_not_visited` (in-process `Dispatch` with `HostService::with_document`, three extensions: `a` a no-op guest, `b` one that reads the document while the test holds the slot, `c` never visited; cancel is signalled while `b` is inside `editor.read`, so no timing is involved) | red: `{"delivered":[{"id":"a"}],"failed":[{b: E_CANCELLED},{c: E_CANCELLED}],"skipped":[]}` — `c` never ran yet was failed and deactivated → green: `delivered [a]`, `failed [b]`, `skipped ["c"]`; `status`: a active, b inactive, **c active with `calls: 0`**, `active: 2` |
+| **Imp #4** document sync | — (no code; `services/scode-ext-host/tests/host_suite.rs:928` updated) | a 1 MiB `document` now arrives in one frame: the request's `text` travels in the payload since `fix/service` (the old test asserted the sender's 64 KiB refusal and failed with "request write … header_len exceeds 65536" expectations). Chunking (`more: true`) stays as the compatible path; deltas are a protocol addition, not done | `tests/audit_v3.rs` `improvement_4_one_mib_document_travels_in_one_frame` (exactly 1 MiB in one request → `bytes 1048576, final true`; 1 MiB + 1 → `E_PARSE "…over…"` from the host; the guest reads line 0 back) | green on the untouched tree: **one round trip, 70–120 ms** (was ≥ 33 frames). The updated `document_over_one_mib_is_e_parse_and_chunking_works` stays green (32 × 32 KiB chunks then the over-cap chunk). |
+| LOW re-install removes the working version before validating | `services/scode-ext-host/src/service.rs:467-486` | the receipts are built and validated in a scratch `ReceiptLog` (name, version, digest, scope, line length) **before** the old entry is removed; only then is it replaced and the receipts appended (which can no longer fail). Before: the removal came first and `self.receipts.append(..)?` (scope ≤ 1024 bytes, no control characters) ran after it | `tests/audit_v3.rs` `low_reinstall_failing_late_keeps_the_working_version` (re-`install` of an active `editor.read` extension with a 1025-byte scope) | red: `E_PARSE "receipt scope invalid"` and `status = {"installed":0,"active":0,"extensions":[]}` — the working, active version was gone → green: same `E_PARSE`, `installed 1`, `active 1`, `editor.read` still serves |
+| LOW consent not tied to the package contents | `crates/scode-ext/src/receipt.rs:62` (`ConsentReceipt.digest`), `:92` (validate), `:170` (replace rule), `:183`, `:198` (`grants_for` / `capabilities_for` take the digest); `services/scode-ext-host/src/service.rs:969` (`package_digest`), `:467`, `:11`; `services/scode-ext-host/Cargo.toml` (`sha2 = "0.10"`, already in the lock graph) | every receipt names `sha256:<hex>` of `manifest \|\| component` (the signed bytes); a re-consent of the *same bytes* replaces the older receipt, other bytes under the same name and version are kept beside it; lookups are keyed by digest. `install`'s reply carries `digest` too. **API change:** `ConsentReceipt` has a new required field, `grants_for`/`capabilities_for` take a third argument (no caller outside the crate existed; the bench and unit tests updated) | `tests/audit_v3.rs` `low_receipts_are_bound_to_the_package_digest` (same package twice, then a different component under the same manifest name/version); lib `receipt::tests::append_bounded_and_replaces_reconsent` (extended), `receipt_json_shape` (extended) | red: the receipt line had no package identity at all (`{"extension":"ext.test.fixture","version":"1.0.0","capability":…,"scope":"global","granted_at_ms":…,"source":"user"}`; two different packages were indistinguishable except by timestamp) → green: `"digest":"sha256:5d588d95…"` for both installs of the same bytes, `sha256:31b9d284…` for the other component; `receipts` holds two entries |
+| LOW idle exit races a reply | `services/scode-ext-host/src/epoch.rs:34` (`REPLY_GRACE = 100 ms`), `:253` (`Serving::drop` records `served_at`), `:300-315` | the idle exit fired the moment `serving` hit 0, but the `Serving` guard is dropped when `Dispatch::call` returns — before `child::run_concurrent`'s main thread has written the reply (worker → channel → wake pipe → `poll` → send). The ticker now exits only once `serving == 0` **and** `REPLY_GRACE` has passed since the last answer; the wall budget of a request is `IDLE_EXIT` (2 s) = `KILL_AFTER` (2 s), so a request killed at the 2 s mark always met the deadline | `tests/audit_v3.rs` `low_idle_exit_waits_for_the_reply` (3 rounds; the service runs in a child test process with the socket on fd 2 and its document slot locked by a helper for 2.6 s; a cancelled `call` arms the idle countdown, then `activate` of a guest whose start reads the document blocks in the host call past both marks) | red: **3 of 3** rounds `reply: None; child exit 0` after 2.49 s (the `E_TIMEOUT` reply was never written) → green: **0 of 3**, each round `E_TIMEOUT "extension fault: epoch"` for id 6 after 2.49 s, child exit 0 |
+
+Measured after the fixes (`--nocapture`): 100 000-byte guest reply 13.8 ms · 100 000-byte guest error 6.5 ms · 1 MiB document
+one frame 70–120 ms · ticked looping start function 20.7 ms · host install of a looping start function 559 ms · cancel →
+broadcast reply 214 ms (the test's own 200 ms hold).
+
+## Not reproduced / disproved
+
+| finding | proof | code changed? |
+|---|---|---|
+| **H3 ext-host side** ("a guest reply 64–256 KiB, or a guest error string over 64 KiB, takes down all extensions") | not reproducible on this base: `fix/service` (`e1f086b`/`987df59`) already sends ok replies over the header cap in the payload (`Frame::with_json_field`) and caps error replies in the child loop, and `scode-ext-host` goes through `child::run_concurrent` + `Answer::from(Value)` without any hand-built header. Both new tests passed on the untouched tree (output above): the reply arrives whole, the error keeps `E_PARSE` with a 4096-byte message, the second extension answers, the service is `Active`. The audit's own condition ("needs `--allow-unsigned` today") still holds: `Ed25519Verifier` refuses everything unsigned. | no (tests only; the host-side error cap the brief asked for was therefore not added — a guest `err` string is bounded in the host only by the 64 MiB memory cap and the 256 KiB `MAX_REPLY_BYTES` applies to `ok` replies only; see follow-up 3) |
+| LOW `scope` is stored but never enforced | **reproduced**, not fixed: throwaway test (run once, deleted) installed `EDITOR_READ` with `"scope": "roots:/elsewhere/**"`; the receipt recorded that scope; after `document { uri: "file:///proj/a.rs", text: "outside\nx" }` the guest's `editor.read` answered `{"text":"outside\n"}` in 0.35 ms. The scope grammar exists only in a doc comment (`receipt.rs`: `workspace:<id>`, `global`, `roots:<glob>,…`); `docs/prd/070-extensions.md` scopes `fs.read` to roots but says nothing about `editor.read`, no request carries a workspace id, and no glob matcher exists in the crate. Enforcing it needs an owner decision (follow-up 1). | no |
+
+## Follow-ups (outside this scope, or needing a decision)
+
+1. **Scope semantics (the remaining ext LOW).** Decide per capability what the scope is checked against: `editor.read` → the
+   pushed document's uri against `roots:<glob>` entries (needs a glob matcher — the only untrusted pattern language in the
+   crate — or a prefix grammar); `workspace:<id>` → needs a workspace id on `install`/`call`/`event`/`document` params that
+   the protocol does not carry today; `global` → unrestricted. Then enforce in `EditorBackend::editor_read` (refusal
+   string `denied: …`, surfaced like `DENIED_PREFIX`) and in `document` (refuse to push, or let reads fail).
+2. **Docs** (not editable in this pass): `research/notes/core-ext-host.md` D12 (chunking because the header is 64 KiB) is
+   outdated — one frame up to `Limits.max_payload`; `docs/ARCHITECTURE-EXTENSIONS.md` §6.3 / PRD 070 §7 should say that
+   receipts carry `digest` (`sha256` of `manifest || component`) and that `scode_ext::wasm::INSTANTIATION_EPOCH_TICKS`
+   no longer exists (instantiation runs under the activation budget).
+3. **Guest error strings are uncapped in the host.** `Instance::call` wraps the guest's whole `err` string (≤ the 64 MiB
+   memory cap) into `E_PARSE`; the child loop then cuts the reply to 4 KiB / 16 KiB. Transient host memory for a maximal
+   string is a few hundred MiB for one call. A cap in `wasm::Instance::call` (e.g. 16 KiB of message + detail) would be a
+   two-line change; not done because the audit's case does not reproduce and no test showed harm.
+4. **The `event` reply cannot tell "inactive" from "not visited" in `skipped`** (both are bare ids). If the UI needs the
+   distinction, add `reason` per entry — a protocol addition.
+5. **`editor_read.wat` fixture quirk** (test-only, pre-existing): its `call` alternates between `{"text":…}` and the raw
+   read because its bump allocator hands out overlapping space every other call; the new LOW test accepts both shapes.
+6. **Worktree hygiene for the orchestrator:** during this pass another agent wrote 19 files under `services/scode-pdf/**`
+   into `/home/thragg/nsh/scode-wt-fix-ext` (mtime 12:15, `git status` dirty, not mine). They were never staged and are
+   not in any `fix/ext` commit; check the `fix-pdf` launch's `--cwd` before merging, and `git checkout -- services/scode-pdf`
+   there.

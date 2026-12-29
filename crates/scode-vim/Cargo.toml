@@ -1,0 +1,27 @@
+[package]
+name = "scode-vim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["shadow-doc"]
+shadow-doc = ["dep:scode-doc"]
+
+[dependencies]
+scode-proto.workspace = true
+scode-doc = { workspace = true, optional = true }
+scode-syntax.workspace = true
+tree-sitter.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+proptest.workspace = true
+divan.workspace = true
+scode-languages.workspace = true
+
+[[bench]]
+name = "vim_bench"
+harness = false

@@ -11,6 +11,9 @@ members = [
     "crates/scode-search",
     "crates/scode-bench",
     "crates/scode-app",
+    "crates/scode-service",
+    "crates/scode-vim",
+    "crates/scode-ext",
 ]
 
 [workspace.package]
@@ -32,6 +35,15 @@ scode-index = { path = "crates/scode-index" }
 scode-lsp = { path = "crates/scode-lsp" }
 scode-search = { path = "crates/scode-search" }
 scode-app = { path = "crates/scode-app" }
+scode-service = { path = "crates/scode-service" }
+scode-vim = { path = "crates/scode-vim" }
+scode-ext = { path = "crates/scode-ext" }
+
+# --- extension host (scode-ext, feature 'wasm'; ADR-0005, M4) ---
+# Components only; threads, GC, async, parallel compilation, cache and profiling stay off.
+wasmtime = { version = "=50.0.4", default-features = false, features = ["runtime", "std", "cranelift", "component-model", "async"] }
+wasmtime-wasi = { version = "=50.0.4", default-features = false, features = ["p2"] }
+wat = "=1.261.0"
 
 # --- text / diff (scode-doc) ---
 ropey = { version = "=1.6.1", default-features = false, features = ["simd", "cr_lines"] }
@@ -84,6 +96,25 @@ encoding_rs = "=0.8.44"
 lsp-types = "=0.95.1"
 tokio = { version = "1.54", features = ["rt-multi-thread", "io-util", "process", "sync", "time", "macros"] }
 tracing = { version = "0.1", default-features = false }
+
+# --- universal resource router (scode-app::classify, W89 WS1) ---
+# why: O_NOFOLLOW / fstat / read on a raw fd without unsafe; already transitive in Cargo.lock.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+# why: header-only image type + dimensions (no decode); pinned so the format table cannot drift,
+# and trimmed to the formats `scode_app::ImageFormat` models (PRD 030 §4, owner decision D2) so
+# ASCII PNM/HDR parsers are not compiled and those files classify as text.
+imagesize = { version = "=0.15.0", default-features = false, features = [
+    "bmp",
+    "exr",
+    "gif",
+    "heif",
+    "ico",
+    "jpeg",
+    "png",
+    "psd",
+    "tiff",
+    "webp",
+] }
 
 # --- shared ---
 serde = { version = "1.0", features = ["derive", "rc"] }

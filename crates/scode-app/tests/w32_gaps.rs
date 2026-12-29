@@ -721,10 +721,11 @@ fn w32_g8_binary_guard_boundaries_utf16_and_allow() {
 
 #[test]
 fn w32_g8_binary_session_restore_reopens_with_allow() {
-    let fx = make_fixture("w32-g8s-");
     let mut bytes = vec![0u8, b'z', b'\n'];
     bytes.extend_from_slice(b"tail\n");
+    let fx = make_fixture("w32-g8s-");
     let bin = write_bytes(&fx.root, "data.bin", &bytes);
+    let text = write_bytes(&fx.root, "notes.txt", b"kept\n");
     let app = plain_app(&fx.storage);
     let project = open_untrusted(&app, &fx.root);
     let doc = app
@@ -738,12 +739,17 @@ fn w32_g8_binary_session_restore_reopens_with_allow() {
         )
         .expect("open binary allowed");
     assert!(app.document(doc).expect("info").binary);
+    app.open_document(project, &text).expect("open text");
     app.close_project(project, scode_app::DirtyPolicy::Discard)
         .expect("close project");
     let project2 = open_untrusted(&app, &fx.root);
     let docs = app.documents(project2);
-    assert_eq!(docs.len(), 1, "binary tab restored: {docs:?}");
-    assert!(docs[0].binary, "restored binary tab keeps flag: {docs:?}");
+    assert_eq!(docs.len(), 1, "only the text tab restored: {docs:?}");
+    assert!(!docs[0].binary, "restored tab is the text one: {docs:?}");
+    assert!(
+        app.document_text(docs[0].handle).expect("text") == "kept\n",
+        "{docs:?}"
+    );
 }
 
 #[test]

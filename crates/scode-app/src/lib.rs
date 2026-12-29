@@ -34,6 +34,7 @@
 //!   next highlight/fold/bracket query reparses once against
 //!   the edited tree (fresh reopen on error trees/desync).
 
+pub mod classify;
 mod features;
 mod gaps;
 mod intel;
@@ -47,6 +48,11 @@ mod state;
 pub mod testing;
 mod types;
 
+pub use classify::{
+    ArchiveFormat, CLASSIFY_MAX_READ, ClassifiedResource, ImageFormat, MAX_STANDARD_RASTER_BYTES,
+    MAX_STANDARD_RASTER_PIXELS, OversizeReason, ResourceKind, classify_bytes, classify_open,
+    classify_path,
+};
 pub use listdir::ListStream;
 pub use scode_lsp::features::CompletionOut;
 pub use scode_workspace::{

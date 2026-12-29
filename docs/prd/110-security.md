@@ -18,10 +18,12 @@
 ## 2. Trust boundaries
 
 ```text
-[ Trusted ]  scode core (our Rust), NSH runtime, bundled language packs
-[ Semi ]     NSH built-in Editor/hosts (Apache-2.0, pinned version)
-[ Untrusted ] workspace contents, LSP servers, extensions, .nshpkg TSX packages,
-              git hooks/tasks, file names, clipboard data
+[ Trusted ]  scode core (our Rust), NSH runtime, bundled language packs,
+              first-party signed .nshpkg packages (same VM, full host trust)
+[ Semi ]     NSH built-in Editor/hosts (Apache-2.0, pinned version),
+              sandboxed C3 first-party services (FD-only read-only self-sandbox)
+[ Untrusted ] workspace contents (incl. PDFs/images/archives), LSP servers,
+              C4 third-party WASM extensions, git hooks/tasks, file names, clipboard data
 ```
 
 - **Workspace = untrusted by default.** Opening a folder does not grant code execution. LSP spawn,

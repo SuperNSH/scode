@@ -20,8 +20,8 @@
 //! visible, and a deletion observed while dirty, both keep the
 //! user's bytes safe — the banner model of 090 §6.
 
-use crate::fs::{FileSystem, WriteOptions, WriteReport};
-use scode_proto::{ScodeError, ScodeResult};
+use crate::fs::{FileBytes, FileSystem, WriteOptions, WriteReport, hash_bytes};
+use scode_proto::{ErrorCode, ScodeError, ScodeResult};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -77,7 +77,15 @@ pub struct DocFileState {
     /// read/saved/observed: the head and tail identities a bounded move
     /// scan compares before reading a whole file. `(0, 0)` = unknown.
     pub disk_edges: (u64, u64),
+    /// The document was opened with no file behind it (a new unsaved
+    /// buffer): a missing file is expected, not a deletion, until the
+    /// first save. Cleared by every successful save and reload.
+    pub never_existed: bool,
 }
+
+/// Upper bound read by [`DocFileState::verify_disk`] when no length
+/// was ever observed: one byte past the application's largest document.
+pub const MAX_VERIFY_BYTES: usize = 512 * 1024 * 1024 + 1;
 
 impl DocFileState {
     /// Fresh state for a newly opened file: all revisions 0, clean.
@@ -99,6 +107,16 @@ impl DocFileState {
             disk_hash: 0,
             disk_len: None,
             disk_edges: (0, 0),
+            never_existed: false,
+        }
+    }
+
+    /// State for a new document that has never been written to `path`.
+    #[must_use]
+    pub fn never_existed(path: impl Into<PathBuf>) -> Self {
+        Self {
+            never_existed: true,
+            ..Self::new(path)
         }
     }
 
@@ -161,7 +179,78 @@ impl DocFileState {
         self.type_edit();
     }
 
-    /// TLA `Save`: atomically write `bytes` via `fs`. Refused with
+    /// Reads the current disk bytes (every save, dirty or not) and
+    /// compares them with the last observed identity. `Ok(None)` means
+    /// nothing is on disk and nothing is expected (a document whose
+    /// file never existed). A changed, replaced or deleted file raises
+    /// a visible conflict on this state and returns `E_CONFLICT`
+    /// without writing: the watcher may have missed the change. A
+    /// recorded KeepMine (`consented`) accepts whatever is on disk.
+    /// Other read errors are returned unchanged.
+    pub fn verify_disk(&mut self, fs: &dyn FileSystem) -> ScodeResult<Option<FileBytes>> {
+        let max = match self.disk_len {
+            Some(len) => usize::try_from(len.saturating_add(1)).unwrap_or(usize::MAX),
+            None => MAX_VERIFY_BYTES,
+        };
+        let bytes = match fs.read(&self.path, max) {
+            Ok(bytes) => Some(bytes),
+            Err(e)
+                if e.code == ErrorCode::NotFound
+                    && (self.never_existed || (self.deleted && self.consented)) =>
+            {
+                return Ok(None);
+            }
+            Err(e) if e.code == ErrorCode::NotFound => {
+                let was_deleted = self.deleted;
+                self.deleted_on_disk();
+                if !was_deleted {
+                    self.consented = false;
+                }
+                return Err(ScodeError::conflict(format!(
+                    "save {}: file was deleted on disk; choose KeepMine (or Reload) before saving",
+                    self.path.display()
+                )));
+            }
+            // Too large to be the bytes this document was synced with
+            // (after KeepMine the overwrite is consented regardless).
+            Err(e) if e.code == ErrorCode::Unsupported && self.consented => return Ok(None),
+            Err(e) if e.code == ErrorCode::Unsupported => {
+                self.raise_disk_mismatch(None);
+                return Err(ScodeError::conflict(format!(
+                    "save {}: file changed on disk; resolve the conflict \
+                     (KeepMine or Reload) before saving",
+                    self.path.display()
+                )));
+            }
+            Err(e) => return Err(e),
+        };
+        let bytes = bytes.unwrap_or_default();
+        let hash = hash_bytes(bytes.as_slice());
+        if hash != self.disk_hash && !self.consented {
+            self.raise_disk_mismatch(Some(&bytes));
+            return Err(ScodeError::conflict(format!(
+                "save {}: file changed on disk; resolve the conflict \
+                 (KeepMine or Reload) before saving",
+                self.path.display()
+            )));
+        }
+        Ok(Some(bytes))
+    }
+
+    fn raise_disk_mismatch(&mut self, bytes: Option<&FileBytes>) {
+        self.disk_rev = self.disk_rev.saturating_add(1);
+        self.conflict = true;
+        self.consented = false;
+        self.deleted = false;
+        if let Some(bytes) = bytes {
+            self.disk_hash = hash_bytes(bytes.as_slice());
+            self.disk_len = Some(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            self.disk_edges = crate::fs::edge_hashes(bytes.as_slice());
+        }
+    }
+
+    /// TLA `Save`: verify the disk ([`Self::verify_disk`]), then
+    /// atomically write `bytes` via `fs`. Refused with
     /// `E_CONFLICT` while a conflict is visible (the TLA guard
     /// `~conflict`); KeepMine first. On success records
     /// `last_overwrote = disk_rev != base_rev` and
@@ -169,6 +258,20 @@ impl DocFileState {
     /// `disk_rev`/`base_rev`, clears conflict+consent, marks clean.
     /// A failed write changes no revision state.
     pub fn save(&mut self, fs: &dyn FileSystem, bytes: &[u8]) -> ScodeResult<WriteReport> {
+        let disk = self.verify_disk(fs)?;
+        self.save_verified(fs, bytes, disk.as_ref())
+    }
+
+    /// [`Self::save`] for a caller that already ran
+    /// [`Self::verify_disk`] on this state with no state change in
+    /// between; `disk` is what it read.
+    pub fn save_verified(
+        &mut self,
+        fs: &dyn FileSystem,
+        bytes: &[u8],
+        disk: Option<&FileBytes>,
+    ) -> ScodeResult<WriteReport> {
+        let _ = disk;
         if self.conflict {
             return Err(ScodeError::conflict(format!(
                 "save {}: file changed on disk; resolve the conflict \
@@ -198,6 +301,7 @@ impl DocFileState {
         self.conflict = false;
         self.consented = false;
         self.deleted = false;
+        self.never_existed = false;
         self.sync_dirty();
         Ok(report)
     }
@@ -322,6 +426,7 @@ impl DocFileState {
         self.conflict = false;
         self.consented = false;
         self.deleted = false;
+        self.never_existed = false;
         self.sync_dirty();
     }
 
@@ -835,6 +940,35 @@ mod tests {
             "W15 L6 regression: view stays DeletedOnDisk after KeepMine consent"
         );
         state.assert_invariants().unwrap();
+    }
+
+    #[test]
+    fn audit_v3_never_existed_document_saves_without_conflict_then_behaves_like_any_file() {
+        let dir = TestDir::new("save-never-existed");
+        let fs = LocalFs::with_trash_root(dir.path().join("trash"));
+        let path = dir.path().join("new.txt");
+        let mut state = DocFileState::never_existed(&path);
+        state.type_edit();
+        assert!(state.never_existed);
+        state.save(&fs, b"first").unwrap();
+        assert!(!state.never_existed);
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"first");
+        // A file created by someone else before our first save is a conflict.
+        let other = dir.path().join("other.txt");
+        let mut raced = DocFileState::never_existed(&other);
+        fs.write_atomic(&other, b"theirs", WriteOptions::default())
+            .unwrap();
+        let err = raced.save(&fs, b"ours").unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict, "{err}");
+        assert_eq!(fs.read(&other, 100).unwrap().as_slice(), b"theirs");
+        // After the first save a deletion is a conflict until KeepMine.
+        state.type_edit();
+        fs.remove(&path, false).unwrap();
+        let err = state.save(&fs, b"second").unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict, "{err}");
+        state.keep_mine();
+        state.save(&fs, b"second").unwrap();
+        assert_eq!(fs.read(&path, 100).unwrap().as_slice(), b"second");
     }
 
     #[test]
